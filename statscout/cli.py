@@ -1,0 +1,52 @@
+import argparse
+
+from .main import load_config, run
+from . import db as dbmod
+from .engine import clv as clv_mod
+from .engine import odds_math as om
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="statscout")
+    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took"])
+    ap.add_argument("--config", default="statscout/config.yaml")
+    ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
+    ap.add_argument("--k", type=int, default=2)
+    ap.add_argument("--event", default="")
+    ap.add_argument("--side", default="")
+    ap.add_argument("--book", default="")
+    ap.add_argument("--price", type=float, default=0)
+    ap.add_argument("--point", type=float, default=None)
+    ap.add_argument("--k", type=int, default=2)
+    args = ap.parse_args()
+    cfg = load_config(args.config)
+
+    if args.cmd == "run":
+        run(cfg)
+    elif args.cmd == "ledger":
+        db = dbmod.connect()
+        print(clv_mod.rolling_clv(db))
+        print(clv_mod.per_league_clv_volatility(db))
+    elif args.cmd == "teaser":
+        legs = [float(x) for x in args.legs.split(",") if x]
+        print("Wong-ok:", om.wong_tease_ok(legs))
+    elif args.cmd == "roundrobin":
+        legs = [float(x) for x in args.legs.split(",") if x]
+        print(om.round_robin(legs, args.k))
+    elif args.cmd == "took":
+        # manual "I took it" entry: CLV measures REAL bets, not hypothetical picks (competitor-matrix section 7)
+        import time
+        db = dbmod.connect()
+        dbmod.log_pick(db, {
+            "ts": time.time(), "event_id": args.event, "market": "h2h", "outcome": args.side,
+            "book": args.book, "entry_price": args.price, "entry_point": args.point,
+            "model_prob": None, "implied_prob": om.breakeven_pct(args.price) if args.price else None,
+            "edge": None, "ev_per_unit": None, "venues": args.book, "confidence": "manual",
+            "kelly_frac": None, "stake": 0, "pinnacle_close_price": None, "pinnacle_close_ts": None,
+            "clv_delta": None, "result": None, "clv_excluded": 0,
+        })
+        dbmod.commit(db)
+        print(f"logged real bet: {args.side} @ {args.price:+.0f} at {args.book} (event {args.event})")
+
+if __name__ == "__main__":
+    main()

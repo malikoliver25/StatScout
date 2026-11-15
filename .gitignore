@@ -1,0 +1,9 @@
+.env
+*.db
+*.log
+__pycache__/
+data/
+README.md
+founder/
+API-KEYS.md
+statscout.db

@@ -1,0 +1,113 @@
+"""The Odds API v4 client. Free tier: 500 credits/mo.
+
+- Events call: `bookmakers=` with our 10 keys = 1 region equivalent -> h2h/spreads/totals included, 3 credits/sport.
+- Per-event markets (props/derivatives/outrights): 1 credit each, watchlist only.
+- Pinnacle (`eu`) fetched separately on cadence for CLV closes; never mixed into the main region.
+- Credit log written to SQLite on every call; hard daily budget enforced before calling.
+- `last_update` stored per book/outcome for the measured-lag steam gate.
+"""
+import time
+import urllib.parse
+import urllib.request
+
+from .. import db as dbmod
+from ..secrets import ODDS_API_KEY
+
+BASE = "https://api.the-odds-api.com/v4"
+
+
+class BudgetExceeded(Exception):
+    pass
+
+
+def _get(path, params, timeout=30):
+    params = dict(params)
+    params["apiKey"] = ODDS_API_KEY
+    url = f"{BASE}{path}?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        remaining = r.headers.get("x-requests-remaining")
+        return r.read().decode(), remaining
+
+
+def _spend(db, sport, market, credits):
+    today = dbmod.daily_credits(db)
+    # budget read from config at call site; here we just log
+    dbmod.log_credit(db, sport, market, credits)
+    dbmod.commit(db)
+
+
+def sports(db):
+    """Free endpoint; does not count against quota."""
+    body, _ = _get("/sports/", {})
+    import json
+    return json.loads(body)
+
+
+def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_from=None, budget=15, cache_ok=True):
+    """Featured markets for a league. Costs 3 credits/sport (1 region x 3 markets).
+    HARD pre-flight: returns cached snapshots instead of calling when the daily budget
+    can't cover the call — API limits are never reached by design, not by retry."""
+    cost = 3
+    if dbmod.daily_credits(db) + cost > budget:
+        if cache_ok:
+            return dbmod.cached_events(db, sport)
+        raise BudgetExceeded(f"budget: {dbmod.daily_credits(db)}+{cost} > {budget}")
+    params = {"bookmakers": bookmakers, "markets": ",".join(markets)}
+    if date_from:
+        params["dateFormat"] = "iso"
+    body, remaining = _get(f"/sports/{sport}/odds/", params)
+    _spend(db, sport, ",".join(markets), 3)
+    import json
+    data = json.loads(body)
+    for ev in data:
+        for bm in ev.get("bookmakers", []):
+            for market in bm.get("markets", []):
+                for out in market.get("outcomes", []):
+                    dbmod.log_snapshot(
+                        db, ev["id"], bm["key"], market["key"], out["name"],
+                        out.get("price"), out.get("point"), market.get("last_update"),
+                    )
+    dbmod.commit(db)
+    return data
+
+
+def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
+    """Watchlist event: props/derivatives. 1 credit per market per region.
+    HARD pre-flight: returns None (skip, no call) when the daily budget can't cover it."""
+    if dbmod.daily_credits(db) + credits > budget:
+        return None
+    body, _ = _get(f"/sports/{sport}/events/{event_id}/odds/",
+                   {"bookmakers": bookmakers, "markets": ",".join(markets)})
+    _spend(db, sport, ",".join(markets), credits)
+    import json
+    data = json.loads(body)
+    for bm in data.get("bookmakers", []):
+        for market in bm.get("markets", []):
+            for out in market.get("outcomes", []):
+                dbmod.log_snapshot(db, event_id, bm["key"], market["key"], out["name"],
+                                   out.get("price"), out.get("point"), market.get("last_update"))
+    dbmod.commit(db)
+    return data
+
+
+def pinnacle_close(db, sport, bookmakers="pinnacle", markets=("h2h", "spreads", "totals"), budget=15, credits=3):
+    """Separate eu call for the fixed CLV reference. Called on cadence (30-min in game windows +
+    <=10 min pre-game), never per-slate-only. Budget-guarded like every other call: 1 credit per
+    market per region -> 3 here; returns None (not error) when the daily cap is hit; picks missing
+    a Pinnacle close get clv_excluded."""
+    if dbmod.daily_credits(db) + credits > budget:
+        return None
+    _spend(db, sport, "eu:" + ",".join(markets), credits)   # log BEFORE the request: failed calls still count
+    body, _ = _get(f"/sports/{sport}/odds/",
+                   {"bookmakers": bookmakers, "markets": ",".join(markets), "regions": "eu"})
+    import json
+    data = json.loads(body)
+    for ev in data:
+        for bm in ev.get("bookmakers", []):
+            for market in bm.get("markets", []):
+                for out in market.get("outcomes", []):
+                    dbmod.log_snapshot(db, ev["id"], "pinnacle", market["key"], out["name"],
+                                       out.get("price"), out.get("point"), market.get("last_update"))
+    dbmod.commit(db)
+    return data

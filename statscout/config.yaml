@@ -1,0 +1,36 @@
+bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog,kalshi  # 10 keys = 1 region equivalent
+pinnacle_region: eu          # CLV reference book, fixed, never swapped
+pinnacle_cadence_min: 30     # eu calls during game windows
+pinnacle_pregame_min: 10     # final eu call <= this many min before slate
+
+leagues:
+  daily_sports: 2            # HARD CAP: events call = 3 credits/sport -> max 6 credits/day on leagues
+  rotation: [basketball_nba, americanfootball_nfl, baseball_mlb]   # cycles day to day; stats side covers all
+watchlist_events: []         # props/derivatives (1 credit/event), skipped silently when budget is out
+
+credit_budget_per_day: 9     # hard cap: 2 rotated leagues x 3 credits (featured) + 3 Pinnacle eu = 9; never 15
+odds_cache_min: 15
+steam_lag_min: 10            # play 2 gate: measured last_update lag threshold
+
+my_books: [fanduel, draftkings, betmgm, betrivers, lowvig, espnbet, hardrockbet]  # takeable venues; prizepicks/underdog comparison-only, kalshi market-implied only
+
+favorites_mode: true         # default: favorites mode; filter is price <= favorites_max_odds (american), i.e. only sides at least as favored as the ceiling
+favorites_max_odds: -150     # implied >= 60%; keep fixed for the first live weeks so the ledger CLV baseline stays comparable; widening to +100 would include dogs <= +100, not "more favorites"
+
+weights:                     # five-category scoring weights (0-1), tuned by ledger CLV feedback
+  matchup: 0.25
+  context: 0.20
+  roster_news: 0.20
+  market_clv: 0.20
+  # bankroll is a gate, not a scorer
+
+bankroll:
+  kelly_fraction: 0.125      # quarter Kelly floor
+  kelly_fraction_max: 0.25
+  cap_pct_of_bankroll: 0.03  # parameter: set from account replaceability + edge magnitude
+  props_kelly_fraction: 0.125  # props default to bottom of range (higher edge uncertainty)
+  drawdown_pct_week: 0.15    # -15% in a week -> halve stakes for next 50 bets
+  stop_loss_day_units: 3
+  stop_loss_week_units: 10
+
+trend_gate: true             # 8-point checklist; fail 2+ -> zero

@@ -1,0 +1,121 @@
+"""SQLite schema + queries. One file: statscout.db.
+
+Tables:
+  odds_snapshots(event_id, ts, book, market, outcome, price, point, last_update) -- line movement + lag + closing capture
+  picks(id, ts, event_id, market, outcome, book, entry_price, entry_point, model_prob, implied_prob, edge, ev_per_unit, venues, confidence, kelly_frac, stake, pinnacle_close_price, pinnacle_close_ts, clv_delta, result, clv_excluded)
+  seen_news(url/hash, ts, league, headline)
+  credit_log(ts, sport, market, credits)
+  model_probs(event_id, market, outcome, ts, model_prob)  -- written BEFORE any price read (anti-anchoring)
+"""
+import sqlite3
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS odds_snapshots(
+  event_id TEXT, ts REAL, book TEXT, market TEXT, outcome TEXT,
+  price REAL, point REAL, last_update TEXT,
+  PRIMARY KEY(event_id, book, market, outcome, ts));
+CREATE TABLE IF NOT EXISTS picks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL,
+  event_id TEXT, market TEXT, outcome TEXT, book TEXT,
+  entry_price REAL, entry_point REAL, model_prob REAL, implied_prob REAL,
+  edge REAL, ev_per_unit REAL, venues TEXT, confidence TEXT,
+  kelly_frac REAL, stake REAL,
+  pinnacle_close_price REAL, pinnacle_close_ts REAL, clv_delta REAL,
+  result TEXT, clv_excluded INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS seen_news(
+  h TEXT PRIMARY KEY, ts REAL, league TEXT, headline TEXT);
+CREATE TABLE IF NOT EXISTS credit_log(
+  ts REAL, sport TEXT, market TEXT, credits REAL);
+CREATE TABLE IF NOT EXISTS model_probs(
+  event_id TEXT, market TEXT, outcome TEXT, ts REAL, model_prob REAL,
+  PRIMARY KEY(event_id, market, outcome, ts));
+"""
+
+
+def connect(path="statscout.db"):
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    return db
+
+
+def log_snapshot(db, event_id, book, market, outcome, price, point, last_update, ts=None):
+    db.execute(
+        "INSERT OR REPLACE INTO odds_snapshots VALUES(?,?,?,?,?,?,?,?)",
+        (event_id, ts or time.time(), book, market, outcome, price, point, last_update),
+    )
+
+
+def log_credit(db, sport, market, credits, ts=None):
+    db.execute("INSERT INTO credit_log VALUES(?,?,?,?)", (ts or time.time(), sport, market, credits))
+
+
+def log_model_prob(db, event_id, market, outcome, model_prob, ts=None):
+    db.execute(
+        "INSERT OR REPLACE INTO model_probs VALUES(?,?,?,?,?)",
+        (event_id, market, outcome, ts or time.time(), model_prob),
+    )
+
+
+def log_pick(db, p: dict):
+    cols = ",".join(p.keys())
+    qs = ",".join("?" for _ in p)
+    db.execute(f"INSERT INTO picks({cols}) VALUES({qs})", tuple(p.values()))
+    return db.execute("SELECT last_insert_rowid() r").fetchone()["r"]
+
+
+def seen_news_hash(db, h: str) -> bool:
+    return db.execute("SELECT 1 FROM seen_news WHERE h=?", (h,)).fetchone() is not None
+
+
+def mark_news(db, h, league, headline, ts=None):
+    db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (h, ts or time.time(), league, headline))
+
+
+def latest_snapshot(db, event_id, market, outcome):
+    return db.execute(
+        "SELECT * FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? ORDER BY ts DESC LIMIT 1",
+        (event_id, market, outcome),
+    ).fetchone()
+
+
+def book_lag_minutes(db, event_id, market, outcome):
+    """Measured lag: minutes between fastest and slowest book's last_update on the same line."""
+    rows = db.execute(
+        "SELECT last_update FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=?",
+        (event_id, market, outcome),
+    ).fetchall()
+    stamps = []
+    for r in rows:
+        try:
+            from datetime import datetime
+            stamps.append(datetime.fromisoformat(r["last_update"].replace("Z", "+00:00")).timestamp())
+        except Exception:
+            return None
+    if len(stamps) < 2:
+        return None
+    return (max(stamps) - min(stamps)) / 60.0
+
+
+
+def cached_events(db, sport, max_age_min=15):
+    """Latest snapshot batch per event for a sport, only if fresh enough."""
+    import time as _t
+    cutoff = _t.time() - max_age_min * 60
+    rows = db.execute(
+        "SELECT DISTINCT event_id FROM odds_snapshots WHERE ts > ? ORDER BY event_id",
+        (cutoff,),
+    ).fetchall()
+    return [{"id": r["event_id"], "cached": True} for r in rows]
+def daily_credits(db, day=None):
+    day = day or time.strftime("%Y-%m-%d", time.gmtime())
+    row = db.execute(
+        "SELECT COALESCE(SUM(credits),0) c FROM credit_log WHERE date(ts,'unixepoch')=?",
+        (day,),
+    ).fetchone()
+    return row["c"]
+
+
+def commit(db):
+    db.commit()

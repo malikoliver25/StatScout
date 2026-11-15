@@ -1,0 +1,130 @@
+"""Orchestrator: fetch -> score -> picks -> notify -> ledger. One process.
+
+Usage: python -m statscout.main [--leagues basketball_nba,...] [--mode favorites|value]
+Schedules via GitHub Actions (private repo) or local cron.
+"""
+import argparse
+import time
+
+from . import db as dbmod
+from .fetch import odds as odds_api
+from .fetch import espn, context
+from .engine import score, picks as picks_mod, clv as clv_mod
+from .notify import ntfy
+
+import yaml
+
+
+def load_config(path="statscout/config.yaml"):
+    with open(path) as f:
+        return yaml.safe_load(f)
+
+
+def run(cfg):
+    db = dbmod.connect()
+    bookmakers = cfg["bookmakers"]
+    budget = cfg["credit_budget_per_day"]
+    weights = cfg["weights"]
+
+    cands = []
+    failures = []
+    import datetime
+    day = datetime.date.today().toordinal()
+    rot = cfg["leagues"]["rotation"]
+    todays = [rot[(day + i) % len(rot)] for i in range(min(cfg["leagues"]["daily_sports"], len(rot)))]
+    for sport in todays:
+        try:
+            events = odds_api.events(db, sport, bookmakers, budget=budget)
+        except odds_api.BudgetExceeded:
+            break
+        except Exception as e:
+            failures.append(f"events {sport}: {e}")
+            continue
+        ctx = {"injury_flags": [], "trend_checks": [True] * 8}
+        inj = espn.injuries(sport) or []
+        ctx["injury_flags"] = [i.get("athlete", {}).get("displayName", "?") for i in inj][:10]
+        news_items = espn.news(sport) or []
+        for a in news_items[:10]:
+            import hashlib
+            h = hashlib.sha1(a["headline"].encode()).hexdigest()
+            if not dbmod.seen_news_hash(db, h):
+                dbmod.mark_news(db, h, sport, a["headline"])
+        for ev in events:
+            ev.setdefault("game", {})["roster"] = 0.5
+            ev.setdefault("sides", [])
+            for bm in ev.get("bookmakers", []):
+                if bm["key"] not in cfg["my_books"]:
+                    continue
+                for m in bm.get("markets", []):
+                    if m["key"] != "h2h":
+                        continue
+                    for out in m.get("outcomes", []):
+                        ev["sides"].append({"name": out["name"], "price": out["price"]})
+        cands.extend(score.score_slate(events, ctx, weights, db=db))
+    # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded; missing close -> clv_excluded
+    for sport in cfg["leagues"]:
+        try:
+            odds_api.pinnacle_close(db, sport, budget=budget)
+        except Exception as e:
+            ntfy.push("StatScout fetch error", f"pinnacle_close {sport}: {e}", priority=4, tags="warning")
+    # backfill CLV for open picks (incl. manual 'took' entries) from the latest Pinnacle close snapshot
+    for p in db.execute("SELECT id, event_id, market, outcome, entry_price, entry_point, clv_delta FROM picks WHERE clv_delta IS NULL AND result IS NULL"):
+        close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["outcome"])
+        if close is None or close["book"] != clv_mod.REF_BOOK:
+            continue
+        delta = clv_mod.clv_delta(p["entry_price"], close["price"], p["market"], p["entry_point"], close["point"])
+        db.execute("UPDATE picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=? WHERE id=?",
+                   (close["price"], time.time(), delta, p["id"]))
+    dbmod.commit(db)   # persist CLV backfill; otherwise UPDATEs sit in an open transaction
+
+    # venue line-shop
+    for c in cands:
+        prices = {}
+        snap = dbmod.latest_snapshot(db, c["event_id"], "h2h", c["side"])
+        # gather all books' prices from latest snapshot batch
+        for r in db.execute("SELECT book, price FROM odds_snapshots WHERE event_id=? AND market='h2h' AND outcome=? AND ts=(SELECT MAX(ts) FROM odds_snapshots WHERE event_id=? AND market='h2h' AND outcome=?)", (c["event_id"], c["side"], c["event_id"], c["side"])):
+            prices[r["book"]] = r["price"]
+        picks_mod.attach_venues(c, prices, cfg["my_books"])
+
+    if cfg.get("favorites_mode", True):
+        final = picks_mod.favorites(cands, cfg.get("favorites_max_odds", -150))[:10]
+    else:
+        final = picks_mod.value_mode(cands)[:10]
+
+    # DFS: best cross-game parlay (different games only) + client-side SGP legs per event, correlation-warned
+    parlay = picks_mod.cross_game_parlay(cands, legs=3, min_edge=0.02)
+    sgp = {}
+    for ev_id in {c["event_id"] for c in cands}:
+        legs = picks_mod.sgp_legs(cands, ev_id, min_edge=0.02)
+        if len(legs["legs"]) >= 2:
+            sgp[ev_id] = legs
+    dfs = {"parlay": parlay, "sgp_by_event": sgp}
+
+    for p in final:
+        dbmod.log_pick(db, {
+            "ts": time.time(), "event_id": p["event_id"], "market": "h2h",
+            "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"],
+            "entry_point": None, "model_prob": p["model_prob"], "implied_prob": p["implied"],
+            "edge": p["edge"], "ev_per_unit": p["ev"], "venues": str(p.get("venues", {})),
+            "confidence": "A" if p["edge"] > 0.03 else "B", "kelly_frac": cfg["bankroll"]["kelly_fraction"],
+            "stake": 0, "pinnacle_close_price": None, "pinnacle_close_ts": None,
+            "clv_delta": None, "result": None, "clv_excluded": 0,
+        })
+    dbmod.commit(db)
+    if failures:
+        ntfy.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
+    ntfy.digest(final)
+    ntfy.dfs_digest(dfs)
+    return final
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="statscout/config.yaml")
+    args = ap.parse_args()
+    cfg = load_config(args.config)
+    run(cfg)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,46 @@
+"""CLV: entry price vs the ONE fixed reference book (Pinnacle, eu region).
+Picks without a Pinnacle close are flagged clv_excluded and excluded from CLV%.
+Also: CLV delta in half-points (spreads/totals) or cents (ML), rolling CLV%, CLV volatility per league.
+"""
+from . import odds_math as om
+
+REF_BOOK = "pinnacle"
+
+
+def clv_delta(entry_price: float, close_price: float, market: str,
+              entry_point: float | None = None, close_point: float | None = None) -> float:
+    """Positive = beat the close. Spreads/totals: points (half-points) when points are
+    present on both sides; falls back to price-cents for ML. ML: price cents."""
+    if market in ("spreads", "totals") and entry_point is not None and close_point is not None:
+        return float(entry_point) - float(close_point)
+    return float(entry_price) - float(close_price)
+
+
+def rolling_clv(db, limit=500) -> dict:
+    rows = db.execute(
+        "SELECT clv_delta, clv_excluded, market FROM picks WHERE clv_delta IS NOT NULL AND clv_excluded=0 ORDER BY ts DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    if not rows:
+        return {"n": 0, "clv_pct": None, "avg_delta": None, "volatility": None}
+    deltas = [r["clv_delta"] for r in rows]
+    n = len(deltas)
+    be = sum(1 for d in deltas if d > 0)
+    mean = sum(deltas) / n
+    var = sum((d - mean) ** 2 for d in deltas) / n
+    return {"n": n, "clv_pct": be / n, "avg_delta": mean, "volatility": var ** 0.5}
+
+
+def per_league_clv_volatility(db) -> dict:
+    rows = db.execute(
+        "SELECT p.market, p.clv_delta FROM picks p WHERE p.clv_delta IS NOT NULL AND p.clv_excluded=0"
+    ).fetchall()
+    from collections import defaultdict
+    by = defaultdict(list)
+    for r in rows:
+        by[r["market"]].append(r["clv_delta"])
+    out = {}
+    for m, ds in by.items():
+        mean = sum(ds) / len(ds)
+        out[m] = {"n": len(ds), "mean": mean, "vol": (sum((d - mean) ** 2 for d in ds) / len(ds)) ** 0.5}
+    return out
