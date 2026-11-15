@@ -42,15 +42,19 @@ def model_prob(scores: dict, weights: dict) -> float:
 
 
 def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[dict]:
-    """Score each event's sides. Returns list of pick candidates with model_prob, edge, EV."""
+    """Score each event's sides. Returns list of pick candidates with model_prob, edge, EV.
+    model_prob is computed PER SIDE (side-level features fall back to event-level), so the
+    ranking is a true most-likely-to-win ordering."""
     out = []
     for ev in events:
         game = ev.get("game", {})
-        scores = category_scores(game, ctx, weights)
-        mp = model_prob(scores, weights)
-        if db is not None:
-            dbmod.log_model_prob(db, ev["id"], "h2h", ev.get("side", ""), mp)  # anti-anchoring: before prices
         for side in ev.get("sides", []):
+            # side-specific category inputs, falling back to event-level game values
+            side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster", "market")}
+            scores = category_scores(side_game, ctx, weights)
+            mp = model_prob(scores, weights)
+            if db is not None:
+                dbmod.log_model_prob(db, ev["id"], "h2h", side["name"], mp)  # anti-anchoring: before prices
             price = side["price"]
             implied = om.breakeven_pct(price)
             e = mp - implied
@@ -59,5 +63,5 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 "model_prob": mp, "implied": implied, "edge": e,
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport"),
             })
-    out.sort(key=lambda p: (p["edge"], p["ev"]), reverse=True)
+    out.sort(key=lambda p: (p["model_prob"], p["edge"]), reverse=True)
     return out

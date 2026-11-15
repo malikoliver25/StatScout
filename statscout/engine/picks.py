@@ -1,18 +1,18 @@
-"""Picks output: favorites mode (default, -150 or better by EV), value mode (ranked singles,
-cross-game parlays, client-side SGP legs with correlation warning, teaser/round-robin).
-Venues: best price among my_books; prizepicks/underdog comparison-only; kalshi market-implied.
-"""
+"""Picks output: ranked by model win probability (true odds). favorites mode keeps the
+-150-or-better price filter; value mode is the full slate top-N. Cross-game parlays,
+client-side SGP legs (correlation-warned), teaser/round-robin. Venues: best price
+among my_books; prizepicks/underdog comparison-only; kalshi market-implied."""
 from . import odds_math as om
 
 
 def favorites(cands: list[dict], max_odds: float = -150) -> list[dict]:
     """Only sides priced at max_odds or better (more negative = bigger favorite)."""
     favs = [c for c in cands if c["price"] <= max_odds]
-    return sorted(favs, key=lambda c: c["model_prob"], reverse=True)  # rank by model win prob (true odds), not by price/edge
+    return sorted(favs, key=lambda c: (c["model_prob"], c["edge"]), reverse=True)  # win% first, edge breaks ties
 
 
 def value_mode(cands: list[dict], n: int = 10) -> list[dict]:
-    return sorted(cands, key=lambda c: c["model_prob"], reverse=True)[:n]  # rank by model win prob (true odds)
+    return sorted(cands, key=lambda c: (c["model_prob"], c["edge"]), reverse=True)[:n]  # win% first, edge breaks ties
 
 
 def cross_game_parlay(cands: list[dict], legs: int = 3, min_edge: float = 0.0) -> list[dict]:
