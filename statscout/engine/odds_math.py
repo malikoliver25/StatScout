@@ -51,14 +51,16 @@ def wong_tease_ok(legs: list[float], sport: str = "americanfootball_nfl") -> boo
         return False
     for l in legs:
         a, b = l, l + WONG_TEASER_POINTS
-        crosses_0 = a < 0 < b
-        crosses_3 = a < 3 < b
-        crosses_7 = a < 7 < b
+        # key number is crossed if the original line is on the far side of it and the
+        # teased line is on the near side (works for both favorite and underdog legs)
+        crosses_0 = min(a, b) <= 0 <= max(a, b) and a != 0 and b != 0
+        crosses_3 = (abs(a) > 3 > abs(b)) or (abs(b) > 3 > abs(a))
+        crosses_7 = (abs(a) > 7 > abs(b)) or (abs(b) > 7 > abs(a))
         if crosses_0 or l == 0:
             return False
-        if l > 0 and not (crosses_3 and crosses_7):   # underdog: +1.5..+3 -> +7.5..+9
+        if l > 0 and not (crosses_3 and crosses_7):   # underdog: +1.5..+3 -> +7.5..+9 (endpoint +3 rejected: 3 must be interior)
             return False
-        if l < 0 and not (crosses_7 and crosses_3):   # favorite: -7.5..-8.5 -> -1.5..-2.5
+        if l < 0 and not (crosses_3 and crosses_7):   # favorite: -7.5..-8.5 -> -1.5..-2.5
             return False
     return True
 
@@ -68,3 +70,9 @@ def parlay_odds(prices: list[float]) -> float:
     for p in prices:
         d *= american_to_decimal(p)
     return d
+
+
+def round_robin(legs: list, k: int):
+    """All k-combinations of leg indices."""
+    from itertools import combinations
+    return list(combinations(range(len(legs)), k))

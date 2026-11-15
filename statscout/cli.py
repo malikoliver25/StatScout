@@ -17,7 +17,6 @@ def main():
     ap.add_argument("--book", default="")
     ap.add_argument("--price", type=float, default=0)
     ap.add_argument("--point", type=float, default=None)
-    ap.add_argument("--k", type=int, default=2)
     args = ap.parse_args()
     cfg = load_config(args.config)
 

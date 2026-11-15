@@ -14,8 +14,8 @@ steam_lag_min: 10            # play 2 gate: measured last_update lag threshold
 
 my_books: [fanduel, draftkings, betmgm, betrivers, lowvig, espnbet, hardrockbet]  # takeable venues; prizepicks/underdog comparison-only, kalshi market-implied only
 
-favorites_mode: true         # default: favorites mode; filter is price <= favorites_max_odds (american), i.e. only sides at least as favored as the ceiling
-favorites_max_odds: -150     # implied >= 60%; keep fixed for the first live weeks so the ledger CLV baseline stays comparable; widening to +100 would include dogs <= +100, not "more favorites"
+favorites_mode: false        # v1 default off: favorites filter (price <= -150, implied >= 60%) matches nothing in the current feed; use value mode until the ledger earns a wider band
+favorites_max_odds: -150     # keep fixed when re-enabled: CLV baseline needs a fixed market definition
 
 weights:                     # five-category scoring weights (0-1), tuned by ledger CLV feedback
   matchup: 0.25
@@ -23,6 +23,7 @@ weights:                     # five-category scoring weights (0-1), tuned by led
   roster_news: 0.20
   market_clv: 0.20
   # bankroll is a gate, not a scorer
+min_edge_to_pick: 0.0       # v1: log every candidate so the ledger can learn; raise once CLV data exists
 
 bankroll:
   kelly_fraction: 0.125      # quarter Kelly floor

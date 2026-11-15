@@ -94,7 +94,9 @@ def run(cfg):
         final = picks_mod.favorites(cands, cfg.get("favorites_max_odds", -150))[:10]
     else:
         final = picks_mod.value_mode(cands)[:10]
-
+    min_edge = cfg.get("min_edge_to_pick", 0.0)
+    if min_edge > 0:
+        final = [p for p in final if p["edge"] >= min_edge]
     # DFS: best cross-game parlay (different games only) + client-side SGP legs per event, correlation-warned
     parlay = picks_mod.cross_game_parlay(cands, legs=3, min_edge=0.02)
     sgp = {}

@@ -33,12 +33,18 @@ def test_ev_and_edge():
 
 
 def test_wong_teaser():
-    # cross both 3 and 7: -7.5 -> -1.5 OK; -3 -> +3 crosses 0 -> rejected
-    assert om.wong_tease_ok([-7.5, -8.0, +2.5])
+    # favorites -7.5..-8.5 tease to -1.5..-2.5: crosses 7 and 3 downward, never 0 -> OK
+    assert om.wong_tease_ok([-7.5, -8.0])
+    # underdogs +1.5..+3 tease to +7.5..+9: crosses 3 and 7 upward, never 0 -> OK
+    assert om.wong_tease_ok([+1.5, +2.5])  # +3.0 endpoint does not cross 3 interiorly -> excluded
+    # -3 -> +3 crosses 0 (OT sudden death) -> rejected
     assert not om.wong_tease_ok([-3.0])
-    assert not om.wong_tease_ok([+1.5])  # +1.5 -> +7.5 crosses 3? no: 1.5<3<7.5 yes crosses 3, and 7? 1.5<7<7.5 yes -> ok actually
-    # +1.5 to +7.5 crosses 3 and 7 -> allowed
-    assert om.wong_tease_ok([+1.5])
+    # pick'em 0 -> +6 touches 0 -> rejected
+    assert not om.wong_tease_ok([0.0])
+    # dog +1.0 -> +7.0 crosses 3 but not 7 -> rejected
+    assert not om.wong_tease_ok([+1.0])
+    # favorite -9.5 -> -3.5 crosses 7 but not 3 -> rejected
+    assert not om.wong_tease_ok([-9.5])
 
 
 def test_round_robin():

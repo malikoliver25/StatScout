@@ -8,3 +8,4 @@ founder/
 API-KEYS.md
 statscout.db
 LOCAL-SCHEDULE.md
+.venv/

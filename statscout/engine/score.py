@@ -13,7 +13,7 @@ CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]
 
 def trend_gate_ok(checks: list[bool]) -> bool:
     """8-point trend checklist; fail 2+ -> False (scores zero)."""
-    return sum(checks) >= 6 and not any(not c for c in checks[:2])
+    return sum(checks) >= 6 and all(checks[:2])
 
 
 def category_scores(game: dict, ctx: dict, weights: dict) -> dict:

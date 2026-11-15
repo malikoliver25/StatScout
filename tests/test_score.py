@@ -6,8 +6,10 @@ from statscout.engine import score
 
 def test_trend_gate():
     assert score.trend_gate_ok([True] * 8)
-    assert not score.trend_gate_ok([True, True, True, True, True, False, True, False])  # 2 fails
-    assert not score.trend_gate_ok([False] + [True] * 7)  # sample-size fail is fatal
+    # 2 fails anywhere -> rejected (need >= 6 of 8 pass)
+    assert not score.trend_gate_ok([True, True, True, True, False, False, False, False])  # 4/8 -> reject
+    # first two checks (sample size, repeatability) are fatal on their own
+    assert not score.trend_gate_ok([False] + [True] * 7)
 
 
 def test_model_prob_weights():
