@@ -50,6 +50,7 @@ def run(cfg):
         news_items = espn.news(sport) or []
         news_items += context.league_rss_headlines(sport, limit=15)  # Yahoo/CBS/Fox RSS, free
         ctx["event_news"] = []
+        ctx["news_items"] = news_items  # full per-sport news list for LLM fact-building
         for a in news_items[:10]:
             import hashlib
             title = a.get("headline") or a.get("title") or ""
@@ -193,10 +194,12 @@ def run(cfg):
             if row:
                 p["summary"] = row["headline"]
                 continue
+            pctx = p.get("ctx") or ctx
             facts = []
             ev_teams = (p.get("event_label") or "").split(" vs ")
-            facts += [f for f in ctx.get("injury_flags", []) if any(t in f for t in ev_teams)][:4]
-            facts += [n.get("title", "") for n in (ctx.get("event_news") or [])[:3]]
+            facts += [f for f in pctx.get("injury_flags", []) if any(t in f for t in ev_teams)][:4]
+            facts += [n.get("title", "") for n in (pctx.get("event_news") or [])[:3]]
+            facts += [n.get("headline") or n.get("title", "") for n in (pctx.get("news_items") or []) if any(t in (n.get("headline") or n.get("title") or "") for t in ev_teams)][:3]
             fb = p.get("summary") or ""
             txt = _llm.summarize_facts(p.get("event_label", ""), facts, fb)
             db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
@@ -205,10 +208,12 @@ def run(cfg):
 
     # Player Props section = watchlist player props, ranked by win% like the main picks
     for p in final:
-        p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
+        if "summary" not in p:
+            p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
     dfs = picks_mod.rank_props(prop_cands, n=8)
     for p in dfs:
-        p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
+        if "summary" not in p:
+            p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
 
     for p in final:
         dbmod.log_pick(db, {

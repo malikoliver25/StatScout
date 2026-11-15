@@ -24,8 +24,12 @@ def _call_gemini(key, prompt, max_tokens, timeout):
     req = urllib.request.Request(GEMINI_URL + "?key=" + key, data=body, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         d = json.loads(r.read().decode())
-    parts = ((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
-    return parts[0]["text"].strip() if parts else ""
+    cand = (d.get("candidates") or [{}])[0]
+    parts = (cand.get("content") or {}).get("parts") or []
+    # defensive: empty content or MAX_TOKENS truncation -> treat as failure so the chain falls back
+    if not parts or cand.get("finishReason") in ("MAX_TOKENS", "SAFETY", "RECITATION"):
+        return ""
+    return parts[0]["text"].strip()
 
 
 def _call_chat(key, url, model, prompt, max_tokens, timeout):
@@ -36,7 +40,7 @@ def _call_chat(key, url, model, prompt, max_tokens, timeout):
     return d["choices"][0]["message"]["content"].strip()
 
 
-def summarize_facts(event_label: str, facts: list[str], fallback: str, max_output_tokens: int = 160, timeout: int = 20) -> str:
+def summarize_facts(event_label: str, facts: list[str], fallback: str, max_output_tokens: int = 256, timeout: int = 20) -> str:
     """2-3 sentence rationale from ALREADY-FETCHED facts. Fallback on any failure. Never raises."""
     if not facts:
         return fallback
