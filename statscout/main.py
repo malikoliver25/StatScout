@@ -58,6 +58,7 @@ def run(cfg):
                 outs = next((m["outcomes"] for b in ev["bookmakers"] for m in b["markets"] if m["key"] == "h2h"), [])
                 ev["home_team"], ev["away_team"] = (outs[0]["name"], outs[1]["name"]) if len(outs) >= 2 else (None, None)
             ev["game"]["teams"] = " vs ".join(t for t in (ev.get("home_team"), ev.get("away_team")) if t)
+            ev["_teams"] = ev["game"]["teams"]
             ev.setdefault("sides", [])
             for bm in ev.get("bookmakers", []):
                 if bm["key"] not in cfg["my_books"]:
@@ -73,7 +74,50 @@ def run(cfg):
         sport_cands = score.score_slate(events, ctx, weights, db=db)
         for c in sport_cands:
             c["ctx"] = ctx  # per-sport context travels with the candidate
+            teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
+            c["side_team"] = c["side"]
+            c["opponent"] = next((t for t in teams if t != c["side"]), "")
+            c["event_label"] = c.get("_teams", "")   # "Home vs Away" shown on every pick line
         cands.extend(sport_cands)
+    # DFS watchlist: per-event player-prop calls (budget-guarded, 1 credit per market key)
+    prop_cands = []
+    wl_credits = 0
+    wl_cap = cfg.get("watchlist_credit_cap", 6)
+    for w in cfg.get("watchlist_events", []):
+        try:
+            cost = len(w["markets"].split(","))
+            if wl_credits + cost > wl_cap:
+                failures.append(f"watchlist {w.get('label')}: skipped, watchlist cap {wl_cap}")
+                continue
+            data = odds_api.event_odds(db, w["sport"], w["event"], cfg["bookmakers"], w["markets"].split(","), budget=budget, credits=cost)
+            wl_credits += cost
+        except Exception as e:
+            failures.append(f"watchlist {w.get('label')}: {e}")
+            continue
+        if not data:
+            continue
+        ev = {"id": w["event"], "sport": w["sport"], "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True}, "sides": []}
+        for bm in data.get("bookmakers", []):
+            if bm["key"] not in cfg["my_books"] + ["prizepicks", "underdog"]:
+                continue
+            for m in bm.get("markets", []):
+                if not m["key"].startswith("player_"):
+                    continue
+                for out in m.get("outcomes", []):
+                    ev["sides"].append({
+                        "name": f"{out.get('description', '?')} {out['name']}",   # "LeBron James Over"
+                        "price": out["price"], "market": m["key"], "point": out.get("point"),
+                        "prop_player": out.get("description", ""), "prop_side": out["name"],
+                        "side_team": out.get("description", ""),   # player name, used to scope injuries/news
+                        "opponent": w.get("label", ""),
+                    })
+        sc = score.score_slate([ev], ctx, weights, db=db)
+        for c in sc:
+            c["side_team"] = c.get("prop_player", "")
+            c["opponent"] = w.get("label", "")
+            c["ctx"] = ctx
+        prop_cands.extend(sc)
+
     # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded; missing close -> clv_excluded
     for sport in todays:
         try:
@@ -107,14 +151,25 @@ def run(cfg):
     min_edge = cfg.get("min_edge_to_pick", 0.0)
     if min_edge > 0:
         final = [p for p in final if p["edge"] >= min_edge]
-    # DFS: best cross-game parlay (different games only) + client-side SGP legs per event, correlation-warned
-    parlay = picks_mod.cross_game_parlay(cands, legs=3, min_edge=0.02)
-    sgp = {}
-    for ev_id in {c["event_id"] for c in cands}:
-        legs = picks_mod.sgp_legs(cands, ev_id, min_edge=0.02)
-        if len(legs["legs"]) >= 2:
-            sgp[ev_id] = legs
-    dfs = {"parlay": parlay, "sgp_by_event": sgp}
+    # per-event context notes: ONLY this event's teams' injuries + headlines (no cross-game leakage)
+    event_notes = {}
+    for w in cfg.get("watchlist_events", []):
+        teams = [t.strip() for t in w.get("label", "").split(" vs ")]
+        inj = [f for f in ctx.get("injury_flags", []) if any(t in f for t in teams)]
+        news = [a.get("headline", "") for a in (espn.news(w["sport"]) or [])[:10] if any(t in a.get("headline", "") for t in teams)]
+        parts = []
+        if inj:
+            parts.append("injuries: " + "; ".join(inj[:4]))
+        if news:
+            parts.append("news: " + " | ".join(news[:2]))
+        event_notes[w["event"]] = " ".join(parts) or "no team-specific news/injuries"
+
+    # Player Props section = watchlist player props, ranked by win% like the main picks
+    for p in final:
+        p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
+    dfs = picks_mod.rank_props(prop_cands, n=8)
+    for p in dfs:
+        p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
 
     for p in final:
         dbmod.log_pick(db, {
@@ -129,9 +184,9 @@ def run(cfg):
     if failures:
         ntfy.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
     ntfy.digest(final)
-    ntfy.dfs_digest(dfs)
+    ntfy.dfs_digest(dfs, event_notes)
     # self-test: proves the whole chain (fetch -> score -> ledger -> ntfy) is wired end to end
-    ok = ntfy.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(parlay)} parlay legs, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
+    ok = ntfy.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
     if not ok:
         failures.append("ntfy push failed — check NTFY_TOPIC")
     return final

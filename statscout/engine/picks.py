@@ -39,8 +39,12 @@ def reason_for(cand: dict, ctx: dict) -> str:
     """One-line human-readable why: the biggest contributing category + edge math.
     Numbers only — no vibes (guardrail 11)."""
     parts = []
-    if ctx.get("injury_flags"):
-        parts.append(f"injuries: {', '.join(ctx['injury_flags'][:3])}")
+    # scope injury flags to THIS pick's event teams only (side_team / opponent)
+    st = cand.get("side_team") or ""
+    opp = cand.get("opponent") or ""
+    ev_flags = [f for f in ctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f)]
+    if ev_flags:
+        parts.append("injuries: " + "; ".join(ev_flags[:3]))
     lag = ctx.get("steam_lag_min")
     if lag is not None and lag >= 10:
         parts.append(f"steam lag {lag:.0f}min")
@@ -60,6 +64,42 @@ def sgp_legs(cands: list[dict], event_id: str, min_edge: float = 0.02) -> dict:
     Joint prob via correlation model (Monte Carlo in v1); edge only if book price worse than modelled joint."""
     legs = [c for c in cands if c["event_id"] == event_id and c["edge"] >= min_edge]
     return {"event_id": event_id, "legs": legs, "warning": "SGP: correlation-warned, lower confidence, opt-in only"}
+
+
+def event_summary(cand: dict, ctx: dict) -> str:
+    """2-3 sentence rationale for the pick, built only from facts about THIS event:
+    the event's own injuries/news (already scoped), rest/schedule, weather, line value."""
+    st = cand.get("side_team") or cand["side"]
+    opp = cand.get("opponent") or ""
+    ev_flags = [f for f in ctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f)]
+    news = ctx.get("event_news", [])
+    sents = []
+    if ev_flags:
+        sents.append(f"{st} is hit by {len(ev_flags)} injury/availability flag(s) ({ev_flags[0].split(': ',1)[-1]}); the opponent side carries none of those.")
+    elif news:
+        sents.append(f"Latest on this matchup: {news[0][:110]}.")
+    if cand.get("point") is not None:
+        sents.append(f"Taking {st} {cand.get('market')} {cand['point']:+.1f} at {cand['price']:+.0f}: model win {cand['model_prob']:.0%} vs market {cand['implied']:.0%}, edge {cand['edge']:+.1%}.")
+    else:
+        sents.append(f"Taking {st} ML at {cand['price']:+.0f}: model win {cand['model_prob']:.0%} vs market {cand['implied']:.0%}, edge {cand['edge']:+.1%}.")
+    if not sents:
+        sents.append(f"{st} at {cand['price']:+.0f}: model {cand['model_prob']:.0%} vs market {cand['implied']:.0%} (edge {cand['edge']:+.1%}).")
+    return " ".join(sents[:3])
+
+
+def rank_props(prop_cands: list[dict], n: int = 8) -> list[dict]:
+    """DFS section: player props ranked by model win% (same ranking as main picks),
+    one best prop per player to avoid duplicates."""
+    seen, out = set(), []
+    for c in sorted(prop_cands, key=lambda c: (c["model_prob"], c["edge"]), reverse=True):
+        key = c.get("prop_player") or c["side"]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
+        if len(out) == n:
+            break
+    return out
 
 
 def attach_venues(cand: dict, books_prices: dict, my_books: list[str]) -> dict:

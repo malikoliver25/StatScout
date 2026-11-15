@@ -34,7 +34,12 @@ def fmt_pick(p: dict) -> str:
     pt = p.get("point")
     line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}" if pt is not None else ""
     why = p.get("reason") or "model vs market"
-    return f"{p['side']} — {mkt}{line} @ {p['price']:+.0f} | win {p['model_prob']:.0%}. {why}."
+    ev = p.get("event_label") or p.get("_teams") or ""
+    evtxt = f" [{ev}]" if ev else ""
+    out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | win {p['model_prob']:.0%}. {why}."
+    if p.get("summary"):
+        out += f" {p['summary']}"
+    return out
 
 
 def digest(picks: list[dict]) -> bool:
@@ -43,15 +48,20 @@ def digest(picks: list[dict]) -> bool:
     body = "StatScout picks (ranked by win%):\n\n" + "\n\n".join(fmt_pick(p) for p in picks)
     return push("StatScout picks", body)
 
-def dfs_digest(dfs: dict) -> bool:
-    """DFS section of the push. STUB in v1: h2h-only legs, no joint-prob model, no props feed —
-    this is a candidate list, NOT a ready-to-bet parlay/SGP."""
-    if not dfs or not dfs.get("parlay"):
+def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
+    """DFS section: player props ranked by win%, each followed by its event's context note."""
+    if not props:
         return False
-    lines = ["StatScout DFS (v1 stub — h2h legs only, not bet-ready):"]
-    lines.append("parlay candidates (cross-game): " + " | ".join(
-        f"{c['side']} {c['price']:+.0f} edge {c['edge']:+.1%}" for c in dfs["parlay"]))
-    for ev_id, g in list(dfs.get("sgp_by_event", {}).items())[:3]:
-        lines.append(f"SGP candidate legs {ev_id} (correlation NOT modeled in v1): " + " | ".join(
-            f"{c['side']} {c['price']:+.0f}" for c in g["legs"]))
-    return push("StatScout DFS (stub)", "\n".join(lines), priority=2, tags="warning")
+    lines = ["StatScout Player Props (ranked by win%):"]
+    for p in props:
+        pt = p.get("point")
+        line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}" if pt is not None else ""
+        label = MKT_LABEL.get(p.get("market", ""), "PROP")
+        note = (event_notes or {}).get(p.get("event_id", ""), "")
+        lines.append(f"{p['side']} {label}{line} @ {p['price']:+.0f} | win {p['model_prob']:.0%}")
+        note = p.get("summary") or note
+        if note:
+            lines.append(f"   {note}")
+        lines.append("")  # blank line between props
+    return push("StatScout Player Props", "\n".join(lines), priority=3, tags="game_soccer")
+
