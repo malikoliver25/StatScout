@@ -96,7 +96,7 @@ def run(cfg):
             continue
         if not data:
             continue
-        ev = {"id": w["event"], "sport": w["sport"], "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True}, "sides": []}
+        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True}, "sides": []}
         for bm in data.get("bookmakers", []):
             if bm["key"] not in cfg["my_books"] + ["prizepicks", "underdog"]:
                 continue

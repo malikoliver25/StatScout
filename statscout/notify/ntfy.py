@@ -8,7 +8,13 @@ from ..secrets import NTFY_TOPIC
 BASE = "https://ntfy.sh"
 
 # human-readable market labels for digest output
-MKT_LABEL = {"h2h": "ML", "spreads": "SPREAD", "totals": "TOTAL", "player_prop": "PROP"}
+MKT_LABEL = {
+    "h2h": "ML", "spreads": "SPREAD", "totals": "TOTAL",
+    "player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST",
+    "player_points_rebounds_assists": "PRA", "player_points_rebounds": "PR", "player_points_assists": "PA",
+    "player_receptions": "REC", "player_receiving_yards": "RECV YDS", "player_anytime_td": "ANYTIME TD",
+    "player_rush_attempts": "RUSH ATT", "player_threes_made": "3PM", "player_steals": "STL", "player_blocks": "BLK",
+}
 
 
 def push(title: str, message: str, priority: int = 3, tags: str = "chart_with_downwards_trend") -> bool:
@@ -58,7 +64,9 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
         line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}" if pt is not None else ""
         label = MKT_LABEL.get(p.get("market", ""), "PROP")
         note = (event_notes or {}).get(p.get("event_id", ""), "")
-        lines.append(f"{p['side']} {label}{line} @ {p['price']:+.0f} | win {p['model_prob']:.0%}")
+        ev = p.get("event_label") or p.get("opponent") or ""
+        evtxt = f" [{ev}]" if ev else ""
+        lines.append(f"{p['side']} {label}{line}{evtxt} @ {p['price']:+.0f} | win {p['model_prob']:.0%}")
         note = p.get("summary") or note
         if note:
             lines.append(f"   {note}")
