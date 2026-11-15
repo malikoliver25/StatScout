@@ -28,6 +28,37 @@ def google_news_rss(query):
             for i in root.iter("item")]
 
 
+RSS_FEEDS = {
+    "basketball_nba": ["https://sports.yahoo.com/nba/rss.xml", "https://www.cbssports.com/rss/headlines/nba"],
+    "americanfootball_nfl": ["https://sports.yahoo.com/nfl/rss.xml", "https://www.cbssports.com/rss/headlines/nfl"],
+    "baseball_mlb": ["https://sports.yahoo.com/mlb/rss.xml", "https://www.cbssports.com/rss/headlines/mlb"],
+    "basketball_wnba": ["https://sports.yahoo.com/wnba/rss.xml"],
+    "icehockey_nhl": ["https://sports.yahoo.com/nhl/rss.xml", "https://www.cbssports.com/rss/headlines/nhl"],
+    "basketball_ncaab": ["https://sports.yahoo.com/ncaab/rss.xml", "https://www.cbssports.com/rss/headlines/ncaab"],
+    "americanfootball_ncaaf": ["https://sports.yahoo.com/ncaaf/rss.xml", "https://www.cbssports.com/rss/headlines/ncaaf"],
+}
+
+
+def league_rss_headlines(league_key, limit=15):
+    """Free RSS headlines per league (Yahoo/CBS/Fox), deduped by title."""
+    out, seen = [], set()
+    for url in RSS_FEEDS.get(league_key, []):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=12) as r:
+                root = ET.fromstring(r.read().decode())
+        except Exception:
+            continue
+        for item in root.iter("item"):
+            t = (item.findtext("title") or "").strip()
+            if t and t not in seen:
+                seen.add(t)
+                out.append({"title": t, "link": item.findtext("link"), "pubDate": item.findtext("pubDate")})
+            if len(out) >= limit:
+                return out
+    return out
+
+
 def nflverse_weekly(cache_path="data/nflverse"):
     """Weekly nflverse download (raw GitHub CSVs / parquet). Placeholder: download pointers."""
     import os

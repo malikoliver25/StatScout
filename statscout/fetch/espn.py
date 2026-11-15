@@ -12,9 +12,9 @@ CORE = "https://sports.core.api.espn.com/v2/sports"
 SPORT_MAP = {
     "basketball_nba": ("basketball", "nba"),
     "basketball_wnba": ("basketball", "wnba"),
-    "basketball_ncaab": ("basketball", "ncaab"),
+    "basketball_ncaab": ("basketball", "mens-college-basketball"),   # verified 2026-11: mens-college-basketball works, ncaab 400s
     "americanfootball_nfl": ("football", "nfl"),
-    "americanfootball_ncaaf": ("football", "ncaaf"),
+    "americanfootball_ncaaf": ("football", "college-football"),       # verified 2026-11: college-football works, ncaaf 400s
     "baseball_mlb": ("baseball", "mlb"),
     "icehockey_nhl": ("hockey", "nhl"),
     "mma_mixed_martial_arts": ("mma", "ufc"),

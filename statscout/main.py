@@ -46,11 +46,16 @@ def run(cfg):
         ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i['status']})" for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable")]
         ctx["injuries_raw"] = inj
         news_items = espn.news(sport) or []
+        news_items += context.league_rss_headlines(sport, limit=15)  # Yahoo/CBS/Fox RSS, free
+        ctx["event_news"] = []
         for a in news_items[:10]:
             import hashlib
-            h = hashlib.sha1(a["headline"].encode()).hexdigest()
+            title = a.get("headline") or a.get("title") or ""
+            if not title:
+                continue
+            h = hashlib.sha1(title.encode()).hexdigest()
             if not dbmod.seen_news_hash(db, h):
-                dbmod.mark_news(db, h, sport, a["headline"])
+                dbmod.mark_news(db, h, sport, title)
         for ev in events:
             ev.setdefault("game", {})["roster"] = 0.5
             if not ev.get("home_team") and ev.get("bookmakers"):

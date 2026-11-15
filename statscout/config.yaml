@@ -4,8 +4,10 @@ pinnacle_cadence_min: 30     # eu calls during game windows
 pinnacle_pregame_min: 10     # final eu call <= this many min before slate
 
 leagues:
-  daily_sports: 2            # HARD CAP: events call = 3 credits/sport -> max 6 credits/day on leagues
-  rotation: [basketball_nba, americanfootball_nfl, baseball_mlb]   # cycles day to day; stats side covers all
+  # rotation cycles through active-in-season leagues; WNBA and MLB are offseason in Nov (Odds API active=False),
+  # so they slot in automatically when their seasons start. Stats/news side covers all 7 daily regardless.
+  rotation: [basketball_nba, americanfootball_nfl, icehockey_nhl, basketball_ncaab, americanfootball_ncaaf, basketball_wnba, baseball_mlb]
+  daily_sports: 3            # hard cap on odds calls per day: 3 sports x 3 credits = 9 + 3 Pinnacle + 6 watchlist = 18
 watchlist_events:            # DFS props: per-event market calls (1 credit per market key per region); budget-guarded
   - {event: "29b8bbf05645162d89780189eed390c2", sport: "basketball_nba", markets: "player_points,player_rebounds,player_assists,player_points_rebounds_assists,player_points_rebounds", label: "Suns vs Lakers"}
   - {event: "6c932a965110f3f89ec4a5f1a6ac256e", sport: "americanfootball_nfl", markets: "player_receptions,player_anytime_td,player_rush_attempts", label: "Cardinals vs Rams"}
