@@ -65,7 +65,7 @@ def run(cfg):
             c["ctx"] = ctx  # per-sport context travels with the candidate
         cands.extend(sport_cands)
     # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded; missing close -> clv_excluded
-    for sport in cfg["leagues"]:
+    for sport in todays:
         try:
             odds_api.pinnacle_close(db, sport, budget=budget)
         except Exception as e:

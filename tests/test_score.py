@@ -6,7 +6,8 @@ from statscout.engine import score
 
 def test_trend_gate():
     assert score.trend_gate_ok([True] * 8)
-    # 2 fails anywhere -> rejected (need >= 6 of 8 pass)
+    # boundary: 6/8 with first two passing -> accepted; 5/8 -> rejected
+    assert score.trend_gate_ok([True] * 6 + [False, False])
     assert not score.trend_gate_ok([True, True, True, True, False, False, False, False])  # 4/8 -> reject
     # first two checks (sample size, repeatability) are fatal on their own
     assert not score.trend_gate_ok([False] + [True] * 7)

@@ -2,7 +2,7 @@
 
 model_prob per side = weighted sum of category scores (0-1), each backed by its data fetch.
 Edge = model_prob - devigged implied_prob. CLV-first category 4.
-Trend gate: 8-point checklist; fail 2+ -> trend scores zero.
+Trend gate: 8-point checklist; >=6 of 8 pass and the first two (sample size, repeatability) must pass, else the trend scores zero.
 Anti-anchoring: engine calls db.log_model_prob BEFORE reading any market price.
 """
 from . import odds_math as om
@@ -12,7 +12,7 @@ CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]
 
 
 def trend_gate_ok(checks: list[bool]) -> bool:
-    """8-point trend checklist; fail 2+ -> False (scores zero)."""
+    """8-point trend checklist; >=6 of 8 pass AND first two (sample size, repeatability) pass, else scores zero."""
     return sum(checks) >= 6 and all(checks[:2])
 
 

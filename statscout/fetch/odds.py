@@ -23,6 +23,7 @@ class BudgetExceeded(Exception):
 def _get(path, params, timeout=30):
     params = dict(params)
     params["apiKey"] = ODDS_API_KEY
+    params["oddsFormat"] = "american"   # engine expects American odds end to end; store as-is
     url = f"{BASE}{path}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
