@@ -51,14 +51,10 @@ def wong_tease_ok(legs: list[float], sport: str = "americanfootball_nfl") -> boo
         return False
     for l in legs:
         a, b = l, l + WONG_TEASER_POINTS
-        # key number is crossed if the original line is on the far side of it and the
-        # teased line is on the near side (works for both favorite and underdog legs)
-        crosses_0 = min(a, b) <= 0 <= max(a, b) and a != 0 and b != 0
-        # underdog (+l teased to l+6): key crossed when l < k < l+6
-        # favorite (-l teased to l+6, still negative): key crossed when |l| > k > |l+6|
-        crosses_3 = (a < 3 < b) or (b < 3 < a) or (abs(a) > 3 > abs(b))
-        crosses_7 = (a < 7 < b) or (b < 7 < a) or (abs(a) > 7 > abs(b))
-        crosses_0 = (a < 0 < b) or (b < 0 < a) or a == 0 or b == 0
+        # key number k is crossed when it lies strictly inside the teased span
+        crosses_0 = a == 0 or b == 0 or a < 0 < b or b < 0 < a
+        crosses_3 = min(a, b) < 3 < max(a, b) or (abs(a) > 3 > abs(b))
+        crosses_7 = min(a, b) < 7 < max(a, b) or (abs(a) > 7 > abs(b))
         if crosses_0 or l == 0:
             return False
         if l > 0 and not (crosses_3 and crosses_7):   # underdog: +1.5..+3 -> +7.5..+9 (endpoint +3 rejected: 3 must be interior)

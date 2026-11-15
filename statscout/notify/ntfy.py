@@ -31,8 +31,7 @@ def digest(picks: list[dict]) -> bool:
     lines = ["StatScout digest:"]
     for p in picks:
         lines.append(
-            f"- {p['side']} {p['price']:+.0f} | {p.get('reason','')} | model {p['model_prob']:.1%} vs implied {p['implied']:.1%} "
-            f"| edge {p['edge']:+.1%} | EV/unit {p['ev']:+.3f} | venue {p.get('best_venue')}@{p.get('best_price')}"
+            f"- {p['side']} {p['price']:+.0f} | win% {p['model_prob']:.1%} | {p.get('reason','')} | edge {p['edge']:+.1%} | EV/unit {p['ev']:+.3f} | venue {p.get('best_venue')}@{p.get('best_price')}", 
         )
     return push("StatScout picks", "\n".join(lines))
 

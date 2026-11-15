@@ -8,11 +8,11 @@ from . import odds_math as om
 def favorites(cands: list[dict], max_odds: float = -150) -> list[dict]:
     """Only sides priced at max_odds or better (more negative = bigger favorite)."""
     favs = [c for c in cands if c["price"] <= max_odds]
-    return sorted(favs, key=lambda c: (c["ev"], c["edge"]), reverse=True)
+    return sorted(favs, key=lambda c: c["model_prob"], reverse=True)  # rank by model win prob (true odds), not by price/edge
 
 
 def value_mode(cands: list[dict], n: int = 10) -> list[dict]:
-    return sorted(cands, key=lambda c: (c["edge"], c["ev"]), reverse=True)[:n]
+    return sorted(cands, key=lambda c: c["model_prob"], reverse=True)[:n]  # rank by model win prob (true odds)
 
 
 def cross_game_parlay(cands: list[dict], legs: int = 3, min_edge: float = 0.0) -> list[dict]:
