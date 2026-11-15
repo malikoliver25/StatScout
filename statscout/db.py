@@ -12,7 +12,7 @@ import time
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS odds_snapshots(
-  event_id TEXT, ts REAL, book TEXT, market TEXT, outcome TEXT,
+  event_id TEXT, ts REAL, sport TEXT, book TEXT, market TEXT, outcome TEXT,
   price REAL, point REAL, last_update TEXT,
   PRIMARY KEY(event_id, book, market, outcome, ts));
 CREATE TABLE IF NOT EXISTS picks(
@@ -40,10 +40,10 @@ def connect(path="statscout.db"):
     return db
 
 
-def log_snapshot(db, event_id, book, market, outcome, price, point, last_update, ts=None):
+def log_snapshot(db, event_id, sport, book, market, outcome, price, point, last_update, ts=None):
     db.execute(
-        "INSERT OR REPLACE INTO odds_snapshots VALUES(?,?,?,?,?,?,?,?)",
-        (event_id, ts or time.time(), book, market, outcome, price, point, last_update),
+        "INSERT OR REPLACE INTO odds_snapshots VALUES(?,?,?,?,?,?,?,?,?)",
+        (event_id, ts or time.time(), sport, book, market, outcome, price, point, last_update),
     )
 
 
@@ -100,14 +100,27 @@ def book_lag_minutes(db, event_id, market, outcome):
 
 
 def cached_events(db, sport, max_age_min=15):
-    """Latest snapshot batch per event for a sport, only if fresh enough."""
+    """Rebuild full event structure from the latest snapshot batch (budget fallback)."""
     import time as _t
     cutoff = _t.time() - max_age_min * 60
-    rows = db.execute(
-        "SELECT DISTINCT event_id FROM odds_snapshots WHERE ts > ? ORDER BY event_id",
-        (cutoff,),
-    ).fetchall()
-    return [{"id": r["event_id"], "cached": True} for r in rows]
+    q = ("SELECT event_id, book, market, outcome, price, point, MAX(ts) AS ts "
+         "FROM odds_snapshots WHERE sport = ? AND ts > ? "
+         "GROUP BY event_id, book, market, outcome ORDER BY event_id")
+    rows = db.execute(q, (sport, cutoff)).fetchall()
+    by_id = {}
+    for r in rows:
+        ev = by_id.setdefault(r["event_id"], {"id": r["event_id"], "cached": True, "game": {}, "sides": [], "bookmakers": []})
+        bm = next((b for b in ev["bookmakers"] if b["key"] == r["book"]), None)
+        if bm is None:
+            bm = {"key": r["book"], "markets": []}
+            ev["bookmakers"].append(bm)
+        mk = next((m for m in bm["markets"] if m["key"] == r["market"]), None)
+        if mk is None:
+            mk = {"key": r["market"], "outcomes": []}
+            bm["markets"].append(mk)
+        mk["outcomes"].append({"name": r["outcome"], "price": r["price"], "point": r["point"]})
+    return list(by_id.values())
+
 def daily_credits(db, day=None):
     day = day or time.strftime("%Y-%m-%d", time.gmtime())
     row = db.execute(

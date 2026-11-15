@@ -27,8 +27,21 @@ def category_scores(game: dict, ctx: dict, weights: dict) -> dict:
         ctx_score = min(ctx_score, 0.5)  # unverified trend contributes nothing
     s["context"] = ctx_score
     # category 3 roster/news: injuries + <6h news flags
-    # category 3 roster/news: injuries + <6h news flags move the score down from neutral
-    s["roster_news"] = max(0.0, game.get("roster", 0.5) - 0.1 * min(5, len(ctx.get("injury_flags", []))))
+    # category 3 roster/news: injuries + <6h news flags move the score down from neutral;
+    # flags are strings like "Team: Player (Out)" — count those whose team is in this event
+    ev_teams = str(game.get("teams", ""))
+    # match a flag to THIS SIDE's team only: the side's own team name must appear in the flag
+    side_team = str(game.get("side_team", ""))
+    all_flags = ctx.get("injury_flags", [])
+    own = [f for f in all_flags if side_team and side_team in f]
+    other = " vs ".join(t for t in ev_teams.split(" vs ") if t and t != side_team)
+    opp = [f for f in all_flags if other and other in f]
+    news_hits = [t for t, d in ctx.get("news_hits", []) if t in ev_teams and d == "out"]
+    import math
+    own_pen = 0.35 * (1 - math.exp(-len(own) / 3.0))       # sub-linear: distinguishes 5 vs 9
+    opp_bonus = 0.25 * (1 - math.exp(-len(opp) / 3.0))      # opponent absences help us
+    adj = own_pen - opp_bonus + 0.05 * len(news_hits)
+    s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
     # category 4 market: line movement / RLM / measured lag (play 2 gated)
     s["market_clv"] = game.get("market", 0.5)
     return s
@@ -68,6 +81,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
         for side in ev.get("sides", []):
             side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
             side_game["market"] = game.get("market", 0.5)  # market score is event-level (line movement), not per-side
+            side_game["teams"] = game.get("teams", "")  # keep event teams so injury flags match
+            side_game["side_team"] = side.get("name", "")  # this side's team for per-side injury matching
             scores = category_scores(side_game, ctx, weights)
             mp = model_prob(scores, weights)
             if db is not None:

@@ -52,7 +52,7 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
     cost = 3
     if dbmod.daily_credits(db) + cost > budget:
         if cache_ok:
-            return dbmod.cached_events(db, sport)
+            return dbmod.cached_events(db, sport, max_age_min=24 * 60)  # budget-exhausted fallback: use the day's snapshots, not a 15-min window
         raise BudgetExceeded(f"budget: {dbmod.daily_credits(db)}+{cost} > {budget}")
     params = {"bookmakers": bookmakers, "markets": ",".join(markets)}
     if date_from:
@@ -66,7 +66,7 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
             for market in bm.get("markets", []):
                 for out in market.get("outcomes", []):
                     dbmod.log_snapshot(
-                        db, ev["id"], bm["key"], market["key"], out["name"],
+                        db, ev["id"], sport, bm["key"], market["key"], out["name"],
                         out.get("price"), out.get("point"), market.get("last_update"),
                     )
     dbmod.commit(db)
@@ -86,7 +86,7 @@ def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
     for bm in data.get("bookmakers", []):
         for market in bm.get("markets", []):
             for out in market.get("outcomes", []):
-                dbmod.log_snapshot(db, event_id, bm["key"], market["key"], out["name"],
+                dbmod.log_snapshot(db, event_id, sport, bm["key"], market["key"], out["name"],
                                    out.get("price"), out.get("point"), market.get("last_update"))
     dbmod.commit(db)
     return data
@@ -108,7 +108,7 @@ def pinnacle_close(db, sport, bookmakers="pinnacle", markets=("h2h", "spreads", 
         for bm in ev.get("bookmakers", []):
             for market in bm.get("markets", []):
                 for out in market.get("outcomes", []):
-                    dbmod.log_snapshot(db, ev["id"], "pinnacle", market["key"], out["name"],
+                    dbmod.log_snapshot(db, ev["id"], sport, "pinnacle", market["key"], out["name"],
                                        out.get("price"), out.get("point"), market.get("last_update"))
     dbmod.commit(db)
     return data

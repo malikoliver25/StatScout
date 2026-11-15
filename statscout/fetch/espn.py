@@ -53,7 +53,17 @@ def injuries(league_key):
     d = _safe(_get, f"{SITE}/{sport}/{lg}/injuries")
     if not d:
         return []
-    return d.get("athletes", []) or d.get("injuries", [])
+    out = []
+    for team in d.get("athletes", []) or d.get("injuries", []) or []:
+        team_name = team.get("displayName", "")
+        for inj in team.get("injuries", []):
+            out.append({
+                "team": team_name,
+                "athlete": inj.get("athlete", {}).get("displayName", "?"),
+                "status": inj.get("status", ""),
+                "short": inj.get("shortComment", ""),
+            })
+    return out
 
 
 def teams(league_key):

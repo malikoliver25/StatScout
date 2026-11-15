@@ -40,9 +40,11 @@ def run(cfg):
         except Exception as e:
             failures.append(f"events {sport}: {e}")
             continue
-        ctx = {"injury_flags": [], "trend_checks": [True] * 8}
+        ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": []}
         inj = espn.injuries(sport) or []
-        ctx["injury_flags"] = [i.get("athlete", {}).get("displayName", "?") for i in inj][:10]
+        # real schema: flat list of {team, athlete, status, short}
+        ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i['status']})" for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable")]
+        ctx["injuries_raw"] = inj
         news_items = espn.news(sport) or []
         for a in news_items[:10]:
             import hashlib
@@ -51,6 +53,11 @@ def run(cfg):
                 dbmod.mark_news(db, h, sport, a["headline"])
         for ev in events:
             ev.setdefault("game", {})["roster"] = 0.5
+            if not ev.get("home_team") and ev.get("bookmakers"):
+                # cached path: derive team names from h2h outcomes of the first book
+                outs = next((m["outcomes"] for b in ev["bookmakers"] for m in b["markets"] if m["key"] == "h2h"), [])
+                ev["home_team"], ev["away_team"] = (outs[0]["name"], outs[1]["name"]) if len(outs) >= 2 else (None, None)
+            ev["game"]["teams"] = " vs ".join(t for t in (ev.get("home_team"), ev.get("away_team")) if t)
             ev.setdefault("sides", [])
             for bm in ev.get("bookmakers", []):
                 if bm["key"] not in cfg["my_books"]:
