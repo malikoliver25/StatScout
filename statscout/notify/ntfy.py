@@ -37,13 +37,14 @@ def digest(picks: list[dict]) -> bool:
     return push("StatScout picks", "\n".join(lines))
 
 def dfs_digest(dfs: dict) -> bool:
-    """DFS section of the push: best cross-game parlay + per-event SGP legs (correlation-warned)."""
+    """DFS section of the push. STUB in v1: h2h-only legs, no joint-prob model, no props feed —
+    this is a candidate list, NOT a ready-to-bet parlay/SGP."""
     if not dfs or not dfs.get("parlay"):
         return False
-    lines = ["StatScout DFS:"]
-    lines.append("parlay (cross-game): " + " | ".join(
+    lines = ["StatScout DFS (v1 stub — h2h legs only, not bet-ready):"]
+    lines.append("parlay candidates (cross-game): " + " | ".join(
         f"{c['side']} {c['price']:+.0f} edge {c['edge']:+.1%}" for c in dfs["parlay"]))
     for ev_id, g in list(dfs.get("sgp_by_event", {}).items())[:3]:
-        lines.append(f"SGP {ev_id} (warned): " + " | ".join(
+        lines.append(f"SGP candidate legs {ev_id} (correlation NOT modeled in v1): " + " | ".join(
             f"{c['side']} {c['price']:+.0f}" for c in g["legs"]))
-    return push("StatScout DFS", "\n".join(lines), priority=3, tags="game_soccer")
+    return push("StatScout DFS (stub)", "\n".join(lines), priority=2, tags="warning")

@@ -8,7 +8,7 @@ from .engine import odds_math as om
 
 def main():
     ap = argparse.ArgumentParser(prog="statscout")
-    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took"])
+    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest"])
     ap.add_argument("--config", default="statscout/config.yaml")
     ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
     ap.add_argument("--k", type=int, default=2)
@@ -46,7 +46,16 @@ def main():
             "clv_delta": None, "result": None, "clv_excluded": 0,
         })
         dbmod.commit(db)
-        print(f"logged real bet: {args.side} @ {args.price:+.0f} at {args.book} (event {args.event})")
+    elif args.cmd == "selftest":
+        # prove the chain end to end: config load -> ntfy push -> db write/read
+        from .notify import ntfy
+        ok_push = ntfy.push("StatScout self-test", "selftest ping — if you see this, ntfy is wired", priority=5, tags="white_check_mark")
+        db = dbmod.connect()
+        dbmod.log_credit(db, "selftest", "selftest", 0)
+        dbmod.commit(db)
+        n = dbmod.daily_credits(db)
+        print(f"push={'OK' if ok_push else 'FAILED (check NTFY_TOPIC)'} db=OK credits_today={n:.0f}")
+        print("selftest done — check your phone for the ping")
 
 if __name__ == "__main__":
     main()

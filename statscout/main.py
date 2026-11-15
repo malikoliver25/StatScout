@@ -60,7 +60,10 @@ def run(cfg):
                         continue
                     for out in m.get("outcomes", []):
                         ev["sides"].append({"name": out["name"], "price": out["price"]})
-        cands.extend(score.score_slate(events, ctx, weights, db=db))
+        sport_cands = score.score_slate(events, ctx, weights, db=db)
+        for c in sport_cands:
+            c["ctx"] = ctx  # per-sport context travels with the candidate
+        cands.extend(sport_cands)
     # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded; missing close -> clv_excluded
     for sport in cfg["leagues"]:
         try:
@@ -85,6 +88,7 @@ def run(cfg):
         for r in db.execute("SELECT book, price FROM odds_snapshots WHERE event_id=? AND market='h2h' AND outcome=? AND ts=(SELECT MAX(ts) FROM odds_snapshots WHERE event_id=? AND market='h2h' AND outcome=?)", (c["event_id"], c["side"], c["event_id"], c["side"])):
             prices[r["book"]] = r["price"]
         picks_mod.attach_venues(c, prices, cfg["my_books"])
+        picks_mod.attach_reason(c, c.get("ctx", {}))
 
     if cfg.get("favorites_mode", True):
         final = picks_mod.favorites(cands, cfg.get("favorites_max_odds", -150))[:10]
@@ -115,6 +119,10 @@ def run(cfg):
         ntfy.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
     ntfy.digest(final)
     ntfy.dfs_digest(dfs)
+    # self-test: proves the whole chain (fetch -> score -> ledger -> ntfy) is wired end to end
+    ok = ntfy.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(parlay)} parlay legs, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
+    if not ok:
+        failures.append("ntfy push failed — check NTFY_TOPIC")
     return final
 
 
