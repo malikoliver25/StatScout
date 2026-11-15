@@ -48,20 +48,39 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
     out = []
     for ev in events:
         game = ev.get("game", {})
+        # precompute each side's raw implied so the two-way overround can be stripped per market
+        _other = {}
         for side in ev.get("sides", []):
-            # side-specific category inputs, falling back to event-level game values
-            side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster", "market")}
+            _other[side["name"]] = None
+        by_market = {}
+        for side in ev.get("sides", []):
+            by_market.setdefault(side.get("market", "h2h"), []).append(side)
+        ev["_other_implied"] = {}
+        for mkt, sides in by_market.items():
+            if len(sides) == 2:
+                p1, p2 = om.breakeven_pct(sides[0]["price"]), om.breakeven_pct(sides[1]["price"])
+                d1, d2 = om.devig_two_way(p1, p2)
+                ev["_other_implied"][sides[0]["name"]] = p2
+                ev["_other_implied"][sides[1]["name"]] = p1
+                ev.setdefault("_devigged", {})[sides[0]["name"]] = d1
+                ev["_devigged"][sides[0]["name"]] = d1
+                ev["_devigged"][sides[1]["name"]] = d2
+        for side in ev.get("sides", []):
+            side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
+            side_game["market"] = game.get("market", 0.5)  # market score is event-level (line movement), not per-side
             scores = category_scores(side_game, ctx, weights)
             mp = model_prob(scores, weights)
             if db is not None:
                 dbmod.log_model_prob(db, ev["id"], "h2h", side["name"], mp)  # anti-anchoring: before prices
             price = side["price"]
-            implied = om.breakeven_pct(price)
+            market = side.get("market", "h2h")
+            point = side.get("point")
+            implied = ev.get("_devigged", {}).get(side["name"], om.breakeven_pct(price))
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price,
+                "market": market, "point": point,
                 "model_prob": mp, "implied": implied, "edge": e,
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport"),
             })
-    out.sort(key=lambda p: (p["model_prob"], p["edge"]), reverse=True)
     return out

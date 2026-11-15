@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS odds_snapshots(
 CREATE TABLE IF NOT EXISTS picks(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL,
   event_id TEXT, market TEXT, outcome TEXT, book TEXT,
-  entry_price REAL, entry_point REAL, model_prob REAL, implied_prob REAL,
+  entry_price REAL, entry_point REAL, prop_detail TEXT, model_prob REAL, implied_prob REAL,
   edge REAL, ev_per_unit REAL, venues TEXT, confidence TEXT,
   kelly_frac REAL, stake REAL,
   pinnacle_close_price REAL, pinnacle_close_ts REAL, clv_delta REAL,

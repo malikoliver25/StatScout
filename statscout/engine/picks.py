@@ -12,8 +12,17 @@ def favorites(cands: list[dict], max_odds: float = -150) -> list[dict]:
 
 
 def value_mode(cands: list[dict], n: int = 10) -> list[dict]:
-    return sorted(cands, key=lambda c: (c["model_prob"], c["edge"]), reverse=True)[:n]  # win% first, edge breaks ties
-
+    """Top-N by win% across ALL markets, but at most one pick per event (best market per event),
+    so the digest mixes ML/spread/total instead of 10 copies of the same game's moneyline."""
+    seen, out = set(), []
+    for c in sorted(cands, key=lambda c: (c["model_prob"], c["edge"]), reverse=True):
+        if c["event_id"] in seen:
+            continue
+        seen.add(c["event_id"])
+        out.append(c)
+        if len(out) == n:
+            break
+    return out
 
 def cross_game_parlay(cands: list[dict], legs: int = 3, min_edge: float = 0.0) -> list[dict]:
     """Parlay legs from DIFFERENT games only; independence assumed (default)."""
@@ -38,7 +47,7 @@ def reason_for(cand: dict, ctx: dict) -> str:
     if ctx.get("line_moved_for"):
         parts.append(f"line moved for us {ctx['line_moved_for']:+.1f}")
     why = "; ".join(parts) if parts else "model vs market"
-    return (f"{why} | model {cand['model_prob']:.1%} vs implied {cand['implied']:.1%} "
+    return (f"{why} | model {cand['model_prob']:.1%} vs mkt {cand['implied']:.1%} "
             f"-> edge {cand['edge']:+.1%}, EV/unit {cand['ev']:+.3f}")
 
 def attach_reason(cand: dict, ctx: dict) -> dict:

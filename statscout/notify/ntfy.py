@@ -7,6 +7,9 @@ from ..secrets import NTFY_TOPIC
 
 BASE = "https://ntfy.sh"
 
+# human-readable market labels for digest output
+MKT_LABEL = {"h2h": "ML", "spreads": "SPREAD", "totals": "TOTAL", "player_prop": "PROP"}
+
 
 def push(title: str, message: str, priority: int = 3, tags: str = "chart_with_downwards_trend") -> bool:
     if not NTFY_TOPIC:
@@ -25,15 +28,26 @@ def push(title: str, message: str, priority: int = 3, tags: str = "chart_with_do
         return False
 
 
+def fmt_pick(p: dict) -> str:
+    """One readable block per pick: team, bet type + line, odds, win%, edge, where."""
+    mkt = MKT_LABEL.get(p.get("market", "h2h"), p.get("market", "h2h"))
+    pt = p.get("point")
+    line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}" if pt is not None else ""
+    venue = p.get("best_venue") or "?"
+    vprice = p.get("best_price")
+    return (
+        f"{p['side']}\n"
+        f"  {mkt}{line} @ {p['price']:+.0f}  (best: {venue} @ {vprice:+.0f})\n"
+        f"  win% {p['model_prob']:.0%} | edge {p['edge']:+.1%} | EV {p['ev']:+.2f}/u"
+        + (f"\n  why: {p['reason']}" if p.get("reason") else "")
+    )
+
+
 def digest(picks: list[dict]) -> bool:
     if not picks:
         return False
-    lines = ["StatScout digest:"]
-    for p in picks:
-        lines.append(
-            f"- {p['side']} {p['price']:+.0f} | win% {p['model_prob']:.1%} | {p.get('reason','')} | edge {p['edge']:+.1%} | EV/unit {p['ev']:+.3f} | venue {p.get('best_venue')}@{p.get('best_price')}", 
-        )
-    return push("StatScout picks", "\n".join(lines))
+    body = "StatScout picks (ranked by win%):\n\n" + "\n\n".join(fmt_pick(p) for p in picks)
+    return push("StatScout picks", body)
 
 def dfs_digest(dfs: dict) -> bool:
     """DFS section of the push. STUB in v1: h2h-only legs, no joint-prob model, no props feed —

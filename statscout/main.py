@@ -56,10 +56,13 @@ def run(cfg):
                 if bm["key"] not in cfg["my_books"]:
                     continue
                 for m in bm.get("markets", []):
-                    if m["key"] != "h2h":
-                        continue
+                    if m["key"] not in ("h2h", "spreads", "totals"):
+                        continue  # v1 scope: ML/spread/total only; props/derivatives via watchlist later
                     for out in m.get("outcomes", []):
-                        ev["sides"].append({"name": out["name"], "price": out["price"]})
+                        ev["sides"].append({
+                            "name": out["name"], "price": out["price"],
+                            "market": m["key"], "point": out.get("point"),
+                        })
         sport_cands = score.score_slate(events, ctx, weights, db=db)
         for c in sport_cands:
             c["ctx"] = ctx  # per-sport context travels with the candidate
@@ -83,9 +86,9 @@ def run(cfg):
     # venue line-shop
     for c in cands:
         prices = {}
-        snap = dbmod.latest_snapshot(db, c["event_id"], "h2h", c["side"])
+        snap = dbmod.latest_snapshot(db, c["event_id"], c.get("market", "h2h"), c["side"])
         # gather all books' prices from latest snapshot batch
-        for r in db.execute("SELECT book, price FROM odds_snapshots WHERE event_id=? AND market='h2h' AND outcome=? AND ts=(SELECT MAX(ts) FROM odds_snapshots WHERE event_id=? AND market='h2h' AND outcome=?)", (c["event_id"], c["side"], c["event_id"], c["side"])):
+        for r in db.execute("SELECT book, price, point FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? AND ts=(SELECT MAX(ts) FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=?)", (c["event_id"], c["market"], c["side"], c["event_id"], c["market"], c["side"])):
             prices[r["book"]] = r["price"]
         picks_mod.attach_venues(c, prices, cfg["my_books"])
         picks_mod.attach_reason(c, c.get("ctx", {}))
@@ -108,9 +111,8 @@ def run(cfg):
 
     for p in final:
         dbmod.log_pick(db, {
-            "ts": time.time(), "event_id": p["event_id"], "market": "h2h",
-            "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"],
-            "entry_point": None, "model_prob": p["model_prob"], "implied_prob": p["implied"],
+            "ts": time.time(), "event_id": p["event_id"], "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"),
+            "model_prob": p["model_prob"], "implied_prob": p["implied"],
             "edge": p["edge"], "ev_per_unit": p["ev"], "venues": str(p.get("venues", {})),
             "confidence": "A" if p["edge"] > 0.03 else "B", "kelly_frac": cfg["bankroll"]["kelly_fraction"],
             "stake": 0, "pinnacle_close_price": None, "pinnacle_close_ts": None,
