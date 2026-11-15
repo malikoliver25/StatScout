@@ -29,18 +29,12 @@ def push(title: str, message: str, priority: int = 3, tags: str = "chart_with_do
 
 
 def fmt_pick(p: dict) -> str:
-    """One readable block per pick: team, bet type + line, odds, win%, edge, where."""
+    """Minimal readable block: team/player + market(+line), win%, one-sentence why."""
     mkt = MKT_LABEL.get(p.get("market", "h2h"), p.get("market", "h2h"))
     pt = p.get("point")
     line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}" if pt is not None else ""
-    venue = p.get("best_venue") or "?"
-    vprice = p.get("best_price")
-    return (
-        f"{p['side']}\n"
-        f"  {mkt}{line} @ {p['price']:+.0f}  (best: {venue} @ {vprice:+.0f})\n"
-        f"  win% {p['model_prob']:.0%} | edge {p['edge']:+.1%} | EV {p['ev']:+.2f}/u"
-        + (f"\n  why: {p['reason']}" if p.get("reason") else "")
-    )
+    why = p.get("reason") or "model vs market"
+    return f"{p['side']} — {mkt}{line} @ {p['price']:+.0f} | win {p['model_prob']:.0%}. {why}."
 
 
 def digest(picks: list[dict]) -> bool:
