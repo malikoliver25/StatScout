@@ -8,9 +8,10 @@ leagues:
   # so they slot in automatically when their seasons start. Stats/news side covers all 7 daily regardless.
   rotation: [basketball_nba, americanfootball_nfl, icehockey_nhl, basketball_ncaab, americanfootball_ncaaf, basketball_wnba, baseball_mlb]
   daily_sports: 3            # hard cap on odds calls per day: 3 sports x 3 credits = 9 + 3 Pinnacle + 6 watchlist = 18
-watchlist_events:            # DFS props: per-event market calls (1 credit per market key per region); budget-guarded
-  - {event: "29b8bbf05645162d89780189eed390c2", sport: "basketball_nba", markets: "player_points,player_rebounds,player_assists,player_points_rebounds_assists,player_points_rebounds", label: "Suns vs Lakers"}
-  - {event: "6c932a965110f3f89ec4a5f1a6ac256e", sport: "americanfootball_nfl", markets: "player_receptions,player_anytime_td,player_rush_attempts", label: "Cardinals vs Rams"}
+watchlist_events:            # DFS props: per-event market calls (1 credit per market key per region); budget-guarded.
+  # event: "" = auto-pick the first live event of that sport from today's odds call (recommended; hardcoded IDs expire)
+  - {event: "", sport: "basketball_nba", markets: "player_points,player_rebounds,player_assists,player_points_rebounds_assists,player_points_rebounds", label: "NBA"}
+  - {event: "", sport: "americanfootball_nfl", markets: "player_receptions,player_anytime_td", label: "NFL"}
 
 credit_budget_per_day: 18    # hard cap: 2 leagues x 3 (featured) + 3 Pinnacle eu + up to 6 watchlist prop markets; pre-flight checked before every call
 watchlist_credit_cap: 6      # max credits/day for prop watchlist calls

@@ -36,6 +36,7 @@ def run(cfg):
         try:
             events = odds_api.events(db, sport, bookmakers, budget=budget)
         except odds_api.BudgetExceeded:
+            failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget})")
             break
         except Exception as e:
             failures.append(f"events {sport}: {e}")
@@ -76,6 +77,9 @@ def run(cfg):
                             "name": out["name"], "price": out["price"],
                             "market": m["key"], "point": out.get("point"),
                         })
+        if not events:
+            failures.append(f"{sport}: 0 events (offseason?) — skipped")
+            continue
         sport_cands = score.score_slate(events, ctx, weights, db=db)
         for c in sport_cands:
             c["ctx"] = ctx  # per-sport context travels with the candidate
@@ -85,10 +89,19 @@ def run(cfg):
             c["event_label"] = c.get("_teams", "")   # "Home vs Away" shown on every pick line
         cands.extend(sport_cands)
     # DFS watchlist: per-event player-prop calls (budget-guarded, 1 credit per market key)
+    # watchlist entries with a blank event id are auto-filled with the first live event of that sport
     prop_cands = []
     wl_credits = 0
     wl_cap = cfg.get("watchlist_credit_cap", 6)
+    sport_events = {}
+    for c in cands:
+        sport_events.setdefault(c.get("sport"), c["event_id"])
     for w in cfg.get("watchlist_events", []):
+        if not w.get("event") and w.get("sport") in sport_events:
+            w = dict(w, event=sport_events[w["sport"]])
+        if not w.get("event"):
+            failures.append(f"watchlist {w.get('label')}: no live event id for {w.get('sport')} today")
+            continue
         try:
             cost = len(w["markets"].split(","))
             if wl_credits + cost > wl_cap:
