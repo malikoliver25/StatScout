@@ -11,6 +11,7 @@ from .fetch import odds as odds_api
 from .fetch import espn, context
 from .engine import score, picks as picks_mod, clv as clv_mod
 from .notify import ntfy
+from . import llm
 
 import yaml
 
@@ -58,6 +59,7 @@ def run(cfg):
             if not dbmod.seen_news_hash(db, h):
                 dbmod.mark_news(db, h, sport, title)
         for ev in events:
+            ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
             ev.setdefault("game", {})["roster"] = 0.5
             if not ev.get("home_team") and ev.get("bookmakers"):
                 # cached path: derive team names from h2h outcomes of the first book
@@ -181,6 +183,25 @@ def run(cfg):
         if news:
             parts.append("news: " + " | ".join(news[:2]))
         event_notes[w["event"]] = " ".join(parts) or "no team-specific news/injuries"
+
+    # Optional LLM prose summaries (flag-gated, cached, fallback = local template). Never in the probability path.
+    if cfg.get("llm_summarize", False):
+        from statscout import llm as _llm
+        for p in final:
+            ck = f"llm:{p['event_id']}:{p['side']}"
+            row = db.execute("SELECT headline FROM seen_news WHERE h=?", (ck,)).fetchone()
+            if row:
+                p["summary"] = row["headline"]
+                continue
+            facts = []
+            ev_teams = (p.get("event_label") or "").split(" vs ")
+            facts += [f for f in ctx.get("injury_flags", []) if any(t in f for t in ev_teams)][:4]
+            facts += [n.get("title", "") for n in (ctx.get("event_news") or [])[:3]]
+            fb = p.get("summary") or ""
+            txt = _llm.summarize_facts(p.get("event_label", ""), facts, fb)
+            db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
+            dbmod.commit(db)
+            p["summary"] = txt
 
     # Player Props section = watchlist player props, ranked by win% like the main picks
     for p in final:

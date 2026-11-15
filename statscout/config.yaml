@@ -40,4 +40,6 @@ bankroll:
   stop_loss_day_units: 3
   stop_loss_week_units: 10
 
-trend_gate: true             # 8-point checklist; fail 2+ -> zero
+trend_gate: true
+
+llm_summarize: true         # verified working 2026-11 (gemini-3.1-flash-lite); one call per event/day, cached, template fallback        # off by default; one Gemini free-tier call per event per day max, SQLite-cached, template fallback on failure. Prose only — never in win% path             # 8-point checklist; fail 2+ -> zero
