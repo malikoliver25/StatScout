@@ -58,7 +58,6 @@ def main():
         dbmod.commit(db)
     elif args.cmd == "selftest":
         # prove the chain end to end: config load -> Telegram push -> db write/read
-        from .notify import telegram
         ok_push = telegram.push("StatScout self-test", "selftest ping — Telegram is wired", priority=5, tags="white_check_mark")
         db = dbmod.connect()
         dbmod.log_credit(db, "selftest", "selftest", 0)
@@ -67,7 +66,7 @@ def main():
         print(f"push={'OK' if ok_push else 'FAILED (set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env)'} db=OK credits_today={n:.0f}")
         print("selftest done — check your phone for the ping")
     elif args.cmd == "listen":
-        # Telegram polling listener: /picks triggers pipeline and pushes picks
+        # Telegram polling listener: /picks replies from today's DB picks
         print(telegram.poll_and_run())
 
 

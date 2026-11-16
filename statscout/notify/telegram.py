@@ -6,6 +6,7 @@ import os as _os
 from ..secrets import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 
 API = "https://api.telegram.org/bot{token}/sendMessage"
+# Telegram message limit is 4096 chars; stay under to be safe.
 MAX_LEN = 4000
 
 
@@ -15,7 +16,9 @@ def _chunk(text: str, size: int = MAX_LEN):
 
 
 def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
-    """Send title + message to the configured chat. Returns True on success."""
+    """Send title + message to the configured chat. Returns True on success.
+    Plain text only: no parse_mode, so LLM prose, team labels, or brackets can
+    never break entity parsing and drop an entire digest."""
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return False
     text = f"{title}\n\n{message}" if title else message
@@ -83,26 +86,32 @@ def poll_and_run() -> str:
     Returns a status string."""
     from statscout import db as dbmod
 
-    updates = get_updates()
-    for upd in updates:
-        msg = upd.get("message", {})
-        text = msg.get("text", "").strip()
-        chat_id = msg.get("chat", {}).get("id")
-        if chat_id != TELEGRAM_CHAT_ID:
+    offset = None
+    while True:
+        updates = get_updates(offset=offset)
+        if not updates:
             continue
-        if text.lower() in ("/picks", "/picks@statscout_bot"):
-            db = dbmod.connect()
-            picks = db.execute(
-                "SELECT * FROM picks WHERE date(ts,'unixepoch')=date('now') ORDER BY edge DESC"
-            ).fetchall()
-            if not picks:
-                send_message(chat_id, "StatScout: No picks yet today — scheduled runs at 9am ET and 5pm ET.")
-            else:
-                lines = ["StatScout picks (ranked by win%):\n"]
-                for p in picks:
-                    lines.append(fmt_pick(p))
-                send_message(chat_id, "\n".join(lines))
-            return "sent"
+        for upd in updates:
+            offset = upd["update_id"] + 1
+            msg = upd.get("message", {})
+            text = msg.get("text", "").strip()
+            chat_id = msg.get("chat", {}).get("id")
+            # Restrict to authorized chat only
+            if chat_id != TELEGRAM_CHAT_ID:
+                continue
+            if text.lower() in ("/picks", "/picks@statscout_bot"):
+                db = dbmod.connect()
+                picks = db.execute(
+                    "SELECT * FROM picks WHERE date(ts,'unixepoch')=date('now') ORDER BY edge DESC"
+                ).fetchall()
+                if not picks:
+                    send_message(chat_id, "StatScout: No picks yet today — scheduled runs at 9am ET and 5pm ET.")
+                else:
+                    lines = ["StatScout picks (ranked by win%):\n"]
+                    for p in picks:
+                        lines.append(fmt_pick(p))
+                    send_message(chat_id, "\n".join(lines))
+                return "sent"
     return "no_command"
 
 
