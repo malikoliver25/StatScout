@@ -66,6 +66,30 @@ def injuries(league_key):
     return out
 
 
+def event_odds(league_key, event_id, competition_id):
+    """ESPN core per-event odds (free, no key, no quota): ML/spread/total + open/close + propBets.
+    Returns dict with home/away ML, spread, overUnder, and open/current if present."""
+    sport, lg = SPORT_MAP[league_key]
+    ref = f"{CORE}/{sport}/leagues/{lg}/events/{event_id}/competitions/{competition_id}/odds"
+    d = _safe(_get, ref)
+    if not d or not d.get("items"):
+        return None
+    it = d["items"][0]
+    detail_url = it.get("$ref", "").replace("http://", "https://")
+    # $ref already points at the provider-specific odds doc (…/odds/100?...) — use as-is
+    full = _safe(_get, detail_url) if detail_url else it
+    out = {
+        "provider": (it.get("provider") or {}).get("name", "unknown"),
+        "home_ml": (full.get("homeTeamOdds") or {}).get("moneyLine"),
+        "away_ml": (full.get("awayTeamOdds") or {}).get("moneyLine"),
+        "spread": full.get("spread"),
+        "over_under": full.get("overUnder"),
+        "open": full.get("open"), "current": full.get("current"),
+        "prop_bets": full.get("propBets", []),
+    }
+    return out
+
+
 def teams(league_key):
     sport, lg = SPORT_MAP[league_key]
     d = _safe(_get, f"{SITE}/{sport}/{lg}/teams")

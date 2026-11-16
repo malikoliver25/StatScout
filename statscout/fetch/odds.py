@@ -38,6 +38,19 @@ def _spend(db, sport, market, credits):
     dbmod.commit(db)
 
 
+def quota_remaining():
+    """Quota-free pre-flight: GET /sports and read x-requests-remaining. Returns None on error."""
+    try:
+        _body, _ = _get("/sports/", {})
+        # _get doesn't expose headers; do a direct call for headers
+        import urllib.request as _u
+        req = _u.Request(BASE + "/sports/?apiKey=" + ODDS_API_KEY, headers={"User-Agent": "statscout/1.0"})
+        with _u.urlopen(req, timeout=10) as r:
+            return int(r.headers.get("x-requests-remaining", "0"))
+    except Exception:
+        return None
+
+
 def sports(db):
     """Free endpoint; does not count against quota."""
     body, _ = _get("/sports/", {})

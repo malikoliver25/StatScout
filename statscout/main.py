@@ -21,8 +21,66 @@ def load_config(path="statscout/config.yaml"):
         return yaml.safe_load(f)
 
 
+def espn_events_fallback(db, sport):
+    """Quota-free fallback: /events schedule (Odds API, free) + ESPN core per-event odds.
+    Builds event dicts with sides (h2h/spreads/totals from ESPN) and stores snapshots."""
+    import urllib.request, urllib.parse, json, time
+    from statscout.secrets import ODDS_API_KEY
+    from statscout.fetch import espn as _espn
+    try:
+        url = f"https://api.the-odds-api.com/v4/sports/{sport}/events?" + urllib.parse.urlencode({"apiKey": ODDS_API_KEY, "regions": "us"})
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
+            sched = json.loads(r.read().decode())
+    except Exception:
+        return []
+    events = []
+    for e in sched[:12]:
+        eid, cid = e["id"], None
+        odds = None
+        try:
+            sb = _espn.scoreboard(sport) or {}
+            ht, at = e.get("home_team"), e.get("away_team")
+            for ev in sb.get("events", []):
+                comp = (ev.get("competitions") or [{}])[0]
+                names = {c.get("team", {}).get("displayName") for c in comp.get("competitors", [])}
+                if ht in names and at in names:   # join by team names — odds-api hex ids never equal ESPN numeric ids
+                    cid = comp.get("id")
+                    eid = ev.get("id")  # ESPN's own numeric event id, required by the core odds endpoint
+                    break
+            if cid:
+                odds = _espn.event_odds(sport, eid, cid)
+        except Exception:
+            odds = None
+        ev = {"id": eid, "sport": sport, "home_team": e.get("home_team"), "away_team": e.get("away_team"), "game": {"roster": 0.5, "teams": f'{e.get("home_team","")} vs {e.get("away_team","")}'}, "sides": []}
+        if odds and odds.get("home_ml"):
+            ht, at = e.get("home_team"), e.get("away_team")
+            ev["sides"] += [
+                {"name": ht, "price": odds["home_ml"], "market": "h2h"},
+                {"name": at, "price": odds["away_ml"], "market": "h2h"},
+            ]
+            if odds.get("spread"):
+                ev["sides"] += [
+                    {"name": ht, "price": -110, "market": "spreads", "point": odds["spread"]},
+                    {"name": at, "price": -110, "market": "spreads", "point": -odds["spread"]},
+                ]
+            if odds.get("over_under"):
+                ev["sides"] += [
+                    {"name": "Over", "price": -110, "market": "totals", "point": odds["over_under"]},
+                    {"name": "Under", "price": -110, "market": "totals", "point": odds["over_under"]},
+                ]
+            # store into snapshots so cache/CLV paths see them
+            for side in ev["sides"]:
+                dbmod.log_snapshot(db, eid, sport, "espn-" + (odds.get("provider") or "core"), side["market"], side["name"], side["price"], side.get("point"), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            dbmod.commit(db)
+        events.append(ev)
+    return events
+
+
 def run(cfg):
     db = dbmod.connect()
+    remaining = odds_api.quota_remaining()
+    if remaining is not None and remaining <= 0:
+        failures = ["odds-api quota exhausted (x-requests-remaining=0) — scoring from cache/ESPN odds only; resets 1st of month"]
     bookmakers = cfg["bookmakers"]
     budget = cfg["credit_budget_per_day"]
     weights = cfg["weights"]
@@ -38,7 +96,14 @@ def run(cfg):
             events = odds_api.events(db, sport, bookmakers, budget=budget)
         except odds_api.BudgetExceeded:
             failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget})")
-            break
+            events = espn_events_fallback(db, sport)  # free /events schedule + ESPN core odds
+            if not events:
+                break
+        except Exception as e:
+            failures.append(f"events {sport}: {e}")
+            events = espn_events_fallback(db, sport)
+            if not events:
+                continue
         except Exception as e:
             failures.append(f"events {sport}: {e}")
             continue
