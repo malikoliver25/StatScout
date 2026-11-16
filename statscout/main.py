@@ -62,7 +62,7 @@ def espn_events_fallback(db, sport):
         ht = competitors[0].get("team", {}).get("displayName", "")
         at = competitors[1].get("team", {}).get("displayName", "")
         eid = ev.get("id")
-        # Read odds inline from competition odds array
+        # Read odds inline from competition odds array (DraftKings via ESPN)
         odds_list = comp.get("odds") or []
         o = odds_list[0] if odds_list else {}
         home_ml = None
@@ -86,17 +86,36 @@ def espn_events_fallback(db, sport):
                 away_ml = int(away_ml_str)
             except Exception:
                 away_ml = None
-        spread_point = o.get("spread")
-        if o.get("homeTeamOdds"):
+        spread = o.get("pointSpread") or {}
+        if spread:
             try:
-                home_spread_price = int((o.get("homeTeamOdds") or {}).get("close", {}).get("odds"))
+                spread_point = int(spread.get("home", {}).get("close", {}).get("line", "0").replace("o","").replace("u",""))
+            except Exception:
+                spread_point = None
+            try:
+                home_spread_price = int(spread.get("home", {}).get("close", {}).get("odds"))
             except Exception:
                 home_spread_price = None
-        # away spread price is opposite of home
-        if home_spread_price is not None:
-            away_spread_price = -home_spread_price
-        over_under = o.get("overUnder")
-        # moneyline doesn't have over/under prices; use spread close as proxy for totals? No — skip totals if no price
+            try:
+                away_spread_price = int(spread.get("away", {}).get("close", {}).get("odds"))
+            except Exception:
+                away_spread_price = None
+        total = o.get("total") or {}
+        if total:
+            over_under = total.get("over", {}).get("close", {}).get("line")
+            try:
+                over_price = int(total.get("over", {}).get("close", {}).get("odds"))
+            except Exception:
+                over_price = None
+            try:
+                under_price = int(total.get("under", {}).get("close", {}).get("odds"))
+            except Exception:
+                under_price = None
+            if over_under:
+                try:
+                    over_under = float(str(over_under).replace("o","").replace("u",""))
+                except Exception:
+                    over_under = None
         ev = {"id": eid, "sport": sport, "home_team": ht, "away_team": at, "game": {"roster": 0.5, "teams": f"{ht} vs {at}"}, "sides": []}
         if home_ml is not None:
             ev["sides"] += [{"name": ht, "price": home_ml, "market": "h2h"}]
