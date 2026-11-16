@@ -9,7 +9,7 @@ import os as _os
 # Public ntfy instances have per-topic daily quotas (429 when exhausted). NTFY_BASE may be a
 # comma-separated list; push() tries each until one returns 200 (auto-failover like the odds fetch).
 # Subscribe your phone to the same topic on each instance you list.
-BASES = [b.strip() for b in _os.environ.get("NTFY_BASE", "https://ntfy.sh,https://ntfy.adminforge.de").split(",") if b.strip()]
+BASES = [b.strip() for b in (_os.environ.get("NTFY_BASE") or "").split(",") if b.strip()] or ["https://ntfy.sh", "https://ntfy.adminforge.de"]
 
 # human-readable market labels for digest output
 MKT_LABEL = {
