@@ -153,5 +153,6 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"),
                 "model_prob": mp, "implied": implied, "implied_raw": cand_raw, "edge": e,
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
+                "single_book_fallback": bool(ev.get("single_book_fallback")),
             })
     return out

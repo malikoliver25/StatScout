@@ -212,22 +212,21 @@ def run(cfg):
             try:
                 from statscout.fetch import context as _ctx
                 import re
-                for ev in events[:3]:
+                for ev in events:
                     venue = (ev.get("game", {}).get("venue") or {})
                     lat = venue.get("lat")
                     lon = venue.get("lon")
                     if lat and lon:
                         fc = _ctx.noaa_forecast(lat, lon)
-                        m = re.search(r"(\d+) mph", str(fc.get("windSpeed", "")))
+                        m = re.search(r"\d+ mph", str(fc.get("windSpeed", "")))
                         wind_mph = int(m.group(1)) if m else 0
                         ev.setdefault("game", {})["weather"] = {
                             "wind_mph": wind_mph,
                             "temp": fc.get("temperature"),
                             "condition": fc.get("displayValue"),
                         }
-                ctx["weather"] = ev.get("game", {}).get("weather", {})
             except Exception:
-                ctx["weather"] = {}
+                pass
         inj = espn.injuries(sport) or []
         # real schema: flat list of {team, athlete, status, short}
         ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i['status']})" for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable")]
@@ -238,7 +237,7 @@ def run(cfg):
         ctx["news_items"] = news_items  # full per-sport news list for LLM fact-building
         # Google News RSS team-specific injury/news lookups (free, no key)
         try:
-            for ev in events[:3]:
+            for ev in events:
                 teams = [t for t in (ev.get("_teams") or ev.get("game", {}).get("teams", "")).split(" vs ") if t]
                 for team in teams[:2]:
                     gn = context.google_news_rss(f"{team} injury")[:3]
@@ -258,13 +257,13 @@ def run(cfg):
             h = hashlib.sha1(title.encode()).hexdigest()
             if not dbmod.seen_news_hash(db, h):
                 dbmod.mark_news(db, h, sport, title)
-        for ev in events[:3]:
+        for ev in events:
             ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
             if sport == "basketball_nba" and ratings_cache:
                 ev["game"]["ratings"] = ratings_cache
                 ev["game"]["rating_name_map"] = rating_name_map
             ev.setdefault("game", {})["roster"] = 0.5
-            ev["game"]["weather"] = ctx.get("weather", {})
+            ev["game"]["weather"] = ev.get("game", {}).get("weather", {})
             if not ev.get("home_team") and ev.get("bookmakers"):
                 # cached path: derive team names from h2h outcomes of the first book
                 outs = next((m["outcomes"] for b in ev["bookmakers"] for m in b["markets"] if m["key"] == "h2h"), [])
@@ -297,7 +296,6 @@ def run(cfg):
             c["side_team"] = c["side"]
             c["opponent"] = next((t for t in teams if t != c["side"]), "")
             c["event_label"] = c.get("_teams", "")
-            c["single_book_fallback"] = bool(ev.get("single_book_fallback"))  # ESPN fallback = single book (DraftKings); no line-shop
             try:
                 lag = dbmod.book_lag_minutes(db, c["event_id"], c.get("market", "h2h"), c["side"])
                 if lag is not None:
