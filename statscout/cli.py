@@ -8,7 +8,7 @@ from .engine import odds_math as om
 
 def main():
     ap = argparse.ArgumentParser(prog="statscout")
-    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health"])
+    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "broadcast"])
     ap.add_argument("--config", default="statscout/config.yaml")
     ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
     ap.add_argument("--k", type=int, default=2)
@@ -32,6 +32,27 @@ def main():
     elif args.cmd == "roundrobin":
         legs = [float(x) for x in args.legs.split(",") if x]
         print(om.round_robin(legs, args.k))
+    elif args.cmd == "broadcast":
+        # Mass-send today's digest to every active Stripe subscriber's phone (SMS).
+        # No-op with a clear message when Stripe/Twilio creds are absent (personal mode stays free).
+        import os as _os
+        from statscout.notify import sms as _sms
+        stripe_key = _os.environ.get("STRIPE_SECRET_KEY", "")
+        if not stripe_key:
+            print("STRIPE_SECRET_KEY not set — broadcast skipped (personal mode). Set Stripe + SMS creds to enable paid delivery.")
+        else:
+            db = dbmod.connect()
+            picks = db.execute("SELECT outcome, market, entry_price, entry_point, model_prob, implied_prob, edge FROM picks WHERE date(ts,'unixepoch')=date('now') ORDER BY ts DESC LIMIT 10").fetchall()
+            lines = ["StatScout picks:"]
+            for r in picks:
+                pt = f" {r['entry_point']}" if r["entry_point"] is not None else ""
+                edge = f" | edge {r['edge']:+.1%}" if r["edge"] is not None else ""
+                lines.append(f"- {r['outcome']} {r['market']}{pt} @ {r['entry_price']:+.0f} | model {r['model_prob']:.0%} vs mkt {r['implied_prob']:.0%}{edge}")
+            msg = "\n".join(lines)
+            phones = _sms.active_subscriber_phones(stripe_key)
+            print(f"active subscribers with phone: {len(phones)}")
+            sent = _sms.bulk_send(phones, msg)
+            print(f"bulk SMS sent: {sent}")
     elif args.cmd == "health":
         from statscout.fetch import odds as _odds
         from statscout import llm as _llm

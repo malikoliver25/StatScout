@@ -20,15 +20,34 @@ class BudgetExceeded(Exception):
     pass
 
 
+def _get_raw(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode(), r.headers.get("x-requests-remaining")
+
+
+def _get_retry(url, timeout=30, tries=3):
+    """GET with backoff retry on 5xx/429/timeouts; client 4xx (bad key/params) raises immediately."""
+    import time
+    last = None
+    for i in range(tries):
+        try:
+            return _get_raw(url, timeout)
+        except Exception as e:
+            last = e
+            code = getattr(e, "code", None)
+            if code is not None and 400 <= code < 500 and code != 429:
+                raise
+            time.sleep(min(2 ** i, 8))
+    raise last
+
+
 def _get(path, params, timeout=30):
     params = dict(params)
     params["apiKey"] = ODDS_API_KEY
     params["oddsFormat"] = "american"   # engine expects American odds end to end; store as-is
     url = f"{BASE}{path}?{urllib.parse.urlencode(params)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        remaining = r.headers.get("x-requests-remaining")
-        return r.read().decode(), remaining
+    return _get_retry(url, timeout=timeout)
 
 
 def _spend(db, sport, market, credits):

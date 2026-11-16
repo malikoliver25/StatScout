@@ -4,6 +4,24 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 
+def http_get(url, timeout=15, tries=2):
+    """Shared HTTP GET with timeout + one retry on 5xx/timeout. Returns text or None."""
+    import time
+    last = None
+    for i in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (statscout)"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read().decode()
+        except Exception as e:
+            last = e
+            code = getattr(e, "code", None)
+            if code is not None and 400 <= code < 500:
+                return None  # 4xx = don't retry
+            time.sleep(min(2 ** i, 5))
+    return None
+
+
 def noaa_forecast(lat, lon):
     """api.weather.gov, no key. Wind first, then temp/precip."""
     req = urllib.request.Request(f"https://api.weather.gov/points/{lat},{lon}",
