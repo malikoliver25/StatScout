@@ -129,21 +129,26 @@ def run(cfg):
         except Exception:
             pass
     remaining = odds_api.quota_remaining()
-    if remaining is not None and remaining <= 0:
-        failures = ["odds-api quota exhausted (x-requests-remaining=0) — scoring from cache/ESPN odds only; resets 1st of month"]
+    import datetime
     bookmakers = cfg["bookmakers"]
     budget = cfg["credit_budget_per_day"]
+    if remaining is not None:
+        # stateless pacing: spend at most the even monthly allowance, no DB persistence needed
+        first_of_next = (datetime.date.today().replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
+        days_left = max((first_of_next - datetime.date.today()).days, 1)
+        budget = min(budget, max(0, remaining // days_left))   # reconcile local ledger with server header
     weights = cfg["weights"]
-
     cands = []
     failures = []
-    import datetime
+    quota_out = remaining is not None and remaining <= 0
+    if quota_out:
+        failures.append("odds-api quota exhausted (x-requests-remaining=0) — ESPN fallback only; resets 1st of month")
     day = datetime.date.today().toordinal()
     rot = cfg["leagues"]["rotation"]
     todays = [rot[(day + i) % len(rot)] for i in range(min(cfg["leagues"]["daily_sports"], len(rot)))]
     for sport in todays:
         try:
-            events = odds_api.events(db, sport, bookmakers, budget=budget)
+            events = odds_api.events(db, sport, bookmakers, budget=budget, cache_ok=not quota_out)
         except odds_api.BudgetExceeded:
             failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget})")
             events = espn_events_fallback(db, sport)  # free /events schedule + ESPN core odds
@@ -254,8 +259,8 @@ def run(cfg):
             if w.get("event"):
                 try:
                     from statscout.fetch import espn as _e
-                    eid_espn, cid = match_espn_event(sport, w["event"])
-                    pb = _e.prop_bets(sport, eid_espn, cid) if cid else []
+                    eid_espn, cid = match_espn_event(w["sport"], w["event"])
+                    pb = _e.prop_bets(w["sport"], eid_espn, cid) if cid else []
                 except Exception:
                     pb = []
                 if pb:

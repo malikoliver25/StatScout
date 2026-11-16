@@ -2,13 +2,14 @@
 Topic is a secret (long random string) — treat as password. Self-hostable later.
 """
 import urllib.request
-
 from ..secrets import NTFY_TOPIC
 
+
 import os as _os
-# Public ntfy.sh has per-topic daily quotas (429 when exhausted). Override with NTFY_BASE to use
-# a self-hosted or alternative public instance (e.g. https://ntfy.adminforge.de).
-BASE = _os.environ.get("NTFY_BASE", "https://ntfy.adminforge.de")
+# Public ntfy instances have per-topic daily quotas (429 when exhausted). NTFY_BASE may be a
+# comma-separated list; push() tries each until one returns 200 (auto-failover like the odds fetch).
+# Subscribe your phone to the same topic on each instance you list.
+BASES = [b.strip() for b in _os.environ.get("NTFY_BASE", "https://ntfy.sh,https://ntfy.adminforge.de").split(",") if b.strip()]
 
 # human-readable market labels for digest output
 MKT_LABEL = {
@@ -24,17 +25,23 @@ def push(title: str, message: str, priority: int = 3, tags: str = "chart_with_do
     if not NTFY_TOPIC:
         return False
     body = message.encode()
-    req = urllib.request.Request(
-        f"{BASE}/{NTFY_TOPIC}",
-        data=body,
-        headers={"Title": title, "Priority": str(priority), "Tags": tags},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return r.status == 200
-    except Exception:
-        return False
+    headers = {"Title": title, "Priority": str(priority), "Tags": tags}
+    last_err = None
+    for base in BASES:
+        req = urllib.request.Request(
+            f"{base}/{NTFY_TOPIC}",
+            data=body,
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                if r.status == 200:
+                    return True
+        except Exception as e:
+            last_err = e
+            continue
+    return False
 
 
 def fmt_pick(p: dict) -> str:

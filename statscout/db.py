@@ -160,6 +160,13 @@ def daily_credits(db, day=None):
         (day,),
     ).fetchone()
     return row["c"]
+def monthly_credits(db, month=None):
+    month = month or time.strftime("%Y-%m", time.gmtime())
+    row = db.execute(
+        "SELECT COALESCE(SUM(credits),0) c FROM credit_log WHERE strftime('%Y-%m', ts,'unixepoch')=?",
+        (month,),
+    ).fetchone()
+    return row["c"]
 
 
 def commit(db):

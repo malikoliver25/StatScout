@@ -4,8 +4,12 @@
 - Per-event markets (props/derivatives/outrights): 1 credit each, watchlist only.
 - Pinnacle (`eu`) fetched separately on cadence for CLV closes; never mixed into the main region.
 - Credit log written to SQLite on every call; hard daily budget enforced before calling.
-- `last_update` stored per book/outcome for the measured-lag steam gate.
 """
+MONTHLY_CAP = 480   # Starter pool is 500/mo, resets the 1st; 20-credit margin for manual probes/drift
+
+def _over_budget(db, cost, budget):
+    """True when either the daily cap or the monthly pool can't cover the call."""
+    return dbmod.daily_credits(db) + cost > budget or dbmod.monthly_credits(db) + cost > MONTHLY_CAP
 import time
 import urllib.parse
 import urllib.request
@@ -63,9 +67,11 @@ def quota_remaining():
         _body, _ = _get("/sports/", {})
         # _get doesn't expose headers; do a direct call for headers
         import urllib.request as _u
-        req = _u.Request(BASE + "/sports/?apiKey=" + ODDS_API_KEY, headers={"User-Agent": "statscout/1.0"})
         with _u.urlopen(req, timeout=10) as r:
-            return int(r.headers.get("x-requests-remaining", "0"))
+            remaining = r.headers.get("x-requests-remaining")
+            if remaining is None:
+                return None   # header missing (plan change, etc.) -> unknown, never default to 0
+            return int(remaining)
     except Exception:
         return None
 
@@ -82,7 +88,7 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
     HARD pre-flight: returns cached snapshots instead of calling when the daily budget
     can't cover the call — API limits are never reached by design, not by retry."""
     cost = 3
-    if dbmod.daily_credits(db) + cost > budget:
+    if _over_budget(db, cost, budget):
         if cache_ok:
             return dbmod.cached_events(db, sport, max_age_min=24 * 60)  # budget-exhausted fallback: use the day's snapshots, not a 15-min window
         raise BudgetExceeded(f"budget: {dbmod.daily_credits(db)}+{cost} > {budget}")
@@ -108,7 +114,7 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
 def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
     """Watchlist event: props/derivatives. 1 credit per market per region.
     HARD pre-flight: returns None (skip, no call) when the daily budget can't cover it."""
-    if dbmod.daily_credits(db) + credits > budget:
+    if _over_budget(db, credits, budget):
         return None
     body, _ = _get(f"/sports/{sport}/events/{event_id}/odds/",
                    {"bookmakers": bookmakers, "markets": ",".join(markets)})
@@ -129,7 +135,7 @@ def pinnacle_close(db, sport, bookmakers="pinnacle", markets=("h2h", "spreads", 
     <=10 min pre-game), never per-slate-only. Budget-guarded like every other call: 1 credit per
     market per region -> 3 here; returns None (not error) when the daily cap is hit; picks missing
     a Pinnacle close get clv_excluded."""
-    if dbmod.daily_credits(db) + credits > budget:
+    if _over_budget(db, credits, budget):
         return None
     _spend(db, sport, "eu:" + ",".join(markets), credits)   # log BEFORE the request: failed calls still count
     body, _ = _get(f"/sports/{sport}/odds/",
