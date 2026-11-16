@@ -1,8 +1,8 @@
 name: daily
 on:
   schedule:
-    - cron: "0 17 * * *"   # 1pm ET pregame digest
-    - cron: "0 21 * * *"   # 5pm ET refresh
+    - cron: "0 14 * * *"   # 9am ET morning digest before day games
+    - cron: "0 21 * * *"   # 5pm ET refresh before primetime/night games
   workflow_dispatch:
 
 permissions: read-all
@@ -21,4 +21,5 @@ jobs:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
           BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
