@@ -9,7 +9,8 @@ import time
 from . import db as dbmod
 from .fetch import odds as odds_api
 from .fetch import espn, context
-from .engine import score, picks as picks_mod, clv as clv_mod
+from .engine import score, picks as picks_mod, clv as clv_mod, validate, calibrate
+from .engine import odds_math as om
 from .notify import telegram
 from . import llm
 
@@ -228,6 +229,18 @@ def run(cfg):
             except Exception:
                 pass
         cands.extend(sport_cands)
+    # Cross-validation: compare Odds API implied prob vs ESPN's price for the
+    # same side; disagreeing sources lower consensus. Picks below min_consensus
+    # are dropped so nothing ships on a single divergent source.
+    if cfg.get("cross_check", {}).get("enabled", True):
+        cands = validate.apply_cross_check(cands, db, agree_tol=cfg["cross_check"]["agree_tol"])
+        cands = validate.consensus_filter(cands, min_consensus=cfg.get("min_consensus", 0.3))
+    # Win-rate calibration: empirical observed win rate by model_prob bin, so
+    # displayed win% matches historical reality, not just the model's opinion.
+    cands = [dict(c, model_prob=calibrate.calibrate(db, c["model_prob"]),
+                    edge=calibrate.calibrate(db, c["model_prob"]) - c["implied"],
+                    ev=om.ev_per_unit(calibrate.calibrate(db, c["model_prob"]), c["price"]))
+             for c in cands]
     # DFS watchlist: per-event player-prop calls (budget-guarded, 1 credit per market key)
     # watchlist entries with a blank event id are auto-filled with the first live event of that sport
     prop_cands = []
@@ -391,6 +404,7 @@ def run(cfg):
             "clv_delta": None, "result": None, "clv_excluded": 0,
         })
     dbmod.commit(db)
+    # push warnings (pre-digest failures); retry any failure immediately so nothing is silently dropped
     if failures:
         ok = telegram.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
         if not ok:
@@ -399,6 +413,9 @@ def run(cfg):
         failures.append("Telegram digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
     if not telegram.dfs_digest(dfs, event_notes):
         failures.append("Telegram props digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+    # deliver any failures that accumulated during digest delivery before the self-test
+    if failures:
+        ok = telegram.push("StatScout push failures", "\n".join(failures), priority=4, tags="warning")
     ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
     if not ok:
         failures.append("Telegram self-test push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")

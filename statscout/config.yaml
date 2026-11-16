@@ -36,7 +36,10 @@ weights:                     # five-category scoring weights (0-1), tuned by led
   roster_news: 0.20
   market_clv: 0.20
   # bankroll is a gate, not a scorer
-min_edge_to_pick: 0.0       # v1: log every candidate so the ledger can learn; raise once CLV data exists
+cross_check:            # cross-validation: Odds API implied prob vs ESPN price for same side
+  enabled: true          # compare sources; disagreement lowers consensus
+  agree_tol: 0.04        # implied-prob difference within which sources count as agreeing
+min_consensus: 0.3       # drop picks where sources strongly disagree (consensus below floor)
 
 bankroll:
   kelly_fraction: 0.125      # quarter Kelly floor
