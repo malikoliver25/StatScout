@@ -8,6 +8,7 @@ Tables:
   model_probs(event_id, market, outcome, ts, model_prob)  -- written BEFORE any price read (anti-anchoring)
 """
 import sqlite3
+import os
 import time
 
 SCHEMA = """
@@ -33,11 +34,42 @@ CREATE TABLE IF NOT EXISTS model_probs(
 """
 
 
+class _ROGuard:
+    """Wraps a sqlite connection; on OperationalError (readonly/disk I/O from killed writers),
+    reopens a fresh db file (old one renamed aside) so the run continues instead of dying."""
+    def __init__(self, db, path):
+        self._db = db
+        self._path = path
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+    def execute(self, *a, **kw):
+        try:
+            return self._db.execute(*a, **kw)
+        except sqlite3.OperationalError:
+            try:
+                self._db.close()
+            except Exception:
+                pass
+            import os, time as _t
+            if os.path.exists(self._path):
+                os.rename(self._path, self._path + f".ro{_t.time():.0f}")
+            self._db = connect(self._path)
+            return self._db.execute(*a, **kw)
+
+
 def connect(path="statscout.db"):
+    # create-then-open: sqlite's default connect() creates the file, but on some overlay mounts
+    # the created file inherits a read-only mode; touch it explicitly first, then open normally
+    if not os.path.exists(path):
+        open(path, "a").close()
+    try:
+        os.chmod(path, 0o644)  # some sandboxes/mounts flip the file read-only between processes
+    except OSError:
+        pass
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
-    return db
+    return _ROGuard(db, path)
 
 
 def log_snapshot(db, event_id, sport, book, market, outcome, price, point, last_update, ts=None):

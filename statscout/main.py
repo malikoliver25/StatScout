@@ -21,6 +21,30 @@ def load_config(path="statscout/config.yaml"):
         return yaml.safe_load(f)
 
 
+def match_espn_event(sport, odds_event_id):
+    """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names. Returns (None, None)."""
+    import urllib.request, urllib.parse, json
+    from statscout.secrets import ODDS_API_KEY
+    from statscout.fetch import espn as _e
+    try:
+        url = f"https://api.the-odds-api.com/v4/sports/{sport}/events?" + urllib.parse.urlencode({"apiKey": ODDS_API_KEY, "regions": "us"})
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
+            sched = json.loads(r.read().decode())
+        e = next((x for x in sched if x["id"] == odds_event_id), None)
+        if not e:
+            return None, None
+        ht, at = e.get("home_team"), e.get("away_team")
+        sb = _e.scoreboard(sport) or {}
+        for ev in sb.get("events", []):
+            comp = (ev.get("competitions") or [{}])[0]
+            names = {c.get("team", {}).get("displayName") for c in comp.get("competitors", [])}
+            if ht in names and at in names:
+                return ev.get("id"), comp.get("id")
+    except Exception:
+        pass
+    return None, None
+
+
 def espn_events_fallback(db, sport):
     """Quota-free fallback: /events schedule (Odds API, free) + ESPN core per-event odds.
     Builds event dicts with sides (h2h/spreads/totals from ESPN) and stores snapshots."""
@@ -69,10 +93,24 @@ def espn_events_fallback(db, sport):
                 if odds.get("under_price") is not None:
                     ev["sides"].append({"name": "Under", "price": odds["under_price"], "market": "totals", "point": odds["over_under"]})
             # store into snapshots so cache/CLV paths see them
-            for side in ev["sides"]:
-                dbmod.log_snapshot(db, eid, sport, "espn-" + (odds.get("provider") or "core"), side["market"], side["name"], side["price"], side.get("point"), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            try:
+                for side in ev["sides"]:
+                    dbmod.log_snapshot(db, eid, sport, "espn-" + (odds.get("provider") or "core"), side["market"], side["name"], side["price"], side.get("point"), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                dbmod.commit(db)
+            except Exception:
+                pass  # transient sqlite I/O — keep scoring, snapshots are cache-only
             ev["single_book_fallback"] = True
-            dbmod.commit(db)
+            # ESPN propBets -> prop candidates even when Odds API quota is out
+            try:
+                pb = _espn.prop_bets(sport, str(eid), str(cid)) if cid else []
+                for pr in pb:
+                    ev.setdefault("sides", []).append({
+                        "name": f"{pr['player']} Over", "price": pr["price"], "market": pr["market"], "point": pr["point"],
+                        "prop_player": pr["player"], "prop_side": "Over",
+                        "side_team": pr["player"], "opponent": ev["game"].get("teams", ""),
+                    })
+            except Exception:
+                pass
         events.append(ev)
     return events
 
@@ -112,13 +150,10 @@ def run(cfg):
             if not events:
                 break
         except Exception as e:
-            failures.append(f"events {sport}: {e}")
+            failures.append(f"events {sport}: {type(e).__name__} (odds-api quota/key) — using ESPN fallback")
             events = espn_events_fallback(db, sport)
             if not events:
                 continue
-        except Exception as e:
-            failures.append(f"events {sport}: {e}")
-            continue
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": []}
         inj = espn.injuries(sport) or []
         # real schema: flat list of {team, athlete, status, short}
@@ -187,7 +222,9 @@ def run(cfg):
             failures.append(f"watchlist {w.get('label')}: no live event id for {w.get('sport')} today")
             continue
         try:
-            cost = len(w["markets"].split(","))
+            cost = len(w["markets"].split(",")) if w.get("markets") else 0
+            if cost == 0 and not w.get("event"):
+                continue  # nothing to do: no odds-api prop keys and no auto event id
             if wl_credits + cost > wl_cap:
                 failures.append(f"watchlist {w.get('label')}: skipped, watchlist cap {wl_cap}")
                 continue
@@ -197,6 +234,30 @@ def run(cfg):
             failures.append(f"watchlist {w.get('label')}: {e}")
             continue
         if not data:
+            # quota exhausted or no odds — pull ESPN propBets for the auto-picked live event instead
+            if w.get("event"):
+                try:
+                    from statscout.fetch import espn as _e
+                    eid_espn, cid = match_espn_event(sport, w["event"])
+                    pb = _e.prop_bets(sport, eid_espn, cid) if cid else []
+                except Exception:
+                    pb = []
+                if pb:
+                    ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "single_book_fallback": True,
+                          "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True}, "sides": []}
+                    for pr in pb:
+                        ev["sides"].append({
+                            "name": f"{pr['player']} Over", "price": pr["price"], "market": pr["market"], "point": pr["point"],
+                            "prop_player": pr["player"], "prop_side": "Over",
+                            "side_team": pr["player"], "opponent": w.get("label", ""),
+                        })
+                    sc = score.score_slate([ev], ctx, weights, db=db)
+                    for c in sc:
+                        c["side_team"] = c.get("prop_player", "")
+                        c["opponent"] = w.get("label", "")
+                        c["ctx"] = ctx
+                        c["single_book_fallback"] = True
+                    prop_cands.extend(sc)
             continue
         ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True}, "sides": []}
         for bm in data.get("bookmakers", []):

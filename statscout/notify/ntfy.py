@@ -42,7 +42,7 @@ def fmt_pick(p: dict) -> str:
     why = p.get("reason") or "model vs market"
     ev = p.get("event_label") or p.get("_teams") or ""
     evtxt = f" [{ev}]" if ev else ""
-    out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | win {p['model_prob']:.0%}. {why}."
+    out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | model {p['model_prob']:.0%} vs market {p['implied']:.0%} (devigged). {why}."
     if p.get("single_book_fallback"):
         out += " [single-book fallback]"
     if p.get("summary"):
@@ -68,7 +68,7 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
         note = (event_notes or {}).get(p.get("event_id", ""), "")
         ev = p.get("event_label") or p.get("opponent") or ""
         evtxt = f" [{ev}]" if ev else ""
-        lines.append(f"{p['side']} {label}{line}{evtxt} @ {p['price']:+.0f} | win {p['model_prob']:.0%}")
+        lines.append(f"{p['side']} {label}{line}{evtxt} @ {p['price']:+.0f} | model {p['model_prob']:.0%} vs market {p['implied']:.0%}")
         note = p.get("summary") or note
         if note:
             lines.append(f"   {note}")

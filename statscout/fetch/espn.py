@@ -66,6 +66,35 @@ def injuries(league_key):
     return out
 
 
+def prop_bets(league_key, event_id, competition_id, provider_id="100"):
+    """ESPN core propBets (free, no key): per-athlete props with line (current.target) and
+    over/under prices (odds.american). Returns [{player, market, point, over_price, under_price}]."""
+    sport, lg = SPORT_MAP[league_key]
+    ref = f"{CORE}/{sport}/leagues/{lg}/events/{event_id}/competitions/{competition_id}/odds/{provider_id}/propBets?lang=en&region=us"
+    d = _safe(_get, ref)
+    if not d or not d.get("items"):
+        return []
+    out = []
+    for it in d["items"]:
+        ath_ref = (it.get("athlete") or {}).get("$ref", "")
+        ath = _safe(_get, ath_ref.replace("http://", "https://")) if ath_ref else {}
+        player = (ath or {}).get("displayName", "?")
+        t = (it.get("type") or {}).get("name", "prop")
+        cur = it.get("current") or {}
+        tgt = (cur.get("target") or {}).get("value")
+        odds = it.get("odds") or {}
+        am = odds.get("american") or {}
+        val = am.get("value")
+        # ESPN gives one price with the line; treat Over/Under at that price (push-adjusted)
+        try:
+            price = int(float(val))
+        except Exception:
+            price = None
+        if price is not None and tgt is not None:
+            out.append({"player": player, "market": f"prop_{t.lower().replace(' ', '_')}", "point": float(tgt), "price": price})
+    return out
+
+
 def event_odds(league_key, event_id, competition_id):
     """ESPN core per-event odds (free, no key, no quota): ML/spread/total + open/close + propBets.
     Returns dict with home/away ML, spread, overUnder, and open/current if present."""

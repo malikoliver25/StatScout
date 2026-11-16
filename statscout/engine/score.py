@@ -102,19 +102,24 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
         _other = {}
         for side in ev.get("sides", []):
             _other[side["name"]] = None
+        # pair sides per (market, outcome name) so multi-book duplicates don't break the two-way devig
         by_market = {}
         for side in ev.get("sides", []):
-            by_market.setdefault(side.get("market", "h2h"), []).append(side)
-        ev["_other_implied"] = {}
-        for mkt, sides in by_market.items():
-            if len(sides) == 2:
-                p1, p2 = om.breakeven_pct(sides[0]["price"]), om.breakeven_pct(sides[1]["price"])
+            by_market.setdefault((side.get("market", "h2h"), side["name"]), []).append(side)
+        ev["_devigged"] = {}
+        by_mkt = {}
+        for (mkt, name), group in by_market.items():
+            by_mkt.setdefault(mkt, {})[name] = group[0]["price"]  # first book's price per outcome
+        for mkt, outcomes in by_mkt.items():
+            if len(outcomes) == 2:
+                names = list(outcomes.keys())
+                p1, p2 = om.breakeven_pct(outcomes[names[0]]), om.breakeven_pct(outcomes[names[1]])
                 d1, d2 = om.devig_two_way(p1, p2)
-                ev["_other_implied"][sides[0]["name"]] = p2
-                ev["_other_implied"][sides[1]["name"]] = p1
-                ev.setdefault("_devigged", {})[sides[0]["name"]] = d1
-                ev["_devigged"][sides[0]["name"]] = d1
-                ev["_devigged"][sides[1]["name"]] = d2
+                ev["_devigged"][names[0]] = d1
+                ev["_devigged"][names[1]] = d2
+            elif len(outcomes) == 1:
+                nm = list(outcomes.keys())[0]
+                ev["_devigged"][nm] = om.breakeven_pct(outcomes[nm])  # single-sided market: raw implied
         for side in ev.get("sides", []):
             side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
             side_game["market"] = game.get("market", 0.5)  # market score is event-level (line movement), not per-side
