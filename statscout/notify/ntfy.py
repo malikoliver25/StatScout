@@ -5,7 +5,10 @@ import urllib.request
 
 from ..secrets import NTFY_TOPIC
 
-BASE = "https://ntfy.sh"
+import os as _os
+# Public ntfy.sh has per-topic daily quotas (429 when exhausted). Override with NTFY_BASE to use
+# a self-hosted or alternative public instance (e.g. https://ntfy.adminforge.de).
+BASE = _os.environ.get("NTFY_BASE", "https://ntfy.adminforge.de")
 
 # human-readable market labels for digest output
 MKT_LABEL = {

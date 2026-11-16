@@ -1,7 +1,7 @@
 """Secrets from env; if .env exists locally, load it (python-dotenv). Never print or commit."""
 try:
     from dotenv import load_dotenv
-    load_dotenv()
+    load_dotenv(override=True)
 except ImportError:
     pass
 import os
