@@ -62,6 +62,9 @@ def summarize_facts(event_label: str, facts: list[str], fallback: str, max_outpu
             else:
                 text = _call_chat(os.environ["OPENAI_API_KEY"], "https://api.openai.com/v1/chat/completions", "gpt-4o-mini", prompt, max_output_tokens, timeout)
             if text:
+                # Guard against models echoing the prompt back verbatim
+                if text.strip().startswith("You are a sports analyst") or "Event:" in text[:80] and "Facts:" in text[:200]:
+                    continue
                 return text
         except Exception:
             continue
