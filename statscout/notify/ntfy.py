@@ -43,6 +43,8 @@ def fmt_pick(p: dict) -> str:
     ev = p.get("event_label") or p.get("_teams") or ""
     evtxt = f" [{ev}]" if ev else ""
     out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | win {p['model_prob']:.0%}. {why}."
+    if p.get("single_book_fallback"):
+        out += " [single-book fallback]"
     if p.get("summary"):
         out += f" {p['summary']}"
     return out

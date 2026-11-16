@@ -78,11 +78,15 @@ def event_odds(league_key, event_id, competition_id):
     detail_url = it.get("$ref", "").replace("http://", "https://")
     # $ref already points at the provider-specific odds doc (…/odds/100?...) — use as-is
     full = _safe(_get, detail_url) if detail_url else it
+    home = full.get("homeTeamOdds") or {}
+    away = full.get("awayTeamOdds") or {}
     out = {
         "provider": (it.get("provider") or {}).get("name", "unknown"),
-        "home_ml": (full.get("homeTeamOdds") or {}).get("moneyLine"),
-        "away_ml": (full.get("awayTeamOdds") or {}).get("moneyLine"),
-        "spread": full.get("spread"),
+        # real prices only — never default -110
+        "home_ml": home.get("moneyLine"), "home_spread_price": home.get("spreadOdds"),
+        "away_ml": away.get("moneyLine"), "away_spread_price": away.get("spreadOdds"),
+        "spread_point": full.get("spread"),                    # home spread (away is its negation)
+        "over_price": full.get("overOdds"), "under_price": full.get("underOdds"),
         "over_under": full.get("overUnder"),
         "open": full.get("open"), "current": full.get("current"),
         "prop_bets": full.get("propBets", []),

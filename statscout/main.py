@@ -54,23 +54,24 @@ def espn_events_fallback(db, sport):
         ev = {"id": eid, "sport": sport, "home_team": e.get("home_team"), "away_team": e.get("away_team"), "game": {"roster": 0.5, "teams": f'{e.get("home_team","")} vs {e.get("away_team","")}'}, "sides": []}
         if odds and odds.get("home_ml"):
             ht, at = e.get("home_team"), e.get("away_team")
-            ev["sides"] += [
-                {"name": ht, "price": odds["home_ml"], "market": "h2h"},
-                {"name": at, "price": odds["away_ml"], "market": "h2h"},
-            ]
-            if odds.get("spread"):
+            # real prices only; skip any market whose real price is missing
+            ev["sides"] += [{"name": ht, "price": odds["home_ml"], "market": "h2h"}]
+            if odds.get("away_ml") is not None:
+                ev["sides"].append({"name": at, "price": odds["away_ml"], "market": "h2h"})
+            if odds.get("spread_point") is not None and odds.get("home_spread_price") is not None:
                 ev["sides"] += [
-                    {"name": ht, "price": -110, "market": "spreads", "point": odds["spread"]},
-                    {"name": at, "price": -110, "market": "spreads", "point": -odds["spread"]},
+                    {"name": ht, "price": odds["home_spread_price"], "market": "spreads", "point": odds["spread_point"]},
+                    {"name": at, "price": odds.get("away_spread_price") if odds.get("away_spread_price") is not None else -odds["home_spread_price"], "market": "spreads", "point": -odds["spread_point"]},
                 ]
-            if odds.get("over_under"):
-                ev["sides"] += [
-                    {"name": "Over", "price": -110, "market": "totals", "point": odds["over_under"]},
-                    {"name": "Under", "price": -110, "market": "totals", "point": odds["over_under"]},
-                ]
+            if odds.get("over_under") is not None:
+                if odds.get("over_price") is not None:
+                    ev["sides"].append({"name": "Over", "price": odds["over_price"], "market": "totals", "point": odds["over_under"]})
+                if odds.get("under_price") is not None:
+                    ev["sides"].append({"name": "Under", "price": odds["under_price"], "market": "totals", "point": odds["over_under"]})
             # store into snapshots so cache/CLV paths see them
             for side in ev["sides"]:
                 dbmod.log_snapshot(db, eid, sport, "espn-" + (odds.get("provider") or "core"), side["market"], side["name"], side["price"], side.get("point"), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            ev["single_book_fallback"] = True
             dbmod.commit(db)
         events.append(ev)
     return events
@@ -154,7 +155,8 @@ def run(cfg):
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
             c["side_team"] = c["side"]
             c["opponent"] = next((t for t in teams if t != c["side"]), "")
-            c["event_label"] = c.get("_teams", "")   # "Home vs Away" shown on every pick line
+            c["event_label"] = c.get("_teams", "")
+            c["single_book_fallback"] = bool(ev.get("single_book_fallback"))  # ESPN fallback = single book (DraftKings); no line-shop
         cands.extend(sport_cands)
     # DFS watchlist: per-event player-prop calls (budget-guarded, 1 credit per market key)
     # watchlist entries with a blank event id are auto-filled with the first live event of that sport
