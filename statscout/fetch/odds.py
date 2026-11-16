@@ -12,6 +12,12 @@ BASE = "https://api.the-odds-api.com/v4"
 
 MONTHLY_CAP = 480   # Starter pool is 500/mo, resets the 1st; 20-credit margin for manual probes/drift
 
+
+def _over_budget(db, cost, budget):
+    """True when either the daily cap or the monthly pool can't cover the call."""
+    return dbmod.daily_credits(db) + cost > budget or dbmod.monthly_credits(db) + cost > MONTHLY_CAP
+
+
 class BudgetExceeded(Exception):
     pass
 
