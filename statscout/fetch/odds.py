@@ -1,15 +1,6 @@
 """The Odds API v4 client. Free tier: 500 credits/mo.
-
-- Events call: `bookmakers=` with our 10 keys = 1 region equivalent -> h2h/spreads/totals included, 3 credits/sport.
-- Per-event markets (props/derivatives/outrights): 1 credit each, watchlist only.
-- Pinnacle (`eu`) fetched separately on cadence for CLV closes; never mixed into the main region.
-- Credit log written to SQLite on every call; hard daily budget enforced before calling.
+…
 """
-MONTHLY_CAP = 480   # Starter pool is 500/mo, resets the 1st; 20-credit margin for manual probes/drift
-
-def _over_budget(db, cost, budget):
-    """True when either the daily cap or the monthly pool can't cover the call."""
-    return dbmod.daily_credits(db) + cost > budget or dbmod.monthly_credits(db) + cost > MONTHLY_CAP
 import time
 import urllib.parse
 import urllib.request
@@ -19,6 +10,7 @@ from ..secrets import ODDS_API_KEY
 
 BASE = "https://api.the-odds-api.com/v4"
 
+MONTHLY_CAP = 480   # Starter pool is 500/mo, resets the 1st; 20-credit margin for manual probes/drift
 
 class BudgetExceeded(Exception):
     pass
@@ -64,14 +56,10 @@ def _spend(db, sport, market, credits):
 def quota_remaining():
     """Quota-free pre-flight: GET /sports and read x-requests-remaining. Returns None on error."""
     try:
-        _body, _ = _get("/sports/", {})
-        # _get doesn't expose headers; do a direct call for headers
-        import urllib.request as _u
-        with _u.urlopen(req, timeout=10) as r:
-            remaining = r.headers.get("x-requests-remaining")
-            if remaining is None:
-                return None   # header missing (plan change, etc.) -> unknown, never default to 0
-            return int(remaining)
+        _, remaining = _get("/sports/", {})
+        if remaining is None:
+            return None   # header missing (plan change, etc.) -> unknown, never default to 0
+        return int(remaining)
     except Exception:
         return None
 
