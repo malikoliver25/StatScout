@@ -78,7 +78,7 @@ def main():
         dbmod.commit(db)
     elif args.cmd == "selftest":
         # prove the chain end to end: config load -> ntfy push -> db write/read
-        from .notify import ntfy
+        from .notify import telegram as ntfy
         ok_push = ntfy.push("StatScout self-test", "selftest ping — if you see this, ntfy is wired", priority=5, tags="white_check_mark")
         db = dbmod.connect()
         dbmod.log_credit(db, "selftest", "selftest", 0)

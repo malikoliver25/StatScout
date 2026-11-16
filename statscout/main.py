@@ -10,7 +10,7 @@ from . import db as dbmod
 from .fetch import odds as odds_api
 from .fetch import espn, context
 from .engine import score, picks as picks_mod, clv as clv_mod
-from .notify import ntfy
+from .notify import telegram as ntfy
 from . import llm
 
 import yaml
