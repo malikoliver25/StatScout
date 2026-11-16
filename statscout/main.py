@@ -154,7 +154,16 @@ def run(cfg):
             events = espn_events_fallback(db, sport)
             if not events:
                 continue
-        ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": []}
+        ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {}}
+        if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
+            try:
+                from statscout.fetch import context as _ctx
+                fc = _ctx.noaa_forecast(39.7392, -104.9903)  # default DEN; per-venue table overrides later
+                import re
+                m = re.search(r"(\d+) mph", str(fc.get("windSpeed", "")))
+                ctx["weather"] = {"wind_mph": int(m.group(1)) if m else 0}
+            except Exception:
+                ctx["weather"] = {}
         inj = espn.injuries(sport) or []
         # real schema: flat list of {team, athlete, status, short}
         ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i['status']})" for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable")]
@@ -177,6 +186,7 @@ def run(cfg):
                 ev["game"]["ratings"] = ratings_cache
                 ev["game"]["rating_name_map"] = rating_name_map
             ev.setdefault("game", {})["roster"] = 0.5
+            ev["game"]["weather"] = ctx.get("weather", {})
             if not ev.get("home_team") and ev.get("bookmakers"):
                 # cached path: derive team names from h2h outcomes of the first book
                 outs = next((m["outcomes"] for b in ev["bookmakers"] for m in b["markets"] if m["key"] == "h2h"), [])
@@ -206,6 +216,12 @@ def run(cfg):
             c["opponent"] = next((t for t in teams if t != c["side"]), "")
             c["event_label"] = c.get("_teams", "")
             c["single_book_fallback"] = bool(ev.get("single_book_fallback"))  # ESPN fallback = single book (DraftKings); no line-shop
+            try:
+                lag = dbmod.book_lag_minutes(db, c["event_id"], c.get("market", "h2h"), c["side"])
+                if lag is not None:
+                    c["ctx"]["steam_lag_min"] = lag   # measured last_update lag -> steam/stale-line play 2
+            except Exception:
+                pass
         cands.extend(sport_cands)
     # DFS watchlist: per-event player-prop calls (budget-guarded, 1 credit per market key)
     # watchlist entries with a blank event id are auto-filled with the first live event of that sport

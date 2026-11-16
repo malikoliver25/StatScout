@@ -62,6 +62,10 @@ def category_scores(game: dict, ctx: dict, weights: dict) -> dict:
     ctx_score = game.get("context", 0.5)
     if not trend_gate_ok(ctx.get("trend_checks", [True] * 8)):
         ctx_score = min(ctx_score, 0.5)  # unverified trend contributes nothing
+    # weather factor for outdoor sports (wind > temp > precip) from NOAA, if provided
+    wx = game.get("weather") or {}
+    if wx.get("wind_mph") is not None and wx["wind_mph"] >= 15:
+        ctx_score = max(0.0, ctx_score - 0.1)
     s["context"] = ctx_score
     # category 3 roster/news: injuries + <6h news flags
     # category 3 roster/news: injuries + <6h news flags move the score down from neutral;

@@ -8,7 +8,7 @@ from .engine import odds_math as om
 
 def main():
     ap = argparse.ArgumentParser(prog="statscout")
-    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest"])
+    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health"])
     ap.add_argument("--config", default="statscout/config.yaml")
     ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
     ap.add_argument("--k", type=int, default=2)
@@ -32,6 +32,16 @@ def main():
     elif args.cmd == "roundrobin":
         legs = [float(x) for x in args.legs.split(",") if x]
         print(om.round_robin(legs, args.k))
+    elif args.cmd == "health":
+        from statscout.fetch import odds as _odds
+        from statscout import llm as _llm
+        db = dbmod.connect()
+        print("odds-api remaining:", _odds.quota_remaining())
+        print("credits used today:", dbmod.daily_credits(db))
+        print("llm providers:", _llm._providers() or "none configured (template fallback)")
+        print("picks today:", db.execute("SELECT COUNT(*) FROM picks WHERE date(ts,'unixepoch')=date('now')").fetchone()[0])
+        clv = clv_mod.rolling_clv(db)
+        print("rolling CLV:", {k: (round(v,4) if isinstance(v,float) else v) for k,v in clv.items()})
     elif args.cmd == "took":
         # manual "I took it" entry: CLV measures REAL bets, not hypothetical picks (competitor-matrix section 7)
         import time
