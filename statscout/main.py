@@ -51,7 +51,9 @@ def espn_events_fallback(db, sport):
     Reads odds inline from scoreboard competitions[0].odds — no second API call per event.
     No Odds API dependency — works when the quota is exhausted."""
     import time
+    import datetime
     from statscout.fetch import espn as _espn
+    today_str = datetime.date.today().isoformat()
     sb = _espn.scoreboard(sport) or {}
     events = []
     for ev in sb.get("events", [])[:12]:
@@ -59,6 +61,27 @@ def espn_events_fallback(db, sport):
         competitors = comp.get("competitors", [])
         if len(competitors) < 2:
             continue
+        # Skip events not happening today (avoid yesterday's finished games)
+        event_date = ev.get("date", "")
+        if event_date and not event_date.startswith(today_str):
+            continue
+        ht = competitors[0].get("team", {}).get("displayName", "")
+        at = competitors[1].get("team", {}).get("displayName", "")
+        eid = ev.get("id")
+        # Read odds inline from competition odds array (DraftKings via ESPN)
+        odds_list = comp.get("odds") or []
+        o = odds_list[0] if odds_list else {}
+        home_ml = None
+        away_ml = None
+        spread_point = None
+        home_spread_price = None
+        away_spread_price = None
+        over_under = None
+        over_price = None
+        under_price = None
+        moneyline = o.get("moneyline") or {}
+        home_ml_str = (moneyline.get("home") or {}).get("close", {}).get("odds")
+        away_ml_str = (moneyline.get("away") or {}).get("close", {}).get("odds")
         ht = competitors[0].get("team", {}).get("displayName", "")
         at = competitors[1].get("team", {}).get("displayName", "")
         eid = ev.get("id")

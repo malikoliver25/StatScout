@@ -148,7 +148,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price,
-                "event_label": ev.get("game", {}).get("teams") or ev.get("label") or (ev.get("home_team", "") + " vs " + ev.get("away_team", "")).strip(" vs"),
+                "event_label": ev.get("game", {}).get("teams") or ev.get("label") or ((ev.get("home_team") or "") + " vs " + (ev.get("away_team") or "")).strip(" vs"),
                 "market": market, "point": point,
                 "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"),
                 "model_prob": mp, "implied": implied, "implied_raw": cand_raw, "edge": e,
