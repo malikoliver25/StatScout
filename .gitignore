@@ -10,3 +10,4 @@ statscout.db
 LOCAL-SCHEDULE.md
 .venv/
 QUOTA-RUNBOOK.md
+*.db.ro*
