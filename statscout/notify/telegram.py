@@ -82,26 +82,43 @@ def send_message(chat_id: int, text: str) -> bool:
 
 
 def poll_and_run() -> str:
-    """Poll Telegram for /picks command. If found, run the pipeline and push picks.
+    """Poll Telegram for /picks command. If found, send today's picks from DB.
     Returns a status string."""
     from statscout import db as dbmod
-    from statscout import main as main_mod
 
     updates = get_updates()
     for upd in updates:
         msg = upd.get("message", {})
         text = msg.get("text", "").strip()
         chat_id = msg.get("chat", {}).get("id")
+        # Restrict to authorized chat only
+        if chat_id != TELEGRAM_CHAT_ID:
+            continue
         if text.lower() in ("/picks", "/picks@statscout_bot"):
-            # Run the pipeline inline
+            # Run-lock: prevent concurrent pipeline runs
+            import os, time, fcntl
+            lockfile = "/tmp/statcout_pipeline.lock"
+            try:
+                lock_fd = os.open(lockfile, os.O_CREAT | os.O_WRONLY)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except (OSError, BlockingIOError):
+                send_message(chat_id, "StatScout pipeline already running. Try again shortly.")
+                return "busy"
             try:
                 import yaml
                 cfg = yaml.safe_load(open("statscout/config.yaml"))
+                from statscout import main as main_mod
                 main_mod.run(cfg)
             except Exception as e:
                 send_message(chat_id, f"StatScout pipeline error: {e}")
                 return "error"
-            # Send the picks
+            finally:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    os.close(lock_fd)
+                except Exception:
+                    pass
+            # Send the picks from DB (don't re-run pipeline)
             db = dbmod.connect()
             picks = db.execute(
                 "SELECT * FROM picks WHERE date(ts,'unixepoch')=date('now') ORDER BY edge DESC"

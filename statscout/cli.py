@@ -8,7 +8,7 @@ from .engine import odds_math as om
 
 def main():
     ap = argparse.ArgumentParser(prog="statscout")
-    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health"])
+    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "listen"])
     ap.add_argument("--config", default="statscout/config.yaml")
     ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
     ap.add_argument("--k", type=int, default=2)
@@ -65,6 +65,9 @@ def main():
         n = dbmod.daily_credits(db)
         print(f"push={'OK' if ok_push else 'FAILED (set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env)'} db=OK credits_today={n:.0f}")
         print("selftest done — check your phone for the ping")
+    elif args.cmd == "listen":
+        # Telegram polling listener: /picks triggers pipeline and pushes picks
+        print(telegram.poll_and_run())
 
 
 if __name__ == "__main__":
