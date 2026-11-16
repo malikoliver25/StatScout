@@ -4,6 +4,7 @@ from .main import load_config, run
 from . import db as dbmod
 from .engine import clv as clv_mod
 from .engine import odds_math as om
+from .notify import telegram
 
 
 def main():
