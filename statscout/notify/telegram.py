@@ -1,12 +1,4 @@
-"""Telegram Bot push: free, unlimited, no daily quota (unlike ntfy public instances).
-One HTTPS POST per alert. Configure TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID in env.
-
-Setup (one time, ~2 minutes):
-  1. Message @BotFather on Telegram: /newbot -> copy the token.
-  2. Send your bot any message (e.g. /start).
-  3. GET https://api.telegram.org/bot<TOKEN>/getUpdates -> copy "chat"."id" -> TELEGRAM_CHAT_ID.
-  4. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env (or repo secrets for Actions).
-"""
+import json
 import urllib.parse
 import urllib.request
 import os as _os
@@ -49,6 +41,83 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
         except Exception:
             ok = False
     return ok
+
+
+def get_updates(offset: int | None = None, timeout: int = 10) -> list[dict]:
+    """Poll Telegram for new messages. Returns list of update dicts."""
+    if not TELEGRAM_BOT_TOKEN:
+        return []
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates"
+    params = {"timeout": timeout}
+    if offset is not None:
+        params["offset"] = offset
+    url += "?" + urllib.parse.urlencode(params)
+    try:
+        with urllib.request.urlopen(url, timeout=timeout + 5) as r:
+            d = json.loads(r.read().decode())
+    except Exception:
+        return []
+    return d.get("result", []) or []
+
+
+def send_message(chat_id: int, text: str) -> bool:
+    """Send a message to a specific chat ID."""
+    if not TELEGRAM_BOT_TOKEN:
+        return False
+    data = urllib.parse.urlencode({
+        "chat_id": chat_id,
+        "text": text,
+    }).encode()
+    req = urllib.request.Request(
+        API.format(token=TELEGRAM_BOT_TOKEN),
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def poll_and_run() -> str:
+    """Poll Telegram for /picks command. If found, run the pipeline and push picks.
+    Returns a status string."""
+    from statscout import db as dbmod
+    from statscout import main as main_mod
+
+    updates = get_updates()
+    for upd in updates:
+        msg = upd.get("message", {})
+        text = msg.get("text", "").strip()
+        chat_id = msg.get("chat", {}).get("id")
+        if text.lower() in ("/picks", "/picks@statscout_bot"):
+            # Run the pipeline inline
+            try:
+                import yaml
+                cfg = yaml.safe_load(open("statscout/config.yaml"))
+                main_mod.run(cfg)
+            except Exception as e:
+                send_message(chat_id, f"StatScout pipeline error: {e}")
+                return "error"
+            # Send the picks
+            db = dbmod.connect()
+            picks = db.execute(
+                "SELECT * FROM picks WHERE date(ts,'unixepoch')=date('now') ORDER BY edge DESC"
+            ).fetchall()
+            if not picks:
+                send_message(chat_id, "StatScout: No picks for today.")
+            else:
+                lines = ["StatScout picks (ranked by win%):\n"]
+                for p in picks:
+                    lines.append(
+                        f"{p['side']} — {p['market']} @ {p['entry_price']:+.0f} | "
+                        f"model {p['model_prob']:.0%} | edge {p['edge']:+.1%}"
+                    )
+                send_message(chat_id, "\n".join(lines))
+            return "sent"
+    return "no_command"
 
 
 def fmt_pick(p: dict) -> str:
@@ -106,3 +175,11 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
             lines.append(f"   {note}")
         lines.append("")
     return push("StatScout Player Props", "\n".join(lines))
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "poll":
+        print(poll_and_run())
+    else:
+        print("Usage: python -m statscout.notify.telegram poll")
