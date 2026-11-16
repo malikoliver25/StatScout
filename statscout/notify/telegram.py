@@ -6,7 +6,6 @@ import os as _os
 from ..secrets import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 
 API = "https://api.telegram.org/bot{token}/sendMessage"
-# Telegram message limit is 4096 chars; stay under to be safe.
 MAX_LEN = 4000
 
 
@@ -16,9 +15,7 @@ def _chunk(text: str, size: int = MAX_LEN):
 
 
 def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
-    """Send title + message to the configured chat. Returns True on success.
-    Plain text only: no parse_mode, so LLM prose, team labels, or brackets can
-    never break entity parsing and drop an entire digest."""
+    """Send title + message to the configured chat. Returns True on success."""
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return False
     text = f"{title}\n\n{message}" if title else message
@@ -91,47 +88,19 @@ def poll_and_run() -> str:
         msg = upd.get("message", {})
         text = msg.get("text", "").strip()
         chat_id = msg.get("chat", {}).get("id")
-        # Restrict to authorized chat only
         if chat_id != TELEGRAM_CHAT_ID:
             continue
         if text.lower() in ("/picks", "/picks@statscout_bot"):
-            # Run-lock: prevent concurrent pipeline runs
-            import os, time, fcntl
-            lockfile = "/tmp/statcout_pipeline.lock"
-            try:
-                lock_fd = os.open(lockfile, os.O_CREAT | os.O_WRONLY)
-                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except (OSError, BlockingIOError):
-                send_message(chat_id, "StatScout pipeline already running. Try again shortly.")
-                return "busy"
-            try:
-                import yaml
-                cfg = yaml.safe_load(open("statscout/config.yaml"))
-                from statscout import main as main_mod
-                main_mod.run(cfg)
-            except Exception as e:
-                send_message(chat_id, f"StatScout pipeline error: {e}")
-                return "error"
-            finally:
-                try:
-                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                    os.close(lock_fd)
-                except Exception:
-                    pass
-            # Send the picks from DB (don't re-run pipeline)
             db = dbmod.connect()
             picks = db.execute(
                 "SELECT * FROM picks WHERE date(ts,'unixepoch')=date('now') ORDER BY edge DESC"
             ).fetchall()
             if not picks:
-                send_message(chat_id, "StatScout: No picks for today.")
+                send_message(chat_id, "StatScout: No picks yet today — scheduled runs at 9am ET and 5pm ET.")
             else:
                 lines = ["StatScout picks (ranked by win%):\n"]
                 for p in picks:
-                    lines.append(
-                        f"{p['side']} — {p['market']} @ {p['entry_price']:+.0f} | "
-                        f"model {p['model_prob']:.0%} | edge {p['edge']:+.1%}"
-                    )
+                    lines.append(fmt_pick(p))
                 send_message(chat_id, "\n".join(lines))
             return "sent"
     return "no_command"
