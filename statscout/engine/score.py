@@ -134,7 +134,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             scores = category_scores(side_game, ctx, weights)
             mp = model_prob(scores, weights)
             if db is not None:
-                dbmod.log_model_prob(db, ev["id"], "h2h", side["name"], mp)  # anti-anchoring: before prices
+                dbmod.log_model_prob(db, ev["id"], side.get("market", "h2h"), side["name"], mp)  # anti-anchoring: before prices; real market
             price = side["price"]
             market = side.get("market", "h2h")
             point = side.get("point")
