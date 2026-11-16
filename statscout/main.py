@@ -147,13 +147,25 @@ def run(cfg):
             if not events:
                 continue
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {}}
-        if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
+        # Per-venue NOAA weather (free, no key)
+        if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "icehockey_nhl", "basketball_nba", "basketball_ncaab"):
             try:
                 from statscout.fetch import context as _ctx
-                fc = _ctx.noaa_forecast(39.7392, -104.9903)  # default DEN; per-venue table overrides later
                 import re
-                m = re.search(r"(\d+) mph", str(fc.get("windSpeed", "")))
-                ctx["weather"] = {"wind_mph": int(m.group(1)) if m else 0}
+                for ev in events:
+                    venue = (ev.get("game", {}).get("venue") or {})
+                    lat = venue.get("lat")
+                    lon = venue.get("lon")
+                    if lat and lon:
+                        fc = _ctx.noaa_forecast(lat, lon)
+                        m = re.search(r"(\d+) mph", str(fc.get("windSpeed", "")))
+                        wind_mph = int(m.group(1)) if m else 0
+                        ev.setdefault("game", {})["weather"] = {
+                            "wind_mph": wind_mph,
+                            "temp": fc.get("temperature"),
+                            "condition": fc.get("displayValue"),
+                        }
+                ctx["weather"] = ev.get("game", {}).get("weather", {})
             except Exception:
                 ctx["weather"] = {}
         inj = espn.injuries(sport) or []
@@ -164,6 +176,20 @@ def run(cfg):
         news_items += context.league_rss_headlines(sport, limit=15)  # Yahoo/CBS/Fox RSS, free
         ctx["event_news"] = []
         ctx["news_items"] = news_items  # full per-sport news list for LLM fact-building
+        # Google News RSS team-specific injury/news lookups (free, no key)
+        try:
+            for ev in events:
+                teams = [t for t in (ev.get("_teams") or ev.get("game", {}).get("teams", "")).split(" vs ") if t]
+                for team in teams[:2]:
+                    gn = context.google_news_rss(f"{team} injury")[:3]
+                    for n in gn:
+                        title = n.get("title", "")
+                        h = hashlib.sha1(title.encode()).hexdigest()
+                        if title and not dbmod.seen_news_hash(db, h):
+                            dbmod.mark_news(db, h, sport, title + " (Google News)")
+                            news_items.append({"title": title, "link": n.get("link"), "pubDate": n.get("pubDate")})
+        except Exception:
+            pass
         for a in news_items[:10]:
             import hashlib
             title = a.get("headline") or a.get("title") or ""
