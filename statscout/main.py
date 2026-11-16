@@ -174,10 +174,11 @@ def run(cfg):
         final = [p for p in final if p["edge"] >= min_edge]
     # per-event context notes: ONLY this event's teams' injuries + headlines (no cross-game leakage)
     event_notes = {}
+    last_ctx = ctx if "ctx" in dir() else {"injury_flags": []}
     for w in cfg.get("watchlist_events", []):
-        teams = [t.strip() for t in w.get("label", "").split(" vs ")]
-        inj = [f for f in ctx.get("injury_flags", []) if any(t in f for t in teams)]
-        news = [a.get("headline", "") for a in (espn.news(w["sport"]) or [])[:10] if any(t in a.get("headline", "") for t in teams)]
+        teams = [t.strip() for t in w.get("label", "").split(" vs ") if t.strip() and "vs" not in t.lower()]
+        inj = [f for f in last_ctx.get("injury_flags", []) if any(t in f for t in teams)]
+        news = [a.get("headline") or a.get("title", "") for a in (espn.news(w["sport"]) or [])[:10] if any(t in (a.get("headline") or a.get("title") or "") for t in teams)]
         parts = []
         if inj:
             parts.append("injuries: " + "; ".join(inj[:4]))
@@ -196,8 +197,10 @@ def run(cfg):
                 continue
             pctx = p.get("ctx") or ctx
             facts = []
-            ev_teams = (p.get("event_label") or "").split(" vs ")
-            facts += [f for f in pctx.get("injury_flags", []) if any(t in f for t in ev_teams)][:4]
+            ev_teams = [t for t in (p.get("event_label") or "").split(" vs ") if t]
+            st = p.get("side_team") or ""
+            opp = p.get("opponent") or ""
+            facts += [f for f in pctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f) or (ev_teams and any(t in f for t in ev_teams))][:4]
             facts += [n.get("title", "") for n in (pctx.get("event_news") or [])[:3]]
             facts += [n.get("headline") or n.get("title", "") for n in (pctx.get("news_items") or []) if any(t in (n.get("headline") or n.get("title") or "") for t in ev_teams)][:3]
             fb = p.get("summary") or ""
