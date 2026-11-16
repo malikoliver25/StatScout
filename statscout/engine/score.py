@@ -103,10 +103,12 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
         for side in ev.get("sides", []):
             _other[side["name"]] = None
         # pair sides per (market, outcome name) so multi-book duplicates don't break the two-way devig
+        # pair sides per (market, outcome name) so multi-book duplicates don't break the two-way devig
         by_market = {}
         for side in ev.get("sides", []):
             by_market.setdefault((side.get("market", "h2h"), side["name"]), []).append(side)
-        ev["_devigged"] = {}
+        ev["_devigged"] = {}       # keyed by (market, outcome name): totals "Over" must not collide with a prop "Over"
+        ev["_raw_keys"] = set()    # single-sided markets, labeled raw in the digest
         by_mkt = {}
         for (mkt, name), group in by_market.items():
             by_mkt.setdefault(mkt, {})[name] = group[0]["price"]  # first book's price per outcome
@@ -115,11 +117,12 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 names = list(outcomes.keys())
                 p1, p2 = om.breakeven_pct(outcomes[names[0]]), om.breakeven_pct(outcomes[names[1]])
                 d1, d2 = om.devig_two_way(p1, p2)
-                ev["_devigged"][names[0]] = d1
-                ev["_devigged"][names[1]] = d2
+                ev["_devigged"][(mkt, names[0])] = d1
+                ev["_devigged"][(mkt, names[1])] = d2
             elif len(outcomes) == 1:
                 nm = list(outcomes.keys())[0]
-                ev["_devigged"][nm] = om.breakeven_pct(outcomes[nm])  # single-sided market: raw implied
+                ev["_devigged"][(mkt, nm)] = om.breakeven_pct(outcomes[nm])
+                ev["_raw_keys"].add((mkt, nm))
         for side in ev.get("sides", []):
             side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
             side_game["market"] = game.get("market", 0.5)  # market score is event-level (line movement), not per-side
@@ -135,14 +138,16 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             price = side["price"]
             market = side.get("market", "h2h")
             point = side.get("point")
-            implied = ev.get("_devigged", {}).get(side["name"], om.breakeven_pct(price))
+            key = (market, side["name"])
+            implied = ev.get("_devigged", {}).get(key, om.breakeven_pct(price))
+            cand_raw = key in ev.get("_raw_keys", set())
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price,
                 "event_label": ev.get("game", {}).get("teams") or ev.get("label") or (ev.get("home_team", "") + " vs " + ev.get("away_team", "")).strip(" vs"),
                 "market": market, "point": point,
                 "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"),
-                "model_prob": mp, "implied": implied, "edge": e,
+                "model_prob": mp, "implied": implied, "implied_raw": cand_raw, "edge": e,
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
             })
     return out
