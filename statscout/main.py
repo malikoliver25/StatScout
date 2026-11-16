@@ -162,13 +162,6 @@ def espn_events_fallback(db, sport):
     return events
 
 
-def cached_events_for_sport(db, sport):
-    """Rebuild event structure from cached SQLite snapshots (budget fallback).
-    Used when Odds API quota is exhausted, before falling back to ESPN."""
-    from statscout.fetch import odds as odds_api
-    return odds_api.cached_events(db, sport, max_age_min=24 * 60)
-
-
 def run(cfg):
     db = dbmod.connect()
     ratings_cache = score.load_team_ratings("data/raptor.csv") if cfg.get("use_team_ratings", True) else {}
@@ -206,7 +199,7 @@ def run(cfg):
         except odds_api.BudgetExceeded:
             failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget})")
             # Graceful degradation: cached snapshots first, then ESPN fallback
-            events = cached_events_for_sport(db, sport)
+            events = dbmod.cached_events(db, sport, max_age_min=24 * 60)
             if not events:
                 events = espn_events_fallback(db, sport)
             if not events:
