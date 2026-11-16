@@ -8,7 +8,7 @@ from .engine import odds_math as om
 
 def main():
     ap = argparse.ArgumentParser(prog="statscout")
-    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "broadcast"])
+    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health"])
     ap.add_argument("--config", default="statscout/config.yaml")
     ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
     ap.add_argument("--k", type=int, default=2)
@@ -32,8 +32,6 @@ def main():
     elif args.cmd == "roundrobin":
         legs = [float(x) for x in args.legs.split(",") if x]
         print(om.round_robin(legs, args.k))
-    # Removed broadcast (Stripe/SMS paid delivery) — Telegram is the single notification channel now.
-
     elif args.cmd == "health":
         from statscout.fetch import odds as _odds
         from statscout import llm as _llm
@@ -43,7 +41,7 @@ def main():
         print("llm providers:", _llm._providers() or "none configured (template fallback)")
         print("picks today:", db.execute("SELECT COUNT(*) FROM picks WHERE date(ts,'unixepoch')=date('now')").fetchone()[0])
         clv = clv_mod.rolling_clv(db)
-        print("rolling CLV:", {k: (round(v,4) if isinstance(v,float) else v) for k,v in clv.items()})
+        print("rolling CLV:", {k: (round(v, 4) if isinstance(v, float) else v) for k, v in clv.items()})
     elif args.cmd == "took":
         # manual "I took it" entry: CLV measures REAL bets, not hypothetical picks (competitor-matrix section 7)
         import time
@@ -58,15 +56,16 @@ def main():
         })
         dbmod.commit(db)
     elif args.cmd == "selftest":
-        # prove the chain end to end: config load -> ntfy push -> db write/read
-        from .notify import telegram as ntfy
-        ok_push = ntfy.push("StatScout self-test", "selftest ping — if you see this, ntfy is wired", priority=5, tags="white_check_mark")
+        # prove the chain end to end: config load -> Telegram push -> db write/read
+        from .notify import telegram
+        ok_push = telegram.push("StatScout self-test", "selftest ping — Telegram is wired", priority=5, tags="white_check_mark")
         db = dbmod.connect()
         dbmod.log_credit(db, "selftest", "selftest", 0)
         dbmod.commit(db)
         n = dbmod.daily_credits(db)
         print(f"push={'OK' if ok_push else 'FAILED (set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env)'} db=OK credits_today={n:.0f}")
         print("selftest done — check your phone for the ping")
+
 
 if __name__ == "__main__":
     main()

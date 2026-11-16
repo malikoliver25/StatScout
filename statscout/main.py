@@ -10,7 +10,7 @@ from . import db as dbmod
 from .fetch import odds as odds_api
 from .fetch import espn, context
 from .engine import score, picks as picks_mod, clv as clv_mod
-from .notify import telegram as ntfy
+from .notify import telegram
 from . import llm
 
 import yaml
@@ -307,7 +307,7 @@ def run(cfg):
         try:
             odds_api.pinnacle_close(db, sport, budget=budget)
         except Exception as e:
-            ntfy.push("StatScout fetch error", f"pinnacle_close {sport}: {e}", priority=4, tags="warning")
+            telegram.push("StatScout fetch error", f"pinnacle_close {sport}: {e}", priority=4, tags="warning")
     # backfill CLV for open picks (incl. manual 'took' entries) from the latest Pinnacle close snapshot
     for p in db.execute("SELECT id, event_id, market, outcome, entry_price, entry_point, clv_delta FROM picks WHERE clv_delta IS NULL AND result IS NULL"):
         close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["outcome"])
@@ -392,17 +392,16 @@ def run(cfg):
         })
     dbmod.commit(db)
     if failures:
-        ok = ntfy.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
+        ok = telegram.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
         if not ok:
             failures.append("Telegram warnings push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
-    if not ntfy.digest(final):
+    if not telegram.digest(final):
         failures.append("Telegram digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
-    if not ntfy.dfs_digest(dfs, event_notes):
+    if not telegram.dfs_digest(dfs, event_notes):
         failures.append("Telegram props digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
-    ok = ntfy.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
+    ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
     if not ok:
         failures.append("Telegram self-test push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
-
 
 
 def main():
