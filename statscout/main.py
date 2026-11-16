@@ -47,71 +47,57 @@ def match_espn_event(sport, odds_event_id):
 
 
 def espn_events_fallback(db, sport):
-    """Quota-free fallback: /events schedule (Odds API, free) + ESPN core per-event odds.
-    Builds event dicts with sides (h2h/spreads/totals from ESPN) and stores snapshots."""
-    import urllib.request, urllib.parse, json, time
-    from statscout.secrets import ODDS_API_KEY
+    """Quota-free fallback: ESPN scoreboard schedule + ESPN core per-event odds.
+    Builds event dicts with sides (h2h/spreads/totals from ESPN) and stores snapshots.
+    No Odds API dependency — works when the quota is exhausted."""
+    import time
     from statscout.fetch import espn as _espn
-    try:
-        url = f"https://api.the-odds-api.com/v4/sports/{sport}/events?" + urllib.parse.urlencode({"apiKey": ODDS_API_KEY, "regions": "us"})
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
-            sched = json.loads(r.read().decode())
-    except Exception:
-        return []
+    sb = _espn.scoreboard(sport) or {}
     events = []
-    for e in sched[:12]:
-        eid, cid = e["id"], None
-        odds = None
-        try:
-            sb = _espn.scoreboard(sport) or {}
-            ht, at = e.get("home_team"), e.get("away_team")
-            for ev in sb.get("events", []):
-                comp = (ev.get("competitions") or [{}])[0]
-                names = {c.get("team", {}).get("displayName") for c in comp.get("competitors", [])}
-                if ht in names and at in names:   # join by team names — odds-api hex ids never equal ESPN numeric ids
-                    cid = comp.get("id")
-                    eid = ev.get("id")  # ESPN's own numeric event id, required by the core odds endpoint
-                    break
-            if cid:
-                odds = _espn.event_odds(sport, eid, cid)
-        except Exception:
-            odds = None
-        ev = {"id": eid, "sport": sport, "home_team": e.get("home_team"), "away_team": e.get("away_team"), "game": {"roster": 0.5, "teams": f'{e.get("home_team","")} vs {e.get("away_team","")}'}, "sides": []}
-        if odds and odds.get("home_ml"):
-            ht, at = e.get("home_team"), e.get("away_team")
-            # real prices only; skip any market whose real price is missing
+    for ev in sb.get("events", [])[:12]:
+        comp = (ev.get("competitions") or [{}])[0]
+        competitors = comp.get("competitors", [])
+        if len(competitors) < 2:
+            continue
+        ht = competitors[0].get("team", {}).get("displayName", "")
+        at = competitors[1].get("team", {}).get("displayName", "")
+        eid = ev.get("id")
+        cid = comp.get("id")
+        odds = _espn.event_odds(sport, eid, cid) if cid else None
+        ev = {"id": eid, "sport": sport, "home_team": ht, "away_team": at, "game": {"roster": 0.5, "teams": f"{ht} vs {at}"}, "sides": []}
+        if odds and odds.get("home_ml") is not None:
             ev["sides"] += [{"name": ht, "price": odds["home_ml"], "market": "h2h"}]
-            if odds.get("away_ml") is not None:
-                ev["sides"].append({"name": at, "price": odds["away_ml"], "market": "h2h"})
-            if odds.get("spread_point") is not None and odds.get("home_spread_price") is not None:
-                ev["sides"] += [
-                    {"name": ht, "price": odds["home_spread_price"], "market": "spreads", "point": odds["spread_point"]},
-                    {"name": at, "price": odds.get("away_spread_price") if odds.get("away_spread_price") is not None else -odds["home_spread_price"], "market": "spreads", "point": -odds["spread_point"]},
-                ]
-            if odds.get("over_under") is not None:
-                if odds.get("over_price") is not None:
-                    ev["sides"].append({"name": "Over", "price": odds["over_price"], "market": "totals", "point": odds["over_under"]})
-                if odds.get("under_price") is not None:
-                    ev["sides"].append({"name": "Under", "price": odds["under_price"], "market": "totals", "point": odds["over_under"]})
-            # store into snapshots so cache/CLV paths see them
-            try:
-                for side in ev["sides"]:
-                    dbmod.log_snapshot(db, eid, sport, "espn-" + (odds.get("provider") or "core"), side["market"], side["name"], side["price"], side.get("point"), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-                dbmod.commit(db)
-            except Exception:
-                pass  # transient sqlite I/O — keep scoring, snapshots are cache-only
-            ev["single_book_fallback"] = True
-            # ESPN propBets -> prop candidates even when Odds API quota is out
-            try:
-                pb = _espn.prop_bets(sport, str(eid), str(cid)) if cid else []
-                for pr in pb:
-                    ev.setdefault("sides", []).append({
-                        "name": f"{pr['player']} Over", "price": pr["price"], "market": pr["market"], "point": pr["point"],
-                        "prop_player": pr["player"], "prop_side": "Over",
-                        "side_team": pr["player"], "opponent": ev["game"].get("teams", ""),
-                    })
-            except Exception:
-                pass
+        if odds.get("away_ml") is not None:
+            ev["sides"].append({"name": at, "price": odds["away_ml"], "market": "h2h"})
+        if odds.get("spread_point") is not None and odds.get("home_spread_price") is not None:
+            ev["sides"] += [
+                {"name": ht, "price": odds["home_spread_price"], "market": "spreads", "point": odds["spread_point"]},
+                {"name": at, "price": odds.get("away_spread_price") if odds.get("away_spread_price") is not None else -odds["home_spread_price"], "market": "spreads", "point": -odds["home_spread_price"]},
+            ]
+        if odds.get("over_under") is not None:
+            if odds.get("over_price") is not None:
+                ev["sides"].append({"name": "Over", "price": odds["over_price"], "market": "totals", "point": odds["over_under"]})
+            if odds.get("under_price") is not None:
+                ev["sides"].append({"name": "Under", "price": odds["under_price"], "market": "totals", "point": odds["over_under"]})
+        # store into snapshots so cache/CLV paths see them
+        try:
+            for side in ev["sides"]:
+                dbmod.log_snapshot(db, eid, sport, "draftkings", side["market"], side["name"], side["price"], side.get("point"), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            dbmod.commit(db)
+        except Exception:
+            pass  # transient sqlite I/O — keep scoring, snapshots are cache-only
+        ev["single_book_fallback"] = True
+        # ESPN propBets -> prop candidates even when Odds API quota is out
+        try:
+            pb = _espn.prop_bets(sport, str(eid), str(cid)) if cid else []
+            for pr in pb:
+                ev.setdefault("sides", []).append({
+                    "name": f"{pr['player']} Over", "price": pr["price"], "market": pr["market"], "point": pr["point"],
+                    "prop_player": pr["player"], "prop_side": "Over",
+                    "side_team": pr["player"], "opponent": ev["game"].get("teams", ""),
+                })
+        except Exception:
+            pass
         events.append(ev)
     return events
 
@@ -154,7 +140,7 @@ def run(cfg):
             failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget})")
             events = espn_events_fallback(db, sport)  # free /events schedule + ESPN core odds
             if not events:
-                break
+                continue  # one sport offseason shouldn't kill the rest
         except Exception as e:
             failures.append(f"events {sport}: {type(e).__name__} (odds-api quota/key) — using ESPN fallback")
             events = espn_events_fallback(db, sport)
@@ -201,7 +187,11 @@ def run(cfg):
             ev["_teams"] = ev["game"]["teams"]
             ev.setdefault("sides", [])
             for bm in ev.get("bookmakers", []):
-                if bm["key"] not in cfg["my_books"]:
+                bkey = bm["key"]
+                if bkey.startswith("espn-"):
+                    bkey = bkey[len("espn-"):]
+                bm = dict(bm, key=bkey)  # normalize espn-DraftKings -> draftkings for my_books match
+                if bkey not in cfg["my_books"]:
                     continue
                 for m in bm.get("markets", []):
                     if m["key"] not in ("h2h", "spreads", "totals"):

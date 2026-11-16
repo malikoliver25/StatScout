@@ -7,7 +7,7 @@ leagues:
   # rotation cycles through active-in-season leagues; WNBA and MLB are offseason in Nov (Odds API active=False),
   # so they slot in automatically when their seasons start. Stats/news side covers all 7 daily regardless.
   rotation: [basketball_nba, americanfootball_nfl, icehockey_nhl, basketball_ncaab, americanfootball_ncaaf, basketball_wnba, baseball_mlb]
-  daily_sports: 3            # hard cap on odds calls per day: 3 sports x 3 credits = 9 + 3 Pinnacle + 6 watchlist = 18
+  daily_sports: 5            # hard cap on odds calls per day: 5 sports x 3 credits = 15 + 3 Pinnacle + 6 watchlist = 24
 watchlist_events:            # DFS props: per-event market calls (1 credit per market key per region); budget-guarded.
   # event: "" = auto-pick the first live event of that sport from today's odds call (recommended; hardcoded IDs expire).
   # NOTE: while the Odds API quota is exhausted (until the 1st of the month), props come from ESPN's free propBets instead.
