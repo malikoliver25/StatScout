@@ -22,7 +22,7 @@ SPORT_MAP = {
 }
 
 
-def _get(url, timeout=20):
+def _get(url, timeout=8):
     req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode())

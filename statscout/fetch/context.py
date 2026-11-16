@@ -2,6 +2,7 @@
 import json
 import urllib.request
 import xml.etree.ElementTree as ET
+from . import espn
 
 
 def http_get(url, timeout=15, tries=2):
@@ -113,3 +114,25 @@ def cfbd_lines(year, week, bearer):
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {bearer}"})
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.loads(r.read().decode())
+
+
+def combined_news(league_key: str, limit: int = 30) -> list[dict]:
+    """Merge ESPN news + Yahoo/CBS/Fox RSS headlines for a league, deduped by title.
+    Returns list of {title, link, pubDate, source} dicts."""
+    items = []
+    seen = set()
+    for a in (espn.news(league_key) or []):
+        t = (a.get("headline") or a.get("title") or "").strip()
+        if t and t not in seen:
+            seen.add(t)
+            items.append({"title": t, "link": a.get("link"), "pubDate": a.get("pubDate"), "source": "espn"})
+        if len(items) >= limit:
+            return items
+    for n in league_rss_headlines(league_key, limit=limit):
+        t = (n.get("title") or "").strip()
+        if t and t not in seen:
+            seen.add(t)
+            items.append({"title": t, "link": n.get("link"), "pubDate": n.get("pubDate"), "source": "rss"})
+        if len(items) >= limit:
+            return items
+    return items

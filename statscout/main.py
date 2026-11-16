@@ -48,7 +48,7 @@ def match_espn_event(sport, odds_event_id):
 
 def espn_events_fallback(db, sport):
     """Quota-free fallback: ESPN scoreboard schedule + ESPN core per-event odds.
-    Builds event dicts with sides (h2h/spreads/totals from ESPN) and stores snapshots.
+    Reads odds inline from scoreboard competitions[0].odds — no second API call per event.
     No Odds API dependency — works when the quota is exhausted."""
     import time
     from statscout.fetch import espn as _espn
@@ -62,23 +62,52 @@ def espn_events_fallback(db, sport):
         ht = competitors[0].get("team", {}).get("displayName", "")
         at = competitors[1].get("team", {}).get("displayName", "")
         eid = ev.get("id")
-        cid = comp.get("id")
-        odds = _espn.event_odds(sport, eid, cid) if cid else None
+        # Read odds inline from competition odds array
+        odds_list = comp.get("odds") or []
+        o = odds_list[0] if odds_list else {}
+        home_ml = None
+        away_ml = None
+        spread_point = None
+        home_spread_price = None
+        away_spread_price = None
+        over_under = None
+        over_price = None
+        under_price = None
+        moneyline = o.get("moneyline") or {}
+        home_ml_str = (moneyline.get("home") or {}).get("close", {}).get("odds")
+        away_ml_str = (moneyline.get("away") or {}).get("close", {}).get("odds")
+        if home_ml_str:
+            try:
+                home_ml = int(home_ml_str)
+            except Exception:
+                home_ml = None
+        if away_ml_str:
+            try:
+                away_ml = int(away_ml_str)
+            except Exception:
+                away_ml = None
+        spread_point = o.get("spread")
+        if o.get("homeTeamOdds"):
+            try:
+                home_spread_price = int((o.get("homeTeamOdds") or {}).get("close", {}).get("odds"))
+            except Exception:
+                home_spread_price = None
+        # away spread price is opposite of home
+        if home_spread_price is not None:
+            away_spread_price = -home_spread_price
+        over_under = o.get("overUnder")
+        # moneyline doesn't have over/under prices; use spread close as proxy for totals? No — skip totals if no price
         ev = {"id": eid, "sport": sport, "home_team": ht, "away_team": at, "game": {"roster": 0.5, "teams": f"{ht} vs {at}"}, "sides": []}
-        if odds and odds.get("home_ml") is not None:
-            ev["sides"] += [{"name": ht, "price": odds["home_ml"], "market": "h2h"}]
-        if odds.get("away_ml") is not None:
-            ev["sides"].append({"name": at, "price": odds["away_ml"], "market": "h2h"})
-        if odds.get("spread_point") is not None and odds.get("home_spread_price") is not None:
+        if home_ml is not None:
+            ev["sides"] += [{"name": ht, "price": home_ml, "market": "h2h"}]
+        if away_ml is not None:
+            ev["sides"].append({"name": at, "price": away_ml, "market": "h2h"})
+        if spread_point is not None and home_spread_price is not None:
             ev["sides"] += [
-                {"name": ht, "price": odds["home_spread_price"], "market": "spreads", "point": odds["spread_point"]},
-                {"name": at, "price": odds.get("away_spread_price") if odds.get("away_spread_price") is not None else -odds["home_spread_price"], "market": "spreads", "point": -odds["home_spread_price"]},
+                {"name": ht, "price": home_spread_price, "market": "spreads", "point": spread_point},
+                {"name": at, "price": away_spread_price, "market": "spreads", "point": -spread_point},
             ]
-        if odds.get("over_under") is not None:
-            if odds.get("over_price") is not None:
-                ev["sides"].append({"name": "Over", "price": odds["over_price"], "market": "totals", "point": odds["over_under"]})
-            if odds.get("under_price") is not None:
-                ev["sides"].append({"name": "Under", "price": odds["under_price"], "market": "totals", "point": odds["over_under"]})
+        # Skip totals from scoreboard — no reliable over/under price in scoreboard data
         # store into snapshots so cache/CLV paths see them
         try:
             for side in ev["sides"]:
@@ -87,17 +116,6 @@ def espn_events_fallback(db, sport):
         except Exception:
             pass  # transient sqlite I/O — keep scoring, snapshots are cache-only
         ev["single_book_fallback"] = True
-        # ESPN propBets -> prop candidates even when Odds API quota is out
-        try:
-            pb = _espn.prop_bets(sport, str(eid), str(cid)) if cid else []
-            for pr in pb:
-                ev.setdefault("sides", []).append({
-                    "name": f"{pr['player']} Over", "price": pr["price"], "market": pr["market"], "point": pr["point"],
-                    "prop_player": pr["player"], "prop_side": "Over",
-                    "side_team": pr["player"], "opponent": ev["game"].get("teams", ""),
-                })
-        except Exception:
-            pass
         events.append(ev)
     return events
 
@@ -152,7 +170,7 @@ def run(cfg):
             try:
                 from statscout.fetch import context as _ctx
                 import re
-                for ev in events:
+                for ev in events[:3]:
                     venue = (ev.get("game", {}).get("venue") or {})
                     lat = venue.get("lat")
                     lon = venue.get("lon")
@@ -178,7 +196,7 @@ def run(cfg):
         ctx["news_items"] = news_items  # full per-sport news list for LLM fact-building
         # Google News RSS team-specific injury/news lookups (free, no key)
         try:
-            for ev in events:
+            for ev in events[:3]:
                 teams = [t for t in (ev.get("_teams") or ev.get("game", {}).get("teams", "")).split(" vs ") if t]
                 for team in teams[:2]:
                     gn = context.google_news_rss(f"{team} injury")[:3]
@@ -198,7 +216,7 @@ def run(cfg):
             h = hashlib.sha1(title.encode()).hexdigest()
             if not dbmod.seen_news_hash(db, h):
                 dbmod.mark_news(db, h, sport, title)
-        for ev in events:
+        for ev in events[:3]:
             ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
             if sport == "basketball_nba" and ratings_cache:
                 ev["game"]["ratings"] = ratings_cache
@@ -347,6 +365,12 @@ def run(cfg):
                    (close["price"], time.time(), delta, p["id"]))
     dbmod.commit(db)   # persist CLV backfill; otherwise UPDATEs sit in an open transaction
 
+    # Grade unsettled picks using final scores from free league APIs (MLB statsapi, NHL api-web)
+    # Not an odds source — only used to mark pick results (win/loss) for calibration.
+    grading = calibrate.grade_unsettled_picks(db)
+    if grading["errors"]:
+        failures.append(f"pick grading errors: {grading['errors']}")
+
     # venue line-shop
     for c in cands:
         prices = {}
@@ -411,6 +435,13 @@ def run(cfg):
             p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
 
     for p in final:
+        # dedup: skip if this pick (event/market/outcome) was already logged today
+        existing = db.execute(
+            "SELECT 1 FROM picks WHERE event_id=? AND market=? AND outcome=? AND date(ts,'unixepoch')=date('now') LIMIT 1",
+            (p["event_id"], p.get("market", "h2h"), p["side"]),
+        ).fetchone()
+        if existing:
+            continue
         dbmod.log_pick(db, {
             "ts": time.time(), "event_id": p["event_id"], "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"),
             "model_prob": p["model_prob"], "implied_prob": p["implied"],
