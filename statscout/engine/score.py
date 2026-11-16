@@ -8,6 +8,31 @@ Anti-anchoring: engine calls db.log_model_prob BEFORE reading any market price.
 from . import odds_math as om
 from .. import db as dbmod
 
+def load_team_ratings(csv_path="data/raptor.csv"):
+    """Latest-season RAPTOR/elo per team from a cached 538/nflverse CSV. Returns {team_abbr: rating}."""
+    import csv, os
+    if not os.path.exists(csv_path):
+        return {}
+    out = {}
+    with open(csv_path) as f:
+        for row in csv.DictReader(f):
+            season = row.get("season") or row.get("year_id")
+            try:
+                season = int(season)
+            except Exception:
+                continue
+            team = row.get("team") or row.get("team_id") or row.get("abbrev")
+            val = row.get("raptor_total") or row.get("raptor") or row.get("elo") or row.get("elo_pre")
+            try:
+                val = float(val)
+            except Exception:
+                continue
+            # keep max season seen
+            if team and (team not in out or season >= out[team][0]):
+                out[team] = (season, val)
+    return {t: v for t, (s, v) in out.items()}
+
+
 CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]
 
 
@@ -19,8 +44,20 @@ def trend_gate_ok(checks: list[bool]) -> bool:
 def category_scores(game: dict, ctx: dict, weights: dict) -> dict:
     """game: league-module outputs; ctx: fetched context (injuries/news/weather/odds history)."""
     s = {c: 0.5 for c in CATEGORIES}  # neutral default
-    # category 1 matchup: style clash etc. (league modules fill game["matchup"])
-    s["matchup"] = game.get("matchup", 0.5)
+    # category 1 matchup: style clash etc.; if team ratings are cached, derive a 0-1 matchup score
+    base = game.get("matchup", 0.5)
+    ratings = game.get("ratings") or {}
+    name_map = game.get("rating_name_map") or {}
+    st = game.get("side_team") or ""
+    opp = game.get("opponent") or ""
+    st_key = name_map.get(st, st)
+    opp_key = name_map.get(opp, opp)
+    if ratings and st_key in ratings and opp_key in ratings:
+        # logistic on rating diff: +5 rating edge -> ~0.88
+        import math
+        diff = ratings[st_key] - ratings[opp_key]
+        base = 1 / (1 + math.exp(-diff / 3.0))
+    s["matchup"] = base
     # category 2 context: rest/travel/weather/venue + trend gate
     ctx_score = game.get("context", 0.5)
     if not trend_gate_ok(ctx.get("trend_checks", [True] * 8)):
@@ -82,7 +119,10 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
             side_game["market"] = game.get("market", 0.5)  # market score is event-level (line movement), not per-side
             side_game["teams"] = game.get("teams", "")  # keep event teams so injury flags match
-            side_game["side_team"] = side.get("name", "")  # this side's team for per-side injury matching
+            side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
+            side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")
+            side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
+            side_game["rating_name_map"] = game.get("rating_name_map")
             scores = category_scores(side_game, ctx, weights)
             mp = model_prob(scores, weights)
             if db is not None:

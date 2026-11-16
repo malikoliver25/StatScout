@@ -79,6 +79,17 @@ def espn_events_fallback(db, sport):
 
 def run(cfg):
     db = dbmod.connect()
+    ratings_cache = score.load_team_ratings("data/raptor.csv") if cfg.get("use_team_ratings", True) else {}
+    rating_name_map = {}
+    if ratings_cache:
+        try:
+            for t in (espn.teams("basketball_nba") or []):
+                disp = t.get("team", {}).get("displayName", "")
+                abbr = t.get("team", {}).get("abbreviation", "")
+                if disp and abbr in ratings_cache:
+                    rating_name_map[disp] = abbr
+        except Exception:
+            pass
     remaining = odds_api.quota_remaining()
     if remaining is not None and remaining <= 0:
         failures = ["odds-api quota exhausted (x-requests-remaining=0) — scoring from cache/ESPN odds only; resets 1st of month"]
@@ -127,6 +138,9 @@ def run(cfg):
                 dbmod.mark_news(db, h, sport, title)
         for ev in events:
             ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
+            if sport == "basketball_nba" and ratings_cache:
+                ev["game"]["ratings"] = ratings_cache
+                ev["game"]["rating_name_map"] = rating_name_map
             ev.setdefault("game", {})["roster"] = 0.5
             if not ev.get("home_team") and ev.get("bookmakers"):
                 # cached path: derive team names from h2h outcomes of the first book

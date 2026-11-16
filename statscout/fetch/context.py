@@ -28,9 +28,31 @@ def google_news_rss(query):
             for i in root.iter("item")]
 
 
+EXTRA_DATA_URLS = {
+    # verified 2026-11, all free, no key
+    "nflverse_pbp_2025": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2025.parquet",
+    "nflverse_pbp_2024": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2024.csv",
+    "538_nba_allelo": "https://raw.githubusercontent.com/fivethirtyeight/data/master/nba-elo/nbaallelo.csv",
+    "538_nba_raptor": "https://raw.githubusercontent.com/fivethirtyeight/data/master/nba-raptor/historical_RAPTOR_by_team.csv",
+}
+
+
+def fetch_url(url, dest, timeout=60):
+    """Download a free data file into data/ (gitignored). Returns path or None."""
+    import os
+    os.makedirs("data", exist_ok=True)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:
+            f.write(r.read())
+        return dest
+    except Exception:
+        return None
+
+
 RSS_FEEDS = {
-    "basketball_nba": ["https://sports.yahoo.com/nba/rss.xml", "https://www.cbssports.com/rss/headlines/nba"],
-    "americanfootball_nfl": ["https://sports.yahoo.com/nfl/rss.xml", "https://www.cbssports.com/rss/headlines/nfl"],
+    "basketball_nba": ["https://sports.yahoo.com/nba/rss.xml", "https://www.cbssports.com/rss/headlines/nba", "https://theathletic.com/rss/nba"],
+    "americanfootball_nfl": ["https://sports.yahoo.com/nfl/rss.xml", "https://www.cbssports.com/rss/headlines/nfl", "https://theathletic.com/rss/nfl"],
     "baseball_mlb": ["https://sports.yahoo.com/mlb/rss.xml", "https://www.cbssports.com/rss/headlines/mlb"],
     "basketball_wnba": ["https://sports.yahoo.com/wnba/rss.xml"],
     "icehockey_nhl": ["https://sports.yahoo.com/nhl/rss.xml", "https://www.cbssports.com/rss/headlines/nhl"],
