@@ -84,7 +84,7 @@ def main():
         dbmod.log_credit(db, "selftest", "selftest", 0)
         dbmod.commit(db)
         n = dbmod.daily_credits(db)
-        print(f"push={'OK' if ok_push else 'FAILED (check NTFY_TOPIC)'} db=OK credits_today={n:.0f}")
+        print(f"push={'OK' if ok_push else 'FAILED (set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env)'} db=OK credits_today={n:.0f}")
         print("selftest done — check your phone for the ping")
 
 if __name__ == "__main__":

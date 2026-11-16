@@ -392,14 +392,17 @@ def run(cfg):
         })
     dbmod.commit(db)
     if failures:
-        ntfy.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
-    ntfy.digest(final)
-    ntfy.dfs_digest(dfs, event_notes)
-    # self-test: proves the whole chain (fetch -> score -> ledger -> ntfy) is wired end to end
+        ok = ntfy.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
+        if not ok:
+            failures.append("Telegram warnings push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+    if not ntfy.digest(final):
+        failures.append("Telegram digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+    if not ntfy.dfs_digest(dfs, event_notes):
+        failures.append("Telegram props digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
     ok = ntfy.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
     if not ok:
-        failures.append("ntfy push failed — check NTFY_TOPIC")
-    return final
+        failures.append("Telegram self-test push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+
 
 
 def main():
