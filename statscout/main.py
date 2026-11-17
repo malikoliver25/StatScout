@@ -767,6 +767,9 @@ def run(cfg, notify=True):
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
         if not ok:
             failures.append("Telegram self-test push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} failures={len(failures)}")
+    for f in failures[:15]:
+        print("  failure:", f)
 
 
 
