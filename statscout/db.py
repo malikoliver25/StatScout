@@ -102,6 +102,11 @@ def connect(path="statscout.db"):
     return _ROGuard(db, path)
 
 
+def init_schema(db):
+    """Create all tables if DB is fresh (first Actions run)."""
+    db.executescript(SCHEMA)
+    db.commit()
+
 def log_snapshot(db, event_id, sport, book, market, outcome, price, point, last_update, commence_time=None, ts=None):
     db.execute(
         "INSERT INTO odds_snapshots VALUES(NULL,?,?,?,?,?,?,?,?,?,?)",
