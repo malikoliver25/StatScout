@@ -22,6 +22,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - run: python -c "import os; from statscout.secrets import odds_api_keys; print('KEYS:', len(odds_api_keys()), 'ODDS_API_KEYS env len:', len(os.environ.get('ODDS_API_KEYS','')))"
       - run: python -m statscout.main
         env:
           STATSCOUT_BUDGET_PER_RUN: "30"
