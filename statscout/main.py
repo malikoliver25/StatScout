@@ -223,8 +223,11 @@ def run(cfg, notify=True):
                     rating_name_map[disp] = abbr
         except Exception:
             pass
-    remaining = odds_api.quota_remaining()
-    import datetime
+    try:
+        remaining = odds_api.quota_remaining()
+    except Exception as e:
+        remaining = None
+        failures.append(f"quota_remaining failed: {e}")
     budget = cfg["credit_budget_per_day"]
     if remaining is not None:
         # stateless pacing: spend at most the even monthly allowance, no DB persistence needed
