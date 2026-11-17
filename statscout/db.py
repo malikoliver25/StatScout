@@ -99,8 +99,8 @@ def connect(path="statscout.db"):
         open(path, "a").close()
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
+    init_schema(db)
     return _ROGuard(db, path)
-
 
 def init_schema(db):
     """Create all tables if DB is fresh (first Actions run)."""

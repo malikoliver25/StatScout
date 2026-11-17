@@ -187,7 +187,6 @@ def espn_events_fallback(db, sport):
 
 def run(cfg, notify=True):
     db = dbmod.connect()
-    dbmod.init_schema(db)   # create tables if DB is fresh (first Actions run)
     dbmod.migrate(db)   # add model_version column to existing DBs
     if backfill:
         try:
