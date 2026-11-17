@@ -12,9 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache@v4
         with:
           path: statscout.db
+          key: statscout-db-${{ github.run_id }}
           restore-keys: |
             statscout-db
       - uses: actions/setup-python@v5
@@ -30,8 +31,3 @@ jobs:
           BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      - uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: statscout.db
-          key: statscout-db-${{ github.run_id }}
