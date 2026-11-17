@@ -248,7 +248,8 @@ def run(cfg, notify=True):
             pass
     budget = max(0, budget - dbmod.daily_credits(db))   # cross-run: don't re-spend the daily cap (local only)
     bookmakers = cfg["bookmakers"]
-    quota_out = remaining is not None and remaining <= 0
+    # quota_out only when EVERY key is spent; with rotation, a single dead key must not force ESPN fallback
+    quota_out = remaining is not None and remaining <= 0 and len(odds_api._KEYS or [odds_api.ODDS_API_KEY]) <= 1
     weights = cfg["weights"]
     cands = []
     failures = []
