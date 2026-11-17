@@ -1,6 +1,5 @@
 .env
 *.db
-!statscout.db
 *.log
 __pycache__/
 data/
