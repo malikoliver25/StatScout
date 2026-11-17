@@ -681,12 +681,24 @@ def run(cfg, notify=True):
         ).fetchone()
         if existing:
             continue
+        # Kelly sizing: stake = kelly_fraction * (bp - q) / b where
+        # b = decimal odds - 1, p = model_prob, q = 1 - p
+        kelly_cfg = bankroll_cfg.get("kelly_fraction", 0.125)
+        kelly_max = bankroll_cfg.get("kelly_fraction_max", 0.25)
+        cap_pct = bankroll_cfg.get("cap_pct_of_bankroll", 0.03)
+        b = (100.0 / abs(p["price"])) if p["price"] < 0 else (p["price"] / 100.0)
+        p_win = p["model_prob"]
+        q_loss = 1.0 - p_win
+        kelly_stake = kelly_cfg * (p_win * b - q_loss) / b if b > 0 else 0.0
+        kelly_stake = max(0.0, min(kelly_stake, kelly_max))
+        kelly_stake = min(kelly_stake, cap_pct)  # cap at % of bankroll
+        stake_units = round(kelly_stake, 4)
         dbmod.log_pick(db, {
             "ts": time.time(), "event_id": p["event_id"], "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"),
             "model_prob": p["model_prob"], "implied_prob": p["implied"],
             "edge": p["edge"], "ev_per_unit": p["ev"], "venues": str(p.get("venues", {})),
             "confidence": "A" if p["edge"] > 0.03 else "B", "kelly_frac": cfg["bankroll"]["kelly_fraction"],
-            "stake": 0, "pinnacle_close_price": None, "pinnacle_close_ts": None,
+            "stake": stake_units, "pinnacle_close_price": None, "pinnacle_close_ts": None,
             "clv_delta": None, "result": None, "clv_excluded": 0,
             "model_version": dbmod.MODEL_VERSION,
             "sport": p.get("sport", ""),
