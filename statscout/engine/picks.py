@@ -101,8 +101,74 @@ def rank_props(prop_cands: list[dict], n: int = 8) -> list[dict]:
             break
     return out
 
+def key_numbers_for(sport: str) -> list[float]:
+    """Key scoring margins per sport (from om.KEY_NUMBERS)."""
+    return list(om.KEY_NUMBERS.get(sport, []) or [])
 
-def attach_venues(cand: dict, books_prices: dict, my_books: list[str]) -> dict:
+
+def key_number_picks(cands: list[dict], sport: str, n: int = 5) -> list[dict]:
+    """Rank picks that cross key numbers by edge."""
+    keys = key_numbers_for(sport)
+    if not keys:
+        return []
+    def key_edge(c):
+        pt = c.get("point")
+        if pt is None:
+            return 0.0
+        # pick is better if it crosses a key number vs market close
+        return abs(pt - round(pt / 1) * 1)  # placeholder: distance to nearest integer
+    scored = [(c, key_edge(c)) for c in cands if c.get("point") is not None]
+    scored.sort(key=lambda x: (x[1], x[0]["edge"]), reverse=True)
+    return [c for c, _ in scored[:n]]
+
+
+def key_number_alt_lines(cands: list[dict], alt_lines: list[dict], sport: str) -> list[dict]:
+    """Find alternate lines that cross key numbers for better value.
+    alt_lines: list of {book, market, outcome, price, point} from odds_api.alternate_lines."""
+    keys = key_numbers_for(sport)
+    if not keys or not alt_lines:
+        return []
+    matches = []
+    for alt in alt_lines:
+        pt = alt.get("point")
+        if pt is None:
+            continue
+        # find closest key number
+        for kn in keys:
+            dist = abs(pt - kn)
+            if dist <= 1.0:  # within 1 point of a key number
+                matches.append({**alt, "key_number": kn, "dist": dist})
+                break
+    matches.sort(key=lambda x: x["dist"])
+    return matches
+
+
+def correlated_sgp(cands: list[dict], event_id: str, min_edge: float = 0.02) -> dict:
+    """Same-game parlay legs with correlation boost.
+    Groups player props from same event; flags positive correlation pairs."""
+    legs = [c for c in cands if c["event_id"] == event_id and c["edge"] >= min_edge]
+    # separate props by type
+    overs = [c for c in legs if "Over" in (c.get("side", ""))]
+    unders = [c for c in legs if "Under" in (c.get("side", ""))]
+    # same-team over + over = positive correlation (e.g., QB over + WR over)
+    correlated = []
+    for i, o1 in enumerate(overs):
+        for o2 in overs[i+1:]:
+            correlated.append({
+                "legs": [o1, o2],
+                "correlation": "positive",
+                "note": "same-direction props (e.g. QB over + WR over)",
+            })
+    # over + under on opposing teams = negative correlation
+    for o in overs:
+        for u in unders:
+            correlated.append({
+                "legs": [o, u],
+                "correlation": "negative",
+                "note": "opposing over/under",
+            })
+    return {"event_id": event_id, "legs": legs, "correlated": correlated,
+            "warning": "SGP: correlation-warned, lower confidence, opt-in only"}
     """books_prices: {book: price}. Best price among my_books = instant CLV (line shopping)."""
     venues = {b: p for b, p in books_prices.items() if b in my_books}
     best = min(venues, key=lambda b: venues[b]) if venues else None

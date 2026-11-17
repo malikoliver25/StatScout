@@ -221,3 +221,56 @@ def pinnacle_close(
                 )
     dbmod.commit(db)
     return data
+
+def live_odds(
+    db, sport, bookmakers=None, markets=("h2h", "spreads", "totals"), budget=15, credits=3
+):
+    """Live / in-play odds. Uses Odds API 'inPlay' filter. Costs 3 credits per sport.
+    Returns snapshots for live games only; returns None when budget exhausted."""
+    if _over_budget(db, credits, budget):
+        return None
+    params = {"bookmakers": bookmakers or "", "markets": ",".join(markets),
+              "regions": "us", "inPlay": "true"}
+    body, _ = _get(f"/sports/{sport}/odds/", params)
+    _spend(db, sport, "live:" + ",".join(markets), credits)
+    import json
+    data = json.loads(body)
+    for ev in data:
+        for bm in ev.get("bookmakers", []):
+            for market in bm.get("markets", []):
+                for out in market.get("outcomes", []):
+                    dbmod.log_snapshot(
+                        db, ev["id"], sport, bm["key"], market["key"],
+                        out["name"], out.get("price"), out.get("point"),
+                        market.get("last_update"), ev.get("commence_time"),
+                    )
+    dbmod.commit(db)
+    return data
+
+
+def alternate_lines(
+    db, sport, event_id, bookmakers, markets=("spreads", "totals"), budget=15, credits=3
+):
+    """Alternate lines for a specific event. 3 credits per market per region.
+    Returns alternate spread/total lines for key-number shopping."""
+    if _over_budget(db, credits, budget):
+        return None
+    body, _ = _get(
+        f"/sports/{sport}/events/{event_id}/odds/",
+        {"bookmakers": ",".join(bookmakers), "markets": ",".join(markets), "regions": "us"},
+    )
+    _spend(db, sport, "alt:" + ",".join(markets), credits)
+    import json
+    data = json.loads(body)
+    out = []
+    for bm in data.get("bookmakers", []):
+        for market in bm.get("markets", []):
+            if market["key"] not in markets:
+                continue
+            for outcome in market.get("outcomes", []):
+                out.append({
+                    "book": bm["key"], "market": market["key"],
+                    "outcome": outcome["name"], "price": outcome.get("price"),
+                    "point": outcome.get("point"),
+                })
+    return out
