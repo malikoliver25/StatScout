@@ -1,5 +1,4 @@
-"""SQLite schema + queries. One file: statscout.db.
-"""
+"""SQLite schema + queries. One file: statscout.db."""
 import sqlite3
 import os
 import time
@@ -50,6 +49,7 @@ CREATE TABLE IF NOT EXISTS picks (
     stake REAL DEFAULT 0,
     units REAL DEFAULT 0,
     pinnacle_close_price REAL,
+    pinnacle_close_ts REAL,
     model_version TEXT,
     category_scores TEXT,
     sport TEXT,
@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS prop_picks (
     pinnacle_close_price REAL,
     pinnacle_close_ts REAL,
     clv_delta REAL
+);
 CREATE TABLE IF NOT EXISTS seen_news (
     h TEXT PRIMARY KEY,
     ts REAL NOT NULL,
@@ -78,7 +79,6 @@ CREATE TABLE IF NOT EXISTS seen_news (
     headline TEXT
 );
 """
-
 
 class _ROGuard:
     """Wraps a sqlite connection; on OperationalError (readonly/disk I/O from killed writers),
@@ -93,8 +93,8 @@ class _ROGuard:
 
 
 def connect(path="statscout.db"):
-    # create-then-open: sqlite's default connect() creates the file, but on some overlay mounts
-    # the created file inherits a read-only mode; touch it explicitly first, then open normally
+    """create-then-open: sqlite's default connect() creates the file, but on some overlay mounts
+    the created file inherits a read-only mode; touch it explicitly first, then open normally"""
     if not os.path.exists(path):
         open(path, "a").close()
     db = sqlite3.connect(path)
@@ -102,10 +102,12 @@ def connect(path="statscout.db"):
     init_schema(db)
     return _ROGuard(db, path)
 
+
 def init_schema(db):
     """Create all tables if DB is fresh (first Actions run)."""
     db.executescript(SCHEMA)
     db.commit()
+
 
 def log_snapshot(db, event_id, sport, book, market, outcome, price, point, last_update, commence_time=None, ts=None):
     db.execute(
@@ -113,10 +115,8 @@ def log_snapshot(db, event_id, sport, book, market, outcome, price, point, last_
         (event_id, sport, book, market, outcome, price, point, last_update, commence_time, ts or time.time()),
     )
 
-
 def log_credit(db, sport, market, credits, ts=None):
     db.execute("INSERT INTO credit_log VALUES(?,?,?,?)", (ts or time.time(), sport, market, credits))
-
 
 def log_model_prob(db, event_id, market, outcome, model_prob, ts=None):
     db.execute(
@@ -124,13 +124,11 @@ def log_model_prob(db, event_id, market, outcome, model_prob, ts=None):
         (event_id, market, outcome, model_prob, ts or time.time()),
     )
 
-
 def log_pick(db, p: dict):
     cols = ",".join(p.keys())
     placeholders = ",".join("?" for _ in p)
     db.execute(f"INSERT INTO picks ({cols}) VALUES({placeholders})", tuple(p.values()))
     return db.execute("SELECT last_insert_rowid() r").fetchone()["r"]
-
 
 def log_prop_pick(db, p: dict):
     """Persist a prop watchlist pick (dfs output) without touching the picks ledger
@@ -140,16 +138,13 @@ def log_prop_pick(db, p: dict):
     db.execute(f"INSERT INTO prop_picks ({cols}) VALUES({placeholders})", tuple(p.values()))
     return db.execute("SELECT last_insert_rowid() r").fetchone()["r"]
 
-
 def seen_news_hash(db, h: str) -> bool:
     return db.execute("SELECT 1 FROM seen_news WHERE h=?", (h,)).fetchone() is not None
-
 
 def mark_news(db, h, league, headline, ts=None):
     db.execute(
         "INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (h, ts or time.time(), league, headline)
     )
-
 
 def latest_snapshot(db, event_id, market, outcome):
     return db.execute(
@@ -161,6 +156,7 @@ def latest_snapshot(db, event_id, market, outcome):
         """,
         (event_id, market, outcome),
     ).fetchone()
+
 def opening_snapshot(db, event_id, market, outcome):
     """Earliest snapshot for line movement / CLV calculation."""
     return db.execute(
@@ -172,7 +168,6 @@ def opening_snapshot(db, event_id, market, outcome):
         """,
         (event_id, market, outcome),
     ).fetchone()
-
 
 def book_lag_minutes(db, event_id, market, outcome):
     """Measured lag: minutes between fastest and slowest book's last_update on the same line."""
@@ -200,7 +195,6 @@ def book_lag_minutes(db, event_id, market, outcome):
         return None
     return (max(parsed) - min(parsed)) / 60.0
 
-
 def cached_events(db, sport, max_age_min=15):
     """Rebuild full event structure from the latest snapshot batch (budget fallback).
     Only events whose commence_time falls within ±1 day of today are returned,
@@ -209,7 +203,6 @@ def cached_events(db, sport, max_age_min=15):
     import datetime as _dt
 
     cutoff = _t.time() - max_age_min * 60
-    # single query: only latest snapshot batch for events commencing today
     q = (
         "SELECT event_id, book, market, outcome, price, point, MAX(ts) AS ts "
         "FROM odds_snapshots WHERE sport = ? AND ts > ? "
@@ -238,7 +231,6 @@ def cached_events(db, sport, max_age_min=15):
             mk = {"key": r["market"], "outcomes": []}
             bm["markets"].append(mk)
         mk["outcomes"].append({"name": r["outcome"], "price": r["price"], "point": r["point"]})
-    # populate sides from h2h outcomes for scoring
     for ev in by_id.values():
         if not ev["sides"]:
             h2h_outs = next(
@@ -249,7 +241,6 @@ def cached_events(db, sport, max_age_min=15):
                 ev["sides"].append({
                     "name": o["name"], "price": o.get("price"), "market": "h2h", "point": o.get("point"),
                 })
-    # derive home_team/away_team from h2h outcomes so score_slate can label events
     for ev in by_id.values():
         outs = next(
             (m["outcomes"] for b in ev["bookmakers"] for m in b["markets"] if m["key"] == "h2h"),
@@ -260,14 +251,12 @@ def cached_events(db, sport, max_age_min=15):
             ev["game"]["teams"] = " vs ".join(n for n in (ev["home_team"], ev["away_team"]) if n)
     return list(by_id.values())
 
-
 def daily_credits(db, day=None):
     day = day or time.strftime("%Y-%m-%d", time.gmtime())
     row = db.execute(
         "SELECT SUM(credits) AS c FROM credit_log WHERE date(ts,'unixepoch')=?", (day,)
     ).fetchone()
     return row["c"] or 0.0
-
 
 def monthly_credits(db, month=None):
     month = month or time.strftime("%Y-%m", time.gmtime())
@@ -277,11 +266,10 @@ def monthly_credits(db, month=None):
     ).fetchone()
     return row["c"] or 0.0
 
-
 def commit(db):
     db.commit()
-MODEL_VERSION = "v2_202611"
 
+MODEL_VERSION = "v2_202611"
 
 def migrate(db):
     """Add missing columns to existing picks tables."""
@@ -295,9 +283,10 @@ def migrate(db):
         if col not in cols:
             db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col == "category_scores" else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL")
             db.commit()
+
 def backfill_mlb_results(db, days_back=30):
     """Grade unsettled MLB picks using historical statsapi schedules (calibration seed)."""
-    from ..fetch import league_apis as la
+    from statscout.fetch import league_apis as la
     import datetime
     rows = db.execute(
         "SELECT id, event_id, market, outcome FROM picks WHERE result IS NULL AND sport='baseball_mlb'"
@@ -340,10 +329,9 @@ def backfill_mlb_results(db, days_back=30):
     db.commit()
     return {"graded": graded, "skipped": skipped, "errors": errors}
 
-
 def backfill_nhl_results(db, days_back=30):
     """Grade unsettled NHL picks using historical api-web scoreboards (calibration seed)."""
-    from ..fetch import league_apis as la
+    from statscout.fetch import league_apis as la
     import datetime
     rows = db.execute(
         "SELECT id, event_id, market, outcome FROM picks WHERE result IS NULL AND sport='icehockey_nhl'"

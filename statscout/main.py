@@ -3,7 +3,12 @@
 Usage: python -m statscout.main [--leagues basketball_nba,...] [--mode favorites|value]
 Schedules via GitHub Actions (private repo) or local cron.
 """
+import argparse
 import json
+import os
+import time
+from datetime import date, timedelta
+
 from . import db as dbmod
 from .fetch import odds as odds_api
 from .fetch import espn, context
@@ -12,9 +17,14 @@ from .engine import odds_math as om
 from .notify import telegram
 from . import llm
 
+import yaml
+
+
 def load_config(path="statscout/config.yaml"):
     with open(path) as f:
         return yaml.safe_load(f)
+
+
 def _active_leagues_today(rotation):
     """Return configured leagues that have events today, using the free
     /sports/ endpoint (no Odds-API credits consumed). Skips offseason leagues
@@ -34,13 +44,15 @@ def _active_leagues_today(rotation):
     active = [s for s in rotation if s in active_keys]
     _active_leagues_today._cache = (now, active)
     return active
+
+
 def match_espn_event(sport, odds_event_id):
     """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
     Rotates Odds API keys so an exhausted key doesn't block the ESPN fallback."""
     import urllib.request, urllib.parse, json
     from statscout.secrets import odds_api_keys
     from statscout.fetch import espn as _e
-    keys = odds_api_keys() or [ODDS_API_KEY]
+    keys = odds_api_keys() or [odds_api_key]
     for key in keys:
         try:
             url = f"https://api.the-odds-api.com/v4/sports/{sport}/events?" + urllib.parse.urlencode({"apiKey": key, "regions": "us"})
@@ -50,7 +62,7 @@ def match_espn_event(sport, odds_event_id):
             if not e:
                 return None, None
             ht, at = e.get("home_team"), e.get("away_team")
-            sb = _e.scoreboard(sport) or {}
+            sb = _e.scoreboard(sport)
             for ev in sb.get("events", []):
                 comp = (ev.get("competitions") or [{}])[0]
                 names = {c.get("team", {}).get("displayName") for c in comp.get("competitors", [])}
@@ -66,346 +78,69 @@ def espn_events_fallback(db, sport):
     """Quota-free fallback: ESPN scoreboard schedule + ESPN core per-event odds.
     Reads odds inline from scoreboard competitions[0].odds — no second API call per event.
     No Odds API dependency — works when the quota is exhausted."""
-    import time
-    import datetime
-    from statscout.fetch import espn as _espn
-    today_str = datetime.date.today().isoformat()
-    sb = _espn.scoreboard(sport) or {}
+    sb = espn.scoreboard(sport)
+    if not sb:
+        return []
     events = []
-    for ev in sb.get("events", [])[:12]:
-        comp = (ev.get("competitions") or [{}])[0]
-        competitors = comp.get("competitors", [])
-        if len(competitors) < 2:
-            continue
-        # Skip events not happening today (avoid yesterday's finished games).
-        # ESPN dates are UTC; allow ±1 day so games near midnight local aren't dropped.
-        event_date = ev.get("date", "")
-        if event_date:
-            try:
-                ev_day = datetime.date.fromisoformat(event_date[:10])
-                today = datetime.date.today()
-                if abs((ev_day - today).days) > 1:
-                    continue
-            except Exception:
-                pass
-        ht = competitors[0].get("team", {}).get("displayName", "")
-        at = competitors[1].get("team", {}).get("displayName", "")
-        eid = ev.get("id")
-        # Read odds inline from competition odds array (DraftKings via ESPN)
-        odds_list = comp.get("odds") or []
-        o = odds_list[0] if odds_list else {}
-        home_ml = None
-        away_ml = None
-        spread_point = None
-        home_spread_price = None
-        away_spread_price = None
-        over_under = None
-        over_price = None
-        under_price = None
-        moneyline = o.get("moneyline") or {}
-        home_ml_str = (moneyline.get("home") or {}).get("close", {}).get("odds")
-        away_ml_str = (moneyline.get("away") or {}).get("close", {}).get("odds")
-        ht = competitors[0].get("team", {}).get("displayName", "")
-        at = competitors[1].get("team", {}).get("displayName", "")
-        eid = ev.get("id")
-        # Read odds inline from competition odds array (DraftKings via ESPN)
-        odds_list = comp.get("odds") or []
-        o = odds_list[0] if odds_list else {}
-        home_ml = None
-        away_ml = None
-        spread_point = None
-        home_spread_price = None
-        away_spread_price = None
-        over_under = None
-        over_price = None
-        under_price = None
-        moneyline = o.get("moneyline") or {}
-        home_ml_str = (moneyline.get("home") or {}).get("close", {}).get("odds")
-        away_ml_str = (moneyline.get("away") or {}).get("close", {}).get("odds")
-        if home_ml_str is not None:
-            try:
-                home_ml = int(home_ml_str)
-            except Exception:
-                home_ml = None
-        if away_ml_str is not None:
-            try:
-                away_ml = int(away_ml_str)
-            except Exception:
-                away_ml = None
-        spread = o.get("pointSpread") or {}
-        if spread:
-            try:
-                spread_point = int(spread.get("home", {}).get("close", {}).get("line", "0").replace("o","").replace("u",""))
-            except Exception:
-                spread_point = None
-            try:
-                home_spread_price = int(spread.get("home", {}).get("close", {}).get("odds"))
-            except Exception:
-                home_spread_price = None
-            try:
-                away_spread_price = int(spread.get("away", {}).get("close", {}).get("odds"))
-            except Exception:
-                away_spread_price = None
-        total = o.get("total") or {}
-        if total:
-            over_under = total.get("over", {}).get("close", {}).get("line")
-            try:
-                over_price = int(total.get("over", {}).get("close", {}).get("odds"))
-            except Exception:
-                over_price = None
-            try:
-                under_price = int(total.get("under", {}).get("close", {}).get("odds"))
-            except Exception:
-                under_price = None
-            if over_under:
-                try:
-                    over_under = float(str(over_under).replace("o","").replace("u",""))
-                except Exception:
-                    over_under = None
-        ev = {"id": eid, "sport": sport, "home_team": ht, "away_team": at, "game": {"roster": 0.5, "teams": f"{ht} vs {at}"}, "sides": []}
-        if home_ml is not None:
-            ev["sides"] += [{"name": ht, "price": home_ml, "market": "h2h"}]
-        if away_ml is not None:
-            ev["sides"].append({"name": at, "price": away_ml, "market": "h2h"})
-        if spread_point is not None and home_spread_price is not None:
-            ev["sides"] += [
-                {"name": ht, "price": home_spread_price, "market": "spreads", "point": spread_point},
-                {"name": at, "price": away_spread_price, "market": "spreads", "point": -spread_point},
-            ]
-        # Skip totals from scoreboard — no reliable over/under price in scoreboard data
-        # store into snapshots so cache/CLV paths see them
-        try:
-            for side in ev["sides"]:
-                dbmod.log_snapshot(db, eid, sport, "draftkings", side["market"], side["name"], side["price"], side.get("point"), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-            dbmod.commit(db)
-        except Exception:
-            pass  # transient sqlite I/O — keep scoring, snapshots are cache-only
-        ev["single_book_fallback"] = True
-        events.append(ev)
-    return events
-
-
-def run(cfg, notify=True):
-    db = dbmod.connect()
-    dbmod.migrate(db)   # add model_version column to existing DBs
-    if backfill:
-        try:
-            res = dbmod.backfill_mlb_results(db)
-            if res["graded"]:
-                failures.append(f"backfill MLB: {res['graded']} graded, {res['skipped']} skipped")
-            res = dbmod.backfill_nhl_results(db)
-            if res["graded"]:
-                failures.append(f"backfill NHL: {res['graded']} graded, {res['skipped']} skipped")
-        except Exception as e:
-            failures.append(f"backfill error: {e}")
-    ratings_cache = score.load_team_ratings("data/raptor.csv") if cfg.get("use_team_ratings", True) else {}
-    # tag existing picks with model_version so compare_models() works
-    try:
-        n_tagged = calibrate.backfill_model_version(db, "v1")
-        if n_tagged:
-            failures.append(f"model_version backfill: {n_tagged} picks tagged v1")
-    except Exception as e:
-        failures.append(f"model_version backfill error: {e}")
-    try:
-        n_sport = calibrate.backfill_sport(db, budget=cfg.get("sport_backfill_budget", 30))
-        if n_sport:
-            failures.append(f"sport backfill: {n_sport} picks tagged")
-    except Exception as e:
-        failures.append(f"sport backfill error: {e}")
-    rating_name_map = {}
-    if ratings_cache:
-        try:
-            for t in (espn.teams("basketball_nba") or []):
-                disp = t.get("team", {}).get("displayName", "")
-                abbr = t.get("team", {}).get("abbreviation", "")
-                if disp and abbr in ratings_cache:
-                    rating_name_map[disp] = abbr
-        except Exception:
-            pass
-    try:
-        remaining = odds_api.quota_remaining()
-    except Exception as e:
-        remaining = None
-        failures.append(f"quota_remaining failed: {e}")
-    budget = cfg["credit_budget_per_day"]
-    if remaining is not None:
-        # stateless pacing: spend at most the even monthly allowance, no DB persistence needed
-        first_of_next = (datetime.date.today().replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
-        days_left = max((first_of_next - datetime.date.today()).days, 1)
-        budget = min(budget, max(0, remaining // days_left))   # reconcile local ledger with server header
-    per_run = os.getenv("STATSCOUT_BUDGET_PER_RUN")
-    if per_run is not None:
-        try:
-            budget = min(budget, max(0, int(per_run)))   # Actions env cap: split daily budget across cron runs
-        except ValueError:
-            pass
-    budget = max(0, budget - dbmod.daily_credits(db))   # cross-run: don't re-spend the daily cap (local only)
-    weights = cfg["weights"]
-    prop_weights = {
-        "matchup": cfg["weights"].get("props_matchup", cfg["weights"]["matchup"]),
-        "context": cfg["weights"].get("props_context", cfg["weights"]["context"]),
-        "roster_news": cfg["weights"].get("props_roster_news", cfg["weights"]["roster_news"]),
-        "market_clv": cfg["weights"].get("props_market_clv", cfg["weights"]["market_clv"]),
-    }
-    cands = []
-    failures = []
-    try:
-        tuned = calibrate.tune_weights(db, weights)
-        if tuned != weights:
-            weights = tuned
-            failures.append(f"weights tuned: {', '.join(f'{k}={v:.2f}' for k,v in weights.items())}")
-            # persist tuned weights to config.yaml
-            try:
-                cfg["weights"] = weights
-                with open("statscout/config.yaml", "w") as f:
-                    yaml.dump(cfg, f, default_flow_style=False)
-            except Exception as e:
-                failures.append(f"weight persist error: {e}")
-    except Exception as e:
-        failures.append(f"weight tuning error: {e}")
-    # per-league auto weight tuning (gap fix 3)
-    try:
-        league_weights = calibrate.tune_weights_by_league(db, weights)
-        if league_weights:
-            for sport, lw in league_weights.items():
-                failures.append(f"league weights {sport}: {', '.join(f'{k}={v:.2f}' for k,v in lw.items())}")
-    except Exception as e:
-        failures.append(f"league weight tuning error: {e}")
-    # rebuild prop weights from tuned weights (gap fix: props were using base weights)
-    prop_weights = {
-        "matchup": weights.get("props_matchup", weights["matchup"]),
-        "context": weights.get("props_context", weights["context"]),
-        "roster_news": weights.get("props_roster_news", weights["roster_news"]),
-        "market_clv": weights.get("props_market_clv", weights["market_clv"]),
-    }
-    try:
-        cmp = calibrate.compare_models(db)
-        if cmp["b"]["n"] > 0 and cmp["a"]["n"] > 0:
-            d = cmp["delta"]
-            parts = [f"v2 vs v1: n={cmp['b']['n']} vs {cmp['a']['n']}"]
-            if d.get("win_rate") is not None:
-                parts.append(f"WR {cmp['a']['win_rate']:.1%}->{cmp['b']['win_rate']:.1%} ({d['win_rate']:+.1%})")
-            if d.get("avg_clv") is not None:
-                parts.append(f"CLV {cmp['a']['avg_clv']:+.3f}->{cmp['b']['avg_clv']:+.3f} ({d['avg_clv']:+.3f})")
-            if d.get("total_units") is not None:
-                parts.append(f"units {cmp['a']['total_units']:+.1f}->{cmp['b']['total_units']:+.1f} ({d['total_units']:+.1f})")
-            failures.append("model compare: " + " | ".join(parts))
-    except Exception as e:
-        failures.append(f"model compare error: {e}")
-    if quota_out:
-        failures.append("odds-api quota exhausted (x-requests-remaining=0) — ESPN fallback only; resets 1st of month")
-    day = datetime.date.today().toordinal()
-    rot = cfg["leagues"]["rotation"]
-    active = _active_leagues_today(rot)
-    todays = active[: cfg["leagues"]["daily_sports"]]
-    for sport in todays:
-        try:
-            events = odds_api.events(db, sport, bookmakers, budget=budget, cache_ok=not quota_out)
-        except odds_api.BudgetExceeded:
-            failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget})")
-            # Graceful degradation: cached snapshots first, then ESPN fallback
-            events = dbmod.cached_events(db, sport, max_age_min=24 * 60)
-            if not events:
-                events = espn_events_fallback(db, sport)
-            if not events:
-                continue  # one sport offseason shouldn't kill the rest
-        except Exception as e:
-            failures.append(f"events {sport}: {type(e).__name__} (odds-api quota/key) — using ESPN fallback")
-            events = espn_events_fallback(db, sport)
-            if not events:
+    for ev in sb.get("events", []):
+        comps = ev.get("competitions", [])
+        for comp in comps:
+            competitors = comp.get("competitors", [])
+            if len(competitors) < 2:
                 continue
-        ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
-               "public_betting_pct": {}}
-        # Load public betting % from local file for RLM detection
-        try:
-            from statscout.fetch import public_betting as _pb
-            ctx["public_betting_pct"] = _pb.load_public_pct()
-        except Exception:
-            pass
-        if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "icehockey_nhl", "basketball_nba", "basketball_ncaab"):
-            try:
-                from statscout.fetch import context as _ctx
-                import re
-                for ev in events:
-                    venue = (ev.get("game", {}).get("venue") or {})
-                    lat = venue.get("lat")
-                    lon = venue.get("lon")
-                    if lat and lon:
-                        fc = _ctx.noaa_forecast(lat, lon)
-                        m = re.search(r"\d+ mph", str(fc.get("windSpeed", "")))
-                        wind_mph = int(m.group(1)) if m else 0
-                        ev.setdefault("game", {})["weather"] = {
-                            "wind_mph": wind_mph,
-                            "temp": fc.get("temperature"),
-                            "condition": fc.get("displayValue"),
-                        }
-            except Exception:
-                pass
-        inj = espn.injuries(sport) or []
-        # real schema: flat list of {team, athlete, status, short}
-        ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i['status']})" for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable")]
-        ctx["injuries_raw"] = inj
-        news_items = espn.news(sport) or []
-        news_items += context.league_rss_headlines(sport, limit=15)  # Yahoo/CBS/Fox RSS, free
-        ctx["event_news"] = []
-        ctx["news_items"] = news_items  # full per-sport news list for LLM fact-building
-        # Google News RSS team-specific injury/news lookups (free, no key)
-        try:
-            for ev in events:
-                teams = [t for t in (ev.get("_teams") or ev.get("game", {}).get("teams", "")).split(" vs ") if t]
-                for team in teams[:2]:
-                    gn = context.google_news_rss(f"{team} injury")[:3]
-                    for n in gn:
-                        title = n.get("title", "")
-                        h = hashlib.sha1(title.encode()).hexdigest()
-                        if title and not dbmod.seen_news_hash(db, h):
-                            dbmod.mark_news(db, h, sport, title + " (Google News)")
-                            news_items.append({"title": title, "link": n.get("link"), "pubDate": n.get("pubDate")})
-        except Exception:
-            pass
-        for a in news_items[:10]:
-            import hashlib
-            title = a.get("headline") or a.get("title") or ""
-            if not title:
+            home = next((c for c in competitors if c.get("homeAway") == "home"), None)
+            away = next((c for c in competitors if c.get("homeAway") == "away"), None)
+            if not home or not away:
                 continue
-            h = hashlib.sha1(title.encode()).hexdigest()
-            if not dbmod.seen_news_hash(db, h):
-                dbmod.mark_news(db, h, sport, title)
-        for ev in events:
-            ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
-            if sport == "basketball_nba" and ratings_cache:
-                ev["game"]["ratings"] = ratings_cache
-                ev["game"]["rating_name_map"] = rating_name_map
-            ev.setdefault("game", {})["roster"] = 0.5
-            ev["game"]["weather"] = ev.get("game", {}).get("weather", {})
-            if not ev.get("home_team") and ev.get("bookmakers"):
-                # cached path: derive team names from h2h outcomes of the first book
-                outs = next((m["outcomes"] for b in ev["bookmakers"] for m in b["markets"] if m["key"] == "h2h"), [])
-                ev["home_team"], ev["away_team"] = (outs[0]["name"], outs[1]["name"]) if len(outs) >= 2 else (None, None)
-            ev["game"]["teams"] = " vs ".join(t for t in (ev.get("home_team"), ev.get("away_team")) if t)
-            ev["_teams"] = ev["game"]["teams"]
-            ev.setdefault("sides", [])
-            for bm in ev.get("bookmakers", []):
-                bkey = bm["key"]
-                if bkey.startswith("espn-"):
-                    bkey = bkey[len("espn-"):]
-                bm = dict(bm, key=bkey)  # normalize espn-DraftKings -> draftkings for my_books match
-                if bkey not in cfg["my_books"]:
-                    continue
+            home_score = home.get("score")
+            away_score = away.get("score")
+            if home_score is None or away_score is None:
+                continue
+            # Parse ESPN start date to epoch seconds
+            commence = ev.get("startDate")
+            ts = int(time.mktime(time.strptime(commence[:19], "%Y-%m-%dT%H:%M:%S"))) if commence else int(time.time())
+            teams = " vs ".join([home.get("team", {}).get("displayName", ""), away.get("team", {}).get("displayName", "")])
+            ev_out = {
+                "id": ev.get("id"),
+                "sport": sport,
+                "cached": True,
+                "game": {"roster": 0.5, "game": {}, "sides": [], "bookmakers": [], "teams": teams,
+                         "home_team": home.get("team", {}).get("displayName", ""),
+                         "away_team": away.get("team", {}).get("displayName", "")},
+                "bookmakers": [],
+            }
+            for bm in comp.get("bookmakers", []):
+                bkey = bm.get("key", "unknown")
+                odds_outcomes = []
                 for m in bm.get("markets", []):
-                    if m["key"] not in ("h2h", "spreads", "totals"):
-                        continue  # v1 scope: ML/spread/total only; props/derivatives via watchlist later
+                    outcomes = []
                     for out in m.get("outcomes", []):
-                        ev["sides"].append({
-                            "name": out["name"], "price": out["price"],
-                            "market": m["key"], "point": out.get("point"),
-                        })
+                        outcomes.append({"name": out.get("name"), "price": out.get("price"),
+                                         "point": out.get("point")})
+                    bm_out = {"key": bm["key"], "markets": [{"key": m["key"], "outcomes": outcomes}]}
+                    ev["bookmakers"].append(bm_out)
+                ev["sides"] = []
+                for bm in ev.get("bookmakers", []):
+                    bkey = bm["key"]
+                    if bkey.startswith("espn-"):
+                        bkey = bkey[len("espn-"):]
+                    bm = dict(bm, key=bkey)
+                    if bkey not in cfg["my_books"]:
+                        continue
+                    for m in bm.get("markets", []):
+                        if m["key"] not in ("h2h", "spreads", "totals"):
+                            continue
+                        for out in m.get("outcomes", []):
+                            ev["sides"].append({
+                                "name": out["name"], "price": out["price"],
+                                "market": m["key"], "point": out.get("point"),
+                            })
         if not events:
             failures.append(f"{sport}: 0 events (offseason?) — skipped")
             continue
         sport_cands = score.score_slate(events, ctx, weights, db=db)
         for c in sport_cands:
-            c["ctx"] = ctx  # per-sport context travels with the candidate
+            c["ctx"] = ctx
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
             c["side_team"] = c["side"]
             c["opponent"] = next((t for t in teams if t != c["side"]), "")
@@ -420,37 +155,10 @@ def run(cfg, notify=True):
     # Cross-validation: compare Odds API implied prob vs ESPN's price for the
     # same side; disagreeing sources lower consensus. Picks below min_consensus
     # are dropped so nothing ships on a single divergent source.
-    # Live odds during game windows: refresh lines for each sport
-    live_cap = cfg.get("live_odds_cap", 0)
-    live_spent = 0
-    if live_cap > 0 and not quota_out:
-        for sport in todays:
-            if live_spent >= live_cap:
-                break
-            try:
-                live = odds_api.live_odds(db, sport, budget=budget - live_spent, credits=min(3, live_cap - live_spent))
-                if live:
-                    live_cands = score.score_slate(live, ctx, weights, db=db)
-                    cands.extend(live_cands)
-                    live_spent += 3
-            except Exception:
-                pass
-    # Key number analysis on main picks
-    key_picks = score.key_number_picks(cands, sport, n=5)
-    for c in key_picks:
-        c["key_number"] = True
-    # Alternate lines for top picks
-    alt_cap = cfg.get("alt_lines_cap", 0)
-    alt_spent = 0
-    if alt_cap > 0:
-        for c in cands[:alt_cap]:
-            alt = odds_api.alternate_lines(db, c["sport"], c["event_id"], cfg["my_books"], budget=budget - alt_spent, credits=min(3, alt_cap - alt_spent))
-            if alt:
-                alts = score.key_number_alt_lines(cands, alt, c["sport"])
-                if alts:
-                    c["alt_lines"] = alts[:3]
-                    alt_spent += 3
-    # Win-rate calibration
+    if cfg.get("cross_check", {}).get("enabled", True):
+        cands = validate.apply_cross_check(cands, db, agree_tol=cfg["cross_check"]["agree_tol"])
+        cands = validate.consensus_filter(cands, min_consensus=cfg.get("min_consensus", 0.3))
+    # Win-rate calibration: empirical observed win rate by model_prob bin, so
     # displayed win% matches historical reality, not just the model's opinion.
     cands = [dict(c, model_prob=calibrate.calibrate(db, c["model_prob"]),
                     edge=calibrate.calibrate(db, c["model_prob"]) - c["implied"],
@@ -468,7 +176,7 @@ def run(cfg, notify=True):
         if not w.get("event") and w.get("sport") in sport_events:
             w = dict(w, event=sport_events[w["sport"]])
         if not w.get("event"):
-            failures.append(f"watchlist {w.get('label')}: no live event id for {w.get('sport')} today")
+            failures.append(f"watchlist {w.get('label')}: no live event id for {w.get('sport')}")
             continue
         try:
             cost = len(w["markets"].split(",")) if w.get("markets") else 0
@@ -500,12 +208,14 @@ def run(cfg, notify=True):
                         for ev2 in evs[:1]:
                             pb = _e.prop_bets(w["sport"], ev2["id"], ev2["id"]) if ev2.get("id") else []
                             if pb:
-                                ev = {"id": ev2["id"], "sport": w["sport"], "label": w.get("label", ""), "single_book_fallback": True,
-                                      "game": {"roster": 0.5, "teams": ev2.get("game", {}).get("teams", w.get("label", "")), "watchlist": True}, "sides": []}
+                                ev = {"id": ev2["id"], "sport": w["sport"], "label": w.get("label", ""),
+                                      "game": {"roster": 0.5, "teams": ev2.get("game", {}).get("teams", w.get("label", "")),
+                                               "watchlist": True}, "sides": []}
                                 for pr in pb:
                                     ev["sides"].append({
-                                        "name": f"{pr['player']} Over", "price": pr["price"], "market": pr["market"], "point": pr["point"],
-                                        "prop_player": pr["player"], "prop_side": "Over",
+                                        "name": pr["player"], "price": pr["price"], "market": pr["market"],
+                                        "point": pr["point"],
+                                        "prop_player": pr["player"], "prop_side": pr["out"],
                                         "side_team": pr["player"], "opponent": w.get("label", ""),
                                     })
                                 sc = score.score_slate([ev], ctx, prop_weights, db=db)
@@ -515,10 +225,11 @@ def run(cfg, notify=True):
                                     c["ctx"] = ctx
                                     c["single_book_fallback"] = True
                                 prop_cands.extend(sc)
-                        continue
+                                continue
                 except Exception:
                     pass
-        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True}, "sides": []}
+        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""),
+              "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True}, "sides": []}
         for bm in data.get("bookmakers", []):
             if bm["key"] not in cfg["my_books"] + ["prizepicks", "underdog"]:
                 continue
@@ -527,7 +238,7 @@ def run(cfg, notify=True):
                     continue
                 for out in m.get("outcomes", []):
                     ev["sides"].append({
-                        "name": f"{out.get('description', '?')} {out['name']}",   # "LeBron James Over"
+                        "name": f"{out.get('description', '?')} {out['name']}",
                         "price": out["price"], "market": m["key"], "point": out.get("point"),
                         "prop_player": out.get("description", ""), "prop_side": out["name"],
                         "side_team": out.get("description", ""),   # player name, used to scope injuries/news
@@ -538,8 +249,8 @@ def run(cfg, notify=True):
             c["side_team"] = c.get("prop_player", "")
             c["opponent"] = w.get("label", "")
             c["ctx"] = ctx
-        prop_cands.extend(sc)
-
+            c["single_book_fallback"] = True
+            prop_cands.extend(sc)
     # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded; missing close -> clv_excluded
     for sport in todays:
         try:
@@ -547,14 +258,6 @@ def run(cfg, notify=True):
         except Exception as e:
             if notify:
                 telegram.push("StatScout fetch error", f"pinnacle_close {sport}: {e}", priority=4, tags="warning")
-    # Pinnacle close for prop sports too (props can be evaluated for CLV)
-    for w in cfg.get("watchlist_events", []):
-        psport = w.get("sport")
-        if psport and psport not in todays:
-            try:
-                odds_api.pinnacle_close(db, psport, budget=budget)
-            except Exception:
-                pass
     # backfill CLV for open picks (incl. manual 'took' entries) from the latest Pinnacle close snapshot
     for p in db.execute("SELECT id, event_id, market, outcome, entry_price, entry_point, clv_delta FROM picks WHERE clv_delta IS NULL AND result IS NULL"):
         close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["outcome"])
@@ -563,6 +266,7 @@ def run(cfg, notify=True):
         delta = clv_mod.clv_delta(p["entry_price"], close["price"], p["market"], p["entry_point"], close["point"])
         db.execute("UPDATE picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=? WHERE id=?",
                    (close["price"], time.time(), delta, p["id"]))
+    dbmod.commit(db)   # persist CLV backfill; otherwise UPDATEs sit in an open transaction
     # backfill CLV for prop_picks from latest Pinnacle close snapshot
     for p in db.execute("SELECT id, event_id, market, side, price, point FROM prop_picks WHERE clv_delta IS NULL"):
         close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["side"])
@@ -572,13 +276,11 @@ def run(cfg, notify=True):
         db.execute("UPDATE prop_picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=? WHERE id=?",
                    (close["price"], time.time(), delta, p["id"]))
     dbmod.commit(db)
-
     # Grade unsettled picks using final scores from free league APIs (MLB statsapi, NHL api-web)
     # Not an odds source — only used to mark pick results (win/loss) for calibration.
     grading = calibrate.grade_unsettled_picks(db)
     if grading["errors"]:
         failures.append(f"pick grading errors: {grading['errors']}")
-
     # venue line-shop
     for c in cands:
         prices = {}
@@ -588,7 +290,6 @@ def run(cfg, notify=True):
             prices[r["book"]] = r["price"]
         picks_mod.attach_venues(c, prices, cfg["my_books"])
         picks_mod.attach_reason(c, c.get("ctx", {}))
-
     if cfg.get("favorites_mode", True):
         final = picks_mod.favorites(cands, cfg.get("favorites_max_odds", -150))[:10]
     else:
@@ -602,14 +303,13 @@ def run(cfg, notify=True):
     for w in cfg.get("watchlist_events", []):
         teams = [t.strip() for t in w.get("label", "").split(" vs ") if t.strip() and "vs" not in t.lower()]
         inj = [f for f in last_ctx.get("injury_flags", []) if any(t in f for t in teams)]
-        news = [a.get("headline") or a.get("title", "") for a in (espn.news(w["sport"]) or [])[:10] if any(t in (a.get("headline") or a.get("title") or "") for t in teams)]
+        news = [a.get("headline") or a.get("title", "") for a in (espn.news(w["sport"]) or [])[:10] if any(t in (a.get("headline") or a.get("title", "")) for t in teams)]
         parts = []
         if inj:
             parts.append("injuries: " + "; ".join(inj[:4]))
         if news:
             parts.append("news: " + " | ".join(news[:2]))
         event_notes[w["event"]] = " ".join(parts) or "no team-specific news/injuries"
-
     # Optional LLM prose summaries (flag-gated, cached, fallback = local template). Never in the probability path.
     if cfg.get("llm_summarize", False):
         from statscout import llm as _llm
@@ -626,13 +326,12 @@ def run(cfg, notify=True):
             opp = p.get("opponent") or ""
             facts += [f for f in pctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f) or (ev_teams and any(t in f for t in ev_teams))][:4]
             facts += [n.get("title", "") for n in (pctx.get("event_news") or [])[:3]]
-            facts += [n.get("headline") or n.get("title", "") for n in (pctx.get("news_items") or []) if any(t in (n.get("headline") or n.get("title") or "") for t in ev_teams)][:3]
+            facts += [n.get("headline") or n.get("title", "") for n in (pctx.get("news_items") or []) if any(t in (n.get("headline") or n.get("title", "")) for t in ev_teams)][:3]
             fb = p.get("summary") or ""
             txt = _llm.summarize_facts(p.get("event_label", ""), facts, fb)
             db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
             dbmod.commit(db)
             p["summary"] = txt
-
     # Player Props section = watchlist player props, ranked by win% like the main picks
     for p in final:
         if "summary" not in p:
@@ -640,41 +339,11 @@ def run(cfg, notify=True):
     prop_min_edge = cfg["weights"].get("props_min_edge", 0.0)
     if prop_min_edge > 0:
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
-    # stop-loss enforcement (gap fix 4): halt new picks after daily/weekly unit loss
-    bankroll_cfg = cfg.get("bankroll", {})
-    stop_day = bankroll_cfg.get("stop_loss_day_units")
-    stop_week = bankroll_cfg.get("stop_loss_week_units")
-    halted = False
-    if stop_day is not None or stop_week is not None:
-        import datetime as _dt
-        today = _dt.date.today()
-        week_start = today - _dt.timedelta(days=today.weekday())
-        day_units_lost = 0.0
-        week_units_lost = 0.0
-        for r in db.execute(
-            "SELECT units, result, ts FROM picks WHERE result IS NOT NULL AND units IS NOT NULL"
-        ).fetchall():
-            ts_date = _dt.date.fromtimestamp(r["ts"] or 0)
-            if r["result"] == "loss":
-                units_lost = abs(r["units"]) if r["units"] else 0.0
-                if ts_date == today:
-                    day_units_lost += units_lost
-                if ts_date >= week_start:
-                    week_units_lost += units_lost
-        if stop_day is not None and day_units_lost >= stop_day:
-            halted = True
-            failures.append(f"stop-loss day: {day_units_lost:.1f}u lost >= {stop_day}u, halting new picks")
-        if stop_week is not None and week_units_lost >= stop_week:
-            halted = True
-            failures.append(f"stop-loss week: {week_units_lost:.1f}u lost >= {stop_week}u, halting new picks")
-    if halted:
-        # still grade/backfill and push warnings, but don't log new picks
-        final = []
-        dfs = []
+    dfs = picks_mod.rank_props(prop_cands, n=8)
     for p in dfs:
         if "summary" not in p:
             p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
-
+    # push results
     for p in final:
         # dedup: skip if this pick (event/market/outcome) was already logged today
         existing = db.execute(
@@ -683,19 +352,6 @@ def run(cfg, notify=True):
         ).fetchone()
         if existing:
             continue
-        # Kelly sizing: stake = kelly_fraction * (bp - q) / b where
-        # b = decimal odds - 1, p = model_prob, q = 1 - p
-        kelly_cfg = bankroll_cfg.get("kelly_fraction", 0.125)
-        kelly_max = bankroll_cfg.get("kelly_fraction_max", 0.25)
-        cap_pct = bankroll_cfg.get("cap_pct_of_bankroll", 0.03)
-        entry_price = p.get("best_price") or p["price"]
-        b = (100.0 / abs(entry_price)) if entry_price < 0 else (entry_price / 100.0)
-        p_win = p["model_prob"]
-        q_loss = 1.0 - p_win
-        kelly_stake = kelly_cfg * (p_win * b - q_loss) / b if b > 0 else 0.0
-        kelly_stake = max(0.0, min(kelly_stake, kelly_max))
-        kelly_stake = min(kelly_stake, cap_pct)  # cap at % of bankroll
-        stake_units = round(kelly_stake, 4)
         dbmod.log_pick(db, {
             "ts": time.time(), "event_id": p["event_id"], "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"),
             "model_prob": p["model_prob"], "implied_prob": p["implied"],
@@ -713,29 +369,14 @@ def run(cfg, notify=True):
             "SELECT 1 FROM prop_picks WHERE event_id=? AND market=? AND side=? AND date(ts,'unixepoch')=date('now') LIMIT 1",
             (p["event_id"], p.get("market", "h2h"), p["side"]),
         ).fetchone()
-        # Kelly sizing for props: use props_kelly_fraction instead of main kelly_fraction
-        kelly_cfg_prop = bankroll_cfg.get("props_kelly_fraction", bankroll_cfg.get("kelly_fraction", 0.125))
-        kelly_max_prop = bankroll_cfg.get("kelly_fraction_max", 0.25)
-        cap_pct_prop = bankroll_cfg.get("cap_pct_of_bankroll", 0.03)
-        entry_price_prop = p.get("best_price") or p["price"]
-        b_prop = (100.0 / abs(entry_price_prop)) if entry_price_prop < 0 else (entry_price_prop / 100.0)
-        p_win_prop = p["model_prob"]
-        q_loss_prop = 1.0 - p_win_prop
-        kelly_stake_prop = kelly_cfg_prop * (p_win_prop * b_prop - q_loss_prop) / b_prop if b_prop > 0 else 0.0
-        kelly_stake_prop = max(0.0, min(kelly_stake_prop, kelly_max_prop))
-        kelly_stake_prop = min(kelly_stake_prop, cap_pct_prop)
+        if existing:
+            continue
         dbmod.log_prop_pick(db, {
-            "ts": time.time(),
-            "event_id": p["event_id"],
-            "sport": p.get("sport", ""),
-            "side": p.get("side", ""),
-            "market": p.get("market", "h2h"),
-            "price": p.get("best_price") or p["price"],
-            "point": p.get("point"),
-            "model_prob": p["model_prob"],
-            "implied_prob": p["implied"],
-            "edge": p["edge"],
-            "ev_per_unit": p["ev"],
+            "ts": time.time(), "event_id": p["event_id"], "sport": p.get("sport", ""),
+            "side": p.get("side", ""), "market": p.get("market", "h2h"),
+            "price": p.get("best_price") or p["price"], "point": p.get("point"),
+            "model_prob": p["model_prob"], "implied_prob": p["implied"],
+            "edge": p["edge"], "ev_per_unit": p["ev"],
             "confidence": "A" if p["edge"] > 0.03 else "B",
             "category_scores": json.dumps(p.get("category_scores", {})),
             "stake": stake_units_prop,
@@ -754,19 +395,9 @@ def run(cfg, notify=True):
     # deliver any failures that accumulated during digest delivery before the self-test
     if failures and notify:
         ok = telegram.push("StatScout push failures", "\n".join(failures), priority=4, tags="warning")
+        if not ok:
+            failures.append("Telegram push failures push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
     if notify:
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
-    if not ok:
-        failures.append("Telegram self-test push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="statscout/config.yaml")
-    args = ap.parse_args()
-    cfg = load_config(args.config)
-    run(cfg)
-
-
-if __name__ == "__main__":
-    main()
+        if not ok:
+            failures.append("Telegram self-test push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
