@@ -3,7 +3,12 @@
 Usage: python -m statscout.main [--leagues basketball_nba,...] [--mode favorites|value]
 Schedules via GitHub Actions (private repo) or local cron.
 """
+import argparse
+import datetime
 import json
+import os
+import time
+from datetime import date, timedelta
 import yaml
 from . import db as dbmod
 from .fetch import odds as odds_api
@@ -26,11 +31,9 @@ def _active_leagues_today(rotation):
     if cached and now - cached[0] < 3600:
         return cached[1]
     try:
-        body = odds_api.sports(None)
+        sports_list = odds_api.sports(None)
     except Exception:
         return rotation[:]
-    import json as _json
-    sports_list = _json.loads(body)
     active_keys = {s.get("key") for s in sports_list if s.get("active")}
     active = [s for s in rotation if s in active_keys]
     _active_leagues_today._cache = (now, active)
@@ -241,13 +244,9 @@ def run(cfg, notify=True):
         except ValueError:
             pass
     budget = max(0, budget - dbmod.daily_credits(db))   # cross-run: don't re-spend the daily cap (local only)
+    bookmakers = cfg["bookmakers"]
+    quota_out = remaining is not None and remaining <= 0
     weights = cfg["weights"]
-    prop_weights = {
-        "matchup": cfg["weights"].get("props_matchup", cfg["weights"]["matchup"]),
-        "context": cfg["weights"].get("props_context", cfg["weights"]["context"]),
-        "roster_news": cfg["weights"].get("props_roster_news", cfg["weights"]["roster_news"]),
-        "market_clv": cfg["weights"].get("props_market_clv", cfg["weights"]["market_clv"]),
-    }
     cands = []
     failures = []
     try:
@@ -421,6 +420,9 @@ def run(cfg, notify=True):
     # Cross-validation: compare Odds API implied prob vs ESPN's price for the
     # same side; disagreeing sources lower consensus. Picks below min_consensus
     # are dropped so nothing ships on a single divergent source.
+    if cfg.get("cross_check", {}).get("enabled", True):
+        cands = validate.apply_cross_check(cands, db, agree_tol=cfg["cross_check"]["agree_tol"])
+        cands = validate.consensus_filter(cands, min_consensus=cfg.get("min_consensus", 0.3))
     # Live odds during game windows: refresh lines for each sport
     live_cap = cfg.get("live_odds_cap", 0)
     live_spent = 0
@@ -437,7 +439,7 @@ def run(cfg, notify=True):
             except Exception:
                 pass
     # Key number analysis on main picks
-    key_picks = score.key_number_picks(cands, sport, n=5)
+    key_picks = picks_mod.key_number_picks(cands, sport, n=5)
     for c in key_picks:
         c["key_number"] = True
     # Alternate lines for top picks
@@ -447,7 +449,7 @@ def run(cfg, notify=True):
         for c in cands[:alt_cap]:
             alt = odds_api.alternate_lines(db, c["sport"], c["event_id"], cfg["my_books"], budget=budget - alt_spent, credits=min(3, alt_cap - alt_spent))
             if alt:
-                alts = score.key_number_alt_lines(cands, alt, c["sport"])
+                alts = picks_mod.key_number_alt_lines(cands, alt, c["sport"])
                 if alts:
                     c["alt_lines"] = alts[:3]
                     alt_spent += 3
@@ -641,6 +643,7 @@ def run(cfg, notify=True):
     prop_min_edge = cfg["weights"].get("props_min_edge", 0.0)
     if prop_min_edge > 0:
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
+    dfs = prop_cands[:10]
     # stop-loss enforcement (gap fix 4): halt new picks after daily/weekly unit loss
     bankroll_cfg = cfg.get("bankroll", {})
     stop_day = bankroll_cfg.get("stop_loss_day_units")
@@ -739,7 +742,7 @@ def run(cfg, notify=True):
             "ev_per_unit": p["ev"],
             "confidence": "A" if p["edge"] > 0.03 else "B",
             "category_scores": json.dumps(p.get("category_scores", {})),
-            "stake": stake_units_prop,
+            "stake": kelly_stake_prop,
         })
     dbmod.commit(db)
     # push warnings (pre-digest failures); retry any failure immediately so nothing is silently dropped
