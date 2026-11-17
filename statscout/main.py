@@ -312,8 +312,14 @@ def run(cfg, notify=True):
             events = espn_events_fallback(db, sport)
             if not events:
                 continue
-        ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {}}
-        # Per-venue NOAA weather (free, no key)
+        ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
+               "public_betting_pct": {}}
+        # Load public betting % from local file for RLM detection
+        try:
+            from statscout.fetch import public_betting as _pb
+            ctx["public_betting_pct"] = _pb.load_public_pct()
+        except Exception:
+            pass
         if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "icehockey_nhl", "basketball_nba", "basketball_ncaab"):
             try:
                 from statscout.fetch import context as _ctx

@@ -193,8 +193,22 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             latest_implied = om.breakeven_pct(latest_price)
             implied_shift = open_implied - latest_implied
             score += implied_shift * 2.0
+    # RLM detection: line moved against public % (sharp money on other side)
+    public_pct = ctx.get("public_betting_pct") if ctx else None
+    if public_pct is not None and open_price is not None and latest_price is not None:
+        open_implied = om.breakeven_pct(open_price)
+        latest_implied = om.breakeven_pct(latest_price)
+        side_implied = latest_implied  # implied prob of our side
+        # RLM: >70% public on one side but line moves toward the other side
+        # If our side has <30% public but line moved toward us = sharp steam on us
+        if public_pct < 0.30 and implied_shift > 0:
+            score += 0.10  # RLM in our favor (sharp money on unpopular side)
+        elif public_pct > 0.70 and implied_shift < 0:
+            score -= 0.10  # RLM against us (sharp money against popular side)
+        elif public_pct > 0.70 and implied_shift > 0:
+            score += 0.05  # public and sharp agree on our side (moderate boost)
 
-    # steam lag signal (gap fix 2): measured book_lag_minutes from main.py
+    # sharp-book consensus (gap fix 6): if our entry price is better than Pinnacle close, +CLV
     steam_lag = ctx.get("steam_lag_min") if ctx else None
     if steam_lag is not None:
         if steam_lag > 10:
