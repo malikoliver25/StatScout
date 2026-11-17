@@ -82,14 +82,23 @@ def send_message(chat_id: int, text: str) -> bool:
 
 
 def poll_and_run() -> str:
-    """Poll Telegram for /picks command. If found, send today's picks from DB.
-    Returns a status string."""
+    """Poll Telegram for /picks command. If found, runs the live pipeline and
+    returns today's picks from DB. Runs as a persistent listener; sleeps between
+    polls to avoid Telegram rate limits. Returns a status string. /picks spends
+    from the daily Odds API credit budget like a scheduled run."""
+
     from statscout import db as dbmod
+    import time as _t
 
     offset = None
     while True:
-        updates = get_updates(offset=offset)
+        try:
+            updates = get_updates(offset=offset)
+        except Exception:
+            _t.sleep(5)
+            continue
         if not updates:
+            _t.sleep(3)
             continue
         for upd in updates:
             offset = upd["update_id"] + 1
@@ -100,21 +109,33 @@ def poll_and_run() -> str:
             if chat_id != TELEGRAM_CHAT_ID:
                 continue
             if text.lower() in ("/picks", "/picks@statscout_bot"):
+                from statscout.main import run, load_config
+                db = dbmod.connect()
+                cfg = load_config("statscout/config.yaml")
+                run(cfg, notify=False)  # live pipeline run, no duplicate digests
                 db = dbmod.connect()
                 picks = db.execute(
                     "SELECT * FROM picks WHERE date(ts,'unixepoch')=date('now') ORDER BY edge DESC"
                 ).fetchall()
-                if not picks:
-                    send_message(chat_id, "StatScout: No picks yet today — scheduled runs at 9am ET and 5pm ET.")
-                else:
-                    lines = ["StatScout picks (ranked by win%):\n"]
+                props = db.execute(
+                    "SELECT * FROM prop_picks WHERE date(ts,'unixepoch')=date('now') ORDER BY edge DESC"
+                ).fetchall()
+                lines_out = ["StatScout picks (ranked by win%):\n"]
+                if picks:
+                    lines_out.append("Main picks:")
                     for p in picks:
-                        lines.append(fmt_pick(p))
-                    send_message(chat_id, "\n".join(lines))
-                return "sent"
+                        lines_out.append(fmt_pick(p))
+                else:
+                    lines_out.append("No main picks yet today — scheduled runs at 9am ET and 5pm ET.")
+                lines_out.append("")
+                if props:
+                    lines_out.append("Player props:")
+                    for p in props[:8]:
+                        lines_out.append(fmt_pick(p))
+                else:
+                    lines_out.append("No props yet today — scheduled runs at 9am ET and 5pm ET.")
+                send_message(chat_id, "\n".join(lines_out))
     return "no_command"
-
-
 def fmt_pick(p: dict) -> str:
     """Minimal readable block: team/player + market(+line), win%, one-sentence why."""
     mkt = _mkt_label(p.get("market", "h2h"))
@@ -146,16 +167,16 @@ def _mkt_label(mkt: str) -> str:
 
 def digest(picks: list[dict]) -> bool:
     if not picks:
-        return False
+        return True   # nothing to send: not a failure
     body = "StatScout picks (ranked by win%):\n\n" + "\n\n".join(fmt_pick(p) for p in picks)
     return push("StatScout picks", body)
 
 
 def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
-    """DFS section: player props ranked by win%, each followed by its event's context note."""
+    """DFS section: player props ranked by edge (market price), each followed by its event's context note."""
     if not props:
-        return False
-    lines = ["StatScout Player Props (ranked by win%):"]
+        return True   # nothing to send: not a failure
+    lines = ["StatScout Player Props (ranked by edge):"]
     for p in props:
         pt = p.get("point")
         line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}" if pt is not None else ""

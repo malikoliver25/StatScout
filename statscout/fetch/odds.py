@@ -1,16 +1,20 @@
-"""The Odds API v4 client. Free tier: 500 credits/mo.
-…
-"""
+"""The Odds API v4 client. Free tier: 500 credits/mo per key.
+Supports rotating multiple keys via ODDS_API_KEYS (comma-separated env var)
+or a single ODDS_API_KEY. Rotation prevents a single exhausted key from
+stalling the pipeline."""
 import time
 import urllib.parse
 import urllib.request
 
 from .. import db as dbmod
-from ..secrets import ODDS_API_KEY
+from ..secrets import ODDS_API_KEY, odds_api_keys
 
 BASE = "https://api.the-odds-api.com/v4"
 
-MONTHLY_CAP = 480   # Starter pool is 500/mo, resets the 1st; 20-credit margin for manual probes/drift
+_KEYS = odds_api_keys()
+_KEY_IDX = 0  # round-robin pointer into _KEYS
+
+MONTHLY_CAP = 480 * len(_KEYS)   # Starter pool is 500/mo per key, resets the 1st; 20-credit margin per key
 
 
 def _over_budget(db, cost, budget):
@@ -31,6 +35,7 @@ def _get_raw(url, timeout=30):
 def _get_retry(url, timeout=30, tries=3):
     """GET with backoff retry on 5xx/429/timeouts; client 4xx (bad key/params) raises immediately."""
     import time
+
     last = None
     for i in range(tries):
         try:
@@ -45,11 +50,40 @@ def _get_retry(url, timeout=30, tries=3):
 
 
 def _get(path, params, timeout=30):
-    params = dict(params)
-    params["apiKey"] = ODDS_API_KEY
-    params["oddsFormat"] = "american"   # engine expects American odds end to end; store as-is
-    url = f"{BASE}{path}?{urllib.parse.urlencode(params)}"
-    return _get_retry(url, timeout=timeout)
+    """GET with automatic key rotation on 429 / quota-exhausted.
+
+    Rotates through all configured keys; raises BudgetExceeded only when every
+    key is spent, so the pipeline never stalls on a single dead key."""
+    global _KEY_IDX
+    keys = _KEYS or [ODDS_API_KEY]
+    if not keys:
+        raise BudgetExceeded("no Odds API keys configured")
+    last_exc = None
+    tried = 0
+    while tried < len(keys):
+        key = keys[_KEY_IDX % len(keys)]
+        p = dict(params)
+        p["apiKey"] = key
+        p["oddsFormat"] = "american"   # engine expects American odds end to end; store as-is
+        url = f"{BASE}{path}?{urllib.parse.urlencode(p)}"
+        try:
+            body, remaining = _get_retry(url, timeout=timeout)
+            if remaining is not None and int(remaining) == 0:
+                # this key is spent; advance and try the next
+                _KEY_IDX += 1
+                tried += 1
+                continue
+            _KEY_IDX = (_KEY_IDX + 1) % len(keys)  # advance round-robin on success
+            return body, remaining
+        except Exception as e:
+            code = getattr(e, "code", None)
+            if code == 429 or (code is not None and 400 <= code < 500):
+                _KEY_IDX += 1
+                tried += 1
+                last_exc = e
+                continue
+            raise
+    raise BudgetExceeded(f"all {len(keys)} Odds API keys exhausted") from last_exc
 
 
 def _spend(db, sport, market, credits):
@@ -60,20 +94,27 @@ def _spend(db, sport, market, credits):
 
 
 def quota_remaining():
-    """Quota-free pre-flight: GET /sports and read x-requests-remaining. Returns None on error."""
-    try:
-        _, remaining = _get("/sports/", {})
-        if remaining is None:
-            return None   # header missing (plan change, etc.) -> unknown, never default to 0
-        return int(remaining)
-    except Exception:
-        return None
+    """Quota-free pre-flight: GET /sports once per key, return max remaining across keys."""
+    best = None
+    keys = _KEYS or [ODDS_API_KEY]
+    for key in keys:
+        try:
+            p = {"apiKey": key}
+            body, remaining = _get_retry(f"{BASE}/sports/?{urllib.parse.urlencode(p)}", timeout=30)
+            if remaining is not None:
+                r = int(remaining)
+                if best is None or r > best:
+                    best = r
+        except Exception:
+            continue
+    return best
 
 
 def sports(db):
     """Free endpoint; does not count against quota."""
     body, _ = _get("/sports/", {})
     import json
+
     return json.loads(body)
 
 
@@ -92,15 +133,24 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
     body, remaining = _get(f"/sports/{sport}/odds/", params)
     _spend(db, sport, ",".join(markets), 3)
     import json
+
     data = json.loads(body)
     for ev in data:
         for bm in ev.get("bookmakers", []):
             for market in bm.get("markets", []):
                 for out in market.get("outcomes", []):
                     dbmod.log_snapshot(
-                        db, ev["id"], sport, bm["key"], market["key"], out["name"],
-                        out.get("price"), out.get("point"), market.get("last_update"),
-                    )
+                        db,
+                        ev["id"],
+                        sport,
+                        bm["key"],
+                        market["key"],
+                        out["name"],
+                        out.get("price"),
+                        out.get("point"),
+                        market.get("last_update"),
+                    ev.get("commence_time"),
+                )
     dbmod.commit(db)
     return data
 
@@ -110,21 +160,35 @@ def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
     HARD pre-flight: returns None (skip, no call) when the daily budget can't cover it."""
     if _over_budget(db, credits, budget):
         return None
-    body, _ = _get(f"/sports/{sport}/events/{event_id}/odds/",
-                   {"bookmakers": bookmakers, "markets": ",".join(markets)})
+    body, _ = _get(
+        f"/sports/{sport}/events/{event_id}/odds/",
+        {"bookmakers": bookmakers, "markets": ",".join(markets)},
+    )
     _spend(db, sport, ",".join(markets), credits)
     import json
+
     data = json.loads(body)
     for bm in data.get("bookmakers", []):
         for market in bm.get("markets", []):
             for out in market.get("outcomes", []):
-                dbmod.log_snapshot(db, event_id, sport, bm["key"], market["key"], out["name"],
-                                   out.get("price"), out.get("point"), market.get("last_update"))
+                dbmod.log_snapshot(
+                    db,
+                    event_id,
+                    sport,
+                    bm["key"],
+                    market["key"],
+                    out["name"],
+                    out.get("price"),
+                    out.get("point"),
+                    market.get("last_update"),
+                )
     dbmod.commit(db)
     return data
 
 
-def pinnacle_close(db, sport, bookmakers="pinnacle", markets=("h2h", "spreads", "totals"), budget=15, credits=3):
+def pinnacle_close(
+    db, sport, bookmakers="pinnacle", markets=("h2h", "spreads", "totals"), budget=15, credits=3
+):
     """Separate eu call for the fixed CLV reference. Called on cadence (30-min in game windows +
     <=10 min pre-game), never per-slate-only. Budget-guarded like every other call: 1 credit per
     market per region -> 3 here; returns None (not error) when the daily cap is hit; picks missing
@@ -132,15 +196,28 @@ def pinnacle_close(db, sport, bookmakers="pinnacle", markets=("h2h", "spreads", 
     if _over_budget(db, credits, budget):
         return None
     _spend(db, sport, "eu:" + ",".join(markets), credits)   # log BEFORE the request: failed calls still count
-    body, _ = _get(f"/sports/{sport}/odds/",
-                   {"bookmakers": bookmakers, "markets": ",".join(markets), "regions": "eu"})
+    body, _ = _get(
+        f"/sports/{sport}/odds/",
+        {"bookmakers": bookmakers, "markets": ",".join(markets), "regions": "eu"},
+    )
     import json
+
     data = json.loads(body)
     for ev in data:
         for bm in ev.get("bookmakers", []):
             for market in bm.get("markets", []):
                 for out in market.get("outcomes", []):
-                    dbmod.log_snapshot(db, ev["id"], sport, "pinnacle", market["key"], out["name"],
-                                       out.get("price"), out.get("point"), market.get("last_update"))
+                    dbmod.log_snapshot(
+                        db,
+                        ev["id"],
+                        sport,
+                        "pinnacle",
+                        market["key"],
+                        out["name"],
+                        out.get("price"),
+                        out.get("point"),
+                        market.get("last_update"),
+                    None,
+                )
     dbmod.commit(db)
     return data

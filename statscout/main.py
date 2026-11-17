@@ -23,26 +23,30 @@ def load_config(path="statscout/config.yaml"):
 
 
 def match_espn_event(sport, odds_event_id):
-    """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names. Returns (None, None)."""
+    """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
+    Rotates Odds API keys so an exhausted key doesn't block the ESPN fallback."""
     import urllib.request, urllib.parse, json
-    from statscout.secrets import ODDS_API_KEY
+    from statscout.secrets import odds_api_keys
     from statscout.fetch import espn as _e
-    try:
-        url = f"https://api.the-odds-api.com/v4/sports/{sport}/events?" + urllib.parse.urlencode({"apiKey": ODDS_API_KEY, "regions": "us"})
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
-            sched = json.loads(r.read().decode())
-        e = next((x for x in sched if x["id"] == odds_event_id), None)
-        if not e:
+    keys = odds_api_keys() or [ODDS_API_KEY]
+    for key in keys:
+        try:
+            url = f"https://api.the-odds-api.com/v4/sports/{sport}/events?" + urllib.parse.urlencode({"apiKey": key, "regions": "us"})
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
+                sched = json.loads(r.read().decode())
+            e = next((x for x in sched if x["id"] == odds_event_id), None)
+            if not e:
+                return None, None
+            ht, at = e.get("home_team"), e.get("away_team")
+            sb = _e.scoreboard(sport) or {}
+            for ev in sb.get("events", []):
+                comp = (ev.get("competitions") or [{}])[0]
+                names = {c.get("team", {}).get("displayName") for c in comp.get("competitors", [])}
+                if ht in names and at in names:
+                    return ev.get("id"), comp.get("id")
             return None, None
-        ht, at = e.get("home_team"), e.get("away_team")
-        sb = _e.scoreboard(sport) or {}
-        for ev in sb.get("events", []):
-            comp = (ev.get("competitions") or [{}])[0]
-            names = {c.get("team", {}).get("displayName") for c in comp.get("competitors", [])}
-            if ht in names and at in names:
-                return ev.get("id"), comp.get("id")
-    except Exception:
-        pass
+        except Exception:
+            continue
     return None, None
 
 
@@ -61,10 +65,17 @@ def espn_events_fallback(db, sport):
         competitors = comp.get("competitors", [])
         if len(competitors) < 2:
             continue
-        # Skip events not happening today (avoid yesterday's finished games)
+        # Skip events not happening today (avoid yesterday's finished games).
+        # ESPN dates are UTC; allow ±1 day so games near midnight local aren't dropped.
         event_date = ev.get("date", "")
-        if event_date and not event_date.startswith(today_str):
-            continue
+        if event_date:
+            try:
+                ev_day = datetime.date.fromisoformat(event_date[:10])
+                today = datetime.date.today()
+                if abs((ev_day - today).days) > 1:
+                    continue
+            except Exception:
+                pass
         ht = competitors[0].get("team", {}).get("displayName", "")
         at = competitors[1].get("team", {}).get("displayName", "")
         eid = ev.get("id")
@@ -99,12 +110,12 @@ def espn_events_fallback(db, sport):
         moneyline = o.get("moneyline") or {}
         home_ml_str = (moneyline.get("home") or {}).get("close", {}).get("odds")
         away_ml_str = (moneyline.get("away") or {}).get("close", {}).get("odds")
-        if home_ml_str:
+        if home_ml_str is not None:
             try:
                 home_ml = int(home_ml_str)
             except Exception:
                 home_ml = None
-        if away_ml_str:
+        if away_ml_str is not None:
             try:
                 away_ml = int(away_ml_str)
             except Exception:
@@ -162,7 +173,7 @@ def espn_events_fallback(db, sport):
     return events
 
 
-def run(cfg):
+def run(cfg, notify=True):
     db = dbmod.connect()
     ratings_cache = score.load_team_ratings("data/raptor.csv") if cfg.get("use_team_ratings", True) else {}
     rating_name_map = {}
@@ -334,42 +345,52 @@ def run(cfg):
             continue
         try:
             cost = len(w["markets"].split(",")) if w.get("markets") else 0
-            if cost == 0 and not w.get("event"):
-                continue  # nothing to do: no odds-api prop keys and no auto event id
-            if wl_credits + cost > wl_cap:
+            if cost == 0:
+                # no Odds-API prop keys configured — fall straight through to ESPN propBets
+                data = None
+            elif wl_credits + cost > wl_cap:
                 failures.append(f"watchlist {w.get('label')}: skipped, watchlist cap {wl_cap}")
                 continue
-            data = odds_api.event_odds(db, w["sport"], w["event"], cfg["bookmakers"], w["markets"].split(","), budget=budget, credits=cost)
-            wl_credits += cost
+            else:
+                data = odds_api.event_odds(db, w["sport"], w["event"], cfg["bookmakers"], w["markets"].split(","), budget=budget, credits=cost)
+                wl_credits += cost
+        except odds_api.BudgetExceeded:
+            # all keys exhausted — fall through to ESPN propBets fallback below
+            data = None
         except Exception as e:
             failures.append(f"watchlist {w.get('label')}: {e}")
             continue
         if not data:
-            # quota exhausted or no odds — pull ESPN propBets for the auto-picked live event instead
+            # quota exhausted or no odds — pull ESPN propBets for today's live event instead
             if w.get("event"):
                 try:
                     from statscout.fetch import espn as _e
                     eid_espn, cid = match_espn_event(w["sport"], w["event"])
-                    pb = _e.prop_bets(w["sport"], eid_espn, cid) if cid else []
+                    pb = _e.prop_bets(w["sport"], eid_espn, cid or eid_espn) if cid or eid_espn else []
+                    if not pb:
+                        # Odds API fully exhausted — fall back to ESPN scoreboard events directly
+                        evs = espn_events_fallback(db, w["sport"])
+                        for ev2 in evs[:1]:
+                            pb = _e.prop_bets(w["sport"], ev2["id"], ev2["id"]) if ev2.get("id") else []
+                            if pb:
+                                ev = {"id": ev2["id"], "sport": w["sport"], "label": w.get("label", ""), "single_book_fallback": True,
+                                      "game": {"roster": 0.5, "teams": ev2.get("game", {}).get("teams", w.get("label", "")), "watchlist": True}, "sides": []}
+                                for pr in pb:
+                                    ev["sides"].append({
+                                        "name": f"{pr['player']} Over", "price": pr["price"], "market": pr["market"], "point": pr["point"],
+                                        "prop_player": pr["player"], "prop_side": "Over",
+                                        "side_team": pr["player"], "opponent": w.get("label", ""),
+                                    })
+                                sc = score.score_slate([ev], ctx, weights, db=db)
+                                for c in sc:
+                                    c["side_team"] = c.get("prop_player", "")
+                                    c["opponent"] = w.get("label", "")
+                                    c["ctx"] = ctx
+                                    c["single_book_fallback"] = True
+                                prop_cands.extend(sc)
+                        continue
                 except Exception:
-                    pb = []
-                if pb:
-                    ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "single_book_fallback": True,
-                          "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True}, "sides": []}
-                    for pr in pb:
-                        ev["sides"].append({
-                            "name": f"{pr['player']} Over", "price": pr["price"], "market": pr["market"], "point": pr["point"],
-                            "prop_player": pr["player"], "prop_side": "Over",
-                            "side_team": pr["player"], "opponent": w.get("label", ""),
-                        })
-                    sc = score.score_slate([ev], ctx, weights, db=db)
-                    for c in sc:
-                        c["side_team"] = c.get("prop_player", "")
-                        c["opponent"] = w.get("label", "")
-                        c["ctx"] = ctx
-                        c["single_book_fallback"] = True
-                    prop_cands.extend(sc)
-            continue
+                    pass
         ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True}, "sides": []}
         for bm in data.get("bookmakers", []):
             if bm["key"] not in cfg["my_books"] + ["prizepicks", "underdog"]:
@@ -397,7 +418,8 @@ def run(cfg):
         try:
             odds_api.pinnacle_close(db, sport, budget=budget)
         except Exception as e:
-            telegram.push("StatScout fetch error", f"pinnacle_close {sport}: {e}", priority=4, tags="warning")
+            if notify:
+                telegram.push("StatScout fetch error", f"pinnacle_close {sport}: {e}", priority=4, tags="warning")
     # backfill CLV for open picks (incl. manual 'took' entries) from the latest Pinnacle close snapshot
     for p in db.execute("SELECT id, event_id, market, outcome, entry_price, entry_point, clv_delta FROM picks WHERE clv_delta IS NULL AND result IS NULL"):
         close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["outcome"])
@@ -493,20 +515,38 @@ def run(cfg):
             "stake": 0, "pinnacle_close_price": None, "pinnacle_close_ts": None,
             "clv_delta": None, "result": None, "clv_excluded": 0,
         })
+    # Persist props (dfs) to prop_picks so on-demand /picks can serve them without re-running the pipeline
+    for p in dfs:
+        existing = db.execute(
+            "SELECT 1 FROM prop_picks WHERE event_id=? AND market=? AND side=? AND date(ts,'unixepoch')=date('now') LIMIT 1",
+            (p["event_id"], p.get("market", "h2h"), p["side"]),
+        ).fetchone()
+        if existing:
+            continue
+        dbmod.log_prop_pick(db, {
+            "ts": time.time(), "event_id": p["event_id"], "sport": p.get("sport", ""),
+            "side": p.get("side", ""), "market": p.get("market", "h2h"),
+            "price": p.get("best_price") or p["price"], "point": p.get("point"),
+            "model_prob": p["model_prob"], "implied_prob": p["implied"],
+            "edge": p["edge"], "ev_per_unit": p["ev"],
+            "confidence": "A" if p["edge"] > 0.03 else "B",
+        })
     dbmod.commit(db)
     # push warnings (pre-digest failures); retry any failure immediately so nothing is silently dropped
-    if failures:
+    if failures and notify:
         ok = telegram.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
         if not ok:
             failures.append("Telegram warnings push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
-    if not telegram.digest(final):
-        failures.append("Telegram digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
-    if not telegram.dfs_digest(dfs, event_notes):
-        failures.append("Telegram props digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+    if notify:
+        if not telegram.digest(final):
+            failures.append("Telegram digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+        if not telegram.dfs_digest(dfs, event_notes):
+            failures.append("Telegram props digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
     # deliver any failures that accumulated during digest delivery before the self-test
-    if failures:
+    if failures and notify:
         ok = telegram.push("StatScout push failures", "\n".join(failures), priority=4, tags="warning")
-    ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
+    if notify:
+        ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
     if not ok:
         failures.append("Telegram self-test push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
 

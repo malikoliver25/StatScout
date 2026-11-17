@@ -20,7 +20,7 @@ watchlist_events:            # DFS props: per-event market calls (1 credit per m
   - {event: "", sport: "basketball_ncaab", markets: "", label: "NCAAB"}
   - {event: "", sport: "americanfootball_ncaaf", markets: "", label: "NCAAF"}
 
-credit_budget_per_day: 18    # hard cap: 2 leagues x 3 (featured) + 3 Pinnacle eu + up to 6 watchlist prop markets; pre-flight checked before every call
+credit_budget_per_day: 30    # hard cap: 5 leagues x 3 (featured) + 3 Pinnacle eu + up to 6 watchlist prop markets; pre-flight checked before every call
 watchlist_credit_cap: 6      # max credits/day for prop watchlist calls
 odds_cache_min: 15
 steam_lag_min: 10            # play 2 gate: measured last_update lag threshold
@@ -38,7 +38,7 @@ weights:                     # five-category scoring weights (0-1), tuned by led
   # bankroll is a gate, not a scorer
 cross_check:            # cross-validation: Odds API implied prob vs ESPN price for same side
   enabled: true          # compare sources; disagreement lowers consensus
-  agree_tol: 0.04        # implied-prob difference within which sources count as agreeing
+  agree_tol: 0.04        # implied-prop difference within which sources count as agreeing
 min_consensus: 0.3       # drop picks where sources strongly disagree (consensus below floor)
 
 bankroll:

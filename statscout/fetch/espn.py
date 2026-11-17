@@ -68,7 +68,9 @@ def injuries(league_key):
 
 def prop_bets(league_key, event_id, competition_id, provider_id="100"):
     """ESPN core propBets (free, no key): per-athlete props with line (current.target) and
-    over/under prices (odds.american). Returns [{player, market, point, over_price, under_price}]."""
+    over/under prices (odds.american). Returns [{player, market, point, price}].
+    Props without a verifiable athlete name or real market odds are dropped — never
+    fabricate a name or price."""
     sport, lg = SPORT_MAP[league_key]
     ref = f"{CORE}/{sport}/leagues/{lg}/events/{event_id}/competitions/{competition_id}/odds/{provider_id}/propBets?lang=en&region=us"
     d = _safe(_get, ref)
@@ -77,49 +79,57 @@ def prop_bets(league_key, event_id, competition_id, provider_id="100"):
     out = []
     for it in d["items"]:
         ath_ref = (it.get("athlete") or {}).get("$ref", "")
-        ath = _safe(_get, ath_ref.replace("http://", "https://")) if ath_ref else {}
+        if not ath_ref:
+            continue  # no athlete reference — cannot verify player name, skip
+        ath = _safe(_get, ath_ref.replace("http://", "https://"))
         player = (ath or {}).get("displayName", "?")
+        if player == "?":
+            continue  # unknown player — skip rather than fabricate a name
         t = (it.get("type") or {}).get("name", "prop")
         cur = it.get("current") or {}
+        opn = it.get("open") or {}
         tgt = (cur.get("target") or {}).get("value")
+        otgt = (opn.get("target") or {}).get("value")
         odds = it.get("odds") or {}
         am = odds.get("american") or {}
         val = am.get("value")
-        # ESPN gives one price with the line; treat Over/Under at that price (push-adjusted)
+        # ESPN core propBets often omits prices — skip those props rather than inventing odds.
         try:
             price = int(float(val))
         except Exception:
             price = None
         if price is not None and tgt is not None:
-            out.append({"player": player, "market": f"prop_{t.lower().replace(' ', '_')}", "point": float(tgt), "price": price})
+            # Line movement (open→current target) is the only prop-specific signal available.
+            # Small probability adjustment based on normalized line movement so props
+            # differentiate instead of all scoring 0.5.
+            move = 0.0
+            if otgt is not None and otgt != 0:
+                move = (tgt - otgt) / abs(otgt)
+            move = max(-1.0, min(1.0, move))  # clamp
+            model_prob = 0.5 + 0.05 * move  # ±5% max adjustment
+            out.append({"player": player, "market": f"prop_{t.lower().replace(' ', '_')}", "point": float(tgt), "price": price, "model_prob": model_prob})
     return out
 
 
-def event_odds(league_key, event_id, competition_id):
-    """ESPN core per-event odds (free, no key, no quota): ML/spread/total + open/close + propBets.
-    Returns dict with home/away ML, spread, overUnder, and open/current if present."""
+def event_odds(league_key, event_id, competition_id, provider_id="100"):
+    """Per-event odds from ESPN core odds endpoint. Returns [{book, market, outcome, price, point}]."""
     sport, lg = SPORT_MAP[league_key]
-    ref = f"{CORE}/{sport}/leagues/{lg}/events/{event_id}/competitions/{competition_id}/odds"
+    ref = f"{CORE}/{sport}/leagues/{lg}/events/{event_id}/competitions/{competition_id}/odds/{provider_id}"
     d = _safe(_get, ref)
-    if not d or not d.get("items"):
-        return None
-    it = d["items"][0]
-    detail_url = it.get("$ref", "").replace("http://", "https://")
-    # $ref already points at the provider-specific odds doc (…/odds/100?...) — use as-is
-    full = _safe(_get, detail_url) if detail_url else it
-    home = full.get("homeTeamOdds") or {}
-    away = full.get("awayTeamOdds") or {}
-    out = {
-        "provider": (it.get("provider") or {}).get("name", "unknown"),
-        # real prices only — never default -110
-        "home_ml": home.get("moneyLine"), "home_spread_price": home.get("spreadOdds"),
-        "away_ml": away.get("moneyLine"), "away_spread_price": away.get("spreadOdds"),
-        "spread_point": full.get("spread"),                    # home spread (away is its negation)
-        "over_price": full.get("overOdds"), "under_price": full.get("underOdds"),
-        "over_under": full.get("overUnder"),
-        "open": full.get("open"), "current": full.get("current"),
-        "prop_bets": full.get("propBets", []),
-    }
+    if not d:
+        return []
+    out = []
+    for bm in d.get("bookmakers", []) or []:
+        bkey = bm.get("key", "")
+        for m in bm.get("markets", []) or []:
+            for out_ in m.get("outcomes", []) or []:
+                out.append({
+                    "book": bkey,
+                    "market": m.get("key", ""),
+                    "outcome": out_.get("name", ""),
+                    "price": out_.get("price"),
+                    "point": out_.get("point"),
+                })
     return out
 
 
