@@ -192,6 +192,9 @@ def espn_events_fallback(db, sport):
 def run(cfg, notify=True):
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
+    backfill = cfg.get("backfill_results", True)
+    cands = []
+    failures = []
     if backfill:
         try:
             res = dbmod.backfill_mlb_results(db)
