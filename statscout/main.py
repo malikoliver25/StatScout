@@ -442,7 +442,7 @@ def run(cfg, notify=True):
             except Exception:
                 pass
     # Key number analysis on main picks
-    key_picks = picks_mod.key_number_picks(cands, sport, n=5)
+    key_picks = picks_mod.key_number_picks(cands, cands[0].get("sport", "") if cands else "", n=5) if cands else []
     for c in key_picks:
         c["key_number"] = True
     # Alternate lines for top picks
@@ -763,8 +763,9 @@ def run(cfg, notify=True):
         ok = telegram.push("StatScout push failures", "\n".join(failures), priority=4, tags="warning")
     if notify:
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
-    if not ok:
-        failures.append("Telegram self-test push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+        if not ok:
+            failures.append("Telegram self-test push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+
 
 
 def main():
