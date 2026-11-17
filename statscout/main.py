@@ -377,7 +377,7 @@ def run(cfg, notify=True):
         for ev in events:
             ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
             if sport == "basketball_nba" and ratings_cache:
-                ev["game"]["ratings"] = ratings_cache
+                ev.setdefault("game", {})["ratings"] = ratings_cache
                 ev["game"]["rating_name_map"] = rating_name_map
             ev.setdefault("game", {})["roster"] = 0.5
             ev["game"]["weather"] = ev.get("game", {}).get("weather", {})
