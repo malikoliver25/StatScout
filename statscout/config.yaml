@@ -56,6 +56,8 @@ bankroll:
   stop_loss_day_units: 3
   stop_loss_week_units: 10
 sport_backfill_budget: 30   # Odds API credits to spend on sport backfill per run
+live_odds_cap: 0            # credits per run for live odds (0 = disabled; 3 credits/sport)
+alt_lines_cap: 0            # credits per run for alternate lines (0 = disabled; 3 credits/pick)
 trend_gate: true
 llm_summarize: true
 use_team_ratings: true    # 538 RAPTOR/nflverse elo as category-1 matchup input when data/ cache is present         # verified working 2026-11 (gemini-3.1-flash-lite); one call per event/day, cached, template fallback        # off by default; one Gemini free-tier call per event per day max, SQLite-cached, template fallback on failure. Prose only — never in win% path             # 8-point checklist; fail 2+ -> zero

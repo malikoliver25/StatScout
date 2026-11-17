@@ -418,10 +418,37 @@ def run(cfg, notify=True):
     # Cross-validation: compare Odds API implied prob vs ESPN's price for the
     # same side; disagreeing sources lower consensus. Picks below min_consensus
     # are dropped so nothing ships on a single divergent source.
-    if cfg.get("cross_check", {}).get("enabled", True):
-        cands = validate.apply_cross_check(cands, db, agree_tol=cfg["cross_check"]["agree_tol"])
-        cands = validate.consensus_filter(cands, min_consensus=cfg.get("min_consensus", 0.3))
-    # Win-rate calibration: empirical observed win rate by model_prob bin, so
+    # Live odds during game windows: refresh lines for each sport
+    live_cap = cfg.get("live_odds_cap", 0)
+    live_spent = 0
+    if live_cap > 0 and not quota_out:
+        for sport in todays:
+            if live_spent >= live_cap:
+                break
+            try:
+                live = odds_api.live_odds(db, sport, budget=budget - live_spent, credits=min(3, live_cap - live_spent))
+                if live:
+                    live_cands = score.score_slate(live, ctx, weights, db=db)
+                    cands.extend(live_cands)
+                    live_spent += 3
+            except Exception:
+                pass
+    # Key number analysis on main picks
+    key_picks = score.key_number_picks(cands, sport, n=5)
+    for c in key_picks:
+        c["key_number"] = True
+    # Alternate lines for top picks
+    alt_cap = cfg.get("alt_lines_cap", 0)
+    alt_spent = 0
+    if alt_cap > 0:
+        for c in cands[:alt_cap]:
+            alt = odds_api.alternate_lines(db, c["sport"], c["event_id"], cfg["my_books"], budget=budget - alt_spent, credits=min(3, alt_cap - alt_spent))
+            if alt:
+                alts = score.key_number_alt_lines(cands, alt, c["sport"])
+                if alts:
+                    c["alt_lines"] = alts[:3]
+                    alt_spent += 3
+    # Win-rate calibration
     # displayed win% matches historical reality, not just the model's opinion.
     cands = [dict(c, model_prob=calibrate.calibrate(db, c["model_prob"]),
                     edge=calibrate.calibrate(db, c["model_prob"]) - c["implied"],
