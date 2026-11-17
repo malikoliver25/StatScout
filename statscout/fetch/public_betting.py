@@ -12,7 +12,7 @@ representing % of public bets on that side.
 import json
 import os
 
-PUBLIC_FILE = os.path.join(os.path.dirname(__file__), "..", "..", "public_betting.json")
+PUBLIC_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "public_betting.json")
 
 
 def load_public_pct() -> dict:
