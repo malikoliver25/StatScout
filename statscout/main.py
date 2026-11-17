@@ -754,19 +754,19 @@ def run(cfg, notify=True):
     if failures and notify:
         ok = telegram.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
         if not ok:
-            failures.append("Telegram warnings push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+            failures.append("Telegram warnings push failed (see telegram: log line above for HTTP status/body)")
     if notify:
         if not telegram.digest(final):
-            failures.append("Telegram digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+            failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes):
-            failures.append("Telegram props digest push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+            failures.append("Telegram props digest push failed (see telegram: log line above for HTTP status/body)")
     # deliver any failures that accumulated during digest delivery before the self-test
     if failures and notify:
         ok = telegram.push("StatScout push failures", "\n".join(failures), priority=4, tags="warning")
     if notify:
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
         if not ok:
-            failures.append("Telegram self-test push failed — set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env")
+            failures.append("Telegram self-test push failed (see telegram: log line above for HTTP status/body)")
     print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} failures={len(failures)}")
     for f in failures[:15]:
         print("  failure:", f)

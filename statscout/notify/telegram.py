@@ -1,3 +1,4 @@
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -17,7 +18,9 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
     """Send title + message to the configured chat. Returns True on success.
     Plain text only: no parse_mode, so LLM prose, team labels, or brackets can
     never break entity parsing and drop an entire digest."""
+    import time as _t
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("telegram: no token/chat configured")
         return False
     text = f"{title}\n\n{message}" if title else message
     ok = True
@@ -36,8 +39,29 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
             with urllib.request.urlopen(req, timeout=15) as r:
                 if r.status != 200:
                     ok = False
-        except Exception:
+                    print(f"telegram: status {r.status}")
+        except urllib.error.HTTPError as e:
             ok = False
+            body = e.read().decode()[:200]
+            print(f"telegram: HTTP {e.code} {body}")
+            if e.code == 429:
+                retry_after = 2
+                try:
+                    import json as _j
+                    retry_after = int(_j.loads(body).get("parameters", {}).get("retry_after", 2)) + 1
+                except Exception:
+                    pass
+                _t.sleep(retry_after)
+                try:
+                    with urllib.request.urlopen(req, timeout=15) as r:
+                        if r.status == 200:
+                            ok = True
+                except Exception as e2:
+                    print(f"telegram: retry failed {getattr(e2, 'code', e2)}")
+        except Exception as e:
+            ok = False
+            print(f"telegram: error {type(e).__name__} {e}")
+        _t.sleep(1.1)  # stay under Telegram ~1 msg/s per-chat rate limit
     return ok
 
 
