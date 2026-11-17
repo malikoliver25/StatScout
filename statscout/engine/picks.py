@@ -120,8 +120,8 @@ def key_number_picks(cands: list[dict], sport: str, n: int = 5) -> list[dict]:
         pt = c.get("point")
         if pt is None:
             return 0.0
-        # pick is better if it crosses a key number vs market close
-        return abs(pt - round(pt / 1) * 1)  # placeholder: distance to nearest integer
+        # pick score is higher when line is closer to a key number
+        return -min(abs(pt - k) for k in keys)
     scored = [(c, key_edge(c)) for c in cands if c.get("point") is not None]
     scored.sort(key=lambda x: (x[1], x[0]["edge"]), reverse=True)
     return [c for c, _ in scored[:n]]

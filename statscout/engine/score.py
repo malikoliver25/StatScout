@@ -194,13 +194,22 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             implied_shift = open_implied - latest_implied
             score += implied_shift * 2.0
     # RLM detection: line moved against public % (sharp money on other side)
-    public_pct = ctx.get("public_betting_pct") if ctx else None
+    public_pct_map = ctx.get("public_betting_pct") if ctx else None
+    public_pct = None
+    if public_pct_map:
+        event_public = public_pct_map.get(game.get("event_id"))
+        if event_public:
+            side_team = game.get("side_team", "")
+            home_team = game.get("home_team", "")
+            if side_team == home_team:
+                public_pct = event_public.get("home")
+            elif side_team == game.get("away_team", ""):
+                public_pct = event_public.get("away")
     if public_pct is not None and open_price is not None and latest_price is not None:
         open_implied = om.breakeven_pct(open_price)
         latest_implied = om.breakeven_pct(latest_price)
-        side_implied = latest_implied  # implied prob of our side
+        implied_shift = open_implied - latest_implied
         # RLM: >70% public on one side but line moves toward the other side
-        # If our side has <30% public but line moved toward us = sharp steam on us
         if public_pct < 0.30 and implied_shift > 0:
             score += 0.10  # RLM in our favor (sharp money on unpopular side)
         elif public_pct > 0.70 and implied_shift < 0:
