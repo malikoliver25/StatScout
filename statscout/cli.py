@@ -20,7 +20,7 @@ def main():
     ap.add_argument("--price", type=float, default=0)
     ap.add_argument("--point", type=float, default=None)
     ap.add_argument("--sport", default="")  # sport for took command
-    ap.add_argument("--days", type=int, default=30)  # backtest lookback window
+    ap.add_argument("--stake", type=float, default=0)  # units risked for took command
     args = ap.parse_args()
     cfg = load_config(args.config)
 
@@ -58,12 +58,12 @@ def main():
             "book": args.book, "entry_price": args.price, "entry_point": args.point,
             "model_prob": None, "implied_prob": om.breakeven_pct(args.price) if args.price else None,
             "edge": None, "ev_per_unit": None, "venues": args.book, "confidence": "manual",
-            "kelly_frac": None, "stake": 0, "pinnacle_close_price": None, "pinnacle_close_ts": None,
+            "kelly_frac": None, "stake": args.stake, "pinnacle_close_price": None, "pinnacle_close_ts": None,
             "clv_delta": None, "result": None, "clv_excluded": 0,
             "model_version": dbmod.MODEL_VERSION,
             "sport": args.sport if args.sport else "",
             "category_scores": "{}",
-            "units": 0,
+            "units": args.stake,
         })
         dbmod.commit(db)
     elif args.cmd == "selftest":
