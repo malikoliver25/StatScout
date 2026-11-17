@@ -269,6 +269,13 @@ def run(cfg, notify=True):
                 failures.append(f"league weights {sport}: {', '.join(f'{k}={v:.2f}' for k,v in lw.items())}")
     except Exception as e:
         failures.append(f"league weight tuning error: {e}")
+    # rebuild prop weights from tuned weights (gap fix: props were using base weights)
+    prop_weights = {
+        "matchup": weights.get("props_matchup", weights["matchup"]),
+        "context": weights.get("props_context", weights["context"]),
+        "roster_news": weights.get("props_roster_news", weights["roster_news"]),
+        "market_clv": weights.get("props_market_clv", weights["market_clv"]),
+    }
     try:
         cmp = calibrate.compare_models(db)
         if cmp["b"]["n"] > 0 and cmp["a"]["n"] > 0:
