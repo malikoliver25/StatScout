@@ -686,7 +686,8 @@ def run(cfg, notify=True):
         kelly_cfg = bankroll_cfg.get("kelly_fraction", 0.125)
         kelly_max = bankroll_cfg.get("kelly_fraction_max", 0.25)
         cap_pct = bankroll_cfg.get("cap_pct_of_bankroll", 0.03)
-        b = (100.0 / abs(p["price"])) if p["price"] < 0 else (p["price"] / 100.0)
+        entry_price = p.get("best_price") or p["price"]
+        b = (100.0 / abs(entry_price)) if entry_price < 0 else (entry_price / 100.0)
         p_win = p["model_prob"]
         q_loss = 1.0 - p_win
         kelly_stake = kelly_cfg * (p_win * b - q_loss) / b if b > 0 else 0.0
@@ -710,16 +711,32 @@ def run(cfg, notify=True):
             "SELECT 1 FROM prop_picks WHERE event_id=? AND market=? AND side=? AND date(ts,'unixepoch')=date('now') LIMIT 1",
             (p["event_id"], p.get("market", "h2h"), p["side"]),
         ).fetchone()
-        if existing:
-            continue
+        # Kelly sizing for props: use props_kelly_fraction instead of main kelly_fraction
+        kelly_cfg_prop = bankroll_cfg.get("props_kelly_fraction", bankroll_cfg.get("kelly_fraction", 0.125))
+        kelly_max_prop = bankroll_cfg.get("kelly_fraction_max", 0.25)
+        cap_pct_prop = bankroll_cfg.get("cap_pct_of_bankroll", 0.03)
+        entry_price_prop = p.get("best_price") or p["price"]
+        b_prop = (100.0 / abs(entry_price_prop)) if entry_price_prop < 0 else (entry_price_prop / 100.0)
+        p_win_prop = p["model_prob"]
+        q_loss_prop = 1.0 - p_win_prop
+        kelly_stake_prop = kelly_cfg_prop * (p_win_prop * b_prop - q_loss_prop) / b_prop if b_prop > 0 else 0.0
+        kelly_stake_prop = max(0.0, min(kelly_stake_prop, kelly_max_prop))
+        kelly_stake_prop = min(kelly_stake_prop, cap_pct_prop)
         dbmod.log_prop_pick(db, {
-            "ts": time.time(), "event_id": p["event_id"], "sport": p.get("sport", ""),
-            "side": p.get("side", ""), "market": p.get("market", "h2h"),
-            "price": p.get("best_price") or p["price"], "point": p.get("point"),
-            "model_prob": p["model_prob"], "implied_prob": p["implied"],
-            "edge": p["edge"], "ev_per_unit": p["ev"],
+            "ts": time.time(),
+            "event_id": p["event_id"],
+            "sport": p.get("sport", ""),
+            "side": p.get("side", ""),
+            "market": p.get("market", "h2h"),
+            "price": p.get("best_price") or p["price"],
+            "point": p.get("point"),
+            "model_prob": p["model_prob"],
+            "implied_prob": p["implied"],
+            "edge": p["edge"],
+            "ev_per_unit": p["ev"],
             "confidence": "A" if p["edge"] > 0.03 else "B",
             "category_scores": json.dumps(p.get("category_scores", {})),
+            "stake": stake_units_prop,
         })
     dbmod.commit(db)
     # push warnings (pre-digest failures); retry any failure immediately so nothing is silently dropped
