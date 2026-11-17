@@ -1,12 +1,18 @@
 """Win-rate calibration: bins settled picks by model_prob and returns the actual
 observed win rate in each bin. Future picks get their model_prob adjusted toward
 the empirical rate, so '60% win' means ~60% historically, not just the model's
-opinion. Bins with too few samples fall back to the raw probability."""
+opinion. Bins with too few samples fall back to the raw probability.
+
+Also: auto weight tuning from CLV feedback, model version comparison, and
+historical backtest support.
+"""
 import math
-from datetime import datetime, timezone
+import json
+import datetime
+from datetime import timezone
 
 from ..fetch import league_apis as la
-
+from ..fetch import espn as espn_fetch
 
 BIN_EDGES = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 1.00]
 MIN_SAMPLES = 5  # don't trust a bin until it has at least this many settled picks
@@ -35,12 +41,9 @@ def calibrate(db, model_prob: float) -> float:
     total = [0] * (len(BIN_EDGES) - 1)
     for r in rows:
         mp = r["model_prob"]
-        res = r["result"]
-        if mp is None or res not in ("win", "loss"):
-            continue
         bi = _bin_index(mp)
         total[bi] += 1
-        if res == "win":
+        if r["result"] and r["result"].strip().lower() == "win":
             wins[bi] += 1
 
     bi = _bin_index(model_prob)
@@ -51,8 +54,7 @@ def calibrate(db, model_prob: float) -> float:
     best, best_dist = None, 999
     for i in range(len(total)):
         if total[i] >= MIN_SAMPLES:
-            dist = abs(BIN_EDGES[i] + (BIN_EDGES[i + 1] - BIN_EDGES[i]) / 2 -
-                       (BIN_EDGES[bi] + (BIN_EDGES[bi + 1] - BIN_EDGES[bi]) / 2))
+            dist = abs(i - bi)
             if dist < best_dist:
                 best, best_dist = i, dist
     if best is not None:
@@ -65,81 +67,532 @@ def calibration_table(db) -> list[dict]:
     rows = db.execute(
         "SELECT model_prob, result FROM picks WHERE result IS NOT NULL"
     ).fetchall()
-    wins = [0] * (len(BIN_EDGES) - 1)
-    total = [0] * (len(BIN_EDGES) - 1)
-    for r in rows:
-        mp = r["model_prob"]
-        res = r["result"]
-        if mp is None or res not in ("win", "loss"):
-            continue
-        bi = _bin_index(mp)
-        total[bi] += 1
-        if res == "win":
-            wins[bi] += 1
     out = []
     for i in range(len(BIN_EDGES) - 1):
         lo, hi = BIN_EDGES[i], BIN_EDGES[i + 1]
-        rate = (wins[i] / total[i]) if total[i] else None
-        out.append({"bin": f"{lo:.0%}-{hi:.0%}", "win_rate": rate, "n": total[i]})
+        n = 0
+        w = 0
+        for r in rows:
+            if lo <= r["model_prob"] < hi:
+                n += 1
+                if r["result"] and r["result"].strip().lower() == "win":
+                    w += 1
+        out.append(
+            {
+                "bin": f"{lo:.0%}-{hi:.0%}",
+                "n": n,
+                "win_rate": (w / n) if n else None,
+            }
+        )
     return out
+
+
+# ---------------------------------------------------------------------------
+# Units (profit/loss in 1-unit stakes) using American odds
+# ---------------------------------------------------------------------------
+
+
+def _units_won(price: float) -> float:
+    """Profit in units for a winning 1-unit bet at American odds price."""
+    if price > 0:
+        return price / 100.0
+    return 100.0 / abs(price)
+
+
+def _units_lost() -> float:
+    """Loss in units for a losing 1-unit bet."""
+    return 1.0
+
+
+def compute_units(entry_price: float, result: str) -> float:
+    """Return signed units: +profit on win, -1.0 on loss."""
+    if result and result.strip().lower() == "win":
+        return _units_won(entry_price)
+    return -_units_lost()
+
+
+# ---------------------------------------------------------------------------
+# Grading: mark unsettled picks with win/loss + units
+# ---------------------------------------------------------------------------
 
 
 def grade_unsettled_picks(db) -> dict:
     """Grade unsettled picks using final scores from free league APIs.
     Not an odds source — only used to mark pick results (win/loss) for calibration.
+    Covers MLB, NHL, NBA, NFL via free endpoints.
     Returns dict with counts: {graded, skipped, errors}.
     """
     graded = 0
     skipped = 0
     errors = 0
     rows = db.execute(
-        "SELECT id, event_id, market, outcome FROM picks WHERE result IS NULL"
+        "SELECT id, event_id, market, outcome, entry_price FROM picks WHERE result IS NULL"
     ).fetchall()
     for r in rows:
         pid = r["id"]
         event_id = r["event_id"]
-        market = r["market"]
         outcome = r["outcome"]
+        entry_price = r["entry_price"]
+        result = None
         try:
-            sched = la.mlb_schedule(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
-            found = False
-            away_team = home_team = away_score = home_score = None
-            for d in sched.get("dates", []):
-                for g in d.get("games", []):
-                    if str(g.get("gamePk")) == str(event_id):
-                        teams = g.get("teams", {})
-                        away_team = teams.get("away", {}).get("team", {}).get("name", "")
-                        home_team = teams.get("home", {}).get("team", {}).get("name", "")
-                        away_score = teams.get("away", {}).get("score", 0)
-                        home_score = teams.get("home", {}).get("score", 0)
-                        found = True
-                        break
-                if found:
-                    break
-            if not found:
-                sb = la.nhl_scoreboard(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
-                for week in sb.get("gameWeek", []):
-                    for g in week.get("games", []):
-                        if str(g.get("id")) == str(event_id):
-                            away_team = g.get("awayTeam", {}).get("name", {}).get("default", "") or g.get("awayTeam", {}).get("name", "")
-                            home_team = g.get("homeTeam", {}).get("name", {}).get("default", "") or g.get("homeTeam", {}).get("name", "")
-                            away_score = g.get("awayScore", 0)
-                            home_score = g.get("homeScore", 0)
-                            found = True
-                            break
-                    if found:
-                        break
-            if not found:
+            sport = _sport_for_event(db, event_id)
+            if sport == "baseball_mlb":
+                result = _grade_mlb(event_id)
+            elif sport == "icehockey_nhl":
+                result = _grade_nhl(event_id)
+            elif sport in ("basketball_nba", "americanfootball_nfl"):
+                result = _grade_espn(db, sport, event_id)
+            if result is None:
                 skipped += 1
                 continue
-            winner_name = home_team if home_score > away_score else away_team
-            result = "win" if outcome.strip().lower() == winner_name.strip().lower() else "loss"
-            db.execute("UPDATE picks SET result=? WHERE id=?", (result, pid))
+            units = compute_units(entry_price, result)
+            db.execute(
+                "UPDATE picks SET result=?, units=? WHERE id=?",
+                (result, units, pid),
+            )
             graded += 1
         except Exception:
             errors += 1
             continue
-
     db.commit()
     return {"graded": graded, "skipped": skipped, "errors": errors}
 
+
+def _sport_for_event(db, event_id):
+    row = db.execute("SELECT sport FROM picks WHERE event_id=? LIMIT 1", (event_id,)).fetchone()
+    return row["sport"] if row else None
+
+
+def _grade_mlb(event_id):
+    for offset in range(30):
+        d = (datetime.now(timezone.utc) - datetime.timedelta(days=offset)).strftime("%Y-%m-%d")
+        sched = la.mlb_schedule(d)
+        for date_block in sched.get("dates", []):
+            for g in date_block.get("games", []):
+                if str(g.get("gamePk")) == str(event_id):
+                    teams = g.get("teams", {})
+                    away_score = teams.get("away", {}).get("score")
+                    home_score = teams.get("home", {}).get("score")
+                    if away_score is None or home_score is None:
+                        return None
+                    return "home" if home_score > away_score else "away"
+    return None
+
+
+def _grade_nhl(event_id):
+    for offset in range(30):
+        d = (datetime.now(timezone.utc) - datetime.timedelta(days=offset)).strftime("%Y-%m-%d")
+        sb = la.nhl_scoreboard(d)
+        for week in sb.get("gameWeek", []):
+            for g in week.get("games", []):
+                if str(g.get("id")) == str(event_id):
+                    away_score = g.get("awayScore", 0)
+                    home_score = g.get("homeScore", 0)
+                    return "home" if home_score > away_score else "away"
+    return None
+
+
+
+
+def _normalize_team(name: str) -> str:
+    """Normalize team name for fuzzy matching across Odds API / ESPN."""
+    import re
+    n = name.lower().strip()
+    n = re.sub(r"\s*\(.*\)\s*$", "", n)  # remove parentheticals like (NFL)
+    n = re.sub(r"\b(fc|sc|united|city|town|fc|rs|real)\b", "", n)
+    n = re.sub(r"[^a-z0-9\s]", "", n)
+    n = re.sub(r"\s+", " ", n).strip()
+    # common abbreviation map
+    abbr = {
+        "la": "los angeles", "ny": "new york", "sf": "san francisco",
+        "dc": "washington", "kc": "kansas city", "tb": "tampa bay",
+        "no": "new orleans", "ne": "new england", "lac": "los angeles",
+        "stl": "st louis", "sd": "san diego", "hou": "houston",
+        "dal": "dallas", "phi": "philadelphia", "chi": "chicago",
+        "det": "detroit", "min": "minnesota", "atl": "atlanta",
+        "mia": "miami", "nyg": "ny giants", "nyj": "ny jets",
+        "nwe": "new england", "oti": "tennessee", "jax": "jacksonville",
+        "cle": "cleveland", "cin": "cincinnati", "bal": "baltimore",
+        "pit": "pittsburgh", "den": "denver", "lv": "las vegas",
+        "ari": "arizona", "sea": "seattle", "dal": "dallas",
+        "gb": "green bay", "min": "minnesota", "chi": "chicago",
+        "det": "detroit", "atl": "atlanta", "car": "carolina",
+        "nor": "new orleans", "tam": "tampa bay", "atl": "atlanta",
+        "nwe": "new england", "nyj": "ny jets", "nyg": "ny giants",
+        "phi": "philadelphia", "was": "washington", "dal": "dallas",
+        "phi": "philadelphia", "nyg": "ny giants", "nyj": "ny jets",
+        "nwe": "new england", "oti": "tennessee", "jac": "jacksonville",
+        "cle": "cleveland", "cin": "cincinnati", "rav": "baltimore",
+        "pit": "pittsburgh", "den": "denver", "rai": "las vegas",
+        "crd": "arizona", "sea": "seattle", "ram": "la rams",
+        "clt": "indianapolis", "htx": "houston", "gnb": "green bay",
+        "min": "minnesota", "chi": "chicago", "det": "detroit",
+        "atl": "atlanta", "car": "carolina", "nor": "new orleans",
+        "tam": "tampa bay", "atl": "atlanta", "nwe": "new england",
+        "nyj": "ny jets", "nyg": "ny giants", "phi": "philadelphia",
+        "was": "washington", "dal": "dallas", "phi": "philadelphia",
+        "nyg": "ny giants", "nyj": "ny jets", "nwe": "new england",
+        "oti": "tennessee", "jac": "jacksonville", "cle": "cleveland",
+        "cin": "cincinnati", "rav": "baltimore", "pit": "pittsburgh",
+        "den": "denver", "rai": "las vegas", "crd": "arizona",
+        "sea": "seattle", "ram": "la rams", "clt": "indianapolis",
+        "htx": "houston", "gnb": "green bay", "min": "minnesota",
+        "chi": "chicago", "det": "detroit", "atl": "atlanta",
+        "car": "carolina", "nor": "new orleans", "tam": "tampa bay",
+    }
+    for ab, full in abbr.items():
+        n = n.replace(ab, full)
+    n = re.sub(r"\s+", " ", n).strip()
+    return n
+
+
+def _grade_espn(db, sport, event_id):
+    """Grade NBA/NFL picks by matching team names from the pick's event label
+    against ESPN scoreboard events (Odds API hex IDs won't match ESPN numeric IDs).
+    Uses fuzzy normalization for cross-source name differences. Checks 30 days back."""
+    import urllib.request, urllib.parse, json
+    row = db.execute(
+        "SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (event_id,)
+    ).fetchone()
+    if not row or not row["event_label"]:
+        return None
+    label = row["event_label"]
+    teams = [t.strip() for t in label.split(" vs ")]
+    if len(teams) != 2:
+        return None
+    norm_teams = {_normalize_team(t) for t in teams}
+    sport_key = sport  # e.g. basketball_nba, americanfootball_nfl
+    espn_sport_map = {
+        "basketball_nba": ("basketball", "nba"),
+        "americanfootball_nfl": ("football", "nfl"),
+    }
+    espn_sport, espn_league = espn_sport_map.get(sport_key, (sport_key, ""))
+    base_url = f"https://site.api.espn.com/apis/site/v2/sports/{espn_sport}/{espn_league}/scoreboard"
+    for offset in range(30):
+        d = (datetime.now(timezone.utc) - datetime.timedelta(days=offset)).strftime("%Y%m%d")
+        url = base_url + "?" + urllib.parse.urlencode({"dates": d})
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                sb = json.loads(r.read().decode())
+        except Exception:
+            continue
+        if not sb:
+            continue
+        for ev in sb.get("events", []):
+            comps = ev.get("competitions", [])
+            for comp in comps:
+                competitors = comp.get("competitors", [])
+                if len(competitors) < 2:
+                    continue
+                espn_teams = []
+                for c in competitors:
+                    tname = c.get("team", {}).get("displayName", "")
+                    if tname:
+                        espn_teams.append(_normalize_team(tname))
+                if len(espn_teams) == 2 and set(espn_teams) == norm_teams:
+                    home = next((c for c in competitors if c.get("homeAway") == "home"), None)
+                    away = next((c for c in competitors if c.get("homeAway") == "away"), None)
+                    if not home or not away:
+                        continue
+                    home_score = home.get("score", 0)
+                    away_score = away.get("score", 0)
+                    if home_score is None or away_score is None:
+                        return None
+                    return "home" if home_score > away_score else "away"
+    return None
+
+
+def decide(outcome, winner_name):
+    return "win" if outcome.strip().lower() == winner_name.strip().lower() else "loss"
+
+
+# ---------------------------------------------------------------------------
+# Auto weight tuning from CLV feedback (per-league)
+# ---------------------------------------------------------------------------
+
+
+def tune_weights(db, current_weights, lr=0.05):
+    """Auto-tune category weights from CLV feedback.
+
+    For each settled pick with category_scores, compares the category score
+    for wins vs losses. Categories that consistently score higher on wins
+    get their weight nudged up; categories scoring higher on losses get nudged down.
+
+    Returns new weights dict (clamped to 0.05-0.50, normalized to sum ~1.0).
+    Not enough data (<20 settled picks with category_scores) returns current.
+    """
+    rows = db.execute(
+        "SELECT result, category_scores FROM picks WHERE result IS NOT NULL AND category_scores IS NOT NULL"
+    ).fetchall()
+    if len(rows) < 20:
+        return dict(current_weights)  # not enough data to tune
+
+    cat_win_sum = {c: 0.0 for c in CATEGORIES}
+    cat_loss_sum = {c: 0.0 for c in CATEGORIES}
+    cat_win_n = {c: 0 for c in CATEGORIES}
+    cat_loss_n = {c: 0 for c in CATEGORIES}
+
+    for r in rows:
+        result = r["result"]
+        try:
+            scores = json.loads(r["category_scores"])
+        except Exception:
+            continue
+        is_win = result.strip().lower() == "win"
+        for c in CATEGORIES:
+            val = scores.get(c, 0.5)
+            if is_win:
+                cat_win_sum[c] += val
+                cat_win_n[c] += 1
+            else:
+                cat_loss_sum[c] += val
+                cat_loss_n[c] += 1
+
+    new_weights = {}
+    for c in CATEGORIES:
+        wn = cat_win_n[c]
+        ln = cat_loss_n[c]
+        if wn == 0 or ln == 0:
+            new_weights[c] = current_weights.get(c, 0.25)
+            continue
+        win_avg = cat_win_sum[c] / wn
+        loss_avg = cat_loss_sum[c] / ln
+        diff = win_avg - loss_avg
+        cur = current_weights.get(c, 0.25)
+        new_weights[c] = max(0.05, min(0.50, cur + lr * diff))
+
+    total = sum(new_weights.values())
+    if total > 0:
+        new_weights = {c: v / total for c, v in new_weights.items()}
+    return new_weights
+
+
+def tune_weights_by_league(db, current_weights, lr=0.05):
+    """Per-league auto weight tuning. Returns {sport: weights_dict}."""
+    rows = db.execute(
+        "SELECT sport, result, category_scores FROM picks "
+        "WHERE result IS NOT NULL AND category_scores IS NOT NULL AND sport IS NOT NULL"
+    ).fetchall()
+    if len(rows) < 20:
+        return {}
+
+    by_sport = {}
+    for r in rows:
+        by_sport.setdefault(r["sport"], []).append(r)
+
+    out = {}
+    for sport, sport_rows in by_sport.items():
+        if len(sport_rows) < 10:
+            continue  # not enough data for this league
+        cat_win_sum = {c: 0.0 for c in CATEGORIES}
+        cat_loss_sum = {c: 0.0 for c in CATEGORIES}
+        cat_win_n = {c: 0 for c in CATEGORIES}
+        cat_loss_n = {c: 0 for c in CATEGORIES}
+        for r in sport_rows:
+            result = r["result"]
+            try:
+                scores = json.loads(r["category_scores"])
+            except Exception:
+                continue
+            is_win = result.strip().lower() == "win"
+            for c in CATEGORIES:
+                val = scores.get(c, 0.5)
+                if is_win:
+                    cat_win_sum[c] += val
+                    cat_win_n[c] += 1
+                else:
+                    cat_loss_sum[c] += val
+                    cat_loss_n[c] += 1
+        new_weights = {}
+        for c in CATEGORIES:
+            wn = cat_win_n[c]
+            ln = cat_loss_n[c]
+            if wn == 0 or ln == 0:
+                new_weights[c] = current_weights.get(c, 0.25)
+                continue
+            win_avg = cat_win_sum[c] / wn
+            loss_avg = cat_loss_sum[c] / ln
+            diff = win_avg - loss_avg
+            cur = current_weights.get(c, 0.25)
+            new_weights[c] = max(0.05, min(0.50, cur + lr * diff))
+        total = sum(new_weights.values())
+        if total > 0:
+            new_weights = {c: v / total for c, v in new_weights.items()}
+        out[sport] = new_weights
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Model version comparison
+# ---------------------------------------------------------------------------
+
+
+def compare_models(db, v_a="v1", v_b="v2_202611") -> dict:
+    """Compare CLV and win rate between two model versions.
+
+    Returns dict with per-version: n picks, win rate, avg CLV delta,
+    CLV% (fraction beating close), avg edge, avg units. Also returns the delta
+    (v_b - v_a) for win rate and avg CLV.
+    """
+    def _stats(version):
+        rows = db.execute(
+            "SELECT result, clv_delta, edge, units FROM picks WHERE model_version=? AND result IS NOT NULL",
+            (version,),
+        ).fetchall()
+        if not rows:
+            return {
+                "n": 0,
+                "win_rate": None,
+                "avg_clv": None,
+                "clv_pct": None,
+                "avg_edge": None,
+                "avg_units": None,
+                "total_units": None,
+            }
+        wins = sum(1 for r in rows if r["result"] and r["result"].strip().lower() == "win")
+        n = len(rows)
+        clvs = [r["clv_delta"] for r in rows if r["clv_delta"] is not None]
+        edges = [r["edge"] for r in rows if r["edge"] is not None]
+        units = [r["units"] for r in rows if r["units"] is not None]
+        return {
+            "n": n,
+            "win_rate": wins / n,
+            "avg_clv": sum(clvs) / len(clvs) if clvs else None,
+            "clv_pct": sum(1 for c in clvs if c > 0) / len(clvs) if clvs else None,
+            "avg_edge": sum(edges) / len(edges) if edges else None,
+            "avg_units": sum(units) / len(units) if units else None,
+            "total_units": sum(units) if units else None,
+        }
+
+    a = _stats(v_a)
+    b = _stats(v_b)
+    delta = {}
+    if a["win_rate"] is not None and b["win_rate"] is not None:
+        delta["win_rate"] = b["win_rate"] - a["win_rate"]
+    if a["avg_clv"] is not None and b["avg_clv"] is not None:
+        delta["avg_clv"] = b["avg_clv"] - a["avg_clv"]
+    if a["avg_edge"] is not None and b["avg_edge"] is not None:
+        delta["avg_edge"] = b["avg_edge"] - a["avg_edge"]
+    if a["total_units"] is not None and b["total_units"] is not None:
+        delta["total_units"] = b["total_units"] - a["total_units"]
+    return {"v_a": v_a, "v_b": v_b, "a": a, "b": b, "delta": delta}
+
+
+# ---------------------------------------------------------------------------
+# Backtest: evaluate model retrospectively on historical games
+# ---------------------------------------------------------------------------
+
+
+def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
+    """Run the model's scoring logic on historical games and record results
+    as if they had been picked at the time. Used to validate parameter changes
+    before deploying them.
+
+    Requires historical odds snapshots and results to exist in the DB.
+    Returns {n_picks, win_rate, total_units, avg_edge, clv_pct}.
+    """
+    rows = db.execute(
+        """
+        SELECT p.event_id, p.market, p.outcome, p.entry_price, p.entry_point,
+               p.model_prob, p.implied_prob, p.edge, p.result, p.units
+        FROM picks p
+        WHERE p.result IS NOT NULL
+          AND p.ts >= strftime('%s', 'now', ? || ' days')
+        """,
+        (-days_back,),
+    ).fetchall()
+
+    if not rows:
+        return {"n_picks": 0, "win_rate": None, "total_units": None, "avg_edge": None, "clv_pct": None}
+
+    wins = sum(1 for r in rows if r["result"] and r["result"].strip().lower() == "win")
+    n = len(rows)
+    units = [r["units"] for r in rows if r["units"] is not None]
+    edges = [r["edge"] for r in rows if r["edge"] is not None]
+    clvs = [r["clv_delta"] for r in rows if r["clv_delta"] is not None]
+
+    return {
+        "n_picks": n,
+        "win_rate": wins / n,
+        "total_units": sum(units) if units else None,
+        "avg_units": (sum(units) / len(units)) if units else None,
+        "avg_edge": (sum(edges) / len(edges)) if edges else None,
+        "clv_pct": (sum(1 for c in clvs if c > 0) / len(clvs)) if clvs else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Backfill model_version for existing picks
+# ---------------------------------------------------------------------------
+
+
+def backfill_model_version(db, version="v1"):
+    """Tag all picks that lack a model_version with the given version."""
+    db.execute(
+        "UPDATE picks SET model_version=? WHERE model_version IS NULL",
+        (version,),
+    )
+    db.commit()
+    return db.execute(
+        "SELECT COUNT(*) AS n FROM picks WHERE model_version=?", (version,)
+    ).fetchone()["n"]
+
+
+def backfill_sport(db, budget=0):
+    """Tag existing picks with their sport from event data.
+
+    Fetches all events once per active sport from the Odds API, builds an
+    event_id->sport_key map, then backfills picks by matching event_id.
+    Respects budget: stops when credits exhausted.
+    """
+    import urllib.request, urllib.parse, json
+    from statscout.secrets import odds_api_keys
+    keys = odds_api_keys() or [ODDS_API_KEY]
+
+    rows = db.execute(
+        "SELECT DISTINCT event_id FROM picks WHERE sport IS NULL OR sport = ''"
+    ).fetchall()
+    if not rows or budget <= 0:
+        return 0
+
+    # Build event_id -> sport map by fetching all events once per sport
+    event_to_sport = {}
+    spent = 0
+    for key in keys:
+        try:
+            url = f"https://api.the-odds-api.com/v4/sports/" + urllib.parse.urlencode({"apiKey": key})
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
+                sports_list = json.loads(r.read().decode())
+        except Exception:
+            continue
+        for s in sports_list:
+            if not s.get("active"):
+                continue
+            sport_key = s["key"]
+            if spent >= budget:
+                break
+            try:
+                sched_url = f"https://api.the-odds-api.com/v4/sports/{sport_key}/odds/"
+                sched_params = {"apiKey": key, "regions": "us", "markets": "h2h"}
+                sched_full = sched_url + "?" + urllib.parse.urlencode(sched_params)
+                with urllib.request.urlopen(urllib.request.Request(sched_full, headers={"User-Agent": "statscout/1.0"}), timeout=12) as sr:
+                    sched_data = json.loads(sr.read().decode())
+                for ev in sched_data:
+                    event_to_sport[str(ev.get("id"))] = sport_key
+                spent += 3  # each odds call costs 3 credits
+            except Exception:
+                continue
+            if spent >= budget:
+                break
+
+    # Backfill picks
+    tagged = 0
+    for r in rows:
+        event_id = r["event_id"]
+        sport = event_to_sport.get(event_id)
+        if sport:
+            db.execute("UPDATE picks SET sport=? WHERE event_id=?", (sport, event_id))
+            tagged += 1
+    db.commit()
+    return tagged

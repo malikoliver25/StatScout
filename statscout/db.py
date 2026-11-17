@@ -48,8 +48,11 @@ CREATE TABLE IF NOT EXISTS picks (
     confidence TEXT,
     kelly_frac REAL,
     stake REAL DEFAULT 0,
+    units REAL DEFAULT 0,
     pinnacle_close_price REAL,
-    pinnacle_close_ts REAL,
+    model_version TEXT,
+    category_scores TEXT,
+    sport TEXT,
     clv_delta REAL,
     result TEXT,
     clv_excluded INTEGER DEFAULT 0
@@ -63,12 +66,11 @@ CREATE TABLE IF NOT EXISTS prop_picks (
     market TEXT NOT NULL,
     price REAL,
     point REAL,
-    model_prob REAL,
-    implied_prob REAL,
-    edge REAL,
-    ev_per_unit REAL,
-    confidence TEXT
-);
+    confidence TEXT,
+    category_scores TEXT,
+    pinnacle_close_price REAL,
+    pinnacle_close_ts REAL,
+    clv_delta REAL
 CREATE TABLE IF NOT EXISTS seen_news (
     h TEXT PRIMARY KEY,
     ts REAL NOT NULL,
@@ -151,6 +153,17 @@ def latest_snapshot(db, event_id, market, outcome):
         FROM odds_snapshots
         WHERE event_id=? AND market=? AND outcome=?
         ORDER BY ts DESC LIMIT 1
+        """,
+        (event_id, market, outcome),
+    ).fetchone()
+def opening_snapshot(db, event_id, market, outcome):
+    """Earliest snapshot for line movement / CLV calculation."""
+    return db.execute(
+        """
+        SELECT book, price, point, last_update, ts
+        FROM odds_snapshots
+        WHERE event_id=? AND market=? AND outcome=?
+        ORDER BY ts ASC LIMIT 1
         """,
         (event_id, market, outcome),
     ).fetchone()
@@ -262,3 +275,105 @@ def monthly_credits(db, month=None):
 
 def commit(db):
     db.commit()
+MODEL_VERSION = "v2_202611"
+
+
+def migrate(db):
+    """Add missing columns to existing picks tables."""
+    cols = [r["name"] for r in db.execute("PRAGMA table_info(picks)").fetchall()]
+    for col in ("model_version", "category_scores", "sport", "units", "clv_delta", "result"):
+        if col not in cols:
+            db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result") else f"ALTER TABLE picks ADD COLUMN {col} REAL")
+            db.commit()
+    cols = [r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
+    for col in ("category_scores", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta"):
+        if col not in cols:
+            db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col == "category_scores" else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL")
+            db.commit()
+def backfill_mlb_results(db, days_back=30):
+    """Grade unsettled MLB picks using historical statsapi schedules (calibration seed)."""
+    from ..fetch import league_apis as la
+    import datetime
+    rows = db.execute(
+        "SELECT id, event_id, market, outcome FROM picks WHERE result IS NULL AND sport='baseball_mlb'"
+    ).fetchall()
+    graded = 0
+    skipped = 0
+    errors = 0
+    today = datetime.date.today()
+    for r in rows:
+        pid = r["id"]
+        event_id = r["event_id"]
+        outcome = r["outcome"]
+        found = False
+        for offset in range(days_back + 1):
+            d = (today - datetime.timedelta(days=offset)).strftime("%Y-%m-%d")
+            try:
+                sched = la.mlb_schedule(d)
+            except Exception:
+                continue
+            for date_block in sched.get("dates", []):
+                for g in date_block.get("games", []):
+                    if str(g.get("gamePk")) == str(event_id):
+                        teams = g.get("teams", {})
+                        away_score = teams.get("away", {}).get("score")
+                        home_score = teams.get("home", {}).get("score")
+                        if away_score is None or home_score is None:
+                            continue
+                        winner = "home" if home_score > away_score else "away"
+                        result = "win" if outcome.strip().lower() == winner else "loss"
+                        db.execute("UPDATE picks SET result=? WHERE id=?", (result, pid))
+                        graded += 1
+                        found = True
+                        break
+                if found:
+                    break
+            if found:
+                break
+        if not found:
+            skipped += 1
+    db.commit()
+    return {"graded": graded, "skipped": skipped, "errors": errors}
+
+
+def backfill_nhl_results(db, days_back=30):
+    """Grade unsettled NHL picks using historical api-web scoreboards (calibration seed)."""
+    from ..fetch import league_apis as la
+    import datetime
+    rows = db.execute(
+        "SELECT id, event_id, market, outcome FROM picks WHERE result IS NULL AND sport='icehockey_nhl'"
+    ).fetchall()
+    graded = 0
+    skipped = 0
+    errors = 0
+    today = datetime.date.today()
+    for r in rows:
+        pid = r["id"]
+        event_id = r["event_id"]
+        outcome = r["outcome"]
+        found = False
+        for offset in range(days_back + 1):
+            d = (today - datetime.timedelta(days=offset)).strftime("%Y-%m-%d")
+            try:
+                sb = la.nhl_scoreboard(d)
+            except Exception:
+                continue
+            for week in sb.get("gameWeek", []):
+                for g in week.get("games", []):
+                    if str(g.get("id")) == str(event_id):
+                        away_score = g.get("awayScore", 0)
+                        home_score = g.get("homeScore", 0)
+                        winner = "home" if home_score > away_score else "away"
+                        result = "win" if outcome.strip().lower() == winner else "loss"
+                        db.execute("UPDATE picks SET result=? WHERE id=?", (result, pid))
+                        graded += 1
+                        found = True
+                        break
+                if found:
+                    break
+            if found:
+                break
+        if not found:
+            skipped += 1
+    db.commit()
+    return {"graded": graded, "skipped": skipped, "errors": errors}

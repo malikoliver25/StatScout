@@ -5,6 +5,8 @@ Edge = model_prob - devigged implied_prob. CLV-first category 4.
 Trend gate: 8-point checklist; >=6 of 8 pass and the first two (sample size, repeatability) must pass, else the trend scores zero.
 Anti-anchoring: engine calls db.log_model_prob BEFORE reading any market price.
 """
+import math
+
 from . import odds_math as om
 from .. import db as dbmod
 
@@ -16,24 +18,34 @@ def load_team_ratings(csv_path="data/raptor.csv"):
     out = {}
     with open(csv_path) as f:
         for row in csv.DictReader(f):
-            season = row.get("season") or row.get("year_id")
+            team = row.get("team", "").strip()
             try:
-                season = int(season)
-            except Exception:
+                rating = float(row.get("rating", 0))
+            except (TypeError, ValueError):
                 continue
-            team = row.get("team") or row.get("team_id") or row.get("abbrev")
-            val = row.get("raptor_total") or row.get("raptor") or row.get("elo") or row.get("elo_pre")
-            try:
-                val = float(val)
-            except Exception:
+            if not team:
                 continue
-            # keep max season seen
-            if team and (team not in out or season >= out[team][0]):
-                out[team] = (season, val)
+            season = int(row.get("season", 0) or 0)
+            prev = out.get(team)
+            if prev is None or season > prev[0]:
+                out[team] = (season, rating)
     return {t: v for t, (s, v) in out.items()}
 
 
 CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]
+
+
+# ---- gap fix 2: rest/travel context weights ----
+REST_PENALTY = {
+    0: 0.15,   # back-to-back
+    1: 0.08,   # 1 day rest
+    2: 0.03,   # 2 days rest
+}
+TRAVEL_PENALTY = {
+    "same_tz": 0.0,
+    "cross_tz": 0.04,   # cross time zone
+    "international": 0.08,  # international travel
+}
 
 
 def trend_gate_ok(checks: list[bool]) -> bool:
@@ -41,8 +53,9 @@ def trend_gate_ok(checks: list[bool]) -> bool:
     return sum(checks) >= 6 and all(checks[:2])
 
 
-def category_scores(game: dict, ctx: dict, weights: dict) -> dict:
-    """game: league-module outputs; ctx: fetched context (injuries/news/weather/odds history)."""
+def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
+    """game: league-module outputs; ctx: fetched context (injuries/news/weather/odds history).
+    db: optional SQLite connection for opening-snapshot line movement."""
     s = {c: 0.5 for c in CATEGORIES}  # neutral default
     # category 1 matchup: style clash etc.; if team ratings are cached, derive a 0-1 matchup score
     base = game.get("matchup", 0.5)
@@ -54,43 +67,161 @@ def category_scores(game: dict, ctx: dict, weights: dict) -> dict:
     opp_key = name_map.get(opp, opp)
     if ratings and st_key in ratings and opp_key in ratings:
         # logistic on rating diff: +5 rating edge -> ~0.88
-        import math
         diff = ratings[st_key] - ratings[opp_key]
         base = 1 / (1 + math.exp(-diff / 3.0))
     s["matchup"] = base
+
     # category 2 context: rest/travel/weather/venue + trend gate
     ctx_score = game.get("context", 0.5)
     if not trend_gate_ok(ctx.get("trend_checks", [True] * 8)):
         ctx_score = min(ctx_score, 0.5)  # unverified trend contributes nothing
-    # weather factor for outdoor sports (wind > temp > precip) from NOAA, if provided
+
+    # rest penalty: back-to-back / short rest for this side's team
+    rest_days = game.get("rest_days")
+    if rest_days is not None and rest_days in REST_PENALTY:
+        ctx_score -= REST_PENALTY[rest_days]
+
+    # travel penalty: cross time zone / international
+    travel = game.get("travel", "same_tz")
+    ctx_score -= TRAVEL_PENALTY.get(travel, 0.0)
+
+    # weather factor, sport-specific (gap fix 5)
     wx = game.get("weather") or {}
-    if wx.get("wind_mph") is not None and wx["wind_mph"] >= 15:
-        ctx_score = max(0.0, ctx_score - 0.1)
-    s["context"] = ctx_score
-    # category 3 roster/news: injuries + <6h news flags
-    # category 3 roster/news: injuries + <6h news flags move the score down from neutral;
-    # flags are strings like "Team: Player (Out)" — count those whose team is in this event
+    sport = game.get("sport", "")
+    if wx.get("wind_mph") is not None:
+        wind_mph = wx["wind_mph"]
+        if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
+            if wind_mph >= 15:
+                ctx_score -= 0.12
+            elif wind_mph >= 10:
+                ctx_score -= 0.06
+        elif sport in ("icehockey_nhl", "basketball_nba", "basketball_ncaab"):
+            # indoor sports: weather barely matters, slight temp adjustment only
+            temp = wx.get("temp")
+            if temp is not None and temp < 20:
+                ctx_score -= 0.02
+    s["context"] = max(0.0, min(1.0, ctx_score))
+
+    # category 3 roster/news: weighted injuries + <6h news flags (gap fix 3)
     ev_teams = str(game.get("teams", ""))
-    # match a flag to THIS SIDE's team only: the side's own team name must appear in the flag
     side_team = str(game.get("side_team", ""))
     all_flags = ctx.get("injury_flags", [])
     own = [f for f in all_flags if side_team and side_team in f]
     other = " vs ".join(t for t in ev_teams.split(" vs ") if t and t != side_team)
     opp = [f for f in all_flags if other and other in f]
     news_hits = [t for t, d in ctx.get("news_hits", []) if t in ev_teams and d == "out"]
-    import math
-    own_pen = 0.35 * (1 - math.exp(-len(own) / 3.0))       # sub-linear: distinguishes 5 vs 9
-    opp_bonus = 0.25 * (1 - math.exp(-len(opp) / 3.0))      # opponent absences help us
+
+    # weight injuries: starters/skill positions count more than bench
+    def _injury_weight(flag: str) -> float:
+        flag_l = flag.lower()
+        starters = ("qb", "wr", "rb", "te", "cb", "s", "edge", "dt", "lb", "sp", "rp", "cl", "starter")
+        bench = ("bench", "practice", "ps", "dnp")
+        if any(k in flag_l for k in bench):
+            return 0.25
+        if any(k in flag_l for k in starters):
+            return 1.0
+        return 0.5
+
+    own_w = sum(_injury_weight(f) for f in own)
+    opp_w = sum(_injury_weight(f) for f in opp)
+    own_pen = 0.35 * (1 - math.exp(-own_w / 3.0))      # sub-linear: distinguishes 5 vs 9 weighted injuries
+    opp_bonus = 0.25 * (1 - math.exp(-opp_w / 3.0))    # opponent absences help us
     adj = own_pen - opp_bonus + 0.05 * len(news_hits)
     s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
-    # category 4 market: line movement / RLM / measured lag (play 2 gated)
-    s["market_clv"] = game.get("market", 0.5)
+
+    # category 4 market: line movement / RLM / measured lag (gap fix 1 + 4)
+    market_clv = _market_clv_score(game, ctx, db)
+    s["market_clv"] = market_clv
     return s
+
+
+def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
+    """Score category 4 (market CLV) from line movement vs open + RLM/steam detection.
+
+    Returns 0.5 neutral when no price history available.
+    Boosts when line moved toward our side since open (sharp agreement).
+    Penalizes when line moved away (steam against us).
+    """
+    ev_teams = game.get("teams", "")
+    side_team = game.get("side_team", "")
+    market = game.get("market", "h2h")
+    point = game.get("point")
+    latest_price = game.get("price")
+    latest_point = point
+
+    # try opening snapshot for line movement
+    open_price = None
+    open_point = None
+    if db is not None:
+        try:
+            opener = dbmod.opening_snapshot(game["event_id"], market, side_team)
+            if opener:
+                open_price = opener["price"]
+                open_point = opener["point"]
+        except Exception:
+            pass
+
+    # also check Pinnacle close as sharp reference (gap fix 6)
+    pinnacle_close_price = None
+    if db is not None:
+        try:
+            close = dbmod.latest_snapshot(game["event_id"], market, side_team)
+            if close and str(close.get("book", "")).lower() == "pinnacle":
+                pinnacle_close_price = close["price"]
+        except Exception:
+            pass
+
+    score = 0.5  # neutral
+    implied_shift = 0.0
+    # line movement since open (points for spreads/totals, cents for ML)
+    if open_price is not None and latest_price is not None:
+        if market in ("spreads", "totals") and open_point is not None and latest_point is not None:
+            # line moved toward our side -> positive CLV signal
+            pts_moved = float(latest_point) - float(open_point)
+            # for our side: if we're on the under, line moving up is good; if over, line moving down is good
+            side_lower = side_team.lower()
+            if "under" in side_lower or "o" in side_lower and "over" in side_lower:
+                pass  # ambiguous from name alone; use price movement below
+            # price movement is more reliable: devigged implied moved in our favor
+            open_implied = om.breakeven_pct(open_price)
+            latest_implied = om.breakeven_pct(latest_price)
+            # our side's implied prob going DOWN = line moved in our favor = positive CLV
+            implied_shift = open_implied - latest_implied
+            score += implied_shift * 2.0  # scale: 10% implied shift = +0.2 score
+        else:
+            open_implied = om.breakeven_pct(open_price)
+            latest_implied = om.breakeven_pct(latest_price)
+            implied_shift = open_implied - latest_implied
+            score += implied_shift * 2.0
+
+    # steam lag signal (gap fix 2): measured book_lag_minutes from main.py
+    steam_lag = ctx.get("steam_lag_min") if ctx else None
+    if steam_lag is not None:
+        if steam_lag > 10:
+            # our book is stale vs market — if line moved in our favor elsewhere,
+            # we can still catch the old price at our book
+            if implied_shift > 0:
+                score += min(0.10, steam_lag / 200.0)  # up to +0.10 for 20+ min lag
+        elif steam_lag < 3:
+            # sharp books moved already, we're late — slight penalty
+            score -= 0.05
+
+    # sharp-book consensus (gap fix 6): if our entry price is better than Pinnacle close, +CLV
+    if pinnacle_close_price is not None and latest_price is not None:
+        entry_implied = om.breakeven_pct(latest_price)
+        close_implied = om.breakeven_pct(pinnacle_close_price)
+        if entry_implied < close_implied:
+            # we got a better number than the sharp close
+            score += min(0.15, (close_implied - entry_implied) * 2.0)
+        elif entry_implied > close_implied:
+            score -= min(0.15, (entry_implied - close_implied) * 2.0)
+
+    return max(0.0, min(1.0, score))
 
 
 def model_prob(scores: dict, weights: dict) -> float:
     wsum = sum(weights.get(c, 0) for c in CATEGORIES)
-    if wsum == 0:
+    if wsum <= 0:
         return 0.5
     return sum(scores[c] * weights.get(c, 0) for c in CATEGORIES) / wsum
 
@@ -106,7 +237,6 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
         _other = {}
         for side in ev.get("sides", []):
             _other[side["name"]] = None
-        # pair sides per (market, outcome name) so multi-book duplicates don't break the two-way devig
         # pair sides per (market, outcome name) so multi-book duplicates don't break the two-way devig
         by_market = {}
         for side in ev.get("sides", []):
@@ -135,7 +265,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")
             side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
             side_game["rating_name_map"] = game.get("rating_name_map")
-            scores = category_scores(side_game, ctx, weights)
+            side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
+            scores = category_scores(side_game, ctx, weights, db=db)
             mp = model_prob(scores, weights)
             if db is not None:
                 dbmod.log_model_prob(db, ev["id"], side.get("market", "h2h"), side["name"], mp)  # anti-anchoring: before prices; real market
@@ -154,5 +285,6 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 "model_prob": mp, "implied": implied, "implied_raw": cand_raw, "edge": e,
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
                 "single_book_fallback": bool(ev.get("single_book_fallback")),
+                "category_scores": scores,
             })
     return out

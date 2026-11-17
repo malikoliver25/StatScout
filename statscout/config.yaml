@@ -7,7 +7,7 @@ leagues:
   # rotation cycles through active-in-season leagues; WNBA and MLB are offseason in Nov (Odds API active=False),
   # so they slot in automatically when their seasons start. Stats/news side covers all 7 daily regardless.
   rotation: [basketball_nba, americanfootball_nfl, icehockey_nhl, basketball_ncaab, americanfootball_ncaaf, basketball_wnba, baseball_mlb]
-  daily_sports: 5            # hard cap on odds calls per day: 5 sports x 3 credits = 15 + 3 Pinnacle + 6 watchlist = 24
+  daily_sports: 7            # score all 7 leagues daily; ~2 fresh paid per run via STATSCOUT_BUDGET_PER_RUN=6, rest cache/ESPN
 watchlist_events:            # DFS props: per-event market calls (1 credit per market key per region); budget-guarded.
   # event: "" = auto-pick the first live event of that sport from today's odds call (recommended; hardcoded IDs expire).
   # NOTE: while the Odds API quota is exhausted (until the 1st of the month), props come from ESPN's free propBets instead.
@@ -36,6 +36,12 @@ weights:                     # five-category scoring weights (0-1), tuned by led
   roster_news: 0.20
   market_clv: 0.20
   # bankroll is a gate, not a scorer
+  props_matchup: 0.15      # props: player skill matters more than team matchup
+  props_context: 0.10      # rest/travel less relevant for individual props
+  props_roster_news: 0.35  # injuries dominate prop outcomes
+  props_market_clv: 0.20   # line movement still matters
+  props_min_edge: 0.02     # props need higher edge bar
+backfill_results: true     # grade unsettled picks from free league APIs to seed calibration
 cross_check:            # cross-validation: Odds API implied prob vs ESPN price for same side
   enabled: true          # compare sources; disagreement lowers consensus
   agree_tol: 0.04        # implied-prop difference within which sources count as agreeing
@@ -49,8 +55,7 @@ bankroll:
   drawdown_pct_week: 0.15    # -15% in a week -> halve stakes for next 50 bets
   stop_loss_day_units: 3
   stop_loss_week_units: 10
-
+sport_backfill_budget: 30   # Odds API credits to spend on sport backfill per run
 trend_gate: true
-
 llm_summarize: true
 use_team_ratings: true    # 538 RAPTOR/nflverse elo as category-1 matchup input when data/ cache is present         # verified working 2026-11 (gemini-3.1-flash-lite); one call per event/day, cached, template fallback        # off by default; one Gemini free-tier call per event per day max, SQLite-cached, template fallback on failure. Prose only — never in win% path             # 8-point checklist; fail 2+ -> zero

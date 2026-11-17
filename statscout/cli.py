@@ -1,4 +1,5 @@
 import argparse
+import json
 
 from .main import load_config, run
 from . import db as dbmod
@@ -9,7 +10,7 @@ from .notify import telegram
 
 def main():
     ap = argparse.ArgumentParser(prog="statscout")
-    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "listen"])
+    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "backtest", "compare-models", "tune-weights", "backfill-model-version", "backfill-sport"])
     ap.add_argument("--config", default="statscout/config.yaml")
     ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
     ap.add_argument("--k", type=int, default=2)
@@ -18,6 +19,8 @@ def main():
     ap.add_argument("--book", default="")
     ap.add_argument("--price", type=float, default=0)
     ap.add_argument("--point", type=float, default=None)
+    ap.add_argument("--sport", default="")  # sport for took command
+    ap.add_argument("--days", type=int, default=30)  # backtest lookback window
     args = ap.parse_args()
     cfg = load_config(args.config)
 
@@ -25,6 +28,7 @@ def main():
         run(cfg)
     elif args.cmd == "ledger":
         db = dbmod.connect()
+        dbmod.migrate(db)
         print(clv_mod.rolling_clv(db))
         print(clv_mod.per_league_clv_volatility(db))
     elif args.cmd == "teaser":
@@ -34,9 +38,10 @@ def main():
         legs = [float(x) for x in args.legs.split(",") if x]
         print(om.round_robin(legs, args.k))
     elif args.cmd == "health":
+        db = dbmod.connect()
+        dbmod.migrate(db)
         from statscout.fetch import odds as _odds
         from statscout import llm as _llm
-        db = dbmod.connect()
         print("odds-api remaining:", _odds.quota_remaining())
         print("credits used today:", dbmod.daily_credits(db))
         print("llm providers:", _llm._providers() or "none configured (template fallback)")
@@ -47,6 +52,7 @@ def main():
         # manual "I took it" entry: CLV measures REAL bets, not hypothetical picks (competitor-matrix section 7)
         import time
         db = dbmod.connect()
+        dbmod.migrate(db)
         dbmod.log_pick(db, {
             "ts": time.time(), "event_id": args.event, "market": "h2h", "outcome": args.side,
             "book": args.book, "entry_price": args.price, "entry_point": args.point,
@@ -54,20 +60,53 @@ def main():
             "edge": None, "ev_per_unit": None, "venues": args.book, "confidence": "manual",
             "kelly_frac": None, "stake": 0, "pinnacle_close_price": None, "pinnacle_close_ts": None,
             "clv_delta": None, "result": None, "clv_excluded": 0,
+            "model_version": dbmod.MODEL_VERSION,
+            "sport": args.sport if args.sport else "",
+            "category_scores": "{}",
+            "units": 0,
         })
         dbmod.commit(db)
     elif args.cmd == "selftest":
         # prove the chain end to end: config load -> Telegram push -> db write/read
         ok_push = telegram.push("StatScout self-test", "selftest ping — Telegram is wired", priority=5, tags="white_check_mark")
         db = dbmod.connect()
+        dbmod.migrate(db)
         dbmod.log_credit(db, "selftest", "selftest", 0)
         dbmod.commit(db)
         n = dbmod.daily_credits(db)
         print(f"push={'OK' if ok_push else 'FAILED (set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID in .env)'} db=OK credits_today={n:.0f}")
         print("selftest done — check your phone for the ping")
-    elif args.cmd == "listen":
-        # Telegram polling listener: /picks replies from today's DB picks
-        print(telegram.poll_and_run())
+    elif args.cmd == "backtest":
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        from .engine import calibrate
+        res = calibrate.backtest(db, days_back=args.days)
+        print(json.dumps(res, indent=2))
+    elif args.cmd == "compare-models":
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        from .engine import calibrate
+        res = calibrate.compare_models(db)
+        print(json.dumps(res, indent=2))
+    elif args.cmd == "tune-weights":
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        from .engine import calibrate
+        weights = calibrate.tune_weights(db, cfg["weights"])
+        print(json.dumps(weights, indent=2))
+    elif args.cmd == "backfill-model-version":
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        from .engine import calibrate
+        n = calibrate.backfill_model_version(db, "v1")
+        print(f"tagged {n} picks as v1")
+    elif args.cmd == "backfill-sport":
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        from .engine import calibrate
+        budget = cfg.get("sport_backfill_budget", 30)
+        n = calibrate.backfill_sport(db, budget=budget)
+        print(f"tagged {n} picks with sport")
 
 
 if __name__ == "__main__":
