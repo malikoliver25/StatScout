@@ -24,6 +24,7 @@ def value_mode(cands: list[dict], n: int = 10) -> list[dict]:
             break
     return out
 
+
 def cross_game_parlay(cands: list[dict], legs: int = 3, min_edge: float = 0.0) -> list[dict]:
     """Parlay legs from DIFFERENT games only; independence assumed (default)."""
     seen, out = set(), []
@@ -35,6 +36,8 @@ def cross_game_parlay(cands: list[dict], legs: int = 3, min_edge: float = 0.0) -
         if len(out) == legs:
             break
     return out
+
+
 def reason_for(cand: dict, ctx: dict) -> str:
     """One-line human-readable why: the biggest contributing category + edge math.
     Numbers only — no vibes (guardrail 11)."""
@@ -53,6 +56,7 @@ def reason_for(cand: dict, ctx: dict) -> str:
     why = "; ".join(parts) if parts else "model vs market"
     return (f"{why} | model {cand['model_prob']:.1%} vs mkt {cand['implied']:.1%} "
             f"-> edge {cand['edge']:+.1%}, EV/unit {cand['ev']:+.3f}")
+
 
 def attach_reason(cand: dict, ctx: dict) -> dict:
     cand["reason"] = reason_for(cand, ctx)
@@ -100,6 +104,7 @@ def rank_props(prop_cands: list[dict], n: int = 8) -> list[dict]:
         if len(out) == n:
             break
     return out
+
 
 def key_numbers_for(sport: str) -> list[float]:
     """Key scoring margins per sport (from om.KEY_NUMBERS)."""
@@ -153,7 +158,7 @@ def correlated_sgp(cands: list[dict], event_id: str, min_edge: float = 0.02) -> 
     # same-team over + over = positive correlation (e.g., QB over + WR over)
     correlated = []
     for i, o1 in enumerate(overs):
-        for o2 in overs[i+1:]:
+        for o2 in overs[i + 1:]:
             correlated.append({
                 "legs": [o1, o2],
                 "correlation": "positive",
@@ -169,8 +174,11 @@ def correlated_sgp(cands: list[dict], event_id: str, min_edge: float = 0.02) -> 
             })
     return {"event_id": event_id, "legs": legs, "correlated": correlated,
             "warning": "SGP: correlation-warned, lower confidence, opt-in only"}
+
+
+def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     """books_prices: {book: price}. Best price among my_books = instant CLV (line shopping)."""
-    venues = {b: p for b, p in books_prices.items() if b in my_books}
+    venues = {b: p for b, p in bookmakers.items() if b in my_books}
     best = min(venues, key=lambda b: venues[b]) if venues else None
     cand["venues"] = venues
     cand["best_venue"] = best
