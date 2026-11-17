@@ -35,10 +35,12 @@ def _safe(fn, *a, **kw):
         return None
 
 
-def scoreboard(league_key):
+def scoreboard(league_key, date=None):
     sport, lg = SPORT_MAP[league_key]
-    return _safe(_get, f"{SITE}/{sport}/{lg}/scoreboard")
-
+    url = f"{SITE}/{sport}/{lg}/scoreboard"
+    if date:
+        url += "?" + urllib.parse.urlencode({"dates": date})
+    return _safe(_get, url)
 
 def news(league_key):
     sport, lg = SPORT_MAP[league_key]

@@ -267,16 +267,9 @@ def _grade_espn(db, sport, event_id):
         "americanfootball_nfl": ("football", "nfl"),
     }
     espn_sport, espn_league = espn_sport_map.get(sport_key, (sport_key, ""))
-    base_url = f"https://site.api.espn.com/apis/site/v2/sports/{espn_sport}/{espn_league}/scoreboard"
     for offset in range(30):
         d = (datetime.now(timezone.utc) - datetime.timedelta(days=offset)).strftime("%Y%m%d")
-        url = base_url + "?" + urllib.parse.urlencode({"dates": d})
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                sb = json.loads(r.read().decode())
-        except Exception:
-            continue
+        sb = espn_fetch.scoreboard(sport_key, d)
         if not sb:
             continue
         for ev in sb.get("events", []):
