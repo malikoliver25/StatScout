@@ -65,24 +65,3 @@ def mlb_umpire_impact(date):
     return out
 
 
-def mlb_umpire_season_tendencies():
-    """Umpire name -> avg run impact, from umpscorecards /api/umpires (free)."""
-    import time as _t
-    cached = _UMPIRE_CACHE.get("_season")
-    if cached and _t.time() - cached[0] < 86400:
-        return cached[1]
-    out = {}
-    try:
-        d = _get("https://www.umpscorecards.com/api/umpires")
-        for r in d.get("rows", []):
-            name = r.get("umpire")
-            if name:
-                out[name] = {
-                    "n": r.get("n", 0),
-                    "run_impact": r.get("total_run_impact_mean", 0.0),
-                    "accuracy": (r.get("called_correct_sum", 0) / r.get("called_pitches_sum", 1)) if r.get("called_pitches_sum") else None,
-                }
-    except Exception:
-        pass
-    _UMPIRE_CACHE["_season"] = (_t.time(), out)
-    return out

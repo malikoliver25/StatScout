@@ -395,19 +395,14 @@ def run(cfg, notify=True):
                 pass
         if sport == "baseball_mlb":
             try:
+                import datetime as _dt2
                 from statscout.fetch import league_apis as _la
-                # umpscorecards lags ~3 weeks; match today's games by team names against its
-                # rows, fall back to season-long umpire tendencies by name
-                today_umps = _la.mlb_umpire_impact(__import__("datetime").date.today().isoformat())
-                season_umps = _la.mlb_umpire_season_tendencies()
-                # build team-pair -> umpire map from umpscorecards rows (any date near today)
-                pair_map = {}
-                for g in (today_umps or {}).values():
-                    pass
+                # umpscorecards lags ~3 weeks; match today's games by home/away team names
+                today_umps = _la.mlb_umpire_impact(_dt2.date.today().isoformat())
                 for ev in events:
                     ht, at = ev.get("home_team", ""), ev.get("away_team", "")
                     imp = None
-                    for gk, g in (today_umps or {}).items():
+                    for g in (today_umps or {}).values():
                         if g.get("home_team") == ht and g.get("away_team") == at:
                             imp = g
                             break
