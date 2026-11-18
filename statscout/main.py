@@ -664,33 +664,53 @@ def run(cfg, notify=True):
     if max_prop_price is not None:
         prop_cands = [p for p in prop_cands if p["price"] <= max_prop_price]  # prop_cands have no best_price (attach_venues is cands-only)
     dfs = prop_cands[:10]
-    # stop-loss enforcement (gap fix 4): halt new picks after daily/weekly unit loss
+    # stop-loss enforcement: stateful circuit breaker. Losses are measured in *stake* units
+    # (picks.stake from Kelly), not raw count, and the halt persists in the DB so the next
+    # scheduled run doesn't reset it.
     bankroll_cfg = cfg.get("bankroll", {})
     stop_day = bankroll_cfg.get("stop_loss_day_units")
     stop_week = bankroll_cfg.get("stop_loss_week_units")
     halted = False
     if stop_day is not None or stop_week is not None:
         import datetime as _dt
+        now_ts = time.time()
+        # 1) persisted halt still active?
+        halt_until = dbmod.meta_get(db, "halted_until")
+        if halt_until and float(halt_until) > now_ts:
+            halted = True
+            failures.append(f"stop-loss still active until {halt_until} — no new picks")
+        # 2) recompute from settled rows, weighted by stake
         today = _dt.date.today()
         week_start = today - _dt.timedelta(days=today.weekday())
         day_units_lost = 0.0
         week_units_lost = 0.0
         for r in db.execute(
-            "SELECT units, result, ts FROM picks WHERE result IS NOT NULL AND units IS NOT NULL"
+            "SELECT units, stake, result, ts FROM picks WHERE result IS NOT NULL"
         ).fetchall():
+            if r["result"] != "loss":
+                continue
+            lost = abs(r["units"] or 0.0)
+            # count stake-weighted when available: a 0.03u Kelly bet counts 0.03, not 1
+            w = r["stake"] if r["stake"] else lost
             ts_date = _dt.date.fromtimestamp(r["ts"] or 0)
-            if r["result"] == "loss":
-                units_lost = abs(r["units"]) if r["units"] else 0.0
-                if ts_date == today:
-                    day_units_lost += units_lost
-                if ts_date >= week_start:
-                    week_units_lost += units_lost
+            if ts_date == today:
+                day_units_lost += w
+            if ts_date >= week_start:
+                week_units_lost += w
+        new_halt_until = None
         if stop_day is not None and day_units_lost >= stop_day:
             halted = True
-            failures.append(f"stop-loss day: {day_units_lost:.1f}u lost >= {stop_day}u, halting new picks")
+            new_halt_until = now_ts + 24 * 3600  # halt rest of the day
+            failures.append(f"stop-loss day: {day_units_lost:.2f}u lost >= {stop_day}u — halted until end of day")
         if stop_week is not None and week_units_lost >= stop_week:
             halted = True
-            failures.append(f"stop-loss week: {week_units_lost:.1f}u lost >= {stop_week}u, halting new picks")
+            wk = now_ts + 7 * 24 * 3600
+            new_halt_until = max(new_halt_until or 0, wk)
+            failures.append(f"stop-loss week: {week_units_lost:.2f}u lost >= {stop_week}u — halted for 7 days")
+        if halted and new_halt_until:
+            dbmod.meta_set(db, "halted_until", new_halt_until)
+        elif halt_until and float(halt_until) <= now_ts:
+            dbmod.meta_set(db, "halted_until", 0)  # clear expired halt
     if halted:
         # still grade/backfill and push warnings, but don't log new picks
         final = []

@@ -85,6 +85,10 @@ CREATE TABLE IF NOT EXISTS seen_news (
     league TEXT,
     headline TEXT
 );
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
 """
 
 class _ROGuard:
@@ -274,6 +278,14 @@ def monthly_credits(db, month=None):
     return row["c"] or 0.0
 
 def commit(db):
+    db.commit()
+def meta_get(db, key):
+    row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def meta_set(db, key, value):
+    db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, str(value)))
     db.commit()
 
 MODEL_VERSION = "v2_202611"
