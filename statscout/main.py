@@ -525,23 +525,23 @@ def run(cfg, notify=True):
             except Exception:
                 pass
         # Stale-data guard (framework: feed delayed >5min during game windows -> don't score).
-        # If the freshest snapshot for this event is >5min old, the market has likely moved.
-        stale = False
+        # Use last_update (the BOOK's timestamp), not our local ts — every snapshot is written
+        # in the same run so MAX(ts) is always ~now and never stale.
         try:
             row = db.execute(
-                "SELECT MAX(ts) AS newest FROM odds_snapshots WHERE event_id=?",
+                "SELECT MAX(last_update) AS newest_lu FROM odds_snapshots WHERE event_id=?",
                 (c["event_id"],),
             ).fetchone()
-            if row and row["newest"]:
-                age_min = (time.time() - row["newest"]) / 60.0
+            lu = (row or {}).get("newest_lu") if row else None
+            if lu:
+                from datetime import datetime as _dt_lu
+                lu_dt = _dt_lu.fromisoformat(lu.replace("Z", "+00:00"))
+                age_min = (time.time() - lu_dt.timestamp()) / 60.0
                 if age_min > 5:
-                    stale = True
                     c["stale_odds"] = True
+                    c["ctx"]["stale_odds_min"] = round(age_min, 1)
         except Exception:
             pass
-        if stale:
-            c["edge"] = c.get("edge", 0) * 0.5  # halve edge on stale data, don't fully trust the price
-            c["ctx"]["stale_odds_min"] = round((time.time() - (row["newest"] or time.time())) / 60.0, 1) if row else None
         cands.extend(sport_cands)
     # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
     # the whole upcoming slate (NFL midweek = days out); those prices are stale by game time.
@@ -745,9 +745,15 @@ def run(cfg, notify=True):
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) >= max_price]
     if min_price is not None:
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) <= min_price]
-    # Rank by model_prob (calculated win%) first — the user wants most-likely winners.
-    # Edge breaks ties; filters above already removed low-edge / extreme-price junk.
-    final = sorted(eligible, key=lambda c: (c["model_prob"], c["edge"]), reverse=True)
+    eligible = [c for c in eligible if not c.get("stale_odds")]  # stale market data (>5min) -> drop, don't score
+    # Rank per config: win_prob = most-likely winners first; edge = biggest model-vs-market gap.
+    # NOTE: model_prob is the model's opinion, not a measured win rate until the ledger has 100+ graded picks.
+    rank_by = cfg.get("rank_by", "win_prob")
+    if rank_by == "edge":
+        final = sorted(eligible, key=lambda c: (c["edge"], c["model_prob"]), reverse=True)
+    else:
+        final = sorted(eligible, key=lambda c: (c["model_prob"], c["edge"]), reverse=True)
+
     # one pick per event (best market per event) so the digest isn't 10 copies of one game
     seen, deduped = set(), []
     for c in final:
