@@ -155,9 +155,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     own = [f for f in all_flags if side_team and side_team in f]
     other = " vs ".join(t for t in ev_teams.split(" vs ") if t and t != side_team)
     opp = [f for f in all_flags if other and other in f]
-    news_hits = [t for t, d in ctx.get("news_hits", []) if t in ev_teams and d == "out"]
-
-    # weight injuries: position parsed from the flag's "(POS)" token, not name substrings.
+    # news_hits signed: "out" on our opponent helps us, on us hurts
+    news_hits = [(t, d) for t, d in ctx.get("news_hits", []) if t in ev_teams and d == "out"]
+    own_news = sum(1 for t, _ in news_hits if t == side_team)
+    opp_news = sum(1 for t, _ in news_hits if t != side_team)
     # Flag format: "Team: Player (POS) STATUS"
     import re as _re
     def _injury_weight(flag: str) -> float:
@@ -178,7 +179,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     opp_w = sum(_injury_weight(f) for f in opp)
     own_pen = 0.35 * (1 - math.exp(-own_w / 3.0))      # sub-linear: distinguishes 5 vs 9 weighted injuries
     opp_bonus = 0.25 * (1 - math.exp(-opp_w / 3.0))    # opponent absences help us
-    adj = own_pen - opp_bonus + 0.05 * len(news_hits)
+    adj = own_pen - opp_bonus + 0.05 * (own_news - opp_news)  # s = 0.5 - adj, so own out lowers score, opp out raises it
     s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
 
     # category 4 market: line movement / RLM / measured lag (gap fix 1 + 4)

@@ -65,11 +65,12 @@ def reason_for(cand: dict, ctx: dict) -> str:
         parts.append(f"steam lag {lag:.0f}min")
     if ctx.get("line_moved_for"):
         parts.append(f"line moved {ctx['line_moved_for']:+.1f}")
-    news = [t for t, d in ctx.get("news_hits", []) if d == "out" and (t in (st, opp))]
-    if cand.get("stale_odds"):
-        parts.append(f"STALE odds ({cand.get('ctx',{}).get('stale_odds_min','?')}min old)")
-    if news:
-        parts.append(f"news: {len(news)} out/injury")
+    news_own = [t for t, d in ctx.get("news_hits", []) if d == "out" and t == st]
+    news_opp = [t for t, d in ctx.get("news_hits", []) if d == "out" and t == opp]
+    if news_own:
+        parts.append(f"news: {len(news_own)} out on us")
+    if news_opp:
+        parts.append(f"news: {len(news_opp)} out on opp")
     why = "; ".join(parts) if parts else "model vs market"
     return (f"{why} | win {cand['model_prob']:.1%} vs mkt {cand['implied']:.1%} "
             f"-> edge {cand['edge']:+.1%}, EV/unit {cand['ev']:+.3f}")
