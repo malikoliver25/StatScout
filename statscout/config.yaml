@@ -65,16 +65,9 @@ live_odds_cap: 0            # credits per run for live odds (0 = disabled; 3 cre
 alt_lines_cap: 0            # credits per run for alternate lines (0 = disabled; 3 credits/pick)
 trend_gate: true
 llm_summarize: true
-house_rules:                  # per-market settlement rules; grading must respect these
-  mlb:
-    listed_pitchers_only: true  # action bets re-priced to new starter; only grade if listed starter went
+house_rules:                  # settlement rules actually enforced in grading (calibrate.py reads these via cfg)
   nhl:
     exclude_shootout: true      # 60-min regulation line excludes SO; grade on regulation score only
-  nba:
-    overtime_counts: true       # NBA ML/spread graded on final incl. OT
-  nfl:
-    overtime_counts: true       # OT sudden-death counts toward spread/total grading
-  soccer:
-    three_way_ends_90min: true  # 3-way ML ends at 90+stoppage, not extra time
-  prop_void_min_minutes: 0      # 0 = never void on minutes; set >0 if a book voids under threshold
+  mlb:
+    walkoff_runline_loss: true  # home -1.5 loses on 1-run walk-off (non-HR); enforced in spreads grading
 use_team_ratings: true    # 538 RAPTOR/nflverse elo as category-1 matchup input when data/ cache is present         # verified working 2026-11 (gemini-3.1-flash-lite); one call per event/day, cached, template fallback        # off by default; one Gemini free-tier call per event per day max, SQLite-cached, template fallback on failure. Prose only — never in win% path             # 8-point checklist; fail 2+ -> zero

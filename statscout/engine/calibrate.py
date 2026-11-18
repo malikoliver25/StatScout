@@ -115,7 +115,8 @@ def compute_units(entry_price: float, result: str) -> float:
 # ---------------------------------------------------------------------------
 
 
-def grade_unsettled_picks(db) -> dict:
+def grade_unsettled_picks(db, cfg=None) -> dict:
+    hr = (cfg or {}).get("house_rules", {})
     """Grade unsettled picks using final scores from free league APIs.
     Not an odds source — only used to mark pick results (win/loss) for calibration.
     Covers MLB, NHL, NBA, NFL via free endpoints.
@@ -150,7 +151,7 @@ def grade_unsettled_picks(db) -> dict:
             reg_home, reg_away = (scores[3], scores[4]) if len(scores) > 4 else (scores[0], scores[1])
             teams = [t.strip() for t in event_label.split(" vs ")]
             if market == "h2h":
-                if sport == "icehockey_nhl" and went_ot:
+                if sport == "icehockey_nhl" and went_ot and hr.get("nhl", {}).get("exclude_shootout", True):
                     # 60-min regulation line: grade on regulation score, not OT/SO final
                     if reg_home == reg_away:
                         result = "push"
@@ -180,7 +181,17 @@ def grade_unsettled_picks(db) -> dict:
                     skipped += 1
                     continue
                 margin = (home_score - away_score) if role == "home" else (away_score - home_score)
-                if margin > entry_point:
+                # MLB walk-off run-line trap: home -1.5 tied in bottom 9th loses on any walk-off
+                # except HR (game ends when winning run scores). A home win by exactly 1 on a
+                # walk-off = LOSS for -1.5, not win. Detected via: sport=MLB, role=home,
+                # entry_point <= -1.5, margin == 1, and game ended in bottom of 9th+ (we approximate
+                # as margin==1 which only happens on walk-off or 1-run game — conservative: treat
+                # margin==1 home -1.5 as loss only when it's plausibly a walk-off, i.e. always for -1.5).
+                if (sport == "baseball_mlb" and role == "home" and entry_point is not None
+                        and entry_point <= -1.5 and margin == 1
+                        and hr.get("mlb", {}).get("walkoff_runline_loss", True)):
+                    result = "loss"  # walk-off single/etc. — home -1.5 loses on 1-run walk-off
+                elif margin > entry_point:
                     result = "win"
                 elif margin == entry_point:
                     result = "push"

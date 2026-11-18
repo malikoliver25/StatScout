@@ -719,7 +719,7 @@ def run(cfg, notify=True):
 
     # Grade unsettled picks using final scores from free league APIs (MLB statsapi, NHL api-web)
     # Not an odds source — only used to mark pick results (win/loss) for calibration.
-    grading = calibrate.grade_unsettled_picks(db)
+    grading = calibrate.grade_unsettled_picks(db, cfg)
     if grading["errors"]:
         failures.append(f"pick grading errors: {grading['errors']}")
 
