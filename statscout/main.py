@@ -50,15 +50,16 @@ def _rest_days(sport, days_back=3):
     last_game = {}
     today = _dt.date.today()
     try:
-        for offset in range(1, days_back + 2):
+        for offset in range(1, days_back + 2):  # newest first, skipping today (offset 0 = today's game itself)
             d = (today - _dt.timedelta(days=offset)).strftime("%Y%m%d")
             sb = _e.scoreboard(sport, d) or {}
             for ev in sb.get("events", []):
                 for comp in ev.get("competitions", []):
                     for c in comp.get("competitors", []):
                         name = c.get("team", {}).get("displayName", "")
+                        # first hit in newest-first order = most recent game -> correct rest
                         if name and name not in last_game:
-                            last_game[name] = offset - 1
+                            last_game[name] = offset
     except Exception:
         pass
     if not hasattr(_rest_days, "_cache"):
@@ -362,15 +363,13 @@ def run(cfg, notify=True):
             try:
                 from statscout.fetch import context as _ctx
                 import re
-                venues = espn.team_venues(sport)
-                # rest_days from the league scoreboard: count days since each team's last event
+                cities = espn.team_cities(sport)  # 1 HTTP call, 24h cached
                 rest_map = _rest_days(sport)
                 for ev in events:
                     home = ev.get("home_team", "")
-                    v = venues.get(home, {})
-                    coords = espn.venue_coords(v.get("venue", ""))
+                    city = cities.get(home, "")
+                    coords = espn.city_coords(city)
                     if coords:
-                        ev.setdefault("game", {})["venue"] = {"lat": coords[0], "lon": coords[1], "indoor": v.get("indoor"), "grass": v.get("grass"), "name": v.get("venue", "")}
                         lat, lon = coords
                         fc = _ctx.noaa_forecast(lat, lon)
                         m = re.search(r"\d+ mph", str(fc.get("windSpeed", "")))
