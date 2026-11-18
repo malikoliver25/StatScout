@@ -439,17 +439,38 @@ def run(cfg, notify=True):
             h = hashlib.sha1(title.encode()).hexdigest()
             if not dbmod.seen_news_hash(db, h):
                 dbmod.mark_news(db, h, sport, title)
-        # Feed "out"/injury headlines into news_hits so score.py's roster_news category scores them
-        OUT_KW = ("out", "injured", "injury", "surgery", "ir", "suspended", "questionable", "doubtful", "ruled out", "load management", "rest")
+        # Feed fresh "out"/injury headlines into news_hits so roster_news scores them.
+        # Word-boundary match (\b) so "fired"/"third"/"first" don't match "ir"/"out"/"rest".
+        # Only headlines <6h old count as breaking (framework rule: news RSS <6h).
+        import re as _re
+        import datetime as _dt3
+        from email.utils import parsedate_to_datetime as _pdt
+        OUT_KW = ("out", "injured", "injury", "surgery", "ir", "suspended", "questionable", "doubtful", "ruled out", "load management", "rest", "day-to-day", "gtd")
+        OUT_RE = _re.compile(r"\b(" + "|".join(_re.escape(k) for k in OUT_KW) + r")\b", _re.I)
+        now = _dt3.datetime.now(_dt3.timezone.utc)
         for a in news_items:
-            title = (a.get("headline") or a.get("title") or "").lower()
+            title = (a.get("headline") or a.get("title") or "")
             if not title:
                 continue
-            if any(kw in title for kw in OUT_KW):
+            # freshness gate: parse pubDate; if missing/unparseable, treat as stale (skip)
+            pub = a.get("pubDate") or a.get("published") or ""
+            fresh = False
+            if pub:
+                try:
+                    dt = _pdt(pub)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=_dt3.timezone.utc)
+                    fresh = (now - dt).total_seconds() < 6 * 3600
+                except Exception:
+                    fresh = False
+            if not fresh:
+                continue
+            if OUT_RE.search(title):
+                tl = title.lower()
                 for ev in events:
                     teams = (ev.get("_teams") or "").split(" vs ")
                     for t in teams:
-                        if t and t.lower() in title:
+                        if t and t.lower() in tl:
                             ctx["news_hits"].append((t, "out"))
                             break
         for ev in events:
