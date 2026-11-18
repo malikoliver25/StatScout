@@ -452,10 +452,10 @@ def run(cfg, notify=True):
         import re as _re
         import datetime as _dt3
         from email.utils import parsedate_to_datetime as _pdt
-        # availability events (penalize the team): out/injured/suspended/waived/traded/10-day/hardship/called up
-        OUT_KW = ("out", "injured", "injury", "surgery", "ir", "suspended", "questionable", "doubtful", "ruled out", "load management", "rest", "day-to-day", "gtd", "trad", "waiv", "10-day", "hardship", "called up", "g[- ]?league")
-        OUT_RE = _re.compile(r"\b(?:" + "|".join(OUT_KW) + r")", _re.I)  # no trailing \b so stems (trad/waiv) match inflections
-        # coaching changes are separate valence: opponent coach fired = interim bounce (positive for us), own coach fired = negative. Handled by sign at append time below.
+        # availability events (penalize the team). Whole-word keywords keep trailing \b; stems (trad/waiv) intentionally have none.
+        OUT_KW = ("out", "injured", "injury", "surgery", "ir", "ir-lt", "suspended", "questionable", "doubtful", "ruled out", "load management", "rest", "day-to-day", "gtd", "traded", "waived", "10-day", "hardship", "called up", "g league")
+        STEMS = ("trad", "waiv", "g[- ]?league")
+        OUT_RE = _re.compile(r"\b(?:" + "|".join(_re.escape(k) + r"\b" for k in OUT_KW) + "|" + "|".join(STEMS) + r")", _re.I)
         now = _dt3.datetime.now(_dt3.timezone.utc)
         for a in news_items:
             title = (a.get("headline") or a.get("title") or "")
