@@ -38,6 +38,33 @@ def _active_leagues_today(rotation):
     active = [s for s in rotation if s in active_keys]
     _active_leagues_today._cache = (now, active)
     return active
+def _rest_days(sport, days_back=3):
+    """Map team displayName -> rest_days (days since their last event, capped at days_back+1).
+    From ESPN scoreboard over the last few days. Cached 6h."""
+    import time as _t
+    cached = getattr(_rest_days, "_cache", {}).get(sport)
+    if cached and _t.time() - cached[0] < 21600:
+        return cached[1]
+    import datetime as _dt
+    from statscout.fetch import espn as _e
+    last_game = {}
+    today = _dt.date.today()
+    try:
+        for offset in range(1, days_back + 2):
+            d = (today - _dt.timedelta(days=offset)).strftime("%Y%m%d")
+            sb = _e.scoreboard(sport, d) or {}
+            for ev in sb.get("events", []):
+                for comp in ev.get("competitions", []):
+                    for c in comp.get("competitors", []):
+                        name = c.get("team", {}).get("displayName", "")
+                        if name and name not in last_game:
+                            last_game[name] = offset - 1
+    except Exception:
+        pass
+    if not hasattr(_rest_days, "_cache"):
+        _rest_days._cache = {}
+    _rest_days._cache[sport] = (_t.time(), last_game)
+    return last_game
 def match_espn_event(sport, odds_event_id):
     """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
     Rotates Odds API keys so an exhausted key doesn't block the ESPN fallback."""
@@ -214,6 +241,12 @@ def run(cfg, notify=True):
     except Exception as e:
         failures.append(f"model_version backfill error: {e}")
     try:
+        n_role = calibrate.backfill_side_role(db)
+        if n_role:
+            failures.append(f"side_role backfill: {n_role} picks tagged")
+    except Exception as e:
+        failures.append(f"side_role backfill error: {e}")
+    try:
         n_sport = calibrate.backfill_sport(db, budget=cfg.get("sport_backfill_budget", 30))
         if n_sport:
             failures.append(f"sport backfill: {n_sport} picks tagged")
@@ -329,19 +362,27 @@ def run(cfg, notify=True):
             try:
                 from statscout.fetch import context as _ctx
                 import re
+                venues = espn.team_venues(sport)
+                # rest_days from the league scoreboard: count days since each team's last event
+                rest_map = _rest_days(sport)
                 for ev in events:
-                    venue = (ev.get("game", {}).get("venue") or {})
-                    lat = venue.get("lat")
-                    lon = venue.get("lon")
-                    if lat and lon:
+                    home = ev.get("home_team", "")
+                    v = venues.get(home, {})
+                    coords = espn.venue_coords(v.get("venue", ""))
+                    if coords:
+                        ev.setdefault("game", {})["venue"] = {"lat": coords[0], "lon": coords[1], "indoor": v.get("indoor"), "grass": v.get("grass"), "name": v.get("venue", "")}
+                        lat, lon = coords
                         fc = _ctx.noaa_forecast(lat, lon)
                         m = re.search(r"\d+ mph", str(fc.get("windSpeed", "")))
                         wind_mph = int(m.group(1)) if m else 0
-                        ev.setdefault("game", {})["weather"] = {
+                        ev["game"]["weather"] = {
                             "wind_mph": wind_mph,
                             "temp": fc.get("temperature"),
                             "condition": fc.get("displayValue"),
                         }
+                    for side_key, team in (("home_team", home), ("away_team", ev.get("away_team", ""))):
+                        if team in rest_map:
+                            ev.setdefault("game", {})[f"rest_{side_key}"] = rest_map[team]
             except Exception:
                 pass
         inj = espn.injuries(sport) or []
@@ -795,6 +836,8 @@ def run(cfg, notify=True):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes):
             failures.append("Telegram props digest push failed (see telegram: log line above for HTTP status/body)")
+        if not final and not dfs:
+            telegram.push("StatScout: no picks today", "All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.", priority=2)
         # Yesterday's graded results + rolling CLV, so the ledger is visible in Telegram
         settled = db.execute("SELECT result, units, clv_delta, market, sport FROM picks WHERE result IS NOT NULL ORDER BY ts DESC LIMIT 30").fetchall()
         if settled:

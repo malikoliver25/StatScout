@@ -628,3 +628,31 @@ def backfill_sport(db, budget=0):
             tagged += 1
     db.commit()
     return tagged
+
+
+def backfill_side_role(db) -> int:
+    """Fill picks.side_role for rows logged before the column existed, using
+    event_label team order + outcome name (normalized). Returns rows updated."""
+    rows = db.execute(
+        "SELECT id, outcome, event_label, market FROM picks WHERE (side_role IS NULL OR side_role='') AND event_label IS NOT NULL AND event_label != ''"
+    ).fetchall()
+    n = 0
+    for r in rows:
+        label = r["event_label"] or ""
+        teams = [t.strip() for t in label.split(" vs ")]
+        market = r["market"] or "h2h"
+        outcome = r["outcome"] or ""
+        role = ""
+        if market == "totals":
+            role = "over" if "over" in outcome.lower() else ("under" if "under" in outcome.lower() else "")
+        elif len(teams) == 2:
+            o = _normalize_team(outcome)
+            if o == _normalize_team(teams[0]):
+                role = "home"
+            elif o == _normalize_team(teams[1]):
+                role = "away"
+        if role:
+            db.execute("UPDATE picks SET side_role=? WHERE id=?", (role, r["id"]))
+            n += 1
+    db.commit()
+    return n

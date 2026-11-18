@@ -80,7 +80,14 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     rest_days = game.get("rest_days")
     if rest_days is not None and rest_days in REST_PENALTY:
         ctx_score -= REST_PENALTY[rest_days]
-
+    # rest advantage: opp on B2B while we're fresh (or the reverse)
+    opp_rest = game.get("opp_rest_days")
+    if rest_days is not None and opp_rest is not None:
+        diff = rest_days - opp_rest
+        if diff >= 2 and opp_rest == 0:
+            ctx_score += 0.10
+        elif diff <= -2 and rest_days == 0:
+            ctx_score -= 0.10
     # travel penalty: cross time zone / international
     travel = game.get("travel", "same_tz")
     ctx_score -= TRAVEL_PENALTY.get(travel, 0.0)
@@ -111,19 +118,21 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     opp = [f for f in all_flags if other and other in f]
     news_hits = [t for t, d in ctx.get("news_hits", []) if t in ev_teams and d == "out"]
 
-    # weight injuries: starters/skill positions count more than bench
+    # weight injuries: position parsed from the flag's "(POS)" token, not name substrings.
+    # Flag format: "Team: Player (POS) STATUS"
+    import re as _re
     def _injury_weight(flag: str) -> float:
+        m = _re.search(r"\(([A-Za-z]{1,3})\)", flag)
+        pos = m.group(1).upper() if m else ""
         flag_l = flag.lower()
-        starters = ("qb", "wr", "rb", "te", "cb", "s", "edge", "dt", "lb", "sp", "rp", "cl", "starter")
-        bench = ("bench", "practice", "ps", "dnp")
-        if "(g)" in flag_l or "goalie" in flag_l or "goaltender" in flag_l:
+        if pos == "G" or "goalie" in flag_l:
             return 1.5  # starting goalie out is the single biggest NHL swing
         if "injured reserve" in flag_l or "ir-lt" in flag_l or "ltir" in flag_l:
             return 1.0  # long-term IR, full weight (Barkov/Marchand class)
-        if any(k in flag_l for k in bench):
+        if any(k in flag_l for k in ("bench", "practice", "ps", "dnp")):
             return 0.25
-        if any(k in flag_l for k in starters):
-            return 1.0
+        if pos in ("C", "LW", "RW", "D", "QB", "RB", "WR", "TE", "CB", "S", "EDGE", "DT", "LB", "SP", "RP", "CL"):
+            return 1.0  # exact position abbreviations: skaters, football skill, pitchers
         return 0.5
 
     own_w = sum(_injury_weight(f) for f in own)
@@ -199,7 +208,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             score += implied_shift * 2.0
     # RLM detection: line moved against public % (sharp money on other side)
     public_pct_map = ctx.get("public_betting_pct") if ctx else None
-    public_pct = None
+    public_pct = None  # RLM inert unless public_betting.json is manually seeded per event
     if public_pct_map:
         event_public = public_pct_map.get(game.get("event_id"))
         if event_public:
@@ -288,6 +297,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
             side_game["market"] = game.get("market", 0.5)  # market score is event-level (line movement), not per-side
             side_game["teams"] = game.get("teams", "")  # keep event teams so injury flags match
+            side_game["sport"] = ev.get("sport") or ev.get("sport_key", "")
+            side_game["weather"] = game.get("weather") or ev.get("game", {}).get("weather") or {}
             side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
             side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")
             side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
@@ -295,6 +306,14 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
             side_game["home_team"] = ev.get("home_team", "")
             side_game["away_team"] = ev.get("away_team", "")
+            # per-side rest: side gets its own team's rest_days, opponent's as travel context
+            role = side.get("side_role", "")
+            if role == "home":
+                side_game["rest_days"] = game.get("rest_home_team")
+                side_game["opp_rest_days"] = game.get("rest_away_team")
+            elif role == "away":
+                side_game["rest_days"] = game.get("rest_away_team")
+                side_game["opp_rest_days"] = game.get("rest_home_team")
             scores = category_scores(side_game, ctx, weights, db=db)
             mp = model_prob(scores, weights)
             if db is not None:
