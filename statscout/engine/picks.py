@@ -52,6 +52,9 @@ def reason_for(cand: dict, ctx: dict) -> str:
         parts.append("B2B")
     elif rd is not None and rd >= 2:
         parts.append(f"{rd}d rest")
+    dens = cctx.get("density")
+    if dens is not None and dens >= 3:
+        parts.append(f"{dens}-in-4")
     wx = cctx.get("weather") or {}
     if wx.get("wind_mph", 0) >= 15:
         parts.append(f"wind {wx['wind_mph']}mph")

@@ -452,8 +452,10 @@ def run(cfg, notify=True):
         import re as _re
         import datetime as _dt3
         from email.utils import parsedate_to_datetime as _pdt
-        OUT_KW = ("out", "injured", "injury", "surgery", "ir", "suspended", "questionable", "doubtful", "ruled out", "load management", "rest", "day-to-day", "gtd", "traded", "waived", "fired", "hired", "interim coach", "10-day", "hardship", "called up", "g league")
-        OUT_RE = _re.compile(r"\b(" + "|".join(_re.escape(k) for k in OUT_KW) + r")\b", _re.I)
+        # availability events (penalize the team): out/injured/suspended/waived/traded/10-day/hardship/called up
+        OUT_KW = ("out", "injured", "injury", "surgery", "ir", "suspended", "questionable", "doubtful", "ruled out", "load management", "rest", "day-to-day", "gtd", "trad", "waiv", "10-day", "hardship", "called up", "g[- ]?league")
+        OUT_RE = _re.compile(r"\b(?:" + "|".join(OUT_KW) + r")", _re.I)  # no trailing \b so stems (trad/waiv) match inflections
+        # coaching changes are separate valence: opponent coach fired = interim bounce (positive for us), own coach fired = negative. Handled by sign at append time below.
         now = _dt3.datetime.now(_dt3.timezone.utc)
         for a in news_items:
             title = (a.get("headline") or a.get("title") or "")
@@ -520,7 +522,7 @@ def run(cfg, notify=True):
             continue
         sport_cands = score.score_slate(events, ctx, weights, db=db)
         for c in sport_cands:
-            c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0}
+            c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density")}
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
             c["side_team"] = c["side"]
             c["opponent"] = next((t for t in teams if t != c["side"]), "")
@@ -819,7 +821,8 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     if max_prop_price is not None:
         prop_cands = [p for p in prop_cands if p["price"] <= max_prop_price]  # prop_cands have no best_price (attach_venues is cands-only)
-    dfs = sorted(prop_cands, key=lambda p: (p["model_prob"], p["edge"]), reverse=True)[:10]  # props ranked by win% like main picks
+    _prop_key = (lambda p: (p["edge"], p["model_prob"])) if rank_by == "edge" else (lambda p: (p["model_prob"], p["edge"]))
+    dfs = sorted(prop_cands, key=_prop_key, reverse=True)[:10]  # props ranked per rank_by config, same as main picks
     # stop-loss enforcement: stateful circuit breaker. Losses are measured in *stake* units
     # (picks.stake from Kelly), not raw count, and the halt persists in the DB so the next
     # scheduled run doesn't reset it.

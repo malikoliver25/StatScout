@@ -92,7 +92,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     if not trend_gate_ok(ctx.get("trend_checks", [True] * 8)):
         ctx_score = min(ctx_score, 0.5)  # unverified trend contributes nothing
 
-    # rest penalty: back-to-back / short rest for this side's team
     sport = game.get("sport", "")
     # rest penalty: back-to-back / short rest for this side's team
     rest_days = game.get("rest_days")
