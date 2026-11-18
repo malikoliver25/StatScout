@@ -398,6 +398,18 @@ def run(cfg, notify=True):
                             ev.setdefault("game", {})[f"rest_{side_key}"] = rest_map[team]
                         if team in density_map:
                             ev.setdefault("game", {})[f"density_{side_key}"] = density_map[team]  # games in last 4 days
+                if sport == "icehockey_nhl":
+                    try:
+                        from statscout.fetch import league_apis as _la
+                        team_goalies = _la.nhl_team_goalies()
+                        abbr_map = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (espn.teams(sport) or [])}
+                        for ev in events:
+                            for side_key, team in (("home_team", ev.get("home_team", "")), ("away_team", ev.get("away_team", ""))):
+                                g = team_goalies.get(abbr_map.get(team, ""))
+                                if g:
+                                    ev.setdefault("game", {})[f"goalie_{side_key}"] = g  # {name, save_pct, gaa, games_started}
+                    except Exception:
+                        pass
             except Exception:
                 pass
         if sport == "baseball_mlb":

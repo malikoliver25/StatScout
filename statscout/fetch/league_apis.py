@@ -65,3 +65,56 @@ def mlb_umpire_impact(date):
     return out
 
 
+
+
+_GOALIE_CACHE = {}
+
+
+def nhl_team_goalies(season_id=20262027):
+    """Map team abbreviation -> leading goalie {name, save_pct, gaa, games_started} from the free
+    NHL stats REST API (top by gamesStarted per team). Cached 12h. Drives the NHL goalie-matchup
+    signal: elite starter vs backup is worth ~25-40 cents of ML."""
+    import time as _t, urllib.parse
+    cached = _GOALIE_CACHE.get(season_id)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    out = {}
+    try:
+        url = f"https://api.nhle.com/stats/rest/en/goalie/summary?cayenneExp=seasonId={season_id}&limit=200"
+        d = _get(url)
+        by_team = {}
+        for g in d.get("data", []):
+            ab = (g.get("teamAbbrevs") or "").split(",")[0]
+            if not ab:
+                continue
+            by_team.setdefault(ab, []).append(g)
+        for ab, goalies in by_team.items():
+            top = max(goalies, key=lambda g: g.get("gamesStarted") or 0)
+            out[ab] = {
+                "name": top.get("goalieFullName", ""),
+                "save_pct": top.get("savePct"),
+                "gaa": top.get("goalsAgainstAverage"),
+                "games_started": top.get("gamesStarted", 0),
+            }
+    except Exception:
+        pass
+    _GOALIE_CACHE[season_id] = (_t.time(), out)
+    return out
+
+
+def nhl_starter_today(team_abbrev):
+    """Who is starting tonight for this team? From the daily goalie starters endpoint if
+    available, else None (caller falls back to season leader by gamesStarted)."""
+    try:
+        d = _get(f"https://api-web.nhle.com/v1/starting-goalies/{_get_today_ymd()}/nhl")
+        for g in d.get("goalies", []) if isinstance(d, dict) else []:
+            if g.get("teamAbbrev") == team_abbrev:
+                return g.get("firstName", {}).get("default", "") + " " + g.get("lastName", {}).get("default", "")
+    except Exception:
+        return None
+    return None
+
+
+def _get_today_ymd():
+    import datetime
+    return datetime.date.today().strftime("%Y-%m-%d")

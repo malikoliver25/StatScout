@@ -187,6 +187,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     opp_bonus = 0.25 * (1 - math.exp(-opp_w / 3.0))    # opponent absences help us
     adj = own_pen - opp_bonus + 0.05 * (own_news - opp_news)  # s = 0.5 - adj, so own out lowers score, opp out raises it
     s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
+    # NHL goalie matchup: our starter's season SV% vs opponent's. >0.010 diff = ~25-40c ML edge.
+    role = game.get("side_role", "")
+    g_own = game.get("goalie_home_team") if role == "home" else game.get("goalie_away_team")
+    g_opp = game.get("goalie_away_team") if role == "home" else game.get("goalie_home_team")
+    if sport == "icehockey_nhl" and g_own and g_opp and g_own.get("save_pct") and g_opp.get("save_pct"):
+        sv_diff = g_own["save_pct"] - g_opp["save_pct"]
+        if sv_diff >= 0.015:
+            adj -= 0.10  # our goalie clearly better
+        elif sv_diff <= -0.010:
+            adj += 0.10  # our goalie clearly worse
+    s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
 
     # category 4 market: line movement / RLM / measured lag (gap fix 1 + 4)
     market_clv = _market_clv_score(game, ctx, db)
@@ -369,6 +380,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 side_game["opp_rest_days"] = game.get("rest_home_team")
                 side_game["density"] = game.get("density_away_team")
                 side_game["opp_density"] = game.get("density_home_team")
+            side_game["goalie_home_team"] = game.get("goalie_home_team")
+            side_game["goalie_away_team"] = game.get("goalie_away_team")
             scores = category_scores(side_game, ctx, weights, db=db)
             mp = model_prob(scores, weights)
             if db is not None:
