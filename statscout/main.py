@@ -707,7 +707,7 @@ def run(cfg, notify=True):
         kelly_stake = min(kelly_stake, cap_pct)  # cap at % of bankroll
         stake_units = round(kelly_stake, 4)
         dbmod.log_pick(db, {
-            "ts": time.time(), "event_id": p["event_id"], "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"),
+            "ts": time.time(), "event_id": p["event_id"], "event_label": p.get("event_label", ""), "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"),
             "model_prob": p["model_prob"], "implied_prob": p["implied"],
             "edge": p["edge"], "ev_per_unit": p["ev"], "venues": str(p.get("venues", {})),
             "confidence": "A" if p["edge"] > 0.03 else "B", "kelly_frac": cfg["bankroll"]["kelly_fraction"],

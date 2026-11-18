@@ -8,8 +8,7 @@ historical backtest support.
 """
 import math
 import json
-import datetime
-from datetime import timezone
+from datetime import datetime, timezone, timedelta
 
 from ..fetch import league_apis as la
 from ..fetch import espn as espn_fetch
@@ -126,25 +125,39 @@ def grade_unsettled_picks(db) -> dict:
     skipped = 0
     errors = 0
     rows = db.execute(
-        "SELECT id, event_id, market, outcome, entry_price FROM picks WHERE result IS NULL"
+        "SELECT id, event_id, market, outcome, entry_price, event_label FROM picks WHERE result IS NULL"
     ).fetchall()
     for r in rows:
         pid = r["id"]
         event_id = r["event_id"]
+        market = r["market"]
         outcome = r["outcome"]
         entry_price = r["entry_price"]
-        result = None
+        event_label = r["event_label"] or ""
         try:
-            sport = _sport_for_event(db, event_id)
-            if sport == "baseball_mlb":
-                result = _grade_mlb(event_id)
-            elif sport == "icehockey_nhl":
-                result = _grade_nhl(event_id)
-            elif sport in ("basketball_nba", "americanfootball_nfl"):
-                result = _grade_espn(db, sport, event_id)
-            if result is None:
+            # Only h2h (moneyline) picks can be graded from a winner side; spreads/totals
+            # need the actual margin/total, which the graders don't compute. Skip them.
+            if market != "h2h":
                 skipped += 1
                 continue
+            sport = _sport_for_event(db, event_id)
+            winner_side = None  # "home" or "away"
+            if sport == "baseball_mlb":
+                winner_side = _grade_mlb(event_id)
+            elif sport == "icehockey_nhl":
+                winner_side = _grade_nhl(event_id)
+            elif sport in ("basketball_nba", "basketball_ncaab", "basketball_wnba", "americanfootball_nfl", "americanfootball_ncaaf"):
+                winner_side = _grade_espn(db, sport, event_id)
+            if winner_side is None:
+                skipped += 1
+                continue
+            # Map the pick's team outcome to the actual winner side via the event label.
+            teams = [t.strip() for t in event_label.split(" vs ")]
+            if len(teams) != 2:
+                skipped += 1
+                continue
+            winner_name = teams[0] if winner_side == "home" else teams[1]
+            result = decide(outcome, winner_name)  # "win" or "loss"
             units = compute_units(entry_price, result)
             db.execute(
                 "UPDATE picks SET result=?, units=? WHERE id=?",
@@ -165,7 +178,7 @@ def _sport_for_event(db, event_id):
 
 def _grade_mlb(event_id):
     for offset in range(30):
-        d = (datetime.now(timezone.utc) - datetime.timedelta(days=offset)).strftime("%Y-%m-%d")
+        d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y-%m-%d")
         sched = la.mlb_schedule(d)
         for date_block in sched.get("dates", []):
             for g in date_block.get("games", []):
@@ -181,7 +194,7 @@ def _grade_mlb(event_id):
 
 def _grade_nhl(event_id):
     for offset in range(30):
-        d = (datetime.now(timezone.utc) - datetime.timedelta(days=offset)).strftime("%Y-%m-%d")
+        d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y-%m-%d")
         sb = la.nhl_scoreboard(d)
         for week in sb.get("gameWeek", []):
             for g in week.get("games", []):
@@ -268,7 +281,7 @@ def _grade_espn(db, sport, event_id):
     }
     espn_sport, espn_league = espn_sport_map.get(sport_key, (sport_key, ""))
     for offset in range(30):
-        d = (datetime.now(timezone.utc) - datetime.timedelta(days=offset)).strftime("%Y%m%d")
+        d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y%m%d")
         sb = espn_fetch.scoreboard(sport_key, d)
         if not sb:
             continue
