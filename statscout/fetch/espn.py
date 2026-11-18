@@ -167,6 +167,8 @@ def standings(league_key):
                             "win_pct": s.get("winPercent", 0.5),
                             "streak": s.get("streak", ""),
                             "point_diff": s.get("pointDifferential", 0),
+                            "playoff_seed": s.get("playoffSeed"),
+                            "games_behind": s.get("gamesBehind"),
                         }
                 for v in obj.values():
                     walk(v)

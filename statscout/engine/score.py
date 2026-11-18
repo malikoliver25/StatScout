@@ -79,6 +79,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             league_avg = sum(t.get("win_pct", 0.5) for t in standings.values()) / max(len(standings), 1)
             opp_adj = opp_rec.get("win_pct", 0.5) - league_avg
             base = max(0.0, min(1.0, base + 0.15 * opp_adj))
+    # Eliminated teams (no playoff seed, far out of race) may tank/rest — small penalty on picking them.
+    if standings:
+        st_rec = standings.get(st, {})
+        gb = st_rec.get("games_behind")
+        if st_rec.get("playoff_seed") is None and st_rec.get("win_pct", 0.5) < 0.35 and isinstance(gb, (int, float)) and gb > 20:
+            base = max(0.0, base - 0.08)
     s["matchup"] = base
 
     # category 2 context: rest/travel/weather/venue + trend gate
