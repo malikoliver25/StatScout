@@ -422,6 +422,7 @@ def run(cfg, notify=True):
         ctx["injuries_raw"] = inj
         news_items = espn.news(sport) or []
         news_items += context.league_rss_headlines(sport, limit=15)  # Yahoo/CBS/Fox RSS, free
+        news_items += [{"title": s["text"], "source": "bluesky", "pubDate": s.get("createdAt", "")} for s in context.bluesky_signals(sport, limit=15)]
         ctx["event_news"] = []
         ctx["news_items"] = news_items  # full per-sport news list for LLM fact-building
         # Google News RSS team-specific injury/news lookups (free, no key)
@@ -477,9 +478,13 @@ def run(cfg, notify=True):
             if OUT_RE.search(title):
                 tl = title.lower()
                 for ev in events:
-                    teams = (ev.get("_teams") or "").split(" vs ")
-                    for t in teams:
-                        if t and t.lower() in tl:
+                    # match full team name OR its nickname as a whole word — a Lakers post
+                    # must not attach to a Clippers event, but 'Lakers' should match 'Los Angeles Lakers'
+                    for t in (ev.get("home_team") or "", ev.get("away_team") or ""):
+                        if not t or len(t) < 5:
+                            continue
+                        nick = t.lower().split()[-1]
+                        if t.lower() in tl or (len(nick) >= 5 and _re.search(r"\b" + _re.escape(nick) + r"\b", tl)):
                             ctx["news_hits"].append((t, "out"))
                             break
         for ev in events:

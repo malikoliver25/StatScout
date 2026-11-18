@@ -136,3 +136,60 @@ def combined_news(league_key: str, limit: int = 30) -> list[dict]:
         if len(items) >= limit:
             return items
     return items
+
+
+# Bluesky public API (no key). Beat-reporter / team accounts as a fast social feed.
+# Only hard availability/minutes/usage signals score; everything else is noise (framework gate).
+BSKY = "https://public.api.bsky.app/xrpc"
+# beat reporters + team accounts per league (handles, not DIDs — resolved at fetch time)
+BSKY_ACCOUNTS = {
+    "basketball_nba": ["espn.com", "ShamsBot", "wojespn", "怎么买nba篮彩"],
+    "americanfootball_nfl": ["espn.com", "AdamSchefter", "RapSheet", "TomPelissero"],
+    "icehockey_nhl": ["espn.com", "TSNBobMcKenzie"],
+    "americanfootball_ncaaf": ["espn.com", "PeteThamel"],
+    "basketball_ncaab": ["espn.com", "PeteThamel"],
+    "baseball_mlb": ["espn.com", "JeffPassan"],
+}
+# hard availability signals only — these map to minutes/availability changes
+BSKY_SIGNAL_KW = ("out", "injured", "injury", "surgery", "suspended", "questionable", "doubtful",
+                  "ruled out", "load management", "rest", "day-to-day", "gtd", "ir", "ir-lt",
+                  "traded", "waived", "10-day", "hardship", "called up", "g league", "g-league",
+                  "DNP", "did not play")  # hard availability only — no minute/usage words (too noisy)
+_BSKY_CACHE = {}
+
+
+def bluesky_signals(league_key, limit=25):
+    """Pull recent posts from beat/team accounts on Bluesky; return only posts whose text
+    matches a hard availability signal keyword. Returns [{author, text, createdAt}].
+    Cached 30min. Never a primary metric — feeds the same news_hits gate as RSS."""
+    import re, time
+    cached = _BSKY_CACHE.get(league_key)
+    if cached and time.time() - cached[0] < 1800:
+        return cached[1]
+    kw_re = re.compile(r"\b(?:" + "|".join(re.escape(k) + r"\b" for k in BSKY_SIGNAL_KW) + r")", re.I)
+    out = []
+    try:
+        for handle in BSKY_ACCOUNTS.get(league_key, []):
+            if not handle or not handle.replace('.', '').replace('_', '').isalnum():
+                continue  # skip placeholder/non-handle entries
+            try:
+                url = f"{BSKY}/app.bsky.feed.getAuthorFeed?actor={handle}&limit={limit}&filter=posts_no_replies"
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=12) as r:
+                    d = json.loads(r.read().decode())
+                for item in d.get("feed", []):
+                    p = item.get("post", {})
+                    txt = (p.get("record", {}).get("text") or "").strip()
+                    if txt and kw_re.search(txt) and len(out) < limit:
+                        out.append({
+                            "author": p.get("author", {}).get("handle", handle),
+                            "text": txt[:300],
+                            "createdAt": p.get("record", {}).get("createdAt", ""),
+                            "source": "bluesky",
+                        })
+            except Exception:
+                continue
+    except Exception:
+        pass
+    _BSKY_CACHE[league_key] = (time.time(), out)
+    return out
