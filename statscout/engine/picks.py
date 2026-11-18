@@ -39,22 +39,36 @@ def cross_game_parlay(cands: list[dict], legs: int = 3, min_edge: float = 0.0) -
 
 
 def reason_for(cand: dict, ctx: dict) -> str:
-    """One-line human-readable why: the biggest contributing category + edge math.
-    Numbers only — no vibes (guardrail 11)."""
+    """One-line why: every context category that actually fired for this pick. Numbers only."""
     parts = []
-    # scope injury flags to THIS pick's event teams only (side_team / opponent)
     st = cand.get("side_team") or ""
     opp = cand.get("opponent") or ""
     ev_flags = [f for f in ctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f)]
     if ev_flags:
-        parts.append("injuries: " + "; ".join(ev_flags[:3]))
+        parts.append("injuries: " + "; ".join(f.split(": ", 1)[-1] for f in ev_flags[:3]))
+    cctx = cand.get("ctx") if isinstance(cand.get("ctx"), dict) else {}
+    rd = cctx.get("rest_days")
+    if rd == 0:
+        parts.append("B2B")
+    elif rd is not None and rd >= 2:
+        parts.append(f"{rd}d rest")
+    wx = cctx.get("weather") or {}
+    if wx.get("wind_mph", 0) >= 15:
+        parts.append(f"wind {wx['wind_mph']}mph")
+    if cctx.get("altitude_ft", 0) >= 4000 and cand.get("side_role") == "away":
+        parts.append(f"altitude {cctx['altitude_ft']}ft")
     lag = ctx.get("steam_lag_min")
     if lag is not None and lag >= 10:
         parts.append(f"steam lag {lag:.0f}min")
     if ctx.get("line_moved_for"):
-        parts.append(f"line moved for us {ctx['line_moved_for']:+.1f}")
+        parts.append(f"line moved {ctx['line_moved_for']:+.1f}")
+    news = [t for t, d in ctx.get("news_hits", []) if d == "out" and (t in (st, opp))]
+    if cand.get("stale_odds"):
+        parts.append(f"STALE odds ({cand.get('ctx',{}).get('stale_odds_min','?')}min old)")
+    if news:
+        parts.append(f"news: {len(news)} out/injury")
     why = "; ".join(parts) if parts else "model vs market"
-    return (f"{why} | model {cand['model_prob']:.1%} vs mkt {cand['implied']:.1%} "
+    return (f"{why} | win {cand['model_prob']:.1%} vs mkt {cand['implied']:.1%} "
             f"-> edge {cand['edge']:+.1%}, EV/unit {cand['ev']:+.3f}")
 
 

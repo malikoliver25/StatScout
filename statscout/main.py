@@ -513,7 +513,7 @@ def run(cfg, notify=True):
             continue
         sport_cands = score.score_slate(events, ctx, weights, db=db)
         for c in sport_cands:
-            c["ctx"] = ctx  # per-sport context travels with the candidate
+            c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0}
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
             c["side_team"] = c["side"]
             c["opponent"] = next((t for t in teams if t != c["side"]), "")
@@ -524,6 +524,24 @@ def run(cfg, notify=True):
                     c["ctx"]["steam_lag_min"] = lag   # measured last_update lag -> steam/stale-line play 2
             except Exception:
                 pass
+        # Stale-data guard (framework: feed delayed >5min during game windows -> don't score).
+        # If the freshest snapshot for this event is >5min old, the market has likely moved.
+        stale = False
+        try:
+            row = db.execute(
+                "SELECT MAX(ts) AS newest FROM odds_snapshots WHERE event_id=?",
+                (c["event_id"],),
+            ).fetchone()
+            if row and row["newest"]:
+                age_min = (time.time() - row["newest"]) / 60.0
+                if age_min > 5:
+                    stale = True
+                    c["stale_odds"] = True
+        except Exception:
+            pass
+        if stale:
+            c["edge"] = c.get("edge", 0) * 0.5  # halve edge on stale data, don't fully trust the price
+            c["ctx"]["stale_odds_min"] = round((time.time() - (row["newest"] or time.time())) / 60.0, 1) if row else None
         cands.extend(sport_cands)
     # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
     # the whole upcoming slate (NFL midweek = days out); those prices are stale by game time.
@@ -727,10 +745,19 @@ def run(cfg, notify=True):
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) >= max_price]
     if min_price is not None:
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) <= min_price]
-    if cfg.get("favorites_mode", True):
-        final = picks_mod.favorites(eligible, cfg.get("favorites_max_odds", -150))[:10]
-    else:
-        final = picks_mod.value_mode(eligible)[:10]  # edge-first sort; heavy faves can't crowd out value
+    # Rank by model_prob (calculated win%) first — the user wants most-likely winners.
+    # Edge breaks ties; filters above already removed low-edge / extreme-price junk.
+    final = sorted(eligible, key=lambda c: (c["model_prob"], c["edge"]), reverse=True)
+    # one pick per event (best market per event) so the digest isn't 10 copies of one game
+    seen, deduped = set(), []
+    for c in final:
+        if c["event_id"] in seen:
+            continue
+        seen.add(c["event_id"])
+        deduped.append(c)
+        if len(deduped) == 10:
+            break
+    final = deduped
     max_prop_price = cfg.get("max_prop_price")
     prop_min_edge = cfg.get("props_min_edge", cfg["weights"].get("props_min_edge", 0.0))
     # per-event context notes: ONLY this event's teams' injuries + headlines (no cross-game leakage)

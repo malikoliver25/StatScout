@@ -145,10 +145,21 @@ def grade_unsettled_picks(db) -> dict:
             if scores is None:
                 skipped += 1
                 continue
-            home_score, away_score = scores
+            home_score, away_score = scores[0], scores[1]
+            went_ot = bool(scores[2]) if len(scores) > 2 else False
+            reg_home, reg_away = (scores[3], scores[4]) if len(scores) > 4 else (scores[0], scores[1])
             teams = [t.strip() for t in event_label.split(" vs ")]
             if market == "h2h":
-                if home_score == away_score:
+                if sport == "icehockey_nhl" and went_ot:
+                    # 60-min regulation line: grade on regulation score, not OT/SO final
+                    if reg_home == reg_away:
+                        result = "push"
+                    elif len(teams) == 2:
+                        result = decide(outcome, teams[0] if reg_home > reg_away else teams[1])
+                    else:
+                        skipped += 1
+                        continue
+                elif home_score == away_score:
                     result = "push"
                 else:
                     winner_side = "home" if home_score > away_score else "away"
@@ -237,7 +248,16 @@ def _final_scores(sport, event_id, event_label=""):
                         h = g.get("homeTeam", {}).get("score")
                         if a is None or h is None:
                             return None
-                        return float(h), float(a)
+                        pd = g.get("periodDescriptor") or {}
+                        went_ot = (g.get("period") or 0) > 3 or pd.get("periodType") in ("OT", "SO") or pd.get("type") in ("OT", "SO")
+                        # regulation score = last goal with period <= 3 (maxRegulationPeriods)
+                        reg_goals = [x for x in (g.get("goals") or []) if (x.get("period") or 0) <= (pd.get("maxRegulationPeriods") or 3)]
+                        if reg_goals:
+                            last = reg_goals[-1]
+                            reg_home, reg_away = float(last.get("homeScore", h)), float(last.get("awayScore", a))
+                        else:
+                            reg_home, reg_away = float(h), float(a)
+                        return float(h), float(a), went_ot, reg_home, reg_away
         elif sport == "baseball_mlb":
             for offset in range(30):
                 d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y-%m-%d")
@@ -250,7 +270,7 @@ def _final_scores(sport, event_id, event_label=""):
                             h = t.get("home", {}).get("score")
                             if a is None or h is None:
                                 return None
-                            return float(h), float(a)
+                            return float(h), float(a), False, float(h), float(a)
         elif sport in ("basketball_nba", "basketball_ncaab", "basketball_wnba", "americanfootball_nfl", "americanfootball_ncaaf") and event_label:
             teams = [t.strip() for t in event_label.split(" vs ")]
             if len(teams) != 2:
@@ -275,7 +295,7 @@ def _final_scores(sport, event_id, event_label=""):
                             hs, as_ = home.get("score"), away.get("score")
                             if hs is None or as_ is None:
                                 return None
-                            return float(hs), float(as_)
+                            return float(hs), float(as_), False, float(hs), float(as_)
     except Exception:
         return None
     return None
