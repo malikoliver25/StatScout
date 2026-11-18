@@ -399,9 +399,14 @@ def run(cfg, notify=True):
                     if m["key"] not in ("h2h", "spreads", "totals"):
                         continue  # v1 scope: ML/spread/total only; props/derivatives via watchlist later
                     for out in m.get("outcomes", []):
+                        name = out["name"]
+                        if m["key"] in ("spreads", "totals"):
+                            role = "over" if name.lower() == "over" else ("under" if name.lower() == "under" else name)
+                        else:
+                            role = "home" if ev.get("home_team") and name == ev["home_team"] else ("away" if ev.get("away_team") and name == ev["away_team"] else name)
                         ev["sides"].append({
-                            "name": out["name"], "price": out["price"],
-                            "market": m["key"], "point": out.get("point"),
+                            "name": name, "price": out["price"],
+                            "market": m["key"], "point": out.get("point"), "side_role": role,
                         })
         if not events:
             failures.append(f"{sport}: 0 events (offseason?) — skipped")
@@ -716,7 +721,7 @@ def run(cfg, notify=True):
         kelly_stake = min(kelly_stake, cap_pct)  # cap at % of bankroll
         stake_units = round(kelly_stake, 4)
         dbmod.log_pick(db, {
-            "ts": time.time(), "event_id": p["event_id"], "event_label": p.get("event_label", ""), "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"),
+            "ts": time.time(), "event_id": p["event_id"], "event_label": p.get("event_label", ""), "side_role": p.get("side_role", p.get("side", "")), "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"),
             "model_prob": p["model_prob"], "implied_prob": p["implied"],
             "edge": p["edge"], "ev_per_unit": p["ev"], "venues": str(p.get("venues", {})),
             "confidence": "A" if p["edge"] > 0.03 else "B", "kelly_frac": cfg["bankroll"]["kelly_fraction"],

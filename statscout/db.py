@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS picks (
     ts REAL NOT NULL,
     event_id TEXT NOT NULL,
     event_label TEXT,
+    side_role TEXT,
     market TEXT NOT NULL,
     outcome TEXT NOT NULL,
     book TEXT NOT NULL,
@@ -280,9 +281,9 @@ MODEL_VERSION = "v2_202611"
 def migrate(db):
     """Add missing columns to existing picks tables."""
     cols = [r["name"] for r in db.execute("PRAGMA table_info(picks)").fetchall()]
-    for col in ("model_version", "category_scores", "sport", "units", "clv_delta", "result", "event_label"):
+    for col in ("model_version", "category_scores", "sport", "units", "clv_delta", "result", "event_label", "side_role"):
         if col not in cols:
-            db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label") else f"ALTER TABLE picks ADD COLUMN {col} REAL")
+            db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role") else f"ALTER TABLE picks ADD COLUMN {col} REAL")
             db.commit()
     cols = [r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
     for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake"):

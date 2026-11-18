@@ -125,7 +125,7 @@ def grade_unsettled_picks(db) -> dict:
     skipped = 0
     errors = 0
     rows = db.execute(
-        "SELECT id, event_id, market, outcome, entry_price, entry_point, event_label FROM picks WHERE result IS NULL"
+        "SELECT id, event_id, market, outcome, entry_price, entry_point, event_label, side_role FROM picks WHERE result IS NULL"
     ).fetchall()
     for r in rows:
         pid = r["id"]
@@ -135,6 +135,7 @@ def grade_unsettled_picks(db) -> dict:
         entry_price = r["entry_price"]
         entry_point = r["entry_point"]
         event_label = r["event_label"] or ""
+        side_role = (r["side_role"] or "").strip().lower() if "side_role" in r.keys() else ""
         try:
             sport = _sport_for_event(db, event_id)
             if sport is None:
@@ -147,35 +148,45 @@ def grade_unsettled_picks(db) -> dict:
             home_score, away_score = scores
             teams = [t.strip() for t in event_label.split(" vs ")]
             if market == "h2h":
-                if len(teams) != 2:
-                    skipped += 1
-                    continue
-                winner_name = teams[0] if home_score > away_score else teams[1]
                 if home_score == away_score:
                     result = "push"
                 else:
-                    result = decide(outcome, winner_name)
-            elif market in ("spreads", "totals") and entry_point is not None and len(teams) == 2:
-                if market == "spreads":
-                    # outcome is the team taking the spread; sign depends on home/away
-                    picked_home = outcome.strip().lower() == teams[0].strip().lower()
-                    margin = (home_score - away_score) if picked_home else (away_score - home_score)
-                    # spread line: team gives entry_point; cover if margin > point (win), == point (push)
-                    if margin > entry_point:
-                        result = "win"
-                    elif margin == entry_point:
-                        result = "push"
+                    winner_side = "home" if home_score > away_score else "away"
+                    role = side_role or _resolve_role(outcome, teams)
+                    if role in ("home", "away"):
+                        result = "win" if role == winner_side else "loss"
+                    elif len(teams) == 2:
+                        winner_name = teams[0] if winner_side == "home" else teams[1]
+                        result = decide(outcome, winner_name)
                     else:
-                        result = "loss"
-                else:  # totals
-                    total = home_score + away_score
-                    over = "over" in outcome.strip().lower()
-                    if total > entry_point:
-                        result = "win" if over else "loss"
-                    elif total == entry_point:
-                        result = "push"
-                    else:
-                        result = "loss" if over else "win"
+                        skipped += 1
+                        continue
+            elif market == "spreads" and entry_point is not None:
+                # side_role is stored at pick time ("home"/"away" = which team took the spread),
+                # so margin sign is deterministic regardless of label/ESPN team ordering.
+                role = side_role or _resolve_role(outcome, teams)
+                if role not in ("home", "away"):
+                    skipped += 1
+                    continue
+                margin = (home_score - away_score) if role == "home" else (away_score - home_score)
+                if margin > entry_point:
+                    result = "win"
+                elif margin == entry_point:
+                    result = "push"
+                else:
+                    result = "loss"
+            elif market == "totals" and entry_point is not None:
+                role = side_role or ("over" if "over" in outcome.lower() else "under")
+                if role not in ("over", "under"):
+                    skipped += 1
+                    continue
+                total = home_score + away_score
+                if total > entry_point:
+                    result = "win" if role == "over" else "loss"
+                elif total == entry_point:
+                    result = "push"
+                else:
+                    result = "loss" if role == "over" else "win"
             else:
                 skipped += 1
                 continue
@@ -190,6 +201,22 @@ def grade_unsettled_picks(db) -> dict:
             continue
     db.commit()
     return {"graded": graded, "skipped": skipped, "errors": errors}
+
+
+def _resolve_role(outcome: str, teams: list[str]) -> str:
+    """Fallback for rows logged before side_role existed: match outcome to a label team
+    by normalized name; returns "home"/"away"/"" — never guesses a side."""
+    o = _normalize_team(outcome)
+    if len(teams) == 2:
+        if o == _normalize_team(teams[0]):
+            return "home"
+        if o == _normalize_team(teams[1]):
+            return "away"
+    if "over" in outcome.lower():
+        return "over"
+    if "under" in outcome.lower():
+        return "under"
+    return ""
 
 
 def _sport_for_event(db, event_id):
