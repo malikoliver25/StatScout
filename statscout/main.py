@@ -770,6 +770,18 @@ def run(cfg, notify=True):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes):
             failures.append("Telegram props digest push failed (see telegram: log line above for HTTP status/body)")
+        # Yesterday's graded results + rolling CLV, so the ledger is visible in Telegram
+        settled = db.execute("SELECT result, units, clv_delta, market, sport FROM picks WHERE result IS NOT NULL ORDER BY ts DESC LIMIT 30").fetchall()
+        if settled:
+            w = sum(1 for s in settled if s["result"] == "win")
+            l = sum(1 for s in settled if s["result"] == "loss")
+            p = sum(1 for s in settled if s["result"] == "push")
+            units = sum(s["units"] or 0 for s in settled)
+            clv = clv_mod.rolling_clv(db)
+            lines = [f"settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}, CLV% {clv['clv_pct']:.0%} (n={clv['n']})" if clv['clv_pct'] is not None else f"settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}"]
+            for m, st in (clv.get("by_market") or {}).items():
+                lines.append(f"  CLV {m}: avg {st['avg_delta']:+.2f} vol {st['vol']:.2f} (n={st['n']})")
+            telegram.push("StatScout results", "\n".join(lines), priority=3)
     # deliver any failures that accumulated during digest delivery before the self-test
     if failures and notify:
         ok = telegram.push("StatScout push failures", "\n".join(failures), priority=4, tags="warning")

@@ -125,7 +125,7 @@ def grade_unsettled_picks(db) -> dict:
     skipped = 0
     errors = 0
     rows = db.execute(
-        "SELECT id, event_id, market, outcome, entry_price, event_label FROM picks WHERE result IS NULL"
+        "SELECT id, event_id, market, outcome, entry_price, entry_point, event_label FROM picks WHERE result IS NULL"
     ).fetchall()
     for r in rows:
         pid = r["id"]
@@ -133,32 +133,53 @@ def grade_unsettled_picks(db) -> dict:
         market = r["market"]
         outcome = r["outcome"]
         entry_price = r["entry_price"]
+        entry_point = r["entry_point"]
         event_label = r["event_label"] or ""
         try:
-            # Only h2h (moneyline) picks can be graded from a winner side; spreads/totals
-            # need the actual margin/total, which the graders don't compute. Skip them.
-            if market != "h2h":
-                skipped += 1
-                continue
             sport = _sport_for_event(db, event_id)
-            winner_side = None  # "home" or "away"
-            if sport == "baseball_mlb":
-                winner_side = _grade_mlb(event_id)
-            elif sport == "icehockey_nhl":
-                winner_side = _grade_nhl(event_id)
-            elif sport in ("basketball_nba", "basketball_ncaab", "basketball_wnba", "americanfootball_nfl", "americanfootball_ncaaf"):
-                winner_side = _grade_espn(db, sport, event_id)
-            if winner_side is None:
+            if sport is None:
                 skipped += 1
                 continue
-            # Map the pick's team outcome to the actual winner side via the event label.
+            scores = _final_scores(sport, event_id, event_label)
+            if scores is None:
+                skipped += 1
+                continue
+            home_score, away_score = scores
             teams = [t.strip() for t in event_label.split(" vs ")]
-            if len(teams) != 2:
+            if market == "h2h":
+                if len(teams) != 2:
+                    skipped += 1
+                    continue
+                winner_name = teams[0] if home_score > away_score else teams[1]
+                if home_score == away_score:
+                    result = "push"
+                else:
+                    result = decide(outcome, winner_name)
+            elif market in ("spreads", "totals") and entry_point is not None and len(teams) == 2:
+                if market == "spreads":
+                    # outcome is the team taking the spread; sign depends on home/away
+                    picked_home = outcome.strip().lower() == teams[0].strip().lower()
+                    margin = (home_score - away_score) if picked_home else (away_score - home_score)
+                    # spread line: team gives entry_point; cover if margin > point (win), == point (push)
+                    if margin > entry_point:
+                        result = "win"
+                    elif margin == entry_point:
+                        result = "push"
+                    else:
+                        result = "loss"
+                else:  # totals
+                    total = home_score + away_score
+                    over = "over" in outcome.strip().lower()
+                    if total > entry_point:
+                        result = "win" if over else "loss"
+                    elif total == entry_point:
+                        result = "push"
+                    else:
+                        result = "loss" if over else "win"
+            else:
                 skipped += 1
                 continue
-            winner_name = teams[0] if winner_side == "home" else teams[1]
-            result = decide(outcome, winner_name)  # "win" or "loss"
-            units = compute_units(entry_price, result)
+            units = compute_units(entry_price, result) if result != "push" else 0.0
             db.execute(
                 "UPDATE picks SET result=?, units=? WHERE id=?",
                 (result, units, pid),
@@ -174,37 +195,63 @@ def grade_unsettled_picks(db) -> dict:
 def _sport_for_event(db, event_id):
     row = db.execute("SELECT sport FROM picks WHERE event_id=? LIMIT 1", (event_id,)).fetchone()
     return row["sport"] if row else None
-
-
-def _grade_mlb(event_id):
-    for offset in range(30):
-        d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y-%m-%d")
-        sched = la.mlb_schedule(d)
-        for date_block in sched.get("dates", []):
-            for g in date_block.get("games", []):
-                if str(g.get("gamePk")) == str(event_id):
-                    teams = g.get("teams", {})
-                    away_score = teams.get("away", {}).get("score")
-                    home_score = teams.get("home", {}).get("score")
-                    if away_score is None or home_score is None:
-                        return None
-                    return "home" if home_score > away_score else "away"
+def _final_scores(sport, event_id, event_label=""):
+    """Return (home_score, away_score) as floats, or None if not found/final.
+    Sources: ESPN scoreboard (NBA/WNBA/NCAAB/NFL/NCAAF), NHL api-web, MLB statsapi.
+    ESPN/NHL/MLB event IDs differ from Odds-API hex IDs, so ESPN matches by team names."""
+    try:
+        if sport == "icehockey_nhl":
+            for offset in range(30):
+                d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y-%m-%d")
+                sb = la.nhl_scoreboard(d)
+                for g in sb.get("games", []):
+                    if str(g.get("id")) == str(event_id):
+                        a = g.get("awayTeam", {}).get("score")
+                        h = g.get("homeTeam", {}).get("score")
+                        if a is None or h is None:
+                            return None
+                        return float(h), float(a)
+        elif sport == "baseball_mlb":
+            for offset in range(30):
+                d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y-%m-%d")
+                sched = la.mlb_schedule(d)
+                for date_block in sched.get("dates", []):
+                    for g in date_block.get("games", []):
+                        if str(g.get("gamePk")) == str(event_id):
+                            t = g.get("teams", {})
+                            a = t.get("away", {}).get("score")
+                            h = t.get("home", {}).get("score")
+                            if a is None or h is None:
+                                return None
+                            return float(h), float(a)
+        elif sport in ("basketball_nba", "basketball_ncaab", "basketball_wnba", "americanfootball_nfl", "americanfootball_ncaaf") and event_label:
+            teams = [t.strip() for t in event_label.split(" vs ")]
+            if len(teams) != 2:
+                return None
+            norm_teams = {_normalize_team(t) for t in teams}
+            for offset in range(30):
+                d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y%m%d")
+                sb = espn_fetch.scoreboard(sport, d)
+                if not sb:
+                    continue
+                for ev in sb.get("events", []):
+                    for comp in ev.get("competitions", []):
+                        competitors = comp.get("competitors", [])
+                        if len(competitors) < 2:
+                            continue
+                        espn_teams = {_normalize_team(c.get("team", {}).get("displayName", "")) for c in competitors if c.get("team", {}).get("displayName")}
+                        if espn_teams == norm_teams:
+                            home = next((c for c in competitors if c.get("homeAway") == "home"), None)
+                            away = next((c for c in competitors if c.get("homeAway") == "away"), None)
+                            if not home or not away:
+                                continue
+                            hs, as_ = home.get("score"), away.get("score")
+                            if hs is None or as_ is None:
+                                return None
+                            return float(hs), float(as_)
+    except Exception:
+        return None
     return None
-
-
-def _grade_nhl(event_id):
-    for offset in range(30):
-        d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y-%m-%d")
-        sb = la.nhl_scoreboard(d)
-        for week in sb.get("gameWeek", []):
-            for g in week.get("games", []):
-                if str(g.get("id")) == str(event_id):
-                    away_score = g.get("awayScore", 0)
-                    home_score = g.get("homeScore", 0)
-                    return "home" if home_score > away_score else "away"
-    return None
-
-
 
 
 def _normalize_team(name: str) -> str:
@@ -259,54 +306,6 @@ def _normalize_team(name: str) -> str:
     return n
 
 
-def _grade_espn(db, sport, event_id):
-    """Grade NBA/NFL picks by matching team names from the pick's event label
-    against ESPN scoreboard events (Odds API hex IDs won't match ESPN numeric IDs).
-    Uses fuzzy normalization for cross-source name differences. Checks 30 days back."""
-    import urllib.request, urllib.parse, json
-    row = db.execute(
-        "SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (event_id,)
-    ).fetchone()
-    if not row or not row["event_label"]:
-        return None
-    label = row["event_label"]
-    teams = [t.strip() for t in label.split(" vs ")]
-    if len(teams) != 2:
-        return None
-    norm_teams = {_normalize_team(t) for t in teams}
-    sport_key = sport  # e.g. basketball_nba, americanfootball_nfl
-    espn_sport_map = {
-        "basketball_nba": ("basketball", "nba"),
-        "americanfootball_nfl": ("football", "nfl"),
-    }
-    espn_sport, espn_league = espn_sport_map.get(sport_key, (sport_key, ""))
-    for offset in range(30):
-        d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y%m%d")
-        sb = espn_fetch.scoreboard(sport_key, d)
-        if not sb:
-            continue
-        for ev in sb.get("events", []):
-            comps = ev.get("competitions", [])
-            for comp in comps:
-                competitors = comp.get("competitors", [])
-                if len(competitors) < 2:
-                    continue
-                espn_teams = []
-                for c in competitors:
-                    tname = c.get("team", {}).get("displayName", "")
-                    if tname:
-                        espn_teams.append(_normalize_team(tname))
-                if len(espn_teams) == 2 and set(espn_teams) == norm_teams:
-                    home = next((c for c in competitors if c.get("homeAway") == "home"), None)
-                    away = next((c for c in competitors if c.get("homeAway") == "away"), None)
-                    if not home or not away:
-                        continue
-                    home_score = home.get("score", 0)
-                    away_score = away.get("score", 0)
-                    if home_score is None or away_score is None:
-                        return None
-                    return "home" if home_score > away_score else "away"
-    return None
 
 
 def decide(outcome, winner_name):

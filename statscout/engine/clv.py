@@ -17,30 +17,41 @@ def clv_delta(entry_price: float, close_price: float, market: str,
 
 
 def rolling_clv(db, limit=500) -> dict:
+    """CLV% overall plus per-market avg_delta (spreads/totals in points, h2h in cents —
+    different scales, so never blend them into one avg)."""
     rows = db.execute(
         "SELECT clv_delta, clv_excluded, market FROM picks WHERE clv_delta IS NOT NULL AND clv_excluded=0 ORDER BY ts DESC LIMIT ?",
         (limit,),
     ).fetchall()
     if not rows:
-        return {"n": 0, "clv_pct": None, "avg_delta": None, "volatility": None}
+        return {"n": 0, "clv_pct": None, "avg_delta": None, "volatility": None, "by_market": {}}
     deltas = [r["clv_delta"] for r in rows]
     n = len(deltas)
     be = sum(1 for d in deltas if d > 0)
     mean = sum(deltas) / n
     var = sum((d - mean) ** 2 for d in deltas) / n
-    return {"n": n, "clv_pct": be / n, "avg_delta": mean, "volatility": var ** 0.5}
+    from collections import defaultdict
+    by_mkt = defaultdict(list)
+    for r in rows:
+        by_mkt[r["market"]].append(r["clv_delta"])
+    per_market = {}
+    for m, ds in by_mkt.items():
+        mu = sum(ds) / len(ds)
+        per_market[m] = {"n": len(ds), "avg_delta": mu, "vol": (sum((d - mu) ** 2 for d in ds) / len(ds)) ** 0.5}
+    return {"n": n, "clv_pct": be / n, "avg_delta": mean, "volatility": var ** 0.5, "by_market": per_market}
 
 
-def per_league_clv_volatility(db) -> dict:
+def per_sport_clv(db) -> dict:
+    """CLV stats keyed by sport (was misnamed per_league but keyed by market)."""
     rows = db.execute(
-        "SELECT p.market, p.clv_delta FROM picks p WHERE p.clv_delta IS NOT NULL AND p.clv_excluded=0"
+        "SELECT p.sport, p.market, p.clv_delta FROM picks p WHERE p.clv_delta IS NOT NULL AND p.clv_excluded=0"
     ).fetchall()
     from collections import defaultdict
     by = defaultdict(list)
     for r in rows:
-        by[r["market"]].append(r["clv_delta"])
+        by[(r["sport"] or "?", r["market"])].append(r["clv_delta"])
     out = {}
-    for m, ds in by.items():
+    for (sport, m), ds in by.items():
         mean = sum(ds) / len(ds)
-        out[m] = {"n": len(ds), "mean": mean, "vol": (sum((d - mean) ** 2 for d in ds) / len(ds)) ** 0.5}
+        out.setdefault(sport, {})[m] = {"n": len(ds), "mean": mean, "vol": (sum((d - mean) ** 2 for d in ds) / len(ds)) ** 0.5}
     return out
