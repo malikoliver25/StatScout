@@ -157,8 +157,14 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     opp = [f for f in all_flags if other and other in f]
     # news_hits signed: "out" on our opponent helps us, on us hurts
     news_hits = [(t, d) for t, d in ctx.get("news_hits", []) if t in ev_teams and d == "out"]
-    own_news = sum(1 for t, _ in news_hits if t == side_team)
-    opp_news = sum(1 for t, _ in news_hits if t != side_team)
+    # For props side_team is a player name, so match news against the EVENT's two teams, not the player.
+    ev_team_list = [t.strip() for t in ev_teams.split(" vs ") if t]
+    if ev_team_list:
+        own_news = sum(1 for t, _ in news_hits if t == ev_team_list[0])
+        opp_news = sum(1 for t, _ in news_hits if t == ev_team_list[1]) if len(ev_team_list) > 1 else 0
+    else:
+        own_news = sum(1 for t, _ in news_hits if t == side_team)
+        opp_news = sum(1 for t, _ in news_hits if t != side_team)
     # Flag format: "Team: Player (POS) STATUS"
     import re as _re
     def _injury_weight(flag: str) -> float:

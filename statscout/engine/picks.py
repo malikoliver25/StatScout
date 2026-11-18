@@ -65,6 +65,8 @@ def reason_for(cand: dict, ctx: dict) -> str:
         parts.append(f"steam lag {lag:.0f}min")
     if ctx.get("line_moved_for"):
         parts.append(f"line moved {ctx['line_moved_for']:+.1f}")
+    if cand.get("stale_odds"):
+        parts.append(f"STALE odds ({cand.get('ctx',{}).get('stale_odds_min','?')}min old)")
     news_own = [t for t, d in ctx.get("news_hits", []) if d == "out" and t == st]
     news_opp = [t for t, d in ctx.get("news_hits", []) if d == "out" and t == opp]
     if news_own:
