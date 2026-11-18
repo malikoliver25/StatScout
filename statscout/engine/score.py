@@ -321,6 +321,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 d1, d2 = om.devig_two_way(p1, p2)
                 ev["_devigged"][(mkt, names[0])] = d1
                 ev["_devigged"][(mkt, names[1])] = d2
+                ev.setdefault("_overround", {})[mkt] = (p1 + p2 - 1.0) * 100  # juice % on this market
             elif len(outcomes) == 1:
                 nm = list(outcomes.keys())[0]
                 ev["_devigged"][(mkt, nm)] = om.breakeven_pct(outcomes[nm])
@@ -363,6 +364,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
+                "_overround_pct": (ev.get("_overround") or {}).get(market),
                 "event_label": ev.get("game", {}).get("teams") or ev.get("label") or ((ev.get("home_team") or "") + " vs " + (ev.get("away_team") or "")).strip(" vs"),
                 "_teams": ev.get("_teams") or ev.get("game", {}).get("teams") or "",
                 "market": market, "point": point,

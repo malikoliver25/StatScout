@@ -75,8 +75,9 @@ def fmt_pick(p: dict) -> str:
     evtxt = f" [{ev}]" if ev else ""
     mktpct = f"{p['implied']:.0%} (devigged)" if not p.get("implied_raw") else f"{p['implied']:.0%} (raw, single-sided)"
     from ..engine.odds_math import breakeven_pct as _be
-    juice = (_be(p['price']) - p['implied']) * 100  # raw implied minus devigged = vig paid, in %
-    out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | win {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%} | juice {juice:.1f}%. {why}."
+    juice = p.get("_overround_pct")  # real two-way overround stored at scoring time (None for single-sided markets)
+    juice_txt = f" | juice {juice:.1f}%" if juice is not None else ""
+    out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | win {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%}{juice_txt}. {why}."
     if p.get("single_book_fallback"):
         out += " [single-book fallback]"
     if p.get("summary"):
