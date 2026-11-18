@@ -38,9 +38,9 @@ def _active_leagues_today(rotation):
     active = [s for s in rotation if s in active_keys]
     _active_leagues_today._cache = (now, active)
     return active
-def _rest_days(sport, days_back=3):
-    """Map team displayName -> rest_days (days since their last event, capped at days_back+1).
-    From ESPN scoreboard over the last few days. Cached 6h."""
+def _rest_days(sport, days_back=4):
+    """Return (rest_map, density_map): rest_map[team] = days since last game (newest-first);
+    density_map[team] = games played in the last 4 days (3-in-4 / 4-in-5 fatigue). Cached 6h."""
     import time as _t
     cached = getattr(_rest_days, "_cache", {}).get(sport)
     if cached and _t.time() - cached[0] < 21600:
@@ -48,24 +48,29 @@ def _rest_days(sport, days_back=3):
     import datetime as _dt
     from statscout.fetch import espn as _e
     last_game = {}
+    density = {}
     today = _dt.date.today()
     try:
-        for offset in range(1, days_back + 2):  # newest first, skipping today (offset 0 = today's game itself)
+        for offset in range(1, days_back + 2):  # skip today (offset 0 = today's own game)
             d = (today - _dt.timedelta(days=offset)).strftime("%Y%m%d")
             sb = _e.scoreboard(sport, d) or {}
             for ev in sb.get("events", []):
                 for comp in ev.get("competitions", []):
                     for c in comp.get("competitors", []):
                         name = c.get("team", {}).get("displayName", "")
-                        # first hit in newest-first order = most recent game -> correct rest
-                        if name and name not in last_game:
+                        if not name:
+                            continue
+                        if name not in last_game:
                             last_game[name] = offset
+                        if offset <= 4:
+                            density[name] = density.get(name, 0) + 1
     except Exception:
         pass
     if not hasattr(_rest_days, "_cache"):
         _rest_days._cache = {}
-    _rest_days._cache[sport] = (_t.time(), last_game)
-    return last_game
+    result = (last_game, density)
+    _rest_days._cache[sport] = (_t.time(), result)
+    return result
 def match_espn_event(sport, odds_event_id):
     """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
     Rotates Odds API keys so an exhausted key doesn't block the ESPN fallback."""
@@ -370,7 +375,7 @@ def run(cfg, notify=True):
                 from statscout.fetch import context as _ctx
                 import re
                 cities = espn.team_cities(sport)  # 1 HTTP call, 24h cached
-                rest_map = _rest_days(sport)
+                rest_map, density_map = _rest_days(sport)
                 for ev in events:
                     home = ev.get("home_team", "")
                     city = cities.get(home, "")
@@ -391,6 +396,8 @@ def run(cfg, notify=True):
                     for side_key, team in (("home_team", home), ("away_team", ev.get("away_team", ""))):
                         if team in rest_map:
                             ev.setdefault("game", {})[f"rest_{side_key}"] = rest_map[team]
+                        if team in density_map:
+                            ev.setdefault("game", {})[f"density_{side_key}"] = density_map[team]  # games in last 4 days
             except Exception:
                 pass
         if sport == "baseball_mlb":
@@ -445,7 +452,7 @@ def run(cfg, notify=True):
         import re as _re
         import datetime as _dt3
         from email.utils import parsedate_to_datetime as _pdt
-        OUT_KW = ("out", "injured", "injury", "surgery", "ir", "suspended", "questionable", "doubtful", "ruled out", "load management", "rest", "day-to-day", "gtd")
+        OUT_KW = ("out", "injured", "injury", "surgery", "ir", "suspended", "questionable", "doubtful", "ruled out", "load management", "rest", "day-to-day", "gtd", "traded", "waived", "fired", "hired", "interim coach", "10-day", "hardship", "called up", "g league")
         OUT_RE = _re.compile(r"\b(" + "|".join(_re.escape(k) for k in OUT_KW) + r")\b", _re.I)
         now = _dt3.datetime.now(_dt3.timezone.utc)
         for a in news_items:
@@ -812,7 +819,7 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     if max_prop_price is not None:
         prop_cands = [p for p in prop_cands if p["price"] <= max_prop_price]  # prop_cands have no best_price (attach_venues is cands-only)
-    dfs = prop_cands[:10]
+    dfs = sorted(prop_cands, key=lambda p: (p["model_prob"], p["edge"]), reverse=True)[:10]  # props ranked by win% like main picks
     # stop-loss enforcement: stateful circuit breaker. Losses are measured in *stake* units
     # (picks.stake from Kelly), not raw count, and the halt persists in the DB so the next
     # scheduled run doesn't reset it.

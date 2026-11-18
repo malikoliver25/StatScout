@@ -93,6 +93,8 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         ctx_score = min(ctx_score, 0.5)  # unverified trend contributes nothing
 
     # rest penalty: back-to-back / short rest for this side's team
+    sport = game.get("sport", "")
+    # rest penalty: back-to-back / short rest for this side's team
     rest_days = game.get("rest_days")
     if rest_days is not None and rest_days in REST_PENALTY:
         ctx_score -= REST_PENALTY[rest_days]
@@ -104,13 +106,19 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             ctx_score += 0.10
         elif diff <= -2 and rest_days == 0:
             ctx_score -= 0.10
+    # schedule density: 3 games in 4 days (or 4 in 5) = fatigue, esp. NBA/NHL
+    density = game.get("density")
+    if density is not None and density >= 3 and sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba"):
+        ctx_score -= 0.08 if density == 3 else 0.12  # 3-in-4 / 4-in-5
+    opp_density = game.get("opp_density")
+    if opp_density is not None and opp_density >= 3 and sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba"):
+        ctx_score += 0.06  # opponent on a heavy schedule helps us
     # travel penalty: cross time zone / international
     travel = game.get("travel", "same_tz")
     ctx_score -= TRAVEL_PENALTY.get(travel, 0.0)
 
     # weather factor, sport-specific (gap fix 5)
     wx = game.get("weather") or {}
-    sport = game.get("sport", "")
     if wx.get("wind_mph") is not None:
         wind_mph = wx["wind_mph"]
         if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
@@ -348,9 +356,13 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             if role == "home":
                 side_game["rest_days"] = game.get("rest_home_team")
                 side_game["opp_rest_days"] = game.get("rest_away_team")
+                side_game["density"] = game.get("density_home_team")
+                side_game["opp_density"] = game.get("density_away_team")
             elif role == "away":
                 side_game["rest_days"] = game.get("rest_away_team")
                 side_game["opp_rest_days"] = game.get("rest_home_team")
+                side_game["density"] = game.get("density_away_team")
+                side_game["opp_density"] = game.get("density_home_team")
             scores = category_scores(side_game, ctx, weights, db=db)
             mp = model_prob(scores, weights)
             if db is not None:
@@ -373,6 +385,6 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
                 "single_book_fallback": bool(ev.get("single_book_fallback")),
                 "category_scores": scores,
-                "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0,
+                "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"),
             })
     return out
