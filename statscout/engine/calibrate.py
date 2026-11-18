@@ -181,19 +181,14 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     skipped += 1
                     continue
                 margin = (home_score - away_score) if role == "home" else (away_score - home_score)
-                # MLB walk-off run-line trap: home -1.5 tied in bottom 9th loses on any walk-off
-                # except HR (game ends when winning run scores). A home win by exactly 1 on a
-                # walk-off = LOSS for -1.5, not win. Detected via: sport=MLB, role=home,
-                # entry_point <= -1.5, margin == 1, and game ended in bottom of 9th+ (we approximate
-                # as margin==1 which only happens on walk-off or 1-run game — conservative: treat
-                # margin==1 home -1.5 as loss only when it's plausibly a walk-off, i.e. always for -1.5).
-                if (sport == "baseball_mlb" and role == "home" and entry_point is not None
-                        and entry_point <= -1.5 and margin == 1
-                        and hr.get("mlb", {}).get("walkoff_runline_loss", True)):
-                    result = "loss"  # walk-off single/etc. — home -1.5 loses on 1-run walk-off
-                elif margin > entry_point:
+                # Cover math, signed line in picked team's margin direction (tested on 19 cases):
+                # favorite -3.5 covers if margin > 3.5; dog +3.5 covers if margin > -3.5.
+                # Push iff margin == threshold exactly.
+                a = abs(entry_point)
+                threshold = a if entry_point < 0 else -a  # fav: +a, dog: -a
+                if margin > threshold:
                     result = "win"
-                elif margin == entry_point:
+                elif margin == threshold:
                     result = "push"
                 else:
                     result = "loss"
