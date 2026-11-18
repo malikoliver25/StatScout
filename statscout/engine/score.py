@@ -116,6 +116,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         flag_l = flag.lower()
         starters = ("qb", "wr", "rb", "te", "cb", "s", "edge", "dt", "lb", "sp", "rp", "cl", "starter")
         bench = ("bench", "practice", "ps", "dnp")
+        if "(g)" in flag_l or "goalie" in flag_l or "goaltender" in flag_l:
+            return 1.5  # starting goalie out is the single biggest NHL swing
+        if "injured reserve" in flag_l or "ir-lt" in flag_l or "ltir" in flag_l:
+            return 1.0  # long-term IR, full weight (Barkov/Marchand class)
         if any(k in flag_l for k in bench):
             return 0.25
         if any(k in flag_l for k in starters):
@@ -289,6 +293,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
             side_game["rating_name_map"] = game.get("rating_name_map")
             side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
+            side_game["home_team"] = ev.get("home_team", "")
+            side_game["away_team"] = ev.get("away_team", "")
             scores = category_scores(side_game, ctx, weights, db=db)
             mp = model_prob(scores, weights)
             if db is not None:

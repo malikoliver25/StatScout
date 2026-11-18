@@ -346,7 +346,7 @@ def run(cfg, notify=True):
                 pass
         inj = espn.injuries(sport) or []
         # real schema: flat list of {team, athlete, status, short}
-        ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i['status']})" for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable")]
+        ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i.get('position','')}) {i['status']}" for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable", "Injured Reserve", "IR-LT", "Day-to-Day", "Game Time Decision")]
         ctx["injuries_raw"] = inj
         news_items = espn.news(sport) or []
         news_items += context.league_rss_headlines(sport, limit=15)  # Yahoo/CBS/Fox RSS, free

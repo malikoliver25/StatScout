@@ -59,11 +59,13 @@ def injuries(league_key):
     for team in d.get("athletes", []) or d.get("injuries", []) or []:
         team_name = team.get("displayName", "")
         for inj in team.get("injuries", []):
+            pos = (inj.get("athlete", {}).get("position") or {})
             out.append({
                 "team": team_name,
                 "athlete": inj.get("athlete", {}).get("displayName", "?"),
-                "status": inj.get("status", ""),
+                "status": inj.get("status", "") or (inj.get("details", {}) or {}).get("fantasyStatus", {}).get("description", ""),
                 "short": inj.get("shortComment", ""),
+                "position": pos.get("abbreviation", "") or pos.get("name", ""),
             })
     return out
 
