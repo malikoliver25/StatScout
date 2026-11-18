@@ -29,6 +29,10 @@ my_books: [fanduel, draftkings, betmgm, betrivers, lowvig, espnbet, hardrockbet]
 
 favorites_mode: false        # v1 default off: favorites filter (price <= -150, implied >= 60%) matches nothing in the current feed; use value mode until the ledger earns a wider band
 favorites_max_odds: -150     # keep fixed when re-enabled: CLV baseline needs a fixed market definition
+min_edge_to_pick: 0.04        # only ship picks with >=4% model-vs-market edge (drops 49%-vs-47% coin flips)
+max_pick_price: -500          # skip extreme favorites (worse than -500): price already assumes the win, negative EV after vig
+max_prop_price: 300           # skip extreme prop dogs (longer than +300)
+props_min_edge: 0.04          # props need the same 4% bar as main picks
 
 weights:                     # five-category scoring weights (0-1), tuned by ledger CLV feedback
   matchup: 0.25
@@ -40,7 +44,6 @@ weights:                     # five-category scoring weights (0-1), tuned by led
   props_context: 0.10      # rest/travel less relevant for individual props
   props_roster_news: 0.35  # injuries dominate prop outcomes
   props_market_clv: 0.20   # line movement still matters
-  props_min_edge: 0.02     # props need higher edge bar
 backfill_results: true     # grade unsettled picks from free league APIs to seed calibration
 cross_check:            # cross-validation: Odds API implied prob vs ESPN price for same side
   enabled: true          # compare sources; disagreement lowers consensus

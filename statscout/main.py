@@ -600,10 +600,15 @@ def run(cfg, notify=True):
     if cfg.get("favorites_mode", True):
         final = picks_mod.favorites(cands, cfg.get("favorites_max_odds", -150))[:10]
     else:
-        final = picks_mod.value_mode(cands)[:10]
+        final = picks_mod.value_mode(cands)[:10]  # value_mode sorts by edge first so heavy faves don't crowd out real value
     min_edge = cfg.get("min_edge_to_pick", 0.0)
     if min_edge > 0:
         final = [p for p in final if p["edge"] >= min_edge]
+    max_price = cfg.get("max_pick_price")  # skip extreme favorites (negative EV after vig)
+    if max_price is not None:
+        final = [p for p in final if (p.get("best_price") or p["price"]) >= max_price]
+    max_prop_price = cfg.get("max_prop_price")
+    prop_min_edge = cfg.get("props_min_edge", cfg["weights"].get("props_min_edge", 0.0))
     # per-event context notes: ONLY this event's teams' injuries + headlines (no cross-game leakage)
     event_notes = {}
     last_ctx = ctx if "ctx" in dir() else {"injury_flags": []}
@@ -645,10 +650,11 @@ def run(cfg, notify=True):
     for p in final:
         if "summary" not in p:
             p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
-    prop_min_edge = cfg["weights"].get("props_min_edge", 0.0)
     prop_cands_before_filter = len(prop_cands)
     if prop_min_edge > 0:
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
+    if max_prop_price is not None:
+        prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) <= max_prop_price]
     dfs = prop_cands[:10]
     # stop-loss enforcement (gap fix 4): halt new picks after daily/weekly unit loss
     bankroll_cfg = cfg.get("bankroll", {})

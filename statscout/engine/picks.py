@@ -12,10 +12,10 @@ def favorites(cands: list[dict], max_odds: float = -150) -> list[dict]:
 
 
 def value_mode(cands: list[dict], n: int = 10) -> list[dict]:
-    """Top-N by win% across ALL markets, but at most one pick per event (best market per event),
-    so the digest mixes ML/spread/total instead of 10 copies of the same game's moneyline."""
+    """Top-N by edge (model-vs-market gap) across ALL markets, at most one pick per event.
+    Sorting by edge first keeps heavy favorites (high model_prob, low edge) from crowding out real value."""
     seen, out = set(), []
-    for c in sorted(cands, key=lambda c: (c["model_prob"], c["edge"]), reverse=True):
+    for c in sorted(cands, key=lambda c: (c["edge"], c["model_prob"]), reverse=True):
         if c["event_id"] in seen:
             continue
         seen.add(c["event_id"])
