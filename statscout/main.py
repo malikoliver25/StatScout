@@ -607,8 +607,7 @@ def run(cfg, notify=True):
     if max_price is not None:
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) >= max_price]
     if cfg.get("favorites_mode", True):
-        final = [p for p in picks_mod.favorites(cands, cfg.get("favorites_max_odds", -150))[:10]
-                 if p["edge"] >= min_edge and (max_price is None or (p.get("best_price") or p["price"]) >= max_price)]
+        final = picks_mod.favorites(eligible, cfg.get("favorites_max_odds", -150))[:10]
     else:
         final = picks_mod.value_mode(eligible)[:10]  # edge-first sort; heavy faves can't crowd out value
     max_prop_price = cfg.get("max_prop_price")
