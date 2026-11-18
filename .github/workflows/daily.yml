@@ -48,3 +48,27 @@ jobs:
           BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - name: Durable DB backup (VACUUM INTO, committed as artifact)
+        run: |
+          python3 -c "
+          import sqlite3, datetime
+          src = sqlite3.connect('statscout.db')
+          out = f'statscout-backup-{datetime.date.today().isoformat()}.db'
+          src.execute('VACUUM INTO ?', (out,))
+          src.close()
+          print('backed up to', out)
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: statscout-db-backup-${{ github.run_id }}
+          path: statscout-backup-*.db
+          retention-days: 90
+      - name: Liveness check — fail if no run in 36h
+        run: |
+          python3 -c "
+          import os, time
+          age_h = (time.time() - os.path.getmtime('statscout.db')) / 3600
+          print(f'ledger age: {age_h:.1f}h')
+          if age_h > 36:
+              raise SystemExit(f'LEDGER STALE: {age_h:.1f}h > 36h — scheduled workflow may be disabled (60d inactivity) or failing silently')
+          "

@@ -191,9 +191,16 @@ def correlated_sgp(cands: list[dict], event_id: str, min_edge: float = 0.02) -> 
 
 
 def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
-    """books_prices: {book: price}. Best price among my_books = instant CLV (line shopping)."""
+    """Best price among my_books = instant CLV (line shopping). Skips palpable-error outliers:
+    a price >2.5x the median magnitude across books is a fat-finger, not value — books void those."""
     venues = {b: p for b, p in bookmakers.items() if b in my_books}
-    best = min(venues, key=lambda b: venues[b]) if venues else None
+    if venues:
+        import statistics
+        med = statistics.median(venues.values())
+        safe = {b: p for b, p in venues.items() if med == 0 or abs(p) <= abs(med) * 2.5}
+        if safe:
+            venues = safe
+    best = max(venues, key=lambda b: venues[b]) if venues else None  # American odds: higher number = better price for bettor (-110 > -150; +250 > +200)
     cand["venues"] = venues
     cand["best_venue"] = best
     cand["best_price"] = venues.get(best) if best else None
