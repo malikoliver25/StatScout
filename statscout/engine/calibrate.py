@@ -181,9 +181,7 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     skipped += 1
                     continue
                 margin = (home_score - away_score) if role == "home" else (away_score - home_score)
-                # Cover math, signed line in picked team's margin direction (tested on 19 cases):
-                # favorite -3.5 covers if margin > 3.5; dog +3.5 covers if margin > -3.5.
-                # Push iff margin == threshold exactly.
+                # Cover math: threshold = +abs(point) for favs, -abs(point) for dogs; push at exactly the line.
                 a = abs(entry_point)
                 threshold = a if entry_point < 0 else -a  # fav: +a, dog: -a
                 if margin > threshold:
