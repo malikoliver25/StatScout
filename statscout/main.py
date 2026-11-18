@@ -597,16 +597,20 @@ def run(cfg, notify=True):
         picks_mod.attach_venues(c, prices, cfg["my_books"])
         picks_mod.attach_reason(c, c.get("ctx", {}))
 
-    if cfg.get("favorites_mode", True):
-        final = picks_mod.favorites(cands, cfg.get("favorites_max_odds", -150))[:10]
-    else:
-        final = picks_mod.value_mode(cands)[:10]  # value_mode sorts by edge first so heavy faves don't crowd out real value
     min_edge = cfg.get("min_edge_to_pick", 0.0)
-    if min_edge > 0:
-        final = [p for p in final if p["edge"] >= min_edge]
     max_price = cfg.get("max_pick_price")  # skip extreme favorites (negative EV after vig)
+    # Filter the candidate pool BEFORE selection so a filtered-out favorite falls back to
+    # its second-best market for the same event instead of dropping the event entirely.
+    eligible = cands
+    if min_edge > 0:
+        eligible = [c for c in eligible if c["edge"] >= min_edge]
     if max_price is not None:
-        final = [p for p in final if (p.get("best_price") or p["price"]) >= max_price]
+        eligible = [c for c in eligible if (c.get("best_price") or c["price"]) >= max_price]
+    if cfg.get("favorites_mode", True):
+        final = [p for p in picks_mod.favorites(cands, cfg.get("favorites_max_odds", -150))[:10]
+                 if p["edge"] >= min_edge and (max_price is None or (p.get("best_price") or p["price"]) >= max_price)]
+    else:
+        final = picks_mod.value_mode(eligible)[:10]  # edge-first sort; heavy faves can't crowd out value
     max_prop_price = cfg.get("max_prop_price")
     prop_min_edge = cfg.get("props_min_edge", cfg["weights"].get("props_min_edge", 0.0))
     # per-event context notes: ONLY this event's teams' injuries + headlines (no cross-game leakage)
@@ -654,7 +658,7 @@ def run(cfg, notify=True):
     if prop_min_edge > 0:
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     if max_prop_price is not None:
-        prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) <= max_prop_price]
+        prop_cands = [p for p in prop_cands if p["price"] <= max_prop_price]  # prop_cands have no best_price (attach_venues is cands-only)
     dfs = prop_cands[:10]
     # stop-loss enforcement (gap fix 4): halt new picks after daily/weekly unit loss
     bankroll_cfg = cfg.get("bankroll", {})
