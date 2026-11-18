@@ -63,12 +63,15 @@ jobs:
           name: statscout-db-backup-${{ github.run_id }}
           path: statscout-backup-*.db
           retention-days: 90
-      - name: Liveness check — fail if no run in 36h
+      - name: Liveness check — fail if no DB write in 26h (just over one 12h cron cycle)
         run: |
           python3 -c "
-          import os, time
-          age_h = (time.time() - os.path.getmtime('statscout.db')) / 3600
-          print(f'ledger age: {age_h:.1f}h')
-          if age_h > 36:
-              raise SystemExit(f'LEDGER STALE: {age_h:.1f}h > 36h — scheduled workflow may be disabled (60d inactivity) or failing silently')
+          import sqlite3, time
+          db = sqlite3.connect('statscout.db')
+          row = db.execute('SELECT MAX(ts) FROM (SELECT ts FROM picks UNION ALL SELECT ts FROM credit_log UNION ALL SELECT ts FROM odds_snapshots)').fetchone()
+          newest = row[0] or 0
+          age_h = (time.time() - newest) / 3600
+          print(f'newest ledger row: {age_h:.1f}h old')
+          if age_h > 26:
+              raise SystemExit(f'LEDGER STALE: newest row {age_h:.1f}h > 26h — scheduled workflow may be disabled (60d inactivity) or failing silently')
           "
