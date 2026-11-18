@@ -191,12 +191,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     role = game.get("side_role", "")
     g_own = game.get("goalie_home_team") if role == "home" else game.get("goalie_away_team")
     g_opp = game.get("goalie_away_team") if role == "home" else game.get("goalie_home_team")
-    if sport == "icehockey_nhl" and g_own and g_opp and g_own.get("save_pct") and g_opp.get("save_pct"):
+    # GP floor: a backup with 3 GP and a hot SV% is noise, not a signal (DiPietro-vs-Swayman case)
+    MIN_GS = 10
+    if (sport == "icehockey_nhl" and g_own and g_opp
+            and g_own.get("save_pct") and g_opp.get("save_pct")
+            and (g_own.get("games_started") or 0) >= MIN_GS and (g_opp.get("games_started") or 0) >= MIN_GS):
         sv_diff = g_own["save_pct"] - g_opp["save_pct"]
-        if sv_diff >= 0.015:
-            adj -= 0.10  # our goalie clearly better
+        if sv_diff >= 0.010:      # symmetric thresholds — no dead band
+            adj -= 0.10
         elif sv_diff <= -0.010:
-            adj += 0.10  # our goalie clearly worse
+            adj += 0.10
     s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
 
     # category 4 market: line movement / RLM / measured lag (gap fix 1 + 4)
