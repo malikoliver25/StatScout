@@ -356,7 +356,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             cand_raw = key in ev.get("_raw_keys", set())
             e = mp - implied
             out.append({
-                "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]),
+                "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
                 "event_label": ev.get("game", {}).get("teams") or ev.get("label") or ((ev.get("home_team") or "") + " vs " + (ev.get("away_team") or "")).strip(" vs"),
                 "market": market, "point": point,
                 "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"),

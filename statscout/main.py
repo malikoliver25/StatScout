@@ -509,7 +509,7 @@ def run(cfg, notify=True):
                             "market": m["key"], "point": out.get("point"), "side_role": role,
                         })
         if not events:
-            failures.append(f"{sport}: 0 events (offseason?) — skipped")
+            failures.append(f"{sport}: no games today (next slate is later this week or offseason) — skipped")
             continue
         sport_cands = score.score_slate(events, ctx, weights, db=db)
         for c in sport_cands:
@@ -525,6 +525,19 @@ def run(cfg, notify=True):
             except Exception:
                 pass
         cands.extend(sport_cands)
+    # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
+    # the whole upcoming slate (NFL midweek = days out); those prices are stale by game time.
+    _today = datetime.date.today()
+    def _in_window(c):
+        ct = c.get("commence_time") or ""
+        if not ct:
+            return True
+        try:
+            d = datetime.date.fromisoformat(ct[:10])
+            return _today - datetime.timedelta(days=1) <= d <= _today + datetime.timedelta(days=1)
+        except Exception:
+            return True
+    cands = [c for c in cands if _in_window(c)]
     # Cross-validation: compare Odds API implied prob vs ESPN's price for the
     # same side; disagreeing sources lower consensus. Picks below min_consensus
     # are dropped so nothing ships on a single divergent source.
