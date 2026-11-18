@@ -335,6 +335,12 @@ def run(cfg, notify=True):
     rot = cfg["leagues"]["rotation"]
     active = _active_leagues_today(rot)
     todays = active[: cfg["leagues"]["daily_sports"]]
+    standings_map = {}
+    for sport in todays:
+        try:
+            standings_map[sport] = espn.standings(sport)
+        except Exception:
+            standings_map[sport] = {}
     for sport in todays:
         try:
             events = odds_api.events(db, sport, bookmakers, budget=budget, cache_ok=not quota_out)
@@ -379,9 +385,33 @@ def run(cfg, notify=True):
                             "temp": fc.get("temperature"),
                             "condition": fc.get("displayValue"),
                         }
+                    alt = espn.city_altitude(city)
+                    if alt:
+                        ev.setdefault("game", {})["altitude_ft"] = alt
                     for side_key, team in (("home_team", home), ("away_team", ev.get("away_team", ""))):
                         if team in rest_map:
                             ev.setdefault("game", {})[f"rest_{side_key}"] = rest_map[team]
+            except Exception:
+                pass
+        if sport == "baseball_mlb":
+            try:
+                from statscout.fetch import league_apis as _la
+                # umpscorecards lags ~3 weeks; match today's games by team names against its
+                # rows, fall back to season-long umpire tendencies by name
+                today_umps = _la.mlb_umpire_impact(__import__("datetime").date.today().isoformat())
+                season_umps = _la.mlb_umpire_season_tendencies()
+                # build team-pair -> umpire map from umpscorecards rows (any date near today)
+                pair_map = {}
+                for g in (today_umps or {}).values():
+                    pass
+                for ev in events:
+                    ht, at = ev.get("home_team", ""), ev.get("away_team", "")
+                    imp = None
+                    for gk, g in (today_umps or {}).items():
+                        if g.get("home_team") == ht and g.get("away_team") == at:
+                            imp = g
+                            break
+                    ev.setdefault("game", {})["umpire_impact"] = imp
             except Exception:
                 pass
         inj = espn.injuries(sport) or []
@@ -414,6 +444,19 @@ def run(cfg, notify=True):
             h = hashlib.sha1(title.encode()).hexdigest()
             if not dbmod.seen_news_hash(db, h):
                 dbmod.mark_news(db, h, sport, title)
+        # Feed "out"/injury headlines into news_hits so score.py's roster_news category scores them
+        OUT_KW = ("out", "injured", "injury", "surgery", "ir", "suspended", "questionable", "doubtful", "ruled out", "load management", "rest")
+        for a in news_items:
+            title = (a.get("headline") or a.get("title") or "").lower()
+            if not title:
+                continue
+            if any(kw in title for kw in OUT_KW):
+                for ev in events:
+                    teams = (ev.get("_teams") or "").split(" vs ")
+                    for t in teams:
+                        if t and t.lower() in title:
+                            ctx["news_hits"].append((t, "out"))
+                            break
         for ev in events:
             ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
             if sport == "basketball_nba" and ratings_cache:
@@ -426,6 +469,7 @@ def run(cfg, notify=True):
                 outs = next((m["outcomes"] for b in ev["bookmakers"] for m in b["markets"] if m["key"] == "h2h"), [])
                 ev["home_team"], ev["away_team"] = (outs[0]["name"], outs[1]["name"]) if len(outs) >= 2 else (None, None)
             ev["game"]["teams"] = " vs ".join(t for t in (ev.get("home_team"), ev.get("away_team")) if t)
+            ev["game"]["standings"] = standings_map.get(sport, {})
             ev["_teams"] = ev["game"]["teams"]
             ev.setdefault("sides", [])
             for bm in ev.get("bookmakers", []):
@@ -643,7 +687,8 @@ def run(cfg, notify=True):
         picks_mod.attach_reason(c, c.get("ctx", {}))
 
     min_edge = cfg.get("min_edge_to_pick", 0.0)
-    max_price = cfg.get("max_pick_price")  # skip extreme favorites (negative EV after vig)
+    max_price = cfg.get("max_pick_price")   # skip extreme favorites (worse than this, e.g. -500)
+    min_price = cfg.get("min_pick_price")   # skip extreme longshot dogs (longer than this, e.g. +300)
     # Filter the candidate pool BEFORE selection so a filtered-out favorite falls back to
     # its second-best market for the same event instead of dropping the event entirely.
     eligible = cands
@@ -651,6 +696,8 @@ def run(cfg, notify=True):
         eligible = [c for c in eligible if c["edge"] >= min_edge]
     if max_price is not None:
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) >= max_price]
+    if min_price is not None:
+        eligible = [c for c in eligible if (c.get("best_price") or c["price"]) <= min_price]
     if cfg.get("favorites_mode", True):
         final = picks_mod.favorites(eligible, cfg.get("favorites_max_odds", -150))[:10]
     else:

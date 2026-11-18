@@ -70,6 +70,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         diff = ratings[st_key] - ratings[opp_key]
         base = 1 / (1 + math.exp(-diff / 3.0))
     s["matchup"] = base
+    # opponent quality (SOS-lite): a team's record is only as good as its opponents.
+    # Adjust our matchup score by how far the opponent's win% is above league average.
+    standings = game.get("standings") or {}
+    if standings:
+        opp_rec = standings.get(opp, {})
+        if opp_rec.get("win_pct") is not None:
+            league_avg = sum(t.get("win_pct", 0.5) for t in standings.values()) / max(len(standings), 1)
+            opp_adj = opp_rec.get("win_pct", 0.5) - league_avg
+            base = max(0.0, min(1.0, base + 0.15 * opp_adj))
+    s["matchup"] = base
 
     # category 2 context: rest/travel/weather/venue + trend gate
     ctx_score = game.get("context", 0.5)
@@ -107,6 +117,22 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             temp = wx.get("temp")
             if temp is not None and temp < 20:
                 ctx_score -= 0.02
+    # altitude: visitors fatigue late in high-elevation games (Denver 5280ft, etc).
+    # Only penalize the AWAY side — home team is acclimated.
+    alt = game.get("altitude_ft") or 0
+    if alt >= 4000 and sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "basketball_ncaab"):
+        role = game.get("side_role", "")
+        if role == "away":
+            ctx_score -= min(0.10, (alt - 4000) / 4000 * 0.10)  # up to -0.10 at extreme altitude
+    # MLB umpire run impact (umpscorecards): high positive impact = umpire favors away/unders
+    ui = game.get("umpire_impact")
+    if ui and sport == "baseball_mlb":
+        impact = ui.get("run_impact") or 0.0
+        role = game.get("side_role", "")
+        if impact > 1.5 and role == "home":
+            ctx_score -= 0.05  # home-impact umpire hurts home side
+        elif impact < -1.5 and role == "away":
+            ctx_score -= 0.05
     s["context"] = max(0.0, min(1.0, ctx_score))
 
     # category 3 roster/news: weighted injuries + <6h news flags (gap fix 3)
@@ -299,9 +325,13 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game["teams"] = game.get("teams", "")  # keep event teams so injury flags match
             side_game["sport"] = ev.get("sport") or ev.get("sport_key", "")
             side_game["weather"] = game.get("weather") or ev.get("game", {}).get("weather") or {}
+            side_game["altitude_ft"] = game.get("altitude_ft") or ev.get("game", {}).get("altitude_ft") or 0
+            side_game["umpire_impact"] = game.get("umpire_impact") or ev.get("game", {}).get("umpire_impact")
+            side_game["side_role"] = side.get("side_role", "")
             side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
             side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")
             side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
+            side_game["standings"] = game.get("standings") or {}
             side_game["rating_name_map"] = game.get("rating_name_map")
             side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
             side_game["home_team"] = ev.get("home_team", "")

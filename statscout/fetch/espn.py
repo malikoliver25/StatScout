@@ -143,6 +143,44 @@ def teams(league_key):
     if not d:
         return []
     return d.get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", [])
+def standings(league_key):
+    """Map team displayName -> {wins, losses, win_pct, streak, point_diff} from the
+    web API standings. ONE HTTP call, cached 6h. Used for opponent-quality (SOS) context."""
+    import time as _t
+    cached = getattr(standings, "_cache", {}).get(league_key)
+    if cached and _t.time() - cached[0] < 21600:
+        return cached[1]
+    sport, lg = SPORT_MAP[league_key]
+    out = {}
+    try:
+        d = _safe(_get, f"{WEB.replace('site/v2', 'v2')}/{sport}/{lg}/standings") or _safe(_get, f"https://site.web.api.espn.com/apis/v2/sports/{sport}/{lg}/standings")
+        def walk(obj):
+            if isinstance(obj, dict):
+                if isinstance(obj.get("entries"), list) and obj["entries"]:
+                    for e in obj["entries"]:
+                        name = (e.get("team") or {}).get("displayName", "")
+                        if not name:
+                            continue
+                        s = {x.get("name"): x.get("value") for x in e.get("stats", [])}
+                        out[name] = {
+                            "wins": s.get("wins", 0), "losses": s.get("losses", 0),
+                            "win_pct": s.get("winPercent", 0.5),
+                            "streak": s.get("streak", ""),
+                            "point_diff": s.get("pointDifferential", 0),
+                        }
+                for v in obj.values():
+                    walk(v)
+            elif isinstance(obj, list):
+                for v in obj:
+                    walk(v)
+        if d:
+            walk(d)
+    except Exception:
+        pass
+    if not hasattr(standings, "_cache"):
+        standings._cache = {}
+    standings._cache[league_key] = (_t.time(), out)
+    return out
 WEB = "https://site.web.api.espn.com/apis/site/v2/sports"
 
 
@@ -159,6 +197,23 @@ CITY_COORDS = {  # metro centroids for NOAA weather (indoor venues skip weather 
     "Miami": (25.76, -80.19), "Charlotte": (35.23, -80.84), "New Orleans": (29.95, -90.07),
     "Oakland": (37.80, -122.27), "Glendale": (33.54, -112.26), "Landover": (38.91, -76.86),
 }
+# Elevation (ft) for cities with altitude effects. Visitors fatigue late in high-altitude games.
+ALTITUDE_FT = {
+    "Denver": 5280, "Salt Lake City": 4226, "Phoenix": 1086, "Albuquerque": 5312,
+    "El Paso": 3762, "Las Vegas": 2001, "Boise": 2700, "Laramie": 7220,
+    "Lubbock": 3282, "Colorado Springs": 6035, "Provo": 4528, "Spokane": 1909, "Reno": 4505,
+}
+
+
+def city_altitude(city: str):
+    if not city:
+        return 0
+    if city in ALTITUDE_FT:
+        return ALTITUDE_FT[city]
+    for candidate in (" ".join(city.split()[:-1]) if " " in city else city, city.split()[0]):
+        if candidate in ALTITUDE_FT:
+            return ALTITUDE_FT[candidate]
+    return 0
 
 
 def team_cities(league_key):
