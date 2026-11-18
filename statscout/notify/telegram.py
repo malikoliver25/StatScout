@@ -70,11 +70,13 @@ def fmt_pick(p: dict) -> str:
     mkt = _mkt_label(p.get("market", "h2h"))
     pt = p.get("point")
     line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}" if pt is not None else ""
-    why = p.get("reason") or "model vs market"
+    why = (p.get("reason") or "model vs market").split(" | ")[0]  # reason_for appends the math; line already shows it
     ev = p.get("event_label") or p.get("_teams") or ""
     evtxt = f" [{ev}]" if ev else ""
     mktpct = f"{p['implied']:.0%} (devigged)" if not p.get("implied_raw") else f"{p['implied']:.0%} (raw, single-sided)"
-    out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | model {p['model_prob']:.0%} vs market {mktpct}. {why}."
+    from ..engine.odds_math import breakeven_pct as _be
+    juice = (_be(p['price']) - p['implied']) * 100  # raw implied minus devigged = vig paid, in %
+    out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | win {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%} | juice {juice:.1f}%. {why}."
     if p.get("single_book_fallback"):
         out += " [single-book fallback]"
     if p.get("summary"):
