@@ -866,17 +866,15 @@ def run(cfg, notify=True):
     stake_multiplier = 1.0
     if dd_pct is not None:
         import datetime as _dt2
-        start_br = bankroll_cfg.get("starting_bankroll", 0)
+        start_br = bankroll_cfg.get("bankroll_units", bankroll_cfg.get("starting_bankroll", 0))
         week_start = (_dt2.date.today() - _dt2.timedelta(days=_dt2.date.today().weekday())).isoformat()
         week_pnl = db.execute(
-            "SELECT COALESCE(SUM(units), 0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date(?)",  # units are $ P&L
+            "SELECT COALESCE(SUM(units), 0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date(?)",
             (week_start,),
         ).fetchone()["s"]
         if start_br > 0:
-            # units are in "1.0 = one unit" terms; a unit ≈ cap_pct_of_bankroll × starting bankroll dollars
-            cap_pct = bankroll_cfg.get("cap_pct_of_bankroll", 0.03)
-            week_pnl_dollars = week_pnl * cap_pct * start_br
-            current_br = start_br + week_pnl_dollars
+            # One scale throughout: units. dd = weekly unit loss / bankroll_units.
+            current_br = start_br + week_pnl
             dd = max(0.0, (start_br - current_br) / start_br)
             flag = dbmod.meta_get(db, "drawdown_bets_left")
             if dd >= dd_pct and not (flag and float(flag) > 0):

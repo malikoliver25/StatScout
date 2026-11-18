@@ -53,7 +53,7 @@ cross_check:            # cross-validation: Odds API implied prob vs ESPN price 
 min_consensus: 0.3       # drop picks where sources strongly disagree (consensus below floor)
 
 bankroll:
-  starting_bankroll: 1000    # set to your actual bankroll; weekly drawdown % is measured against this + settled P&L
+  bankroll_units: 100        # bankroll measured in units (1 unit = 1u stake); weekly drawdown = unit loss / this
   kelly_fraction: 0.125      # quarter Kelly floor
   kelly_fraction_max: 0.25
   cap_pct_of_bankroll: 0.03  # parameter: set from account replaceability + edge magnitude
