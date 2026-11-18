@@ -860,6 +860,31 @@ def run(cfg, notify=True):
             dbmod.meta_set(db, "halted_until", new_halt_until)
         elif halt_until and float(halt_until) <= now_ts:
             dbmod.meta_set(db, "halted_until", 0)  # clear expired halt
+    # Weekly drawdown rule: bankroll = starting_bankroll + settled weekly P&L (units are $ here via stake).
+    # If down >= drawdown_pct_week, halve stakes for the next 50 LOGGED PICKS (counter decrements per pick, not per run).
+    dd_pct = bankroll_cfg.get("drawdown_pct_week")
+    stake_multiplier = 1.0
+    if dd_pct is not None:
+        import datetime as _dt2
+        start_br = bankroll_cfg.get("starting_bankroll", 0)
+        week_start = (_dt2.date.today() - _dt2.timedelta(days=_dt2.date.today().weekday())).isoformat()
+        week_pnl = db.execute(
+            "SELECT COALESCE(SUM(units), 0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date(?)",  # units are $ P&L
+            (week_start,),
+        ).fetchone()["s"]
+        if start_br > 0:
+            # units are in "1.0 = one unit" terms; a unit ≈ cap_pct_of_bankroll × starting bankroll dollars
+            cap_pct = bankroll_cfg.get("cap_pct_of_bankroll", 0.03)
+            week_pnl_dollars = week_pnl * cap_pct * start_br
+            current_br = start_br + week_pnl_dollars
+            dd = max(0.0, (start_br - current_br) / start_br)
+            flag = dbmod.meta_get(db, "drawdown_bets_left")
+            if dd >= dd_pct and not (flag and float(flag) > 0):
+                dbmod.meta_set(db, "drawdown_bets_left", 50)
+                failures.append(f"drawdown: bankroll {current_br:.0f} vs start {start_br:.0f} = -{dd:.1%} >= {dd_pct:.0%} — halving stakes for next 50 picks")
+            flag = dbmod.meta_get(db, "drawdown_bets_left")
+            if flag and float(flag) > 0:
+                stake_multiplier = 0.5
     if halted:
         # still grade/backfill and push warnings, but don't log new picks
         final = []
@@ -888,7 +913,10 @@ def run(cfg, notify=True):
         kelly_stake = kelly_cfg * (p_win * b - q_loss) / b if b > 0 else 0.0
         kelly_stake = max(0.0, min(kelly_stake, kelly_max))
         kelly_stake = min(kelly_stake, cap_pct)  # cap at % of bankroll
-        stake_units = round(kelly_stake, 4)
+        stake_units = round(round(kelly_stake * stake_multiplier / 0.05) * 0.05, 4)  # clean 5-cent increments, drawdown-halved
+        _dd_left = dbmod.meta_get(db, "drawdown_bets_left")
+        if _dd_left and float(_dd_left) > 0:
+            dbmod.meta_set(db, "drawdown_bets_left", float(_dd_left) - 1)  # decrement per logged pick
         dbmod.log_pick(db, {
             "ts": time.time(), "event_id": p["event_id"], "event_label": p.get("event_label", ""), "side_role": p.get("side_role", p.get("side", "")), "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"),
             "model_prob": p["model_prob"], "implied_prob": p["implied"],
