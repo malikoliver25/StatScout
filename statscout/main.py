@@ -215,23 +215,6 @@ def espn_events_fallback(db, sport):
         moneyline = o.get("moneyline") or {}
         home_ml_str = (moneyline.get("home") or {}).get("close", {}).get("odds")
         away_ml_str = (moneyline.get("away") or {}).get("close", {}).get("odds")
-        ht = competitors[0].get("team", {}).get("displayName", "")
-        at = competitors[1].get("team", {}).get("displayName", "")
-        eid = ev.get("id")
-        # Read odds inline from competition odds array (DraftKings via ESPN)
-        odds_list = comp.get("odds") or []
-        o = odds_list[0] if odds_list else {}
-        home_ml = None
-        away_ml = None
-        spread_point = None
-        home_spread_price = None
-        away_spread_price = None
-        over_under = None
-        over_price = None
-        under_price = None
-        moneyline = o.get("moneyline") or {}
-        home_ml_str = (moneyline.get("home") or {}).get("close", {}).get("odds")
-        away_ml_str = (moneyline.get("away") or {}).get("close", {}).get("odds")
         if home_ml_str is not None:
             try:
                 home_ml = int(home_ml_str)
@@ -457,7 +440,6 @@ def run(cfg, notify=True):
                 import re
                 cities = espn.team_cities(sport)  # 1 HTTP call, 24h cached
                 rest_map, density_map, last_city_map = _rest_days(sport)
-                slate_teams = {t for ev in events for t in (ev.get("home_team"), ev.get("away_team")) if t}
                 next_map = _next_games(sport, only_teams=slate_teams)  # cap HTTP fan-out to today's slate only
                 for ev in events:
                     home = ev.get("home_team", "")

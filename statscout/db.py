@@ -91,7 +91,22 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_snap_event_ts ON odds_snapshots(event_id, ts);
+CREATE INDEX IF NOT EXISTS idx_snap_sport_ts ON odds_snapshots(sport, ts);
+CREATE INDEX IF NOT EXISTS idx_picks_result ON picks(result);
+CREATE INDEX IF NOT EXISTS idx_picks_version ON picks(model_version);
+CREATE INDEX IF NOT EXISTS idx_credit_ts ON credit_log(ts);
 """
+
+
+def prune(db, days=7):
+    """Delete snapshots older than `days` — the Actions cache restores the db across runs, so
+    odds_snapshots grows unbounded without this. picks/credit_log are the ledger: never pruned."""
+    import time as _t
+    cutoff = _t.time() - days * 86400
+    db.execute("DELETE FROM odds_snapshots WHERE ts < ?", (cutoff,))
+    db.execute("DELETE FROM seen_news WHERE ts < ?", (cutoff,))
+    db.commit()
 
 class _ROGuard:
     """Wraps a sqlite connection; on OperationalError (readonly/disk I/O from killed writers),
@@ -122,6 +137,7 @@ def init_schema(db):
     """Create all tables if DB is fresh (first Actions run)."""
     db.executescript(SCHEMA)
     db.commit()
+    prune(db)
 
 
 def log_snapshot(db, event_id, sport, book, market, outcome, price, point, last_update, commence_time=None, ts=None):

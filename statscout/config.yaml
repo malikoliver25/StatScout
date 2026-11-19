@@ -16,9 +16,6 @@ watchlist_events:            # DFS props: per-event market calls (1 credit per m
   - {event: "", sport: "icehockey_nhl", markets: "", label: "NHL"}        # no Odds-API prop keys probed yet; ESPN propBets cover it meanwhile
   - {event: "", sport: "basketball_ncaab", markets: "", label: "NCAAB"}
   - {event: "", sport: "americanfootball_ncaaf", markets: "", label: "NCAAF"}
-  - {event: "", sport: "icehockey_nhl", markets: "", label: "NHL"}        # no Odds-API prop keys probed yet; ESPN propBets cover it meanwhile
-  - {event: "", sport: "basketball_ncaab", markets: "", label: "NCAAB"}
-  - {event: "", sport: "americanfootball_ncaaf", markets: "", label: "NCAAF"}
 
 credit_budget_per_day: 30    # hard cap: 5 leagues x 3 (featured) + 3 Pinnacle eu + up to 6 watchlist prop markets; pre-flight checked before every call
 watchlist_credit_cap: 6      # max credits/day for prop watchlist calls

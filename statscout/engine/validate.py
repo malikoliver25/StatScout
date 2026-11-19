@@ -23,10 +23,11 @@ def espn_implied_for(db, event_id: str, market: str, outcome: str, max_age_min=M
 def espn_market_implied(db, event_id: str, market: str):
     """Devigged ESPN implied probs for a two-way market (h2h/spreads/totals).
     Returns {outcome: implied} or None."""
+    import time as _t
     rows = db.execute(
         "SELECT outcome, price FROM odds_snapshots WHERE event_id=? AND market=? AND book LIKE 'espn-%'"
         " AND ts > ? ORDER BY ts DESC",
-        (event_id, market, MAX_SNAPSHOT_AGE_MIN * 60),
+        (event_id, market, _t.time() - MAX_SNAPSHOT_AGE_MIN * 60),
     ).fetchall()
     prices = {}
     for r in rows:

@@ -23,17 +23,31 @@ def http_get(url, timeout=15, tries=2):
     return None
 
 
+NOAA_CACHE = {}  # (lat, lon) -> (ts, period); grid points are stable per venue, 30min TTL
+
+
 def noaa_forecast(lat, lon):
-    """api.weather.gov, no key. Wind first, then temp/precip."""
-    req = urllib.request.Request(f"https://api.weather.gov/points/{lat},{lon}",
-                                 headers={"User-Agent": "statscout/1.0"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        meta = json.loads(r.read().decode())
-    grid = meta["properties"]
-    req = urllib.request.Request(grid["forecast"], headers={"User-Agent": "statscout/1.0"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        fc = json.loads(r.read().decode())
-    return fc["properties"]["periods"][0]
+    """api.weather.gov, no key. Wind first, then temp/precip. Cached 30min per grid point;
+    returns {} on any failure so one bad venue never aborts the slate's rest/travel context."""
+    import time as _t
+    key = (round(lat, 3), round(lon, 3))
+    cached = NOAA_CACHE.get(key)
+    if cached and _t.time() - cached[0] < 1800:
+        return cached[1]
+    try:
+        req = urllib.request.Request(f"https://api.weather.gov/points/{lat},{lon}",
+                                     headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            meta = json.loads(r.read().decode())
+        grid = meta["properties"]
+        req = urllib.request.Request(grid["forecast"], headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            fc = json.loads(r.read().decode())
+        period = fc["properties"]["periods"][0]
+    except Exception:
+        return {}
+    NOAA_CACHE[key] = (_t.time(), period)
+    return period
 
 
 def google_news_rss(query):
