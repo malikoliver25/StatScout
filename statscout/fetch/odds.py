@@ -77,7 +77,14 @@ def _get(path, params, timeout=30):
             return body, remaining
         except Exception as e:
             code = getattr(e, "code", None)
-            if code in (401, 402, 429):  # auth/quota: try the next key; a 400 bad-param must not burn all keys
+            if code in (401, 402):
+                # revoked/invalid key: retire it permanently, don't round-robin retry it every Nth call
+                keys.pop(_KEY_IDX % len(keys))
+                if not keys:
+                    raise BudgetExceeded("all Odds API keys rejected (401/402)") from e
+                last_exc = e
+                continue  # _KEY_IDX now points at the next surviving key
+            if code == 429:
                 _KEY_IDX += 1
                 tried += 1
                 last_exc = e

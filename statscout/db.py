@@ -157,18 +157,22 @@ def log_model_prob(db, event_id, market, outcome, model_prob, ts=None):
 
 def log_pick(db, p: dict):
     valid = {r["name"] for r in db.execute("PRAGMA table_info(picks)").fetchall()}
-    cols = [k for k in p if k in valid]  # whitelist: dict keys become SQL identifiers — unknown keys are dropped, never interpolated
+    unknown = set(p) - valid
+    assert not unknown, f"unknown picks columns: {unknown}"  # loud, not silent — but never interpolate them
+    cols = list(p.keys())
     placeholders = ",".join("?" for _ in cols)
-    db.execute(f"INSERT INTO picks ({','.join(cols)}) VALUES({placeholders})", tuple(p[k] for k in cols))
+    db.execute(f"INSERT INTO picks ({','.join(cols)}) VALUES({placeholders})", tuple(p.values()))
     return db.execute("SELECT last_insert_rowid() r").fetchone()["r"]
 
 def log_prop_pick(db, p: dict):
     """Persist a prop watchlist pick (dfs output) without touching the picks ledger
     that grading/CLV/calibration read from."""
     valid = {r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()}
-    cols = [k for k in p if k in valid]
+    unknown = set(p) - valid
+    assert not unknown, f"unknown prop_picks columns: {unknown}"
+    cols = list(p.keys())
     placeholders = ",".join("?" for _ in cols)
-    db.execute(f"INSERT INTO prop_picks ({','.join(cols)}) VALUES({placeholders})", tuple(p[k] for k in cols))
+    db.execute(f"INSERT INTO prop_picks ({','.join(cols)}) VALUES({placeholders})", tuple(p.values()))
     return db.execute("SELECT last_insert_rowid() r").fetchone()["r"]
 
 def seen_news_hash(db, h: str) -> bool:
