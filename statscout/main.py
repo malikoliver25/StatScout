@@ -263,6 +263,8 @@ def run(cfg, notify=True):
 
     if ratings_cache:
         for sport in rot:
+            if sport != "basketball_nba":
+                continue  # ratings_cache is keyed by NBA abbreviations; non-NBA teams would never match
             try:
                 for t in (espn.teams(sport) or []):
                     disp = t.get("team", {}).get("displayName", "")
@@ -504,7 +506,7 @@ def run(cfg, notify=True):
                             break
         for ev in events:
             ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
-            if ratings_cache:
+            if ratings_cache and sport == "basketball_nba":
                 ev.setdefault("game", {})["ratings"] = ratings_cache
                 ev["game"]["rating_name_map"] = rating_name_map
             ev.setdefault("game", {})["roster"] = 0.5
