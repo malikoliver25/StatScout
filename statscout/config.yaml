@@ -63,7 +63,7 @@ bankroll:
   stop_loss_week_units: 10
 sport_backfill_budget: 30   # Odds API credits to spend on sport backfill per run
 live_odds_cap: 0            # credits per run for live odds (0 = disabled; 3 credits/sport)
-alt_lines_cap: 3            # credits per run for alternate lines at key numbers (3 credits/pick); 0 = disabled
+alt_lines_cap: 0            # alt-lines spend is unmeasured — enable only after backtest shows positive CLV% in the target edge bins
 trend_gate: true
 llm_summarize: true
 house_rules:                  # settlement rules actually enforced in grading (calibrate.py reads these via cfg)

@@ -578,18 +578,9 @@ def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
         w = sum(1 for r in sel if (r["result"] or "").strip().lower() == "win")
         u = sum(r["units"] or 0 for r in sel)
         by_bin[f"[{lo:.2f},{hi:.2f})"] = {"n": len(sel), "win_rate": round(w / len(sel), 3), "units": round(u, 2)}
-    # per-sport breakdown
+    # per-sport breakdown (one pass over rows, which now selects sport)
     by_sport = {}
     for r in rows:
-        sp = r["sport"] if "sport" in r.keys() else "?"
-        # rows query doesn't select sport; add it
-    by_sport = {}
-    rows2 = db.execute(
-        """SELECT p.sport, p.result, p.units, p.edge FROM picks p
-           WHERE p.result IS NOT NULL AND p.ts >= strftime('%s','now', ? || ' days')""",
-        (-days_back,),
-    ).fetchall()
-    for r in rows2:
         sp = r["sport"] or "?"
         d = by_sport.setdefault(sp, {"n": 0, "w": 0, "units": 0.0})
         d["n"] += 1
