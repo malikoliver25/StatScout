@@ -284,9 +284,10 @@ def _final_scores(sport, event_id, event_label=""):
 
 def _normalize_team(name: str) -> str:
     """Normalize team name for fuzzy matching across Odds API / ESPN."""
-    import re
-    n = name.lower().strip()
-    n = re.sub(r"\s*\(.*\)\s*$", "", n)  # remove parentheticals like (NFL)
+    import re, unicodedata
+    n = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()  # fold accents: Montréal -> montreal
+    n = n.lower().strip()
+    n = re.sub(r"\([^)]*\)", "", n)  # remove parentheticals anywhere: (MN), (NFL), (DII)
     n = re.sub(r"\b(fc|sc|united|town|rs|real)\b", "", n)  # club suffixes only — NOT 'city' (Oklahoma City Thunder)
     n = re.sub(r"[^a-z0-9\s]", "", n)
     n = re.sub(r"\s+", " ", n).strip()
@@ -327,6 +328,8 @@ def _normalize_team(name: str) -> str:
         "htx": "houston", "gnb": "green bay", "min": "minnesota",
         "chi": "chicago", "det": "detroit", "atl": "atlanta",
         "car": "carolina", "nor": "new orleans", "tam": "tampa bay",
+        "st": "state", "st.": "state", "mn": "minnesota", "mo": "missouri",
+        "se": "southeast", "nw": "northwest", "ne.": "northeast",
     }
     for ab, full in abbr.items():
         n = re.sub(r"\b" + re.escape(ab) + r"\b", full, n)  # word-boundary only — 'memphis' must not become 'memphiladelphia'
