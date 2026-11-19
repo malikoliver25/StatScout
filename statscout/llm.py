@@ -21,7 +21,7 @@ def _providers():
 def _call_gemini(key, prompt, max_tokens, timeout):
     body = json.dumps({"contents": [{"parts": [{"text": prompt}]}],
                        "generationConfig": {"maxOutputTokens": max_tokens, "temperature": 0.2}}).encode()
-    req = urllib.request.Request(GEMINI_URL + "?key=" + key, data=body, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(GEMINI_URL, data=body, headers={"Content-Type": "application/json", "x-goog-api-key": key})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         d = json.loads(r.read().decode())
     cand = (d.get("candidates") or [{}])[0]

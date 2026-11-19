@@ -1,7 +1,7 @@
 """Secrets from env; if .env exists locally, load it (python-dotenv). Never print or commit."""
 try:
     from dotenv import load_dotenv
-    load_dotenv(override=True)
+    load_dotenv(override=False)  # CI secrets.* env must win over any stray local .env
 except ImportError:
     pass
 import os

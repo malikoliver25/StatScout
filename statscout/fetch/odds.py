@@ -77,7 +77,7 @@ def _get(path, params, timeout=30):
             return body, remaining
         except Exception as e:
             code = getattr(e, "code", None)
-            if code == 429 or (code is not None and 400 <= code < 500):
+            if code in (401, 402, 429):  # auth/quota: try the next key; a 400 bad-param must not burn all keys
                 _KEY_IDX += 1
                 tried += 1
                 last_exc = e
