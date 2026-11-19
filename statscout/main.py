@@ -39,8 +39,9 @@ def _active_leagues_today(rotation):
     _active_leagues_today._cache = (now, active)
     return active
 def _rest_days(sport, days_back=4):
-    """Return (rest_map, density_map): rest_map[team] = days since last game (newest-first);
-    density_map[team] = games played in the last 4 days (3-in-4 / 4-in-5 fatigue). Cached 6h."""
+    """Return (rest_map, density_map, last_city_map): rest = days since last game (newest-first);
+    density = games in last 4 days; last_city = city of the most recent game (for travel distance).
+    Cached 6h."""
     import time as _t
     cached = getattr(_rest_days, "_cache", {}).get(sport)
     if cached and _t.time() - cached[0] < 21600:
@@ -49,12 +50,15 @@ def _rest_days(sport, days_back=4):
     from statscout.fetch import espn as _e
     last_game = {}
     density = {}
+    last_city = {}
     today = _dt.date.today()
     try:
-        for offset in range(1, days_back + 2):  # skip today (offset 0 = today's own game)
+        for offset in range(1, days_back + 2):  # skip today
             d = (today - _dt.timedelta(days=offset)).strftime("%Y%m%d")
             sb = _e.scoreboard(sport, d) or {}
             for ev in sb.get("events", []):
+                venue = ((ev.get("competitions") or [{}])[0].get("venue") or {})
+                city = (venue.get("address") or {}).get("city", "") if isinstance(venue, dict) else ""
                 for comp in ev.get("competitions", []):
                     for c in comp.get("competitors", []):
                         name = c.get("team", {}).get("displayName", "")
@@ -62,13 +66,15 @@ def _rest_days(sport, days_back=4):
                             continue
                         if name not in last_game:
                             last_game[name] = offset
+                            if city:
+                                last_city[name] = city
                         if offset <= 4:
                             density[name] = density.get(name, 0) + 1
     except Exception:
         pass
     if not hasattr(_rest_days, "_cache"):
         _rest_days._cache = {}
-    result = (last_game, density)
+    result = (last_game, density, last_city)
     _rest_days._cache[sport] = (_t.time(), result)
     return result
 def match_espn_event(sport, odds_event_id):
@@ -380,7 +386,7 @@ def run(cfg, notify=True):
                 from statscout.fetch import context as _ctx
                 import re
                 cities = espn.team_cities(sport)  # 1 HTTP call, 24h cached
-                rest_map, density_map = _rest_days(sport)
+                rest_map, density_map, last_city_map = _rest_days(sport)
                 for ev in events:
                     home = ev.get("home_team", "")
                     city = cities.get(home, "")
@@ -403,6 +409,17 @@ def run(cfg, notify=True):
                             ev.setdefault("game", {})[f"rest_{side_key}"] = rest_map[team]
                         if team in density_map:
                             ev.setdefault("game", {})[f"density_{side_key}"] = density_map[team]  # games in last 4 days
+                        # travel distance: miles from the team's last game city to today's venue
+                        prev_city = last_city_map.get(team)
+                        if prev_city and coords:
+                            prev = espn.city_coords(prev_city)
+                            if prev:
+                                import math as _math
+                                la1, lo1, la2, lo2 = map(_math.radians, [prev[0], prev[1], lat, lon])
+                                h = _math.sin((la2-la1)/2)**2 + _math.cos(la1)*_math.cos(la2)*_math.sin((lo2-lo1)/2)**2
+                                miles = 3958.8 * 2 * _math.asin(_math.sqrt(h))
+                                if miles > 500:
+                                    ev.setdefault("game", {})[f"travel_miles_{side_key}"] = round(miles)
                 if sport == "icehockey_nhl":
                     try:
                         from statscout.fetch import league_apis as _la

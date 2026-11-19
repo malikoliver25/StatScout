@@ -122,8 +122,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     if opp_density is not None and opp_density >= 3 and sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba"):
         ctx_score += 0.06  # opponent on a heavy schedule helps us
     # travel penalty: cross time zone / international
-    travel = game.get("travel", "same_tz")
-    ctx_score -= TRAVEL_PENALTY.get(travel, 0.0)
+    # travel fatigue: real distance from last game's city to this venue (haversine, >500mi only)
+    tm = game.get("travel_miles")
+    if tm and tm >= 1500:
+        ctx_score -= 0.10  # cross-country+ trip
+    elif tm and tm >= 500:
+        ctx_score -= 0.05
 
     # weather factor, sport-specific (gap fix 5)
     wx = game.get("weather") or {}
@@ -388,11 +392,13 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 side_game["opp_rest_days"] = game.get("rest_away_team")
                 side_game["density"] = game.get("density_home_team")
                 side_game["opp_density"] = game.get("density_away_team")
+                side_game["travel_miles"] = game.get("travel_miles_home_team")
             elif role == "away":
                 side_game["rest_days"] = game.get("rest_away_team")
                 side_game["opp_rest_days"] = game.get("rest_home_team")
                 side_game["density"] = game.get("density_away_team")
                 side_game["opp_density"] = game.get("density_home_team")
+                side_game["travel_miles"] = game.get("travel_miles_away_team")
             side_game["goalie_home_team"] = game.get("goalie_home_team")
             side_game["goalie_away_team"] = game.get("goalie_away_team")
             scores = category_scores(side_game, ctx, weights, db=db)
