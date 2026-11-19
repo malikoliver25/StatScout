@@ -116,13 +116,19 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     opp_density = game.get("opp_density")
     if opp_density is not None and opp_density >= 3 and sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba"):
         ctx_score += 0.06  # opponent on a heavy schedule helps us
-    # travel penalty: cross time zone / international
     # travel fatigue: real distance from last game's city to this venue (haversine, >500mi only)
     tm = game.get("travel_miles")
     if tm and tm >= 1500:
         ctx_score -= 0.10  # cross-country+ trip
     elif tm and tm >= 500:
         ctx_score -= 0.05
+    # lookahead: next game vs a strong opponent within 7d -> possible rest today (small, unvalidated)
+    nxt = game.get("next_opp")
+    dtn = game.get("days_until_next")
+    if nxt and dtn is not None and dtn <= 7:
+        opp_rec = (game.get("standings") or {}).get(nxt, {})
+        if opp_rec.get("win_pct", 0.5) >= 0.60:
+            ctx_score -= 0.04
 
     # weather factor, sport-specific (gap fix 5)
     wx = game.get("weather") or {}
@@ -388,12 +394,16 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 side_game["density"] = game.get("density_home_team")
                 side_game["opp_density"] = game.get("density_away_team")
                 side_game["travel_miles"] = game.get("travel_miles_home_team")
+                side_game["next_opp"] = game.get("next_opp_home_team")
+                side_game["days_until_next"] = game.get("days_until_next_home_team")
             elif role == "away":
                 side_game["rest_days"] = game.get("rest_away_team")
                 side_game["opp_rest_days"] = game.get("rest_home_team")
                 side_game["density"] = game.get("density_away_team")
                 side_game["opp_density"] = game.get("density_home_team")
                 side_game["travel_miles"] = game.get("travel_miles_away_team")
+                side_game["next_opp"] = game.get("next_opp_away_team")
+                side_game["days_until_next"] = game.get("days_until_next_away_team")
             side_game["goalie_home_team"] = game.get("goalie_home_team")
             side_game["goalie_away_team"] = game.get("goalie_away_team")
             scores = category_scores(side_game, ctx, weights, db=db)

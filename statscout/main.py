@@ -77,6 +77,59 @@ def _rest_days(sport, days_back=4):
     result = (last_game, density, last_city)
     _rest_days._cache[sport] = (_t.time(), result)
     return result
+def _next_games(sport):
+    """Map team displayName -> (next_game_date, next_opponent_displayName, days_until) using
+    each team's ESPN schedule endpoint. Only events strictly AFTER today count as 'next'.
+    One HTTP call per team per sport, cached 6h alongside _rest_days."""
+    import time as _t
+    cached = getattr(_next_games, "_cache", {}).get(sport)
+    if cached and _t.time() - cached[0] < 21600:
+        return cached[1]
+    import datetime as _dt
+    from statscout.fetch import espn as _e
+    today = _dt.date.today()
+    out = {}
+    try:
+        teams = _e.teams(sport) or []
+        for t in teams:
+            team = t.get("team", {})
+            disp = team.get("displayName", "")
+            tid = team.get("id")
+            if not disp or not tid:
+                continue
+            try:
+                d = _e._safe(_e._get, f"{_e.WEB}/{  _e.SPORT_MAP[sport][0]}/{_e.SPORT_MAP[sport][1]}/teams/{tid}/schedule")
+                if not d:
+                    continue
+                best = None
+                for ev in d.get("events", []):
+                    ed = ev.get("date", "")
+                    try:
+                        ev_day = _dt.date.fromisoformat(ed[:10])
+                    except Exception:
+                        continue
+                    if ev_day <= today:
+                        continue  # only strictly-future games count as "next"
+                    if best is None or ev_day < best[0]:
+                        comp = (ev.get("competitions") or [{}])[0]
+                        comps = comp.get("competitors", [])
+                        opp_name = ""
+                        for c in comps:
+                            nm = c.get("team", {}).get("displayName", "")
+                            if nm and nm != disp:
+                                opp_name = nm
+                                break
+                        best = (ev_day, opp_name)
+                if best:
+                    out[disp] = (best[0].isoformat(), best[1], (best[0] - today).days)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    if not hasattr(_next_games, "_cache"):
+        _next_games._cache = {}
+    _next_games._cache[sport] = (_t.time(), out)
+    return out
 def match_espn_event(sport, odds_event_id):
     """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
     Rotates Odds API keys so an exhausted key doesn't block the ESPN fallback."""
@@ -387,6 +440,7 @@ def run(cfg, notify=True):
                 import re
                 cities = espn.team_cities(sport)  # 1 HTTP call, 24h cached
                 rest_map, density_map, last_city_map = _rest_days(sport)
+                next_map = _next_games(sport)  # team -> (date, next_opp, days_until), 6h cache
                 for ev in events:
                     home = ev.get("home_team", "")
                     city = cities.get(home, "")
@@ -420,6 +474,11 @@ def run(cfg, notify=True):
                                 miles = 3958.8 * 2 * _math.asin(_math.sqrt(h))
                                 if miles > 500:
                                     ev.setdefault("game", {})[f"travel_miles_{side_key}"] = round(miles)
+                        ng = next_map.get(team)
+                        if ng:
+                            ev.setdefault("game", {})[f"next_game_{side_key}"] = ng[0]        # date
+                            ev.setdefault("game", {})[f"next_opp_{side_key}"] = ng[1]          # opponent name
+                            ev.setdefault("game", {})[f"days_until_next_{side_key}"] = ng[2]   # int days
                 if sport == "icehockey_nhl":
                     try:
                         from statscout.fetch import league_apis as _la
