@@ -58,11 +58,6 @@ def attach_reason(cand: dict, ctx: dict) -> dict:
     return cand
 
 
-def sgp_legs(cands: list[dict], event_id: str, min_edge: float = 0.02) -> dict:
-    """Client-side SGP legs from one game, correlation-warned, opt-in only.
-    Joint prob via correlation model (Monte Carlo in v1); edge only if book price worse than modelled joint."""
-    legs = [c for c in cands if c["event_id"] == event_id and c["edge"] >= min_edge]
-    return {"event_id": event_id, "legs": legs, "warning": "SGP: correlation-warned, lower confidence, opt-in only"}
 
 
 def event_summary(cand: dict, ctx: dict) -> str:
