@@ -118,3 +118,46 @@ def nhl_starter_today(team_abbrev):
 def _get_today_ymd():
     import datetime
     return datetime.date.today().strftime("%Y-%m-%d")
+
+
+_MLB_PITCH_CACHE = {}
+
+
+def mlb_pitcher_stats(season=2026, min_bf=200):
+    """Map pitcher full name (lowercase) -> {fip, era, whip, k9, bb9, hr9, babip_allowed_proxy}.
+    FIP computed from components (statsapi 'season' split has HR/BB/HBP/K/IP):
+    FIP = (13*HR + 3*(BB+HBP) - 2*K)/IP + 3.20. Cached 24h. MLB is offseason in Nov so this
+    only activates when the league is active in the rotation."""
+    import time as _t
+    cached = _MLB_PITCH_CACHE.get(season)
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    out = {}
+    try:
+        url = f"https://statsapi.mlb.com/api/v1/stats?stats=season&group=pitching&sportId=1&season={season}&limit=500"
+        d = _get(url)
+        for split in d.get("stats", []):
+            for s in split.get("splits", []):
+                st = s.get("stat", {})
+                bf = st.get("battersFaced") or 0
+                if bf < min_bf:
+                    continue
+                name = (s.get("player", {}).get("fullName") or "").lower()
+                if not name:
+                    continue
+                ip = float(st.get("inningsPitched") or 0)
+                hr, bb, hbp, k = st.get("homeRuns") or 0, st.get("baseOnBalls") or 0, st.get("hitByPitch") or 0, st.get("strikeOuts") or 0
+                fip = ((13*hr + 3*(bb+hbp) - 2*k) / ip + 3.20) if ip > 0 else None
+                out[name] = {
+                    "fip": round(fip, 2) if fip else None,
+                    "era": st.get("era"),
+                    "whip": st.get("whip"),
+                    "k9": st.get("strikeoutsPer9Inn"),
+                    "bb9": st.get("baseOnBallsPer9"),
+                    "hr9": st.get("homeRunsPer9"),
+                    "batters_faced": bf,
+                }
+    except Exception:
+        pass
+    _MLB_PITCH_CACHE[season] = (_t.time(), out)
+    return out
