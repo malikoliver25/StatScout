@@ -143,7 +143,8 @@ def combined_news(league_key: str, limit: int = 30) -> list[dict]:
 BSKY = "https://public.api.bsky.app/xrpc"
 # beat reporters + team accounts per league (handles, not DIDs — resolved at fetch time)
 BSKY_ACCOUNTS = {
-    "basketball_nba": ["espn.com", "ShamsBot", "wojespn", "怎么买nba篮彩"],
+    "basketball_nba": ["espn.com", "ShamsBot", "wojespn"],
+    "basketball_wnba": ["espn.com", "wnba.com"],  # activates when WNBA season starts (handles verified 200 on bsky)
     "americanfootball_nfl": ["espn.com", "AdamSchefter", "RapSheet", "TomPelissero"],
     "icehockey_nhl": ["espn.com", "TSNBobMcKenzie"],
     "americanfootball_ncaaf": ["espn.com", "PeteThamel"],
