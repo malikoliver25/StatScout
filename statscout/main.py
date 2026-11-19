@@ -1067,7 +1067,7 @@ def run(cfg, notify=True):
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
         if not ok:
             failures.append("Telegram self-test push failed (see telegram: log line above for HTTP status/body)")
-    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)}")
+    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)}")
     for f in failures[:15]:
         print("  failure:", f)
 

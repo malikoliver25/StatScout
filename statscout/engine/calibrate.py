@@ -551,7 +551,7 @@ def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
     rows = db.execute(
         """
         SELECT p.event_id, p.market, p.outcome, p.entry_price, p.entry_point,
-               p.model_prob, p.implied_prob, p.edge, p.result, p.units, p.clv_delta, p.sport
+               p.model_prob, p.implied_prob, p.edge, p.result, p.units, p.clv_delta, p.sport, p.event_label
         FROM picks p
         WHERE p.result IS NOT NULL
           AND p.ts >= strftime('%s', 'now', ? || ' days')
@@ -588,6 +588,27 @@ def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
             d["w"] += 1
         d["units"] += r["units"] or 0
     by_sport = {sp: {"n": d["n"], "win_rate": round(d["w"] / d["n"], 3) if d["n"] else None, "units": round(d["units"], 2)} for sp, d in by_sport.items()}
+    # per-team leak report: teams where we consistently lose (always-fade candidates)
+    # leak OPPONENTS: group by the side we did NOT bet on — a team we keep losing
+    # AGAINST is the real fade candidate, not the side we picked and lost on.
+    by_opp = {}
+    for r in rows:
+        label = r["event_label"] or ""
+        teams = [t.strip() for t in label.split(" vs ") if t]
+        if len(teams) == 2 and r["outcome"] in teams:
+            opp = next(t for t in teams if t != r["outcome"])
+        else:
+            opp = "?"
+        d = by_opp.setdefault(opp, {"n": 0, "w": 0, "units": 0.0})
+        d["n"] += 1
+        if (r["result"] or "").strip().lower() == "loss":  # we lost -> opponent covered
+            d["w"] += 1
+        d["units"] += r["units"] or 0
+    leaks = sorted(
+        ((t, d) for t, d in by_opp.items() if d["n"] >= 5 and d["w"] / d["n"] > 0.65 and d["units"] < -1.0),
+        key=lambda kv: kv[1]["units"],
+    )
+    leak_opponents = {t: {"n": d["n"], "opp_cover_rate": round(d["w"] / d["n"], 3), "our_units": round(d["units"], 2)} for t, d in leaks[:15]}
     return {
         "n_picks": n,
         "win_rate": wins / n,
@@ -597,6 +618,7 @@ def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
         "clv_pct": (sum(1 for c in clvs if c > 0) / len(clvs)) if clvs else None,
         "by_edge_bin": by_bin,
         "by_sport": by_sport,
+        "leak_opponents": leak_opponents,
     }
 
 
