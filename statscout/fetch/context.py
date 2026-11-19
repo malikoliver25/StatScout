@@ -40,6 +40,10 @@ def noaa_forecast(lat, lon):
         with urllib.request.urlopen(req, timeout=20) as r:
             meta = json.loads(r.read().decode())
         grid = meta["properties"]
+        import urllib.parse as _up
+        fu = _up.urlparse(grid["forecast"])
+        if fu.scheme != "https" or fu.hostname != "api.weather.gov":
+            return {}
         req = urllib.request.Request(grid["forecast"], headers={"User-Agent": "statscout/1.0"})
         with urllib.request.urlopen(req, timeout=20) as r:
             fc = json.loads(r.read().decode())

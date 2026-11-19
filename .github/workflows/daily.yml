@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: python -c "from statscout.secrets import odds_api_keys, ODDS_API_KEY; print('KEYS:', len(odds_api_keys()), 'ODDS_API_KEY set:', bool(ODDS_API_KEY))"
+      - run: python -c "import os; print('ODDS_API_KEY set:', bool(os.environ.get('ODDS_API_KEY')), 'ODDS_API_KEYS count:', len([k for k in os.environ.get('ODDS_API_KEYS','').split(',') if k]))"
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
@@ -37,18 +37,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       - run: python -m statscout.cli ledger
-        env:
-          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
-          ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
       - run: python -c "from statscout import db as dbmod; db=dbmod.connect(); rows=db.execute('SELECT ts, sport, event_label, market, outcome, entry_price, entry_point, result, units, clv_delta FROM picks ORDER BY ts DESC LIMIT 60').fetchall(); [print(dict(r)) for r in rows]; print('SUMMARY', dict(db.execute(\"SELECT COUNT(*) total, SUM(result='win') w, SUM(result='loss') l, SUM(result='push') p, SUM(result IS NULL) ungraded, COALESCE(SUM(units),0) units FROM picks\").fetchone()))"
-        env:
-          STATSCOUT_BUDGET_PER_RUN: "30"
-          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
-          ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
-          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
-          BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       - name: Durable DB backup (VACUUM INTO, committed as artifact)
         run: |
           python3 -c "

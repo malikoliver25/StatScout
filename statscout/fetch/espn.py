@@ -28,6 +28,14 @@ def _get(url, timeout=8):
         return json.loads(r.read().decode())
 
 
+
+
+def _safe_url(url):
+    """Only fetch response-supplied URLs that are https and on an ESPN host — a $ref like
+    file:///etc/passwd from a hostile upstream must never reach urlopen."""
+    import urllib.parse as _up
+    u = _up.urlparse(url)
+    return u.scheme == "https" and (u.hostname or "").endswith(".espn.com")
 def _safe(fn, *a, **kw):
     try:
         return fn(*a, **kw)
@@ -85,7 +93,7 @@ def prop_bets(league_key, event_id, competition_id, provider_id="100"):
         ath_ref = (it.get("athlete") or {}).get("$ref", "")
         if not ath_ref:
             continue  # no athlete reference — cannot verify player name, skip
-        ath = _safe(_get, ath_ref.replace("http://", "https://"))
+        ath = _safe(_get, ath_ref) if _safe_url(ath_ref) else None
         player = (ath or {}).get("displayName", "?")
         if player == "?":
             continue  # unknown player — skip rather than fabricate a name

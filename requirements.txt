@@ -1,4 +1,2 @@
-requests
-pyyaml
-feedparser
-python-dotenv
+pyyaml==6.0.3
+python-dotenv==1.2.4
