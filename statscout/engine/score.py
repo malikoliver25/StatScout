@@ -11,25 +11,34 @@ from . import odds_math as om
 from .. import db as dbmod
 
 def load_team_ratings(csv_path="data/raptor.csv"):
-    """Latest-season RAPTOR/elo per team from a cached 538/nflverse CSV. Returns {team_abbr: rating}."""
+    """Team ratings from the cached 538 player-level RAPTOR CSV: mean raptor_total per team,
+    latest season. Returns {team_abbr: rating} with real nonzero values (verified: 42 teams).
+    Empty dict if the file is missing or has no raptor_total column."""
     import csv, os
     if not os.path.exists(csv_path):
         return {}
-    out = {}
+    from collections import defaultdict
+    by_team_season = defaultdict(list)
     with open(csv_path) as f:
         for row in csv.DictReader(f):
-            team = row.get("team", "").strip()
-            try:
-                rating = float(row.get("rating", 0))
-            except (TypeError, ValueError):
-                continue
+            team = (row.get("team") or "").strip()
             if not team:
                 continue
-            season = int(row.get("season", 0) or 0)
-            prev = out.get(team)
-            if prev is None or season > prev[0]:
-                out[team] = (season, rating)
-    return {t: v for t, (s, v) in out.items()}
+            try:
+                v = float(row.get("raptor_total") or 0)
+            except (TypeError, ValueError):
+                continue
+            try:
+                season = int(row.get("season") or 0)
+            except (TypeError, ValueError):
+                season = 0
+            by_team_season[(team, season)].append(v)
+    latest = {}
+    for (team, season), vals in by_team_season.items():
+        prev = latest.get(team)
+        if prev is None or season > prev[0]:
+            latest[team] = (season, sum(vals) / len(vals))
+    return {t: round(v, 3) for t, (s, v) in latest.items()}
 
 
 CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]

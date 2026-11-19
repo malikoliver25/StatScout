@@ -258,16 +258,19 @@ def run(cfg, notify=True):
             failures.append(f"sport backfill: {n_sport} picks tagged")
     except Exception as e:
         failures.append(f"sport backfill error: {e}")
+    rot = cfg["leagues"]["rotation"]
     rating_name_map = {}
+
     if ratings_cache:
-        try:
-            for t in (espn.teams("basketball_nba") or []):
-                disp = t.get("team", {}).get("displayName", "")
-                abbr = t.get("team", {}).get("abbreviation", "")
-                if disp and abbr in ratings_cache:
-                    rating_name_map[disp] = abbr
-        except Exception:
-            pass
+        for sport in rot:
+            try:
+                for t in (espn.teams(sport) or []):
+                    disp = t.get("team", {}).get("displayName", "")
+                    abbr = t.get("team", {}).get("abbreviation", "")
+                    if disp and abbr in ratings_cache:
+                        rating_name_map[disp] = abbr
+            except Exception:
+                pass
     try:
         remaining = odds_api.quota_remaining()
     except Exception as e:
@@ -501,7 +504,7 @@ def run(cfg, notify=True):
                             break
         for ev in events:
             ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
-            if sport == "basketball_nba" and ratings_cache:
+            if ratings_cache:
                 ev.setdefault("game", {})["ratings"] = ratings_cache
                 ev["game"]["rating_name_map"] = rating_name_map
             ev.setdefault("game", {})["roster"] = 0.5
