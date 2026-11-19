@@ -761,6 +761,9 @@ def run(cfg, notify=True):
     grading = calibrate.grade_unsettled_picks(db, cfg)
     if grading["errors"]:
         failures.append(f"pick grading errors: {grading['errors']}")
+    prop_grading = calibrate.grade_prop_picks(db)
+    if prop_grading["graded"]:
+        failures.append(f"prop grading: {prop_grading['graded']} graded, {prop_grading['skipped']} skipped, {prop_grading['errors']} errors")
 
     # venue line-shop
     for c in cands:
@@ -1032,6 +1035,13 @@ def run(cfg, notify=True):
             lines = [f"settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}, CLV% {clv['clv_pct']:.0%} (n={clv['n']}, excluded={clv.get('n_excluded',0)})" if clv['clv_pct'] is not None else f"settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}"]
             for m, st in (clv.get("by_market") or {}).items():
                 lines.append(f"  CLV {m}: avg {st['avg_delta']:+.2f} vol {st['vol']:.2f} (n={st['n']})")
+            prop_settled = db.execute("SELECT result, units FROM prop_picks WHERE result IS NOT NULL ORDER BY ts DESC LIMIT 30").fetchall()
+            if prop_settled:
+                pw = sum(1 for s in prop_settled if s["result"] == "win")
+                pl = sum(1 for s in prop_settled if s["result"] == "loss")
+                pp = sum(1 for s in prop_settled if s["result"] == "push")
+                punits = sum(s["units"] or 0 for s in prop_settled)
+                lines.append(f"props: {pw}W-{pl}L-{pp}P, units {punits:+.2f} (last 30)")
             telegram.push("StatScout results", "\n".join(lines), priority=3)
     # deliver any failures that accumulated during digest delivery before the self-test
     if failures and notify:

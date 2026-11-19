@@ -680,3 +680,104 @@ def backfill_side_role(db) -> int:
             n += 1
     db.commit()
     return n
+
+
+_PROP_STAT_MAP = {  # odds-api player market key -> ESPN boxscore stat key
+    "player_points": "PTS",
+    "player_rebounds": "REB",
+    "player_assists": "AST",
+    "player_points_rebounds": None,  # combined — sum PTS+REB
+    "player_points_assists": None,
+    "player_points_rebounds_assists": None,
+    "player_receptions": None,  # NFL
+    "player_anytime_td": None,
+}
+
+
+def grade_prop_picks(db) -> dict:
+    """Grade player-prop picks (prop_picks) from ESPN boxscore player stats.
+    Only NBA/NFL props via ESPN summary endpoint; others skipped.
+    Returns {graded, skipped, errors}."""
+    graded = skipped = errors = 0
+    rows = db.execute(
+        "SELECT id, event_id, sport, side, market, price, point FROM prop_picks WHERE result IS NULL"
+    ).fetchall()
+    for r in rows:
+        try:
+            sport = r["sport"]
+            if sport not in ("basketball_nba", "basketball_ncaab", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl"):
+                skipped += 1
+                continue
+            # find ESPN event id by matching the odds event to ESPN scoreboard via match in main is complex;
+            # we stored no espn id on prop_picks, so match by scanning recent scoreboards for the event's teams.
+            # Simpler: prop_picks side is "Player Over/Under" — extract player name
+            side = r["side"] or ""
+            import re as _re
+            m = _re.match(r"(.+?)\s+(Over|Under)", side)
+            if not m:
+                skipped += 1
+                continue
+            player = m.group(1).strip().lower()
+            direction = m.group(2).lower()
+            # find the event: scan today/yesterday scoreboard for any event; we need the right one.
+            # prop_picks.event_id is the Odds API hex id; match via the picks table event_label if present, else skip
+            ev = db.execute("SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (r["event_id"],)).fetchone()
+            label = (ev["event_label"] if ev else "") or ""
+            teams = [t.strip() for t in label.split(" vs ")] if label else []
+            if not teams:
+                skipped += 1
+                continue
+            # find ESPN event id by team names in last 2 days of scoreboards
+            import datetime as _dt
+            from statscout.fetch import espn as _espn
+            espn_eid = None
+            for off in range(0, 3):
+                d = (_dt.date.today() - _dt.timedelta(days=off)).strftime("%Y%m%d")
+                sb = _espn.scoreboard(sport, d) or {}
+                for e in sb.get("events", []):
+                    comp = (e.get("competitions") or [{}])[0]
+                    names = {c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])}
+                    if names and names == set(teams):
+                        espn_eid = e.get("id")
+                        break
+                if espn_eid:
+                    break
+            if not espn_eid:
+                skipped += 1
+                continue
+            stats = _espn.boxscore_player_stats(sport, espn_eid)
+            pstats = stats.get(player)
+            if not pstats:
+                skipped += 1
+                continue
+            mkt = r["market"] or ""
+            if mkt == "player_points":
+                actual = float(pstats.get("PTS") or 0)
+            elif mkt == "player_rebounds":
+                actual = float(pstats.get("REB") or 0)
+            elif mkt == "player_assists":
+                actual = float(pstats.get("AST") or 0)
+            elif mkt == "player_points_rebounds":
+                actual = float(pstats.get("PTS") or 0) + float(pstats.get("REB") or 0)
+            elif mkt == "player_points_assists":
+                actual = float(pstats.get("PTS") or 0) + float(pstats.get("AST") or 0)
+            elif mkt == "player_points_rebounds_assists":
+                actual = float(pstats.get("PTS") or 0) + float(pstats.get("REB") or 0) + float(pstats.get("AST") or 0)
+            else:
+                skipped += 1
+                continue
+            line = r["point"]
+            if line is None:
+                skipped += 1
+                continue
+            if direction == "over":
+                result = "win" if actual > line else ("push" if actual == line else "loss")
+            else:
+                result = "win" if actual < line else ("push" if actual == line else "loss")
+            units = compute_units(r["price"], result) if result != "push" else 0.0
+            db.execute("UPDATE prop_picks SET result=?, units=? WHERE id=?", (result, units, r["id"]))
+            graded += 1
+        except Exception:
+            errors += 1
+    db.commit()
+    return {"graded": graded, "skipped": skipped, "errors": errors}

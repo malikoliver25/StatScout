@@ -254,3 +254,35 @@ def city_coords(city: str):
         if candidate in CITY_COORDS:
             return CITY_COORDS[candidate]
     return None
+
+
+_BOX_CACHE = {}
+
+
+def boxscore_player_stats(league_key, espn_event_id):
+    """Per-player box score for a finished event: {player_name_lower: {PTS, REB, AST, ...}}.
+    From the free site summary endpoint. Cached 24h. Returns {} if unavailable."""
+    import time as _t
+    cached = _BOX_CACHE.get((league_key, espn_event_id))
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    sport, lg = SPORT_MAP[league_key]
+    out = {}
+    try:
+        d = _safe(_get, f"{WEB.replace('site/v2', 'v2') if False else 'https://site.web.api.espn.com/apis/site/v2/sports'}/{sport}/{lg}/summary?event={espn_event_id}")
+        if not d:
+            return {}
+        for team in (d.get("boxscore", {}).get("players") or []):
+            stat_block = (team.get("statistics") or [{}])[0]
+            names = stat_block.get("names") or []
+            for a in stat_block.get("athletes", []):
+                ath = a.get("athlete") or {}
+                pname = (ath.get("displayName") or "").lower()
+                if not pname:
+                    continue
+                stats = a.get("stats") or []
+                out[pname] = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
+    except Exception:
+        pass
+    _BOX_CACHE[(league_key, espn_event_id)] = (_t.time(), out)
+    return out

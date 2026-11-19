@@ -77,7 +77,9 @@ CREATE TABLE IF NOT EXISTS prop_picks (
     pinnacle_close_price REAL,
     pinnacle_close_ts REAL,
     clv_delta REAL,
-    stake REAL DEFAULT 0
+    stake REAL DEFAULT 0,
+    result TEXT,
+    units REAL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS seen_news (
     h TEXT PRIMARY KEY,
@@ -298,9 +300,9 @@ def migrate(db):
             db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role") else f"ALTER TABLE picks ADD COLUMN {col} REAL")
             db.commit()
     cols = [r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
-    for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake"):
+    for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake", "result", "units"):
         if col not in cols:
-            db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col == "category_scores" else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL")
+            db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col in ("category_scores", "result") else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL")
             db.commit()
 
 def backfill_mlb_results(db, days_back=30):
