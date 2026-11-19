@@ -78,6 +78,10 @@ def fmt_pick(p: dict) -> str:
     juice = p.get("_overround_pct")  # real two-way overround stored at scoring time (None for single-sided markets)
     juice_txt = f" | juice {juice:.1f}%" if juice is not None else ""
     out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | win {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%}{juice_txt}. {why}."
+    if p.get("key_number"):
+        out += " [KEY-NUMBER line]"
+    if p.get("alt_lines"):
+        out += " | alts: " + ", ".join(f"{a['book']} {a.get('point'):+.1f} @ {a['price']:+.0f}" for a in p["alt_lines"][:2])
     if p.get("single_book_fallback"):
         out += " [single-book fallback]"
     if p.get("summary"):
