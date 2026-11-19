@@ -38,7 +38,8 @@ def rolling_clv(db, limit=500) -> dict:
     for m, ds in by_mkt.items():
         mu = sum(ds) / len(ds)
         per_market[m] = {"n": len(ds), "avg_delta": mu, "vol": (sum((d - mu) ** 2 for d in ds) / len(ds)) ** 0.5}
-    return {"n": n, "clv_pct": be / n, "avg_delta": mean, "volatility": var ** 0.5, "by_market": per_market}
+    n_excluded = db.execute("SELECT COUNT(*) c FROM picks WHERE clv_excluded=1").fetchone()["c"]
+    return {"n": n, "clv_pct": be / n, "avg_delta": mean, "volatility": var ** 0.5, "n_excluded": n_excluded, "by_market": per_market}
 
 
 def per_sport_clv(db) -> dict:

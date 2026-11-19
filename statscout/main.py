@@ -1029,7 +1029,7 @@ def run(cfg, notify=True):
             p = sum(1 for s in settled if s["result"] == "push")
             units = sum(s["units"] or 0 for s in settled)
             clv = clv_mod.rolling_clv(db)
-            lines = [f"settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}, CLV% {clv['clv_pct']:.0%} (n={clv['n']})" if clv['clv_pct'] is not None else f"settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}"]
+            lines = [f"settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}, CLV% {clv['clv_pct']:.0%} (n={clv['n']}, excluded={clv.get('n_excluded',0)})" if clv['clv_pct'] is not None else f"settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}"]
             for m, st in (clv.get("by_market") or {}).items():
                 lines.append(f"  CLV {m}: avg {st['avg_delta']:+.2f} vol {st['vol']:.2f} (n={st['n']})")
             telegram.push("StatScout results", "\n".join(lines), priority=3)
