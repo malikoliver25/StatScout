@@ -598,7 +598,7 @@ def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
         if len(teams) == 2 and r["outcome"] in teams:
             opp = next(t for t in teams if t != r["outcome"])
         else:
-            opp = "?"
+            continue  # unparseable label — skip, never bucket as "?"
         d = by_opp.setdefault(opp, {"n": 0, "w": 0, "units": 0.0})
         d["n"] += 1
         if (r["result"] or "").strip().lower() == "loss":  # we lost -> opponent covered
