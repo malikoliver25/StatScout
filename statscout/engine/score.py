@@ -78,6 +78,13 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # Adjust our matchup score by how far the opponent's win% is above league average.
     standings = game.get("standings") or {}
     if standings:
+        # average only over teams in today's slate (normalized match) — the full map includes
+        # ~315 non-D1 / ~88 FCS programs whose win% dilutes league_avg and shrinks the SOS adj
+        slate = game.get("slate_teams") or []
+        if slate:
+            from .calibrate import _normalize_team
+            norm_slate = {_normalize_team(t) for t in slate if t}
+            standings = {k: v for k, v in standings.items() if _normalize_team(k) in norm_slate}
         opp_rec = standings.get(opp, {})
         if opp_rec.get("win_pct") is not None:
             league_avg = sum(t.get("win_pct", 0.5) for t in standings.values()) / max(len(standings), 1)
@@ -383,6 +390,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
             side_game["standings"] = game.get("standings") or {}
             side_game["rating_name_map"] = game.get("rating_name_map")
+            side_game["slate_teams"] = game.get("slate_teams") or []
             side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
             side_game["home_team"] = ev.get("home_team", "")
             side_game["away_team"] = ev.get("away_team", "")

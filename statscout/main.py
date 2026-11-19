@@ -448,6 +448,9 @@ def run(cfg, notify=True):
             ctx["public_betting_pct"] = _pb.load_public_pct()
         except Exception:
             pass
+        slate_teams = sorted({t for ev in events for t in (ev.get("home_team"), ev.get("away_team")) if t})
+        for ev in events:
+            ev.setdefault("game", {})["slate_teams"] = slate_teams
         if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "icehockey_nhl", "basketball_nba", "basketball_ncaab"):
             try:
                 from statscout.fetch import context as _ctx
