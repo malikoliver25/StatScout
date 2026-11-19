@@ -170,7 +170,7 @@ def bluesky_signals(league_key, limit=25):
     kw_re = re.compile(r"\b(?:" + "|".join(re.escape(k) + r"\b" for k in BSKY_SIGNAL_KW) + r")", re.I)
     out = []
     try:
-        for handle in BSKY_ACCOUNTS.get(league_key, []):
+        for handle in BSKY_ACCOUNTS.get(league_key, [])[:3]:  # cap at 3 accounts/league — each is one HTTP call
             if not handle or not handle.replace('.', '').replace('_', '').isalnum():
                 continue  # skip placeholder/non-handle entries
             try:

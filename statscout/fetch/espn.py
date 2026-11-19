@@ -137,9 +137,10 @@ def event_odds(league_key, event_id, competition_id, provider_id="100"):
     return out
 
 
-def teams(league_key):
+def teams(league_key, limit=None):
     sport, lg = SPORT_MAP[league_key]
-    d = _safe(_get, f"{SITE}/{sport}/{lg}/teams")
+    q = f"?limit={limit}" if limit else ""
+    d = _safe(_get, f"{SITE}/{sport}/{lg}/teams{q}")
     if not d:
         return []
     return d.get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", [])
@@ -222,7 +223,9 @@ def team_cities(league_key):
     """Map team displayName -> city name. ONE HTTP call (teams list), cached 24h.
     Weather then uses CITY_COORDS centroid — no per-team venue fetches."""
     import time as _t
-    cached = getattr(team_cities, "_cache", None)
+    if not hasattr(team_cities, "_cache"):
+        team_cities._cache = {}
+    cached = team_cities._cache.get(league_key)  # key by league — one shared cache poisoned every league with the first one's map
     if cached and _t.time() - cached[0] < 86400:
         return cached[1]
     sport, lg = SPORT_MAP[league_key]
@@ -238,7 +241,7 @@ def team_cities(league_key):
                 out[name] = t.get("location") or name
     except Exception:
         pass
-    team_cities._cache = (_t.time(), out)
+    team_cities._cache[league_key] = (_t.time(), out)
     return out
 
 

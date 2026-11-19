@@ -107,9 +107,11 @@ class _ROGuard:
 
 def connect(path="statscout.db"):
     """create-then-open: sqlite's default connect() creates the file, but on some overlay mounts
-    the created file inherits a read-only mode; touch it explicitly first, then open normally"""
+    the created file inherits a read-only mode; touch it explicitly first, chmod it writable,
+    then open normally"""
     if not os.path.exists(path):
         open(path, "a").close()
+    os.chmod(path, 0o644)  # cache-restored files can arrive read-only; we need to write
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     init_schema(db)

@@ -77,12 +77,16 @@ def _rest_days(sport, days_back=4):
     result = (last_game, density, last_city)
     _rest_days._cache[sport] = (_t.time(), result)
     return result
-def _next_games(sport):
+def _next_games(sport, only_teams=None):
+    from .engine.calibrate import _normalize_team
     """Map team displayName -> (next_game_date, next_opponent_displayName, days_until) using
     each team's ESPN schedule endpoint. Only events strictly AFTER today count as 'next'.
-    One HTTP call per team per sport, cached 6h alongside _rest_days."""
+    Pass only_teams (set of displayNames in today's slate) to cap the HTTP fan-out —
+    without it, NCAAB (~350 teams) would make 350 sequential calls and blow the job runtime.
+    Cached 6h alongside _rest_days (cache key includes only_teams)."""
     import time as _t
-    cached = getattr(_next_games, "_cache", {}).get(sport)
+    cache_key = (sport, frozenset(only_teams) if only_teams else None)
+    cached = getattr(_next_games, "_cache", {}).get(cache_key)
     if cached and _t.time() - cached[0] < 21600:
         return cached[1]
     import datetime as _dt
@@ -90,17 +94,25 @@ def _next_games(sport):
     today = _dt.date.today()
     out = {}
     try:
-        teams = _e.teams(sport) or []
+        teams = _e.teams(sport, limit=1000) or []  # MBB needs >50 — default endpoint caps at ~50; limit=1000 gets all 365
+        todo = []
         for t in teams:
             team = t.get("team", {})
             disp = team.get("displayName", "")
             tid = team.get("id")
             if not disp or not tid:
                 continue
+            if only_teams and _normalize_team(disp) not in {_normalize_team(t) for t in only_teams}:
+                continue  # only fetch schedules for teams in today's slate (normalized name match — Odds API vs ESPN display names differ)
+            todo.append((disp, tid))
+        # parallel fetch: per-team schedule calls are the latency bottleneck (~1.8s each sequential)
+        from concurrent.futures import ThreadPoolExecutor
+        def _fetch_one(item):
+            disp, tid = item
             try:
-                d = _e._safe(_e._get, f"{_e.WEB}/{  _e.SPORT_MAP[sport][0]}/{_e.SPORT_MAP[sport][1]}/teams/{tid}/schedule")
+                d = _e._safe(_e._get, f"{_e.WEB}/{_e.SPORT_MAP[sport][0]}/{_e.SPORT_MAP[sport][1]}/teams/{tid}/schedule")
                 if not d:
-                    continue
+                    return disp, None
                 best = None
                 for ev in d.get("events", []):
                     ed = ev.get("date", "")
@@ -112,23 +124,25 @@ def _next_games(sport):
                         continue  # only strictly-future games count as "next"
                     if best is None or ev_day < best[0]:
                         comp = (ev.get("competitions") or [{}])[0]
-                        comps = comp.get("competitors", [])
                         opp_name = ""
-                        for c in comps:
+                        for c in comp.get("competitors", []):
                             nm = c.get("team", {}).get("displayName", "")
                             if nm and nm != disp:
                                 opp_name = nm
                                 break
                         best = (ev_day, opp_name)
+                return disp, best
+            except Exception:
+                return disp, None
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for disp, best in ex.map(_fetch_one, todo):
                 if best:
                     out[disp] = (best[0].isoformat(), best[1], (best[0] - today).days)
-            except Exception:
-                continue
     except Exception:
         pass
     if not hasattr(_next_games, "_cache"):
         _next_games._cache = {}
-    _next_games._cache[sport] = (_t.time(), out)
+    _next_games._cache[cache_key] = (_t.time(), out)
     return out
 def match_espn_event(sport, odds_event_id):
     """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
@@ -440,7 +454,8 @@ def run(cfg, notify=True):
                 import re
                 cities = espn.team_cities(sport)  # 1 HTTP call, 24h cached
                 rest_map, density_map, last_city_map = _rest_days(sport)
-                next_map = _next_games(sport)  # team -> (date, next_opp, days_until), 6h cache
+                slate_teams = {t for ev in events for t in (ev.get("home_team"), ev.get("away_team")) if t}
+                next_map = _next_games(sport, only_teams=slate_teams)  # cap HTTP fan-out to today's slate only
                 for ev in events:
                     home = ev.get("home_team", "")
                     city = cities.get(home, "")
@@ -520,7 +535,7 @@ def run(cfg, notify=True):
         ctx["news_items"] = news_items  # full per-sport news list for LLM fact-building
         # Google News RSS team-specific injury/news lookups (free, no key)
         try:
-            for ev in events:
+            for ev in events[:1]:  # cap the ~1s/query Google News fan-out — first event only
                 teams = [t for t in (ev.get("_teams") or ev.get("game", {}).get("teams", "")).split(" vs ") if t]
                 for team in teams[:2]:
                     gn = context.google_news_rss(f"{team} injury")[:3]
