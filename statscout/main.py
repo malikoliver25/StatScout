@@ -772,13 +772,22 @@ def run(cfg, notify=True):
     if min_price is not None:
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) <= min_price]
     eligible = [c for c in eligible if not c.get("stale_odds")]  # stale market data (>5min) -> drop, don't score
-    # Rank per config: win_prob = most-likely winners first; edge = biggest model-vs-market gap.
+    # Rank per config: win_prob = most-likely winners first; edge = biggest gap.
+    # Key-number lines (right side of 3/7 etc.) get a small boost as tiebreak — high-ROI per key-number economics.
     # NOTE: model_prob is the model's opinion, not a measured win rate until the ledger has 100+ graded picks.
     rank_by = cfg.get("rank_by", "win_prob")
+    def _kn_boost(c):
+        pt = c.get("point")
+        if pt is None:
+            return 0.0
+        keys = picks_mod.key_numbers_for(c.get("sport", ""))
+        if not keys:
+            return 0.0
+        return 0.02 if min(abs(abs(pt) - k) for k in keys) <= 0.5 else 0.0
     if rank_by == "edge":
-        final = sorted(eligible, key=lambda c: (c["edge"], c["model_prob"]), reverse=True)
+        final = sorted(eligible, key=lambda c: (c["edge"] + _kn_boost(c), c["model_prob"]), reverse=True)
     else:
-        final = sorted(eligible, key=lambda c: (c["model_prob"], c["edge"]), reverse=True)
+        final = sorted(eligible, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
 
     # one pick per event (best market per event) so the digest isn't 10 copies of one game
     seen, deduped = set(), []

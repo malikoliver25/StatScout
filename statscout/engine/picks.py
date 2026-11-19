@@ -131,17 +131,16 @@ def key_numbers_for(sport: str) -> list[float]:
     return list(om.KEY_NUMBERS.get(sport, []) or [])
 
 
-def key_number_picks(cands: list[dict], sport: str, n: int = 5) -> list[dict]:
-    """Rank picks that cross key numbers by edge."""
-    keys = key_numbers_for(sport)
-    if not keys:
-        return []
+def key_number_picks(cands: list[dict], sport: str = "", n: int = 5) -> list[dict]:
+    """Rank picks whose line is at/near a key number for the pick's OWN sport (mixed-slate safe)."""
     def key_edge(c):
         pt = c.get("point")
         if pt is None:
             return 0.0
-        # pick score is higher when line is closer to a key number
-        return -min(abs(pt - k) for k in keys)
+        keys = key_numbers_for(c.get("sport") or sport)
+        if not keys:
+            return 0.0
+        return -min(abs(abs(pt) - k) for k in keys)  # point is signed (-3.0); keys are positive margins
     scored = [(c, key_edge(c)) for c in cands if c.get("point") is not None]
     scored.sort(key=lambda x: (x[1], x[0]["edge"]), reverse=True)
     return [c for c, _ in scored[:n]]
