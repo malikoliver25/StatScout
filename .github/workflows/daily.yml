@@ -3,6 +3,7 @@ on:
   schedule:
     - cron: "0 14 * * *"   # 9am ET morning digest before day games
     - cron: "0 21 * * *"   # 5pm ET refresh before primetime/night games
+    - cron: "0 13 * * 1"   # Monday 8am ET weekly backtest report
   workflow_dispatch:
 
 permissions: read-all
@@ -75,3 +76,21 @@ jobs:
           if age_h > 26:
               raise SystemExit(f'LEDGER STALE: newest row {age_h:.1f}h > 26h — scheduled workflow may be disabled (60d inactivity) or failing silently')
           "
+
+  weekly-backtest:
+    runs-on: ubuntu-latest
+    needs: run
+    if: github.event.schedule == '0 13 * * 1' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: statscout.db
+          key: statscout-db-weekly-backtest-${{ github.run_id }}
+          restore-keys: |
+            statscout-db
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m statscout.cli backtest --days 30

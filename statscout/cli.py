@@ -21,6 +21,7 @@ def main():
     ap.add_argument("--point", type=float, default=None)
     ap.add_argument("--sport", default="")  # sport for took command
     ap.add_argument("--stake", type=float, default=0)  # units risked for took command
+    ap.add_argument("--days", type=int, default=30)     # lookback window for backtest
     args = ap.parse_args()
     cfg = load_config(args.config)
 

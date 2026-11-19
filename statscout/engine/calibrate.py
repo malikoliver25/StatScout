@@ -551,7 +551,7 @@ def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
     rows = db.execute(
         """
         SELECT p.event_id, p.market, p.outcome, p.entry_price, p.entry_point,
-               p.model_prob, p.implied_prob, p.edge, p.result, p.units
+               p.model_prob, p.implied_prob, p.edge, p.result, p.units, p.clv_delta, p.sport
         FROM picks p
         WHERE p.result IS NOT NULL
           AND p.ts >= strftime('%s', 'now', ? || ' days')
@@ -568,6 +568,35 @@ def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
     edges = [r["edge"] for r in rows if r["edge"] is not None]
     clvs = [r["clv_delta"] for r in rows if r["clv_delta"] is not None]
 
+    # per-edge-bin breakdown: which edge ranges actually pay
+    bins = [(0.0, 0.02), (0.02, 0.04), (0.04, 0.08), (0.08, 1.0)]
+    by_bin = {}
+    for lo, hi in bins:
+        sel = [r for r in rows if r["edge"] is not None and lo <= r["edge"] < hi]
+        if not sel:
+            continue
+        w = sum(1 for r in sel if (r["result"] or "").strip().lower() == "win")
+        u = sum(r["units"] or 0 for r in sel)
+        by_bin[f"[{lo:.2f},{hi:.2f})"] = {"n": len(sel), "win_rate": round(w / len(sel), 3), "units": round(u, 2)}
+    # per-sport breakdown
+    by_sport = {}
+    for r in rows:
+        sp = r["sport"] if "sport" in r.keys() else "?"
+        # rows query doesn't select sport; add it
+    by_sport = {}
+    rows2 = db.execute(
+        """SELECT p.sport, p.result, p.units, p.edge FROM picks p
+           WHERE p.result IS NOT NULL AND p.ts >= strftime('%s','now', ? || ' days')""",
+        (-days_back,),
+    ).fetchall()
+    for r in rows2:
+        sp = r["sport"] or "?"
+        d = by_sport.setdefault(sp, {"n": 0, "w": 0, "units": 0.0})
+        d["n"] += 1
+        if (r["result"] or "").strip().lower() == "win":
+            d["w"] += 1
+        d["units"] += r["units"] or 0
+    by_sport = {sp: {"n": d["n"], "win_rate": round(d["w"] / d["n"], 3) if d["n"] else None, "units": round(d["units"], 2)} for sp, d in by_sport.items()}
     return {
         "n_picks": n,
         "win_rate": wins / n,
@@ -575,6 +604,8 @@ def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
         "avg_units": (sum(units) / len(units)) if units else None,
         "avg_edge": (sum(edges) / len(edges)) if edges else None,
         "clv_pct": (sum(1 for c in clvs if c > 0) / len(clvs)) if clvs else None,
+        "by_edge_bin": by_bin,
+        "by_sport": by_sport,
     }
 
 

@@ -561,7 +561,7 @@ def run(cfg, notify=True):
             continue
         sport_cands = score.score_slate(events, ctx, weights, db=db)
         for c in sport_cands:
-            c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density")}
+            c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density"), "travel_miles": c.get("_side_travel_miles")}
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
             c["side_team"] = c["side"]
             c["opponent"] = next((t for t in teams if t != c["side"]), "")
@@ -572,24 +572,24 @@ def run(cfg, notify=True):
                     c["ctx"]["steam_lag_min"] = lag   # measured last_update lag -> steam/stale-line play 2
             except Exception:
                 pass
-        # Stale-data guard (framework: feed delayed >5min during game windows -> don't score).
-        # Use last_update (the BOOK's timestamp), not our local ts — every snapshot is written
-        # in the same run so MAX(ts) is always ~now and never stale.
-        try:
-            row = db.execute(
-                "SELECT MAX(last_update) AS newest_lu FROM odds_snapshots WHERE event_id=?",
-                (c["event_id"],),
-            ).fetchone()
-            lu = (row or {}).get("newest_lu") if row else None
-            if lu:
-                from datetime import datetime as _dt_lu
-                lu_dt = _dt_lu.fromisoformat(lu.replace("Z", "+00:00"))
-                age_min = (time.time() - lu_dt.timestamp()) / 60.0
-                if age_min > 5:
-                    c["stale_odds"] = True
-                    c["ctx"]["stale_odds_min"] = round(age_min, 1)
-        except Exception:
-            pass
+            # Stale-data guard (framework: feed delayed >5min during game windows -> don't score).
+            # Use last_update (the BOOK's timestamp), not our local ts — every snapshot is written
+            # in the same run so MAX(ts) is always ~now and never stale.
+            try:
+                row = db.execute(
+                    "SELECT MAX(last_update) AS newest_lu FROM odds_snapshots WHERE event_id=?",
+                    (c["event_id"],),
+                ).fetchone()
+                lu = (row or {}).get("newest_lu") if row else None
+                if lu:
+                    from datetime import datetime as _dt_lu
+                    lu_dt = _dt_lu.fromisoformat(lu.replace("Z", "+00:00"))
+                    age_min = (time.time() - lu_dt.timestamp()) / 60.0
+                    if age_min > 5:
+                        c["stale_odds"] = True
+                        c["ctx"]["stale_odds_min"] = round(age_min, 1)
+            except Exception:
+                pass
         cands.extend(sport_cands)
     # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
     # the whole upcoming slate (NFL midweek = days out); those prices are stale by game time.
@@ -629,17 +629,6 @@ def run(cfg, notify=True):
     key_picks = picks_mod.key_number_picks(cands, cands[0].get("sport", "") if cands else "", n=5) if cands else []
     for c in key_picks:
         c["key_number"] = True
-    # Alternate lines for top picks
-    alt_cap = cfg.get("alt_lines_cap", 0)
-    alt_spent = 0
-    if alt_cap > 0:
-        for c in cands[:alt_cap]:
-            alt = odds_api.alternate_lines(db, c["sport"], c["event_id"], cfg["my_books"], budget=budget - alt_spent, credits=min(3, alt_cap - alt_spent))
-            if alt:
-                alts = picks_mod.key_number_alt_lines(cands, alt, c["sport"])
-                if alts:
-                    c["alt_lines"] = alts[:3]
-                    alt_spent += 3
     # Win-rate calibration
     # displayed win% matches historical reality, not just the model's opinion.
     cands = [dict(c, model_prob=calibrate.calibrate(db, c["model_prob"]),
@@ -832,6 +821,17 @@ def run(cfg, notify=True):
         if len(deduped) == 10:
             break
     final = deduped
+    # Alternate lines for top FINAL picks (after selection/filtering)
+    alt_cap = cfg.get("alt_lines_cap", 0)
+    alt_spent = 0
+    if alt_cap > 0:
+        for c in final[:alt_cap]:
+            alt = odds_api.alternate_lines(db, c["sport"], c["event_id"], cfg["my_books"], budget=budget - alt_spent, credits=min(3, alt_cap - alt_spent))
+            if alt:
+                alts = picks_mod.key_number_alt_lines(final, alt, c["sport"])
+                if alts:
+                    c["alt_lines"] = alts[:3]
+                    alt_spent += 3
     max_prop_price = cfg.get("max_prop_price")
     prop_min_edge = cfg.get("props_min_edge", cfg["weights"].get("props_min_edge", 0.0))
     # per-event context notes: ONLY this event's teams' injuries + headlines (no cross-game leakage)

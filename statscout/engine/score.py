@@ -50,11 +50,6 @@ REST_PENALTY = {
     1: 0.08,   # 1 day rest
     2: 0.03,   # 2 days rest
 }
-TRAVEL_PENALTY = {
-    "same_tz": 0.0,
-    "cross_tz": 0.04,   # cross time zone
-    "international": 0.08,  # international travel
-}
 
 
 def trend_gate_ok(checks: list[bool]) -> bool:
@@ -423,6 +418,6 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
                 "single_book_fallback": bool(ev.get("single_book_fallback")),
                 "category_scores": scores,
-                "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"),
+                "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"),
             })
     return out
