@@ -77,6 +77,69 @@ def _rest_days(sport, days_back=4):
     result = (last_game, density, last_city)
     _rest_days._cache[sport] = (_t.time(), result)
     return result
+
+
+def _team_history(sport, days_back=45, last_n=10):
+    """Walk ESPN scoreboards back `days_back` days (parallel, 8 workers — 45 days ≈ 6 rounds,
+    measured 120 days in ~5s) and build per-team history:
+    {team: {"last10_win_pct", "h2h": {opp: (w,l)}, "home_win_pct", "away_win_pct"}}.
+    Cached 6h in-process. Only final events (scores present) count."""
+    import time as _t
+    cached = getattr(_team_history, "_cache", {}).get(sport)
+    if cached and _t.time() - cached[0] < 21600:
+        return cached[1]
+    import datetime as _dt
+    from statscout.fetch import espn as _e
+    from .engine.calibrate import _normalize_team
+    today = _dt.date.today()
+    games = {}  # norm_team -> list of (date, opp_norm, won, was_home) newest-first
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        offsets = list(range(0, days_back))
+        def _fetch_day(off):
+            d = (today - _dt.timedelta(days=off)).strftime("%Y%m%d")
+            return d, _e.scoreboard(sport, d) or {}
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for d, sb in ex.map(_fetch_day, offsets):
+                for ev in sb.get("events", []):
+                    for comp in ev.get("competitions", []):
+                        comps = comp.get("competitors", [])
+                        if len(comps) < 2:
+                            continue
+                        try:
+                            s0, s1 = float(comps[0].get("score")), float(comps[1].get("score"))
+                        except (TypeError, ValueError):
+                            continue  # not final — skip
+                        n0 = _normalize_team(comps[0].get("team", {}).get("displayName", ""))
+                        n1 = _normalize_team(comps[1].get("team", {}).get("displayName", ""))
+                        if not n0 or not n1:
+                            continue
+                        h0 = comps[0].get("homeAway") == "home"
+                        games.setdefault(n0, []).append((d, n1, s0 > s1, h0))
+                        games.setdefault(n1, []).append((d, n0, s1 > s0, not h0))
+    except Exception:
+        pass
+    out = {}
+    for team, gs in games.items():
+        last = gs[:last_n]
+        wins = sum(1 for g in last if g[2])
+        home = [g for g in gs if g[3]]
+        away = [g for g in gs if not g[3]]
+        h2h = {}
+        for g in gs:
+            w, l = h2h.get(g[1], (0, 0))
+            h2h[g[1]] = (w + (1 if g[2] else 0), l + (0 if g[2] else 1))
+        out[team] = {
+            "last10_win_pct": wins / len(last) if last else None,
+            "h2h": h2h,
+            "home_win_pct": (sum(1 for g in home if g[2]) / len(home)) if home else None,
+            "away_win_pct": (sum(1 for g in away if g[2]) / len(away)) if away else None,
+            "games_seen": len(gs),
+        }
+    if not hasattr(_team_history, "_cache"):
+        _team_history._cache = {}
+    _team_history._cache[sport] = (_t.time(), out)
+    return out
 def _next_games(sport, only_teams=None):
     from .engine.calibrate import _normalize_team
     """Map team displayName -> (next_game_date, next_opponent_displayName, days_until) using
@@ -446,6 +509,15 @@ def run(cfg, notify=True):
         slate_teams = sorted({t for ev in events for t in (ev.get("home_team"), ev.get("away_team")) if t})
         for ev in events:
             ev.setdefault("game", {})["slate_teams"] = slate_teams
+        try:
+            hist = _team_history(sport)
+            from .engine.calibrate import _normalize_team
+            norm_hist = {_normalize_team(k): v for k, v in hist.items()}
+            for ev in events:
+                g = ev.setdefault("game", {})
+                g["team_history"] = {t: norm_hist.get(_normalize_team(t)) for t in slate_teams if _normalize_team(t) in norm_hist}
+        except Exception:
+            pass
         if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "icehockey_nhl", "basketball_nba", "basketball_ncaab"):
             try:
                 from statscout.fetch import context as _ctx

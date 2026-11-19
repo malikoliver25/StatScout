@@ -76,27 +76,44 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     s["matchup"] = base
     # opponent quality (SOS-lite): a team's record is only as good as its opponents.
     # Adjust our matchup score by how far the opponent's win% is above league average.
+    from .calibrate import _normalize_team
     standings = game.get("standings") or {}
     if standings:
         # average only over teams in today's slate (normalized match) — the full map includes
         # ~315 non-D1 / ~88 FCS programs whose win% dilutes league_avg and shrinks the SOS adj
+        norm_standings = {_normalize_team(k): v for k, v in standings.items()}
         slate = game.get("slate_teams") or []
         if slate:
-            from .calibrate import _normalize_team
             norm_slate = {_normalize_team(t) for t in slate if t}
-            standings = {k: v for k, v in standings.items() if _normalize_team(k) in norm_slate}
-        opp_rec = standings.get(opp, {})
+            norm_standings = {k: v for k, v in norm_standings.items() if k in norm_slate}
+        opp_rec = norm_standings.get(_normalize_team(opp), {})
         if opp_rec.get("win_pct") is not None:
-            league_avg = sum(t.get("win_pct", 0.5) for t in standings.values()) / max(len(standings), 1)
+            league_avg = sum(t.get("win_pct", 0.5) for t in norm_standings.values()) / max(len(norm_standings), 1)
             opp_adj = opp_rec.get("win_pct", 0.5) - league_avg
             base = max(0.0, min(1.0, base + 0.15 * opp_adj))
+        st_rec = norm_standings.get(_normalize_team(st), {})
+    else:
+        st_rec = {}
     # Eliminated teams (no playoff seed, far out of race) may tank/rest — small penalty on picking them.
-    if standings:
-        st_rec = standings.get(st, {})
-        gb = st_rec.get("games_behind")
-        if st_rec.get("playoff_seed") is None and st_rec.get("win_pct", 0.5) < 0.35 and isinstance(gb, (int, float)) and gb > 20:
-            base = max(0.0, base - 0.08)
-    s["matchup"] = base
+    if st_rec.get("playoff_seed") is None and st_rec.get("win_pct", 0.5) < 0.35 and isinstance(st_rec.get("games_behind"), (int, float)) and st_rec["games_behind"] > 20:
+        base = max(0.0, base - 0.08)
+    # history adjustments (almanac): H2H record vs this opponent, last-10 form, home/away split
+    hist = game.get("team_history") or {}
+    hist = {(_normalize_team(k) if k == k.lower() else k): v for k, v in hist.items()}  # accept both raw and normalized keys
+    st_h = hist.get(st) or hist.get(_normalize_team(st)) or {}
+    opp_h = hist.get(opp) or hist.get(_normalize_team(opp)) or {}
+    h2h_map = {_normalize_team(k): v for k, v in (st_h.get("h2h") or {}).items()}
+    h2h = h2h_map.get(_normalize_team(opp))
+    if h2h and sum(h2h) >= 3:  # min 3 meetings to count
+        base += 0.10 * ((h2h[0] - h2h[1]) / sum(h2h))  # H2H win-rate diff in [-1,1] -> up to ±0.10
+    if st_h.get("last10_win_pct") is not None and (st_h.get("games_seen") or 0) >= 5:
+        base += 0.06 * (st_h["last10_win_pct"] - 0.5) * 2  # last-10 form vs .500 -> ±0.06
+    role = game.get("side_role", "")
+    if role == "home" and st_h.get("home_win_pct") is not None:
+        base += 0.04 * (st_h["home_win_pct"] - 0.5) * 2
+    elif role == "away" and st_h.get("away_win_pct") is not None:
+        base += 0.04 * (st_h["away_win_pct"] - 0.5) * 2
+    s["matchup"] = max(0.0, min(1.0, base))
 
     # category 2 context: rest/travel/weather/venue + trend gate
     ctx_score = game.get("context", 0.5)
@@ -391,6 +408,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game["standings"] = game.get("standings") or {}
             side_game["rating_name_map"] = game.get("rating_name_map")
             side_game["slate_teams"] = game.get("slate_teams") or []
+            side_game["team_history"] = game.get("team_history") or {}
             side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
             side_game["home_team"] = ev.get("home_team", "")
             side_game["away_team"] = ev.get("away_team", "")
