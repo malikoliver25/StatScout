@@ -269,7 +269,7 @@ def boxscore_player_stats(league_key, espn_event_id):
     sport, lg = SPORT_MAP[league_key]
     out = {}
     try:
-        d = _safe(_get, f"{WEB.replace('site/v2', 'v2') if False else 'https://site.web.api.espn.com/apis/site/v2/sports'}/{sport}/{lg}/summary?event={espn_event_id}")
+        d = _safe(_get, f"{WEB}/{sport}/{lg}/summary?event={espn_event_id}")
         if not d:
             return {}
         for team in (d.get("boxscore", {}).get("players") or []):
