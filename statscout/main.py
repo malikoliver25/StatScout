@@ -738,6 +738,14 @@ def run(cfg, notify=True):
         delta = clv_mod.clv_delta(p["entry_price"], close["price"], p["market"], p["entry_point"], close["point"])
         db.execute("UPDATE picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=? WHERE id=?",
                    (close["price"], time.time(), delta, p["id"]))
+    # Mark clv_excluded=1 for open picks whose event already started but has no Pinnacle close —
+    # excluded from CLV% per framework rule (never measure against a different book).
+    db.execute(
+        """UPDATE picks SET clv_excluded=1 WHERE clv_delta IS NULL AND result IS NULL
+           AND event_id IN (SELECT DISTINCT event_id FROM odds_snapshots
+                            WHERE commence_time IS NOT NULL AND datetime(commence_time) < datetime('now'))
+           AND event_id NOT IN (SELECT DISTINCT event_id FROM odds_snapshots WHERE book='pinnacle')"""
+    )
     # backfill CLV for prop_picks from latest Pinnacle close snapshot
     for p in db.execute("SELECT id, event_id, market, side, price, point FROM prop_picks WHERE clv_delta IS NULL"):
         close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["side"])
