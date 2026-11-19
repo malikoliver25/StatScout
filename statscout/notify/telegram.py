@@ -69,7 +69,12 @@ def fmt_pick(p: dict) -> str:
     """Minimal readable block: team/player + market(+line), win%, one-sentence why."""
     mkt = _mkt_label(p.get("market", "h2h"))
     pt = p.get("point")
-    line = f" {pt:+.1f}" if pt is not None else ""  # always signed: +10.5 vs -10.5 is a different bet
+    if pt is None:
+        line = ""
+    elif p.get("market") == "spreads":
+        line = f" {pt:+.1f}"  # signed: +10.5 vs -10.5 are different bets
+    else:
+        line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}"  # totals have no sign
     why = (p.get("reason") or "model vs market").split(" | ")[0]  # reason_for appends the math; line already shows it
     ev = p.get("event_label") or p.get("_teams") or ""
     evtxt = f" [{ev}]" if ev else ""
