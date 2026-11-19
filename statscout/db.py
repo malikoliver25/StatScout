@@ -101,12 +101,16 @@ CREATE INDEX IF NOT EXISTS idx_credit_ts ON credit_log(ts);
 
 def prune(db, days=7):
     """Delete snapshots older than `days` — the Actions cache restores the db across runs, so
-    odds_snapshots grows unbounded without this. picks/credit_log are the ledger: never pruned."""
+    odds_snapshots grows unbounded without this. picks/credit_log are the ledger: never pruned.
+    Skips quietly if another process holds the write lock (prune is hygiene, not correctness)."""
     import time as _t
     cutoff = _t.time() - days * 86400
-    db.execute("DELETE FROM odds_snapshots WHERE ts < ?", (cutoff,))
-    db.execute("DELETE FROM seen_news WHERE ts < ?", (cutoff,))
-    db.commit()
+    try:
+        db.execute("DELETE FROM odds_snapshots WHERE ts < ?", (cutoff,))
+        db.execute("DELETE FROM seen_news WHERE ts < ?", (cutoff,))
+        db.commit()
+    except sqlite3.OperationalError:
+        pass
 
 class _ROGuard:
     """Wraps a sqlite connection; on OperationalError (readonly/disk I/O from killed writers),
@@ -127,7 +131,11 @@ def connect(path="statscout.db"):
     if not os.path.exists(path):
         open(path, "a").close()
     os.chmod(path, 0o644)  # cache-restored files can arrive read-only; we need to write
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=30)  # busy timeout: concurrent cron + manual cli must not lock each other out
+    try:
+        db.execute("PRAGMA journal_mode=WAL")  # needs exclusive access briefly; skip if another process holds the db
+    except sqlite3.OperationalError:
+        pass
     db.row_factory = sqlite3.Row
     init_schema(db)
     return _ROGuard(db, path)
