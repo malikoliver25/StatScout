@@ -605,7 +605,7 @@ def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
             d["w"] += 1
         d["units"] += r["units"] or 0
     leaks = sorted(
-        ((t, d) for t, d in by_opp.items() if d["n"] >= 5 and d["w"] / d["n"] > 0.65 and d["units"] < -1.0),
+        ((t, d) for t, d in by_opp.items() if d["n"] >= 10 and d["w"] / d["n"] > 0.65 and d["units"] < -1.0),
         key=lambda kv: kv[1]["units"],
     )
     leak_opponents = {t: {"n": d["n"], "opp_cover_rate": round(d["w"] / d["n"], 3), "our_units": round(d["units"], 2)} for t, d in leaks[:15]}
