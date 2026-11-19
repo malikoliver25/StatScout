@@ -750,6 +750,11 @@ def grade_prop_picks(db) -> dict:
             if not pstats:
                 skipped += 1
                 continue
+            if pstats.get("_dnp"):
+                # DNP: prop voids per house rules — push with 0 units, not a loss
+                db.execute("UPDATE prop_picks SET result='push', units=0 WHERE id=?", (r["id"],))
+                graded += 1
+                continue
             mkt = r["market"] or ""
             if mkt == "player_points":
                 actual = float(pstats.get("PTS") or 0)

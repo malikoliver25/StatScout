@@ -281,7 +281,9 @@ def boxscore_player_stats(league_key, espn_event_id):
                 if not pname:
                     continue
                 stats = a.get("stats") or []
-                out[pname] = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
+                entry = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
+                entry["_dnp"] = bool(a.get("didNotPlay")) or "DNP" in str(a.get("reason") or "").upper()
+                out[pname] = entry
     except Exception:
         pass
     _BOX_CACHE[(league_key, espn_event_id)] = (_t.time(), out)
