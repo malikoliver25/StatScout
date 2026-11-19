@@ -140,12 +140,12 @@ def mlb_pitcher_stats(season=2026, min_bf=200):
             for s in split.get("splits", []):
                 st = s.get("stat", {})
                 bf = st.get("battersFaced") or 0
-                if bf < min_bf:
-                    continue
+                ip = float(st.get("inningsPitched") or 0)
+                if bf < min_bf or ip < 30:
+                    continue  # BF floor + IP floor (>=30): a 4.0-IP reliever has a wild FIP
                 name = (s.get("player", {}).get("fullName") or "").lower()
                 if not name:
                     continue
-                ip = float(st.get("inningsPitched") or 0)
                 hr, bb, hbp, k = st.get("homeRuns") or 0, st.get("baseOnBalls") or 0, st.get("hitByPitch") or 0, st.get("strikeOuts") or 0
                 fip = ((13*hr + 3*(bb+hbp) - 2*k) / ip + 3.20) if ip > 0 else None
                 out[name] = {
