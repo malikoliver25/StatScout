@@ -98,12 +98,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     if st_rec.get("playoff_seed") is None and st_rec.get("win_pct", 0.5) < 0.35 and isinstance(st_rec.get("games_behind"), (int, float)) and st_rec["games_behind"] > 20:
         base = max(0.0, base - 0.08)
     # history adjustments (almanac): H2H record vs this opponent, last-10 form, home/away split
+    # canonical shape: team_history is keyed by raw slate team name (main.py); h2h inner keys are normalized there
     hist = game.get("team_history") or {}
-    hist = {(_normalize_team(k) if k == k.lower() else k): v for k, v in hist.items()}  # accept both raw and normalized keys
-    st_h = hist.get(st) or hist.get(_normalize_team(st)) or {}
-    opp_h = hist.get(opp) or hist.get(_normalize_team(opp)) or {}
-    h2h_map = {_normalize_team(k): v for k, v in (st_h.get("h2h") or {}).items()}
-    h2h = h2h_map.get(_normalize_team(opp))
+    st_h = hist.get(st) or {}
+    h2h = (st_h.get("h2h") or {}).get(_normalize_team(opp))
     if h2h and sum(h2h) >= 3:  # min 3 meetings to count
         base += 0.10 * ((h2h[0] - h2h[1]) / sum(h2h))  # H2H win-rate diff in [-1,1] -> up to ±0.10
     if st_h.get("last10_win_pct") is not None and (st_h.get("games_seen") or 0) >= 5:

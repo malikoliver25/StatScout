@@ -79,7 +79,7 @@ def _rest_days(sport, days_back=4):
     return result
 
 
-def _team_history(sport, days_back=45, last_n=10):
+def _team_history(sport, days_back=120, last_n=10):
     """Walk ESPN scoreboards back `days_back` days (parallel, 8 workers — 45 days ≈ 6 rounds,
     measured 120 days in ~5s) and build per-team history:
     {team: {"last10_win_pct", "h2h": {opp: (w,l)}, "home_win_pct", "away_win_pct"}}.
@@ -106,10 +106,15 @@ def _team_history(sport, days_back=45, last_n=10):
                         comps = comp.get("competitors", [])
                         if len(comps) < 2:
                             continue
+                        st_type = ((comp.get("status") or {}).get("type") or {})
+                        completed = st_type.get("completed") or st_type.get("state") == "post"
                         try:
                             s0, s1 = float(comps[0].get("score")), float(comps[1].get("score"))
+                            final = completed or (s0 > 0 or s1 > 0)  # 0-0/postponed with no status: skip; a real 0-shutout counts
                         except (TypeError, ValueError):
                             continue  # not final — skip
+                        if not final:
+                            continue
                         n0 = _normalize_team(comps[0].get("team", {}).get("displayName", ""))
                         n1 = _normalize_team(comps[1].get("team", {}).get("displayName", ""))
                         if not n0 or not n1:
@@ -512,10 +517,11 @@ def run(cfg, notify=True):
         try:
             hist = _team_history(sport)
             from .engine.calibrate import _normalize_team
-            norm_hist = {_normalize_team(k): v for k, v in hist.items()}
+            raw_hist = {_normalize_team(k): (k, v) for k, v in hist.items()}  # norm -> (raw name, rec)
             for ev in events:
                 g = ev.setdefault("game", {})
-                g["team_history"] = {t: norm_hist.get(_normalize_team(t)) for t in slate_teams if _normalize_team(t) in norm_hist}
+                # canonical shape: team_history keyed by the RAW slate team name
+                g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
         except Exception:
             pass
         if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "icehockey_nhl", "basketball_nba", "basketball_ncaab"):

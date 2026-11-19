@@ -310,7 +310,7 @@ def _normalize_team(name: str) -> str:
     import re
     n = name.lower().strip()
     n = re.sub(r"\s*\(.*\)\s*$", "", n)  # remove parentheticals like (NFL)
-    n = re.sub(r"\b(fc|sc|united|city|town|fc|rs|real)\b", "", n)
+    n = re.sub(r"\b(fc|sc|united|town|rs|real)\b", "", n)  # club suffixes only — NOT 'city' (Oklahoma City Thunder)
     n = re.sub(r"[^a-z0-9\s]", "", n)
     n = re.sub(r"\s+", " ", n).strip()
     # common abbreviation map
@@ -352,7 +352,7 @@ def _normalize_team(name: str) -> str:
         "car": "carolina", "nor": "new orleans", "tam": "tampa bay",
     }
     for ab, full in abbr.items():
-        n = n.replace(ab, full)
+        n = re.sub(r"\b" + re.escape(ab) + r"\b", full, n)  # word-boundary only — 'memphis' must not become 'memphiladelphia'
     n = re.sub(r"\s+", " ", n).strip()
     return n
 
