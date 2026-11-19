@@ -61,29 +61,6 @@ def calibrate(db, model_prob: float) -> float:
     return model_prob
 
 
-def calibration_table(db) -> list[dict]:
-    """Return per-bin stats for inspection/debugging: bin range, win rate, n."""
-    rows = db.execute(
-        "SELECT model_prob, result FROM picks WHERE result IS NOT NULL"
-    ).fetchall()
-    out = []
-    for i in range(len(BIN_EDGES) - 1):
-        lo, hi = BIN_EDGES[i], BIN_EDGES[i + 1]
-        n = 0
-        w = 0
-        for r in rows:
-            if lo <= r["model_prob"] < hi:
-                n += 1
-                if r["result"] and r["result"].strip().lower() == "win":
-                    w += 1
-        out.append(
-            {
-                "bin": f"{lo:.0%}-{hi:.0%}",
-                "n": n,
-                "win_rate": (w / n) if n else None,
-            }
-        )
-    return out
 
 
 # ---------------------------------------------------------------------------

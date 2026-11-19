@@ -11,31 +11,6 @@ def favorites(cands: list[dict], max_odds: float = -150) -> list[dict]:
     return sorted(favs, key=lambda c: (c["model_prob"], c["edge"]), reverse=True)  # win% first, edge breaks ties
 
 
-def value_mode(cands: list[dict], n: int = 10) -> list[dict]:
-    """Top-N by edge (model-vs-market gap) across ALL markets, at most one pick per event.
-    Sorting by edge first keeps heavy favorites (high model_prob, low edge) from crowding out real value."""
-    seen, out = set(), []
-    for c in sorted(cands, key=lambda c: (c["edge"], c["model_prob"]), reverse=True):
-        if c["event_id"] in seen:
-            continue
-        seen.add(c["event_id"])
-        out.append(c)
-        if len(out) == n:
-            break
-    return out
-
-
-def cross_game_parlay(cands: list[dict], legs: int = 3, min_edge: float = 0.0) -> list[dict]:
-    """Parlay legs from DIFFERENT games only; independence assumed (default)."""
-    seen, out = set(), []
-    for c in sorted([c for c in cands if c["edge"] >= min_edge], key=lambda c: c["edge"], reverse=True):
-        if c["event_id"] in seen:
-            continue
-        seen.add(c["event_id"])
-        out.append(c)
-        if len(out) == legs:
-            break
-    return out
 
 
 def reason_for(cand: dict, ctx: dict) -> str:
@@ -111,19 +86,6 @@ def event_summary(cand: dict, ctx: dict) -> str:
     return " ".join(sents[:3])
 
 
-def rank_props(prop_cands: list[dict], n: int = 8) -> list[dict]:
-    """DFS section: player props ranked by model win% (same ranking as main picks),
-    one best prop per player to avoid duplicates."""
-    seen, out = set(), []
-    for c in sorted(prop_cands, key=lambda c: (c["model_prob"], c["edge"]), reverse=True):
-        key = c.get("prop_player") or c["side"]
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(c)
-        if len(out) == n:
-            break
-    return out
 
 
 def key_numbers_for(sport: str) -> list[float]:
@@ -167,32 +129,6 @@ def key_number_alt_lines(cands: list[dict], alt_lines: list[dict], sport: str) -
     return matches
 
 
-def correlated_sgp(cands: list[dict], event_id: str, min_edge: float = 0.02) -> dict:
-    """Same-game parlay legs with correlation boost.
-    Groups player props from same event; flags positive correlation pairs."""
-    legs = [c for c in cands if c["event_id"] == event_id and c["edge"] >= min_edge]
-    # separate props by type
-    overs = [c for c in legs if "Over" in (c.get("side", ""))]
-    unders = [c for c in legs if "Under" in (c.get("side", ""))]
-    # same-team over + over = positive correlation (e.g., QB over + WR over)
-    correlated = []
-    for i, o1 in enumerate(overs):
-        for o2 in overs[i + 1:]:
-            correlated.append({
-                "legs": [o1, o2],
-                "correlation": "positive",
-                "note": "same-direction props (e.g. QB over + WR over)",
-            })
-    # over + under on opposing teams = negative correlation
-    for o in overs:
-        for u in unders:
-            correlated.append({
-                "legs": [o, u],
-                "correlation": "negative",
-                "note": "opposing over/under",
-            })
-    return {"event_id": event_id, "legs": legs, "correlated": correlated,
-            "warning": "SGP: correlation-warned, lower confidence, opt-in only"}
 
 
 def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:

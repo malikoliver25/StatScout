@@ -13,27 +13,14 @@ def mlb_schedule(date):
     return _get(f"https://statsapi.mlb.com/api/v1/schedule?sportId=1&date={date}")
 
 
-def mlb_boxscore(game_pk):
-    return _get(f"https://statsapi.mlb.com/api/v1/game/{game_pk}/boxscore")
 
 
 def nhl_scoreboard(date):
     return _get(f"https://api-web.nhle.com/v1/score/{date}")
 
 
-def nhl_schedule(date):
-    return _get(f"https://api-web.nhle.com/v1/schedule/{date}")
 
 
-def nhl_pbp(game_id):
-    return _get(f"https://api-web.nhle.com/v1/gamecenter/{game_id}/play-by-play")
-
-
-def balldontlie_players():
-    from ..secrets import BALLDONTLIE_API_KEY
-    if not BALLDONTLIE_API_KEY:
-        return None
-    return _get("https://api.balldontlie.io/v1/players", headers={"Authorization": BALLDONTLIE_API_KEY})
 
 
 _UMPIRE_CACHE = {}
@@ -102,62 +89,3 @@ def nhl_team_goalies(season_id=20262027):
     return out
 
 
-def nhl_starter_today(team_abbrev):
-    """Who is starting tonight for this team? From the daily goalie starters endpoint if
-    available, else None (caller falls back to season leader by gamesStarted)."""
-    try:
-        d = _get(f"https://api-web.nhle.com/v1/starting-goalies/{_get_today_ymd()}/nhl")
-        for g in d.get("goalies", []) if isinstance(d, dict) else []:
-            if g.get("teamAbbrev") == team_abbrev:
-                return g.get("firstName", {}).get("default", "") + " " + g.get("lastName", {}).get("default", "")
-    except Exception:
-        return None
-    return None
-
-
-def _get_today_ymd():
-    import datetime
-    return datetime.date.today().strftime("%Y-%m-%d")
-
-
-_MLB_PITCH_CACHE = {}
-
-
-def mlb_pitcher_stats(season=2026, min_bf=200):
-    """Map pitcher full name (lowercase) -> {fip, era, whip, k9, bb9, hr9, babip_allowed_proxy}.
-    FIP computed from components (statsapi 'season' split has HR/BB/HBP/K/IP):
-    FIP = (13*HR + 3*(BB+HBP) - 2*K)/IP + 3.20. Cached 24h. MLB is offseason in Nov so this
-    only activates when the league is active in the rotation."""
-    import time as _t
-    cached = _MLB_PITCH_CACHE.get(season)
-    if cached and _t.time() - cached[0] < 86400:
-        return cached[1]
-    out = {}
-    try:
-        url = f"https://statsapi.mlb.com/api/v1/stats?stats=season&group=pitching&sportId=1&season={season}&limit=500"
-        d = _get(url)
-        for split in d.get("stats", []):
-            for s in split.get("splits", []):
-                st = s.get("stat", {})
-                bf = st.get("battersFaced") or 0
-                ip = float(st.get("inningsPitched") or 0)
-                if bf < min_bf or ip < 30:
-                    continue  # BF floor + IP floor (>=30): a 4.0-IP reliever has a wild FIP
-                name = (s.get("player", {}).get("fullName") or "").lower()
-                if not name:
-                    continue
-                hr, bb, hbp, k = st.get("homeRuns") or 0, st.get("baseOnBalls") or 0, st.get("hitByPitch") or 0, st.get("strikeOuts") or 0
-                fip = ((13*hr + 3*(bb+hbp) - 2*k) / ip + 3.20) if ip > 0 else None
-                out[name] = {
-                    "fip": round(fip, 2) if fip else None,
-                    "era": st.get("era"),
-                    "whip": st.get("whip"),
-                    "k9": st.get("strikeoutsPer9Inn"),
-                    "bb9": st.get("baseOnBallsPer9"),
-                    "hr9": st.get("homeRunsPer9"),
-                    "batters_faced": bf,
-                }
-    except Exception:
-        pass
-    _MLB_PITCH_CACHE[season] = (_t.time(), out)
-    return out
