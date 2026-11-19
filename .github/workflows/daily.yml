@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: python -c "import os; from statscout.secrets import odds_api_keys, ODDS_API_KEY; print('KEYS:', len(odds_api_keys()), 'ODDS_API_KEY set:', bool(ODDS_API_KEY), 'len:', len(ODDS_API_KEY))"
+      - run: python -c "from statscout.secrets import odds_api_keys, ODDS_API_KEY; print('KEYS:', len(odds_api_keys()), 'ODDS_API_KEY set:', bool(ODDS_API_KEY))"
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}

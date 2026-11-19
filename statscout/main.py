@@ -278,6 +278,18 @@ def espn_events_fallback(db, sport):
     return events
 
 
+def _redact(s: str) -> str:
+    """Strip credentials from any string before it reaches logs/Telegram.
+    Covers ?apiKey=/token= query params (urllib HTTPError.url embeds the full URL),
+    Bearer headers, and Telegram's bot<token>/ path form."""
+    import re as _re
+    s = str(s)
+    s = _re.sub(r"(?i)(apikey|token|authorization)=[^\s&\"']+", r"\1=<redacted>", s)
+    s = _re.sub(r"(?i)bearer\s+[^\s\"']+", "Bearer <redacted>", s)
+    s = _re.sub(r"(api\.telegram\.org/bot)[^/\s\"']+", r"\1<redacted>", s)
+    return s
+
+
 def run(cfg, notify=True):
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
@@ -293,7 +305,7 @@ def run(cfg, notify=True):
             if res["graded"]:
                 failures.append(f"backfill NHL: {res['graded']} graded, {res['skipped']} skipped")
         except Exception as e:
-            failures.append(f"backfill error: {e}")
+            failures.append(_redact(f"backfill error: {e}"))
     ratings_cache = score.load_team_ratings("data/raptor.csv") if cfg.get("use_team_ratings", True) else {}
     # tag existing picks with model_version so compare_models() works
     try:
@@ -301,19 +313,19 @@ def run(cfg, notify=True):
         if n_tagged:
             failures.append(f"model_version backfill: {n_tagged} picks tagged v1")
     except Exception as e:
-        failures.append(f"model_version backfill error: {e}")
+        failures.append(_redact(f"model_version backfill error: {e}"))
     try:
         n_role = calibrate.backfill_side_role(db)
         if n_role:
             failures.append(f"side_role backfill: {n_role} picks tagged")
     except Exception as e:
-        failures.append(f"side_role backfill error: {e}")
+        failures.append(_redact(f"side_role backfill error: {e}"))
     try:
         n_sport = calibrate.backfill_sport(db, budget=cfg.get("sport_backfill_budget", 30))
         if n_sport:
             failures.append(f"sport backfill: {n_sport} picks tagged")
     except Exception as e:
-        failures.append(f"sport backfill error: {e}")
+        failures.append(_redact(f"sport backfill error: {e}"))
     rot = cfg["leagues"]["rotation"]
     rating_name_map = {}
 
@@ -333,7 +345,7 @@ def run(cfg, notify=True):
         remaining = odds_api.quota_remaining()
     except Exception as e:
         remaining = None
-        failures.append(f"quota_remaining failed: {e}")
+        failures.append(_redact(f"quota_remaining failed: {e}"))
     budget = cfg["credit_budget_per_day"]
     if remaining is not None:
         # stateless pacing: spend at most the even monthly allowance, no DB persistence needed
@@ -363,9 +375,9 @@ def run(cfg, notify=True):
                 with open("statscout/config.yaml", "w") as f:
                     yaml.dump(cfg, f, default_flow_style=False)
             except Exception as e:
-                failures.append(f"weight persist error: {e}")
+                failures.append(_redact(f"weight persist error: {e}"))
     except Exception as e:
-        failures.append(f"weight tuning error: {e}")
+        failures.append(_redact(f"weight tuning error: {e}"))
     # per-league auto weight tuning (gap fix 3)
     try:
         league_weights = calibrate.tune_weights_by_league(db, weights)
@@ -373,7 +385,7 @@ def run(cfg, notify=True):
             for sport, lw in league_weights.items():
                 failures.append(f"league weights {sport}: {', '.join(f'{k}={v:.2f}' for k,v in lw.items())}")
     except Exception as e:
-        failures.append(f"league weight tuning error: {e}")
+        failures.append(_redact(f"league weight tuning error: {e}"))
     # rebuild prop weights from tuned weights (gap fix: props were using base weights)
     prop_weights = {
         "matchup": weights.get("props_matchup", weights["matchup"]),
@@ -394,7 +406,7 @@ def run(cfg, notify=True):
                 parts.append(f"units {cmp['a']['total_units']:+.1f}->{cmp['b']['total_units']:+.1f} ({d['total_units']:+.1f})")
             failures.append("model compare: " + " | ".join(parts))
     except Exception as e:
-        failures.append(f"model compare error: {e}")
+        failures.append(_redact(f"model compare error: {e}"))
     if quota_out:
         failures.append("odds-api quota exhausted (x-requests-remaining=0) — ESPN fallback only; resets 1st of month")
     day = datetime.date.today().toordinal()
@@ -419,7 +431,7 @@ def run(cfg, notify=True):
             if not events:
                 continue  # one sport offseason shouldn't kill the rest
         except Exception as e:
-            failures.append(f"events {sport}: {type(e).__name__} (odds-api quota/key) — using ESPN fallback")
+            failures.append(_redact(f"events {sport}: {type(e).__name__} (odds-api quota/key) — using ESPN fallback"))
             events = espn_events_fallback(db, sport)
             if not events:
                 continue
@@ -723,7 +735,7 @@ def run(cfg, notify=True):
             # all keys exhausted — fall through to ESPN propBets fallback below
             data = None
         except Exception as e:
-            failures.append(f"watchlist {w.get('label')}: {e}")
+            failures.append(_redact(f"watchlist {w.get('label')}: {e}"))
             continue
         if not data:
             # quota exhausted or no odds — pull ESPN propBets for today's live event instead
@@ -786,7 +798,7 @@ def run(cfg, notify=True):
             odds_api.pinnacle_close(db, sport, budget=budget)
         except Exception as e:
             if notify:
-                telegram.push("StatScout fetch error", f"pinnacle_close {sport}: {e}", priority=4, tags="warning")
+                telegram.push("StatScout fetch error", _redact(f"pinnacle_close {sport}: {e}"), priority=4, tags="warning")
     # Pinnacle close for prop sports too (props can be evaluated for CLV)
     for w in cfg.get("watchlist_events", []):
         psport = w.get("sport")

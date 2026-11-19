@@ -8,12 +8,6 @@ GEMINI_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_M
 
 
 def _providers():
-    # load ~/.config/watch/.env if present (keys may live there, not in process env)
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(os.path.expanduser("~/.config/watch/.env"), override=False)
-    except Exception:
-        pass
     out = []
     if os.environ.get("GEMINI_API_KEY"):
         out.append("gemini")

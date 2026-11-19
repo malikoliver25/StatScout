@@ -156,6 +156,7 @@ def log_model_prob(db, event_id, market, outcome, model_prob, ts=None):
     )
 
 def log_pick(db, p: dict):
+    assert all(k.isidentifier() for k in p), "pick dict keys become SQL column names"
     cols = ",".join(p.keys())
     placeholders = ",".join("?" for _ in p)
     db.execute(f"INSERT INTO picks ({cols}) VALUES({placeholders})", tuple(p.values()))
@@ -164,6 +165,7 @@ def log_pick(db, p: dict):
 def log_prop_pick(db, p: dict):
     """Persist a prop watchlist pick (dfs output) without touching the picks ledger
     that grading/CLV/calibration read from."""
+    assert all(k.isidentifier() for k in p), "prop dict keys become SQL column names"
     cols = ",".join(p.keys())
     placeholders = ",".join("?" for _ in p)
     db.execute(f"INSERT INTO prop_picks ({cols}) VALUES({placeholders})", tuple(p.values()))
