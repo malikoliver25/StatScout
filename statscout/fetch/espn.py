@@ -94,7 +94,7 @@ def prop_bets(league_key, event_id, competition_id, provider_id="100"):
         ath_ref = (it.get("athlete") or {}).get("$ref", "")
         if not ath_ref:
             continue  # no athlete reference — cannot verify player name, skip
-        ath = _safe(_get, ath_ref) if _safe_url(ath_ref) else None
+        ath = _safe(_get, ath_ref.replace("http://", "https://")) if _safe_url(ath_ref) else None
         player = (ath or {}).get("displayName", "?")
         if player == "?":
             continue  # unknown player — skip rather than fabricate a name

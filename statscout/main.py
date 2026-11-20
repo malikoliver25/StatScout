@@ -837,6 +837,10 @@ def run(cfg, notify=True):
     sport_events = {}
     for c in cands:
         sport_events.setdefault(c.get("sport"), c["event_id"])
+    _stats_by_sport = {}
+    for w0 in cfg.get("watchlist_events", []):
+        if w0.get("sport") and w0["sport"] not in _stats_by_sport:
+            _stats_by_sport[w0["sport"]] = _player_stats(w0["sport"])  # once per sport per run, not per entry
     for w in cfg.get("watchlist_events", []):
         if not w.get("event") and w.get("sport") in sport_events:
             w = dict(w, event=sport_events[w["sport"]])
@@ -874,7 +878,7 @@ def run(cfg, notify=True):
                     pass
         if not data:
             continue
-        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True, "player_stats": _player_stats(w["sport"])}, "sides": []}
+        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {})}, "sides": []}
         for bm in data.get("bookmakers", []):
             if bm["key"] not in cfg["my_books"] + ["prizepicks", "underdog"]:
                 continue

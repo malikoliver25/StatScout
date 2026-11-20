@@ -67,7 +67,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # signal available for props (watchlist game dicts carry no matchup/context data)
     if game.get("watchlist") and game.get("prop_player"):
         pstats = (game.get("player_stats") or {}).get(game["prop_player"].lower()) or {}
-        stat_key = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST"}.get(game.get("market", ""))
+        mkt = game.get("market_key") or game.get("market", "")
+        base_mkt = mkt.replace("prop_", "player_")  # prop_assists (ESPN fallback) -> player_assists
+        stat_key = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST",
+                    "points": "PTS", "rebounds": "REB", "assists": "AST"}.get(base_mkt, "")
         avg = pstats.get(stat_key) if stat_key else None
         pt = game.get("point")
         side = (game.get("prop_side") or "").lower()
@@ -413,12 +416,17 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game["side_role"] = side.get("side_role", "")
             side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
             side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")
+            side_game["prop_player"] = side.get("prop_player")
+            side_game["prop_side"] = side.get("prop_side")
+            side_game["point"] = side.get("point")
+            side_game["market_key"] = side.get("market")
             side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
             side_game["standings"] = game.get("standings") or {}
             side_game["rating_name_map"] = game.get("rating_name_map")
             side_game["slate_teams"] = game.get("slate_teams") or []
             side_game["team_history"] = game.get("team_history") or {}
             side_game["player_stats"] = game.get("player_stats") or {}
+            side_game["watchlist"] = game.get("watchlist", False)
             side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
             side_game["home_team"] = ev.get("home_team", "")
             side_game["away_team"] = ev.get("away_team", "")
