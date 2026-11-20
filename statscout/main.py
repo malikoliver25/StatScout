@@ -388,12 +388,6 @@ def run(cfg, notify=True):
             failures.append(f"side_role backfill: {n_role} picks tagged")
     except Exception as e:
         failures.append(_redact(f"side_role backfill error: {e}"))
-    try:
-        n_sport = calibrate.backfill_sport(db, budget=cfg.get("sport_backfill_budget", 30))
-        if n_sport:
-            failures.append(f"sport backfill: {n_sport} picks tagged")
-    except Exception as e:
-        failures.append(_redact(f"sport backfill error: {e}"))
     rot = cfg["leagues"]["rotation"]
     rating_name_map = {}
 
@@ -435,6 +429,14 @@ def run(cfg, notify=True):
     quota_out = remaining is not None and remaining <= 0
     if budget <= 0 and not quota_out:
         failures.append(f"daily odds-api budget spent (credits today {dbmod.daily_credits(db):.0f}) — no fresh lines this run, leagues skipped")
+    # sport backfill runs AFTER budget is computed, with the remaining allowance — it used to run
+    # first with its own 30cr and silently ate the whole per-run budget before the events loop
+    try:
+        n_sport = calibrate.backfill_sport(db, budget=max(0, min(budget, cfg.get("sport_backfill_budget", 30))))
+        if n_sport:
+            failures.append(f"sport backfill: {n_sport} picks tagged")
+    except Exception as e:
+        failures.append(_redact(f"sport backfill error: {e}"))
     weights = cfg["weights"]
     cands = []
     failures = []

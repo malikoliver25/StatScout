@@ -18,8 +18,10 @@ MONTHLY_CAP = 480 * len(_KEYS)   # Starter pool is 500/mo per key, resets the 1s
 
 
 def _over_budget(db, cost, budget):
-    """True when either the daily cap or the monthly pool can't cover the call."""
-    return dbmod.daily_credits(db) + cost > budget or dbmod.monthly_credits(db) + cost > MONTHLY_CAP
+    """True when the monthly pool can't cover the call. `budget` is already a REMAINING
+    allowance (run() subtracts daily_credits), so daily_credits must NOT be re-added here —
+    double-counting made every run after the first of the day see budget exhausted."""
+    return cost > budget or dbmod.monthly_credits(db) + cost > MONTHLY_CAP
 
 
 class BudgetExceeded(Exception):
