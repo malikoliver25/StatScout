@@ -34,8 +34,9 @@ def _safe_url(url):
     """Only fetch response-supplied URLs that are https and on an ESPN host — a $ref like
     file:///etc/passwd from a hostile upstream must never reach urlopen."""
     import urllib.parse as _up
-    u = _up.urlparse(url)
-    return u.scheme == "https" and (u.hostname or "").endswith(".espn.com")
+    u = _up.urlparse(url.replace("http://", "https://"))  # upgrade scheme first, then check host
+    host = u.hostname or ""
+    return u.scheme == "https" and (host.endswith(".espn.com") or host == "espn.com")
 def _safe(fn, *a, **kw):
     try:
         return fn(*a, **kw)
@@ -152,6 +153,62 @@ def teams(league_key, limit=None):
     if not d:
         return []
     return d.get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", [])
+
+
+_PLAYER_STATS_CACHE = {}
+
+
+def player_season_stats(league_key):
+    """Map player displayName (lower) -> per-game season averages {PTS, REB, AST, ...} from ESPN
+    core API (free). Walks each team's roster (1 call/team) then each athlete's statistics $ref
+    (1 call/player) — cached 24h. Returns {} on any failure. Used to score player props off real
+    player baselines instead of the 0.5 neutral default."""
+    import time as _t
+    cached = _PLAYER_STATS_CACHE.get(league_key)
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    sport, lg = SPORT_MAP[league_key]
+    out = {}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        # collect rosters (parallel per team), then athlete stats (parallel per player) —
+        # ~500 calls sequential would take minutes; parallel(8) is ~30s, cached 24h
+        tlist = teams(league_key, limit=100) or []
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            rosters = list(ex.map(lambda t: _safe(_get, f"{SITE}/{sport}/{lg}/teams/{(t.get('team') or {}).get('id')}/roster?limit=50") or {}, tlist))
+        players, seen = [], set()
+        for ros in rosters:
+            for a in ros.get("athletes") or []:
+                name, aid = (a.get("displayName") or "").lower(), a.get("id")
+                if name and aid and name not in seen:
+                    seen.add(name)
+                    players.append((name, aid))
+        def _fetch_stats(item):
+            name, aid = item
+            det = _safe(_get, f"{CORE}/{sport}/leagues/{lg}/athletes/{aid}") or {}
+            sref = (det.get("statistics") or {}).get("$ref")
+            if not sref or not _safe_url(sref):
+                return name, None
+            st = _safe(_get, sref.replace("http://", "https://")) or {}
+            per = {}
+            for cat in ((st.get("splits") or {}).get("categories") or []):
+                for x in cat.get("stats") or []:
+                    nm, val = x.get("name"), x.get("value")
+                    if nm and isinstance(val, (int, float)) and nm.lower().startswith("avg"):
+                        per[nm] = val
+            return name, per
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for name, per in ex.map(_fetch_stats, players):
+                if per:
+                    out[name] = {
+                        "PTS": per.get("avgPoints"),
+                        "REB": per.get("avgRebounds"),
+                        "AST": per.get("avgAssists"),
+                    }
+    except Exception:
+        pass
+    _PLAYER_STATS_CACHE[league_key] = (_t.time(), out)
+    return out
 def standings(league_key):
     """Map team displayName -> {wins, losses, win_pct, streak, point_diff} from the
     web API standings. ONE HTTP call, cached 6h. Used for opponent-quality (SOS) context."""

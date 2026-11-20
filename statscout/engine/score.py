@@ -63,6 +63,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     s = {c: 0.5 for c in CATEGORIES}  # neutral default
     # category 1 matchup: style clash etc.; if team ratings are cached, derive a 0-1 matchup score
     base = game.get("matchup", 0.5)
+    # player props: baseline = player's season average vs the prop line — the only real
+    # signal available for props (watchlist game dicts carry no matchup/context data)
+    if game.get("watchlist") and game.get("prop_player"):
+        pstats = (game.get("player_stats") or {}).get(game["prop_player"].lower()) or {}
+        stat_key = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST"}.get(game.get("market", ""))
+        avg = pstats.get(stat_key) if stat_key else None
+        pt = game.get("point")
+        side = (game.get("prop_side") or "").lower()
+        if avg is not None and pt is not None and side in ("over", "under"):
+            diff = avg - pt  # positive = player's average clears the line
+            base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * (1 if side == "over" else -1)
     ratings = game.get("ratings") or {}
     name_map = game.get("rating_name_map") or {}
     st = game.get("side_team") or ""
@@ -407,6 +418,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game["rating_name_map"] = game.get("rating_name_map")
             side_game["slate_teams"] = game.get("slate_teams") or []
             side_game["team_history"] = game.get("team_history") or {}
+            side_game["player_stats"] = game.get("player_stats") or {}
             side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
             side_game["home_team"] = ev.get("home_team", "")
             side_game["away_team"] = ev.get("away_team", "")

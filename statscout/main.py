@@ -38,6 +38,15 @@ def _active_leagues_today(rotation):
     active = [s for s in rotation if s in active_keys]
     _active_leagues_today._cache = (now, active)
     return active
+
+
+def _player_stats(sport):
+    """Season per-game averages per player for prop scoring; cached in-process by espn module."""
+    try:
+        from statscout.fetch import espn as _e
+        return _e.player_season_stats(sport) or {}
+    except Exception:
+        return {}
 def _rest_days(sport, days_back=4):
     """Return (rest_map, density_map, last_city_map): rest = days since last game (newest-first);
     density = games in last 4 days; last_city = city of the most recent game (for travel distance).
@@ -797,6 +806,29 @@ def run(cfg, notify=True):
                     edge=calibrate.calibrate(db, c["model_prob"]) - c["implied"],
                     ev=om.ev_per_unit(calibrate.calibrate(db, c["model_prob"]), c["price"]))
              for c in cands]
+    # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded. ROTATE which leagues get a close
+    # per run (persisted offset) so CLV coverage spreads across the 4 runs/day instead of one run
+    # closing all 7 (21cr) or only 1 — every league still gets periodic closes for CLV%.
+    pin_off = int(dbmod.meta_get(db, "pinnacle_offset") or 0)
+    pin_order = todays[pin_off % len(todays):] + todays[:pin_off % len(todays)]
+    for sport in pin_order:
+        try:
+            before = dbmod.daily_credits(db)
+            odds_api.pinnacle_close(db, sport, budget=budget)
+            if dbmod.daily_credits(db) > before:
+                pin_off = (pin_off + 1) % len(todays)
+                dbmod.meta_set(db, "pinnacle_offset", pin_off)
+        except Exception as e:
+            if notify:
+                telegram.push("StatScout fetch error", _redact(f"pinnacle_close {sport}: {e}"), priority=4, tags="warning")
+    # Pinnacle close for prop sports too (props can be evaluated for CLV)
+    for w in cfg.get("watchlist_events", []):
+        psport = w.get("sport")
+        if psport and psport not in todays:
+            try:
+                odds_api.pinnacle_close(db, psport, budget=budget)
+            except Exception:
+                pass
     # DFS watchlist: per-event player-prop calls (budget-guarded, 1 credit per market key)
     # watchlist entries with a blank event id are auto-filled with the first live event of that sport
     prop_cands = []
@@ -842,7 +874,7 @@ def run(cfg, notify=True):
                     pass
         if not data:
             continue
-        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True}, "sides": []}
+        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True, "player_stats": _player_stats(w["sport"])}, "sides": []}
         for bm in data.get("bookmakers", []):
             if bm["key"] not in cfg["my_books"] + ["prizepicks", "underdog"]:
                 continue
@@ -864,26 +896,6 @@ def run(cfg, notify=True):
             c["ctx"] = ctx
         prop_cands.extend(sc)
 
-    # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded; capped at 3cr/run total (was 3cr x 7 sports = 21)
-    pinnacle_spent = 0
-    for sport in todays:
-        if pinnacle_spent >= 3:
-            break
-        try:
-            before = dbmod.daily_credits(db)
-            odds_api.pinnacle_close(db, sport, budget=budget)
-            pinnacle_spent += dbmod.daily_credits(db) - before
-        except Exception as e:
-            if notify:
-                telegram.push("StatScout fetch error", _redact(f"pinnacle_close {sport}: {e}"), priority=4, tags="warning")
-    # Pinnacle close for prop sports too (props can be evaluated for CLV)
-    for w in cfg.get("watchlist_events", []):
-        psport = w.get("sport")
-        if psport and psport not in todays:
-            try:
-                odds_api.pinnacle_close(db, psport, budget=budget)
-            except Exception:
-                pass
     # backfill CLV for open picks (incl. manual 'took' entries) from the latest Pinnacle close snapshot
     for p in db.execute("SELECT id, event_id, market, outcome, entry_price, entry_point, clv_delta FROM picks WHERE clv_delta IS NULL AND result IS NULL"):
         close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["outcome"])
