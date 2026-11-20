@@ -423,10 +423,14 @@ def run(cfg, notify=True):
     per_run = os.getenv("STATSCOUT_BUDGET_PER_RUN")
     if per_run is not None:
         try:
-            budget = min(budget, max(0, int(per_run)))   # Actions env cap: split daily budget across cron runs
+            # per-run ALLOWANCE bounded by what's left of the daily cap — NOT a blanket subtract:
+            # with 3 cron runs/day, min(per_run, ...) then subtracting daily_credits again made run 2
+            # get ~0 after run 1 spent, shipping the whole digest on stale cached lines
+            budget = min(max(0, int(per_run)), max(0, cfg["credit_budget_per_day"] - dbmod.daily_credits(db)))
         except ValueError:
             pass
-    budget = max(0, budget - dbmod.daily_credits(db))   # cross-run: don't re-spend the daily cap (local only)
+    else:
+        budget = max(0, budget - dbmod.daily_credits(db))   # no per-run cap: classic don't-re-spend-the-day behavior
     bookmakers = cfg["bookmakers"]
     quota_out = remaining is not None and remaining <= 0
     weights = cfg["weights"]
