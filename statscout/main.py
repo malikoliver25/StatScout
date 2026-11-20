@@ -51,7 +51,7 @@ def _rest_days(sport, days_back=4):
     last_game = {}
     density = {}
     last_city = {}
-    today = _dt.date.today()
+    today = datetime.datetime.now(datetime.timezone.utc).date()
     try:
         for offset in range(1, days_back + 2):  # skip today
             d = (today - _dt.timedelta(days=offset)).strftime("%Y%m%d")
@@ -91,7 +91,7 @@ def _team_history(sport, days_back=120, last_n=10):
     import datetime as _dt
     from statscout.fetch import espn as _e
     from .engine.calibrate import _normalize_team
-    today = _dt.date.today()
+    today = datetime.datetime.now(datetime.timezone.utc).date()
     games = {}  # norm_team -> list of (date, opp_norm, won, was_home) newest-first
     try:
         from concurrent.futures import ThreadPoolExecutor
@@ -159,7 +159,7 @@ def _next_games(sport, only_teams=None):
         return cached[1]
     import datetime as _dt
     from statscout.fetch import espn as _e
-    today = _dt.date.today()
+    today = datetime.datetime.now(datetime.timezone.utc).date()
     out = {}
     try:
         teams = _e.teams(sport, limit=1000) or []  # MBB needs >50 — default endpoint caps at ~50; limit=1000 gets all 365
@@ -247,7 +247,7 @@ def espn_events_fallback(db, sport):
     import time
     import datetime
     from statscout.fetch import espn as _espn
-    today_str = datetime.date.today().isoformat()
+    today_str = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     sb = _espn.scoreboard(sport) or {}
     events = []
     for ev in sb.get("events", [])[:12]:
@@ -261,7 +261,7 @@ def espn_events_fallback(db, sport):
         if event_date:
             try:
                 ev_day = datetime.date.fromisoformat(event_date[:10])
-                today = datetime.date.today()
+                today = datetime.datetime.now(datetime.timezone.utc).date()
                 if abs((ev_day - today).days) > 1:
                     continue
             except Exception:
@@ -417,8 +417,8 @@ def run(cfg, notify=True):
     budget = cfg["credit_budget_per_day"]
     if remaining is not None:
         # stateless pacing: spend at most the even monthly allowance, no DB persistence needed
-        first_of_next = (datetime.date.today().replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
-        days_left = max((first_of_next - datetime.date.today()).days, 1)
+        first_of_next = (datetime.datetime.now(datetime.timezone.utc).date().replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
+        days_left = max((first_of_next - datetime.datetime.now(datetime.timezone.utc).date()).days, 1)
         budget = min(budget, max(0, remaining // days_left))   # reconcile local ledger with server header
     per_run = os.getenv("STATSCOUT_BUDGET_PER_RUN")
     if per_run is not None:
@@ -483,7 +483,7 @@ def run(cfg, notify=True):
         failures.append(_redact(f"model compare error: {e}"))
     if quota_out:
         failures.append("odds-api quota exhausted (x-requests-remaining=0) — no picks today; resets 1st of month")
-    day = datetime.date.today().toordinal()
+    day = datetime.datetime.now(datetime.timezone.utc).date().toordinal()
     rot = cfg["leagues"]["rotation"]
     active = _active_leagues_today(rot)
     todays = active[: cfg["leagues"]["daily_sports"]]
@@ -587,7 +587,7 @@ def run(cfg, notify=True):
                 import datetime as _dt2
                 from statscout.fetch import league_apis as _la
                 # umpscorecards lags ~3 weeks; match today's games by home/away team names
-                today_umps = _la.mlb_umpire_impact(_dt2.date.today().isoformat())
+                today_umps = _la.mlb_umpire_impact(datetime.datetime.now(datetime.timezone.utc).date().isoformat())
                 for ev in events:
                     ht, at = ev.get("home_team", ""), ev.get("away_team", "")
                     imp = None
@@ -745,7 +745,7 @@ def run(cfg, notify=True):
         cands.extend(sport_cands)
     # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
     # the whole upcoming slate (NFL midweek = days out); those prices are stale by game time.
-    _today = datetime.date.today()
+    _today = datetime.datetime.now(datetime.timezone.utc).date()  # UTC date — runner local time IS UTC; matches the UTC-day credit logic
     def _in_window(c):
         ct = c.get("commence_time") or ""
         if not ct:
@@ -1035,7 +1035,7 @@ def run(cfg, notify=True):
             halted = True
             failures.append(f"stop-loss still active until {halt_until} — no new picks")
         # 2) recompute from settled rows, weighted by stake
-        today = _dt.date.today()
+        today = datetime.datetime.now(datetime.timezone.utc).date()
         week_start = today - _dt.timedelta(days=today.weekday())
         day_units_lost = 0.0
         week_units_lost = 0.0
@@ -1073,7 +1073,7 @@ def run(cfg, notify=True):
     if dd_pct is not None:
         import datetime as _dt2
         start_br = bankroll_cfg.get("bankroll_units", bankroll_cfg.get("starting_bankroll", 0))
-        week_start = (_dt2.date.today() - _dt2.timedelta(days=_dt2.date.today().weekday())).isoformat()
+        week_start = (datetime.datetime.now(datetime.timezone.utc).date() - _dt2.timedelta(days=datetime.datetime.now(datetime.timezone.utc).date().weekday())).isoformat()
         week_pnl = db.execute(
             "SELECT COALESCE(SUM(units), 0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date(?)",
             (week_start,),
