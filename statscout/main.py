@@ -1044,8 +1044,17 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     if max_prop_price is not None:
         prop_cands = [p for p in prop_cands if p["price"] <= max_prop_price]  # prop_cands have no best_price (attach_venues is cands-only)
+    prop_cands = [p for p in prop_cands if p.get("model_prob", 0.5) >= 0.5]  # model must at least beat even-money on this side
+    # dedup: one row per (player, market, line, side) at the BEST price — the book rows for the
+    # same prop were showing as 3-4 identical rows in the digest
+    _best = {}
+    for p in prop_cands:
+        k = (p.get("prop_player") or p.get("side"), p.get("market"), p.get("point"), p.get("prop_side") or p.get("side"))
+        if k not in _best or (p.get("best_price") or p["price"]) > (_best[k].get("best_price") or _best[k]["price"]):
+            _best[k] = p
+    prop_cands = list(_best.values())
     _prop_key = (lambda p: (p["edge"], p["model_prob"])) if rank_by == "edge" else (lambda p: (p["model_prob"], p["edge"]))
-    dfs = sorted(prop_cands, key=_prop_key, reverse=True)[:10]  # props ranked per rank_by config, same as main picks
+    dfs = sorted(prop_cands, key=_prop_key, reverse=True)[:10]  # one best prop per player/market/line, top 10
     # stop-loss enforcement: stateful circuit breaker. Losses are measured in *stake* units
     # (picks.stake from Kelly), not raw count, and the halt persists in the DB so the next
     # scheduled run doesn't reset it.
