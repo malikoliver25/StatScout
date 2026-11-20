@@ -150,7 +150,7 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
                         db,
                         ev["id"],
                         sport,
-                        bm["key"],
+                        ("espn-" + bm["key"]) if bm["key"] == "espnbet" else bm["key"],  # espnbet = ESPN's own book -> tag for cross-check
                         market["key"],
                         out["name"],
                         out.get("price"),

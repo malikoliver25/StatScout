@@ -17,7 +17,7 @@ watchlist_events:            # DFS props: per-event market calls (1 credit per m
   - {event: "", sport: "basketball_ncaab", markets: "", label: "NCAAB"}
   - {event: "", sport: "americanfootball_ncaaf", markets: "", label: "NCAAF"}
 
-credit_budget_per_day: 30    # hard cap: 5 leagues x 3 (featured) + 3 Pinnacle eu + up to 6 watchlist prop markets; pre-flight checked before every call
+credit_budget_per_day: 45    # hard cap/day (1,350/mo with 4 keys, under the 1,920 MONTHLY_CAP); 4 runs x ~12cr each; pre-flight checked before every call
 watchlist_credit_cap: 6      # max credits/day for prop watchlist calls
 odds_cache_min: 15
 steam_lag_min: 10            # play 2 gate: measured last_update lag threshold

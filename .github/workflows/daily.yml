@@ -2,9 +2,10 @@ name: daily
 on:
   schedule:
     # All cron times are UTC (GitHub has no DST). Indianapolis = America/Indiana/Indianapolis = ET.
-    # Winter (EST, UTC-5): 9am/5pm/9pm local = 14:00/22:00/02:00 UTC. Summer (EDT, UTC-4) these fire 1h
-    # early in local time (8am/4pm/8pm) — shift to 13/20/01 UTC in March if exact local times matter then.
+    # Winter (EST, UTC-5): 9am/1pm/5pm/9pm local = 14:00/18:00/22:00/02:00 UTC. Summer (EDT, UTC-4) these
+    # fire 1h early local (8a/12p/4p/8p) — shift to 13/17/21/01 UTC in March if exact local times matter then.
     - cron: "0 14 * * *"   # 9am ET (EST) morning digest before day games
+    - cron: "0 18 * * *"   # 1pm ET (EST) midday refresh — catches post-shootaround line movement before afternoon games
     - cron: "0 22 * * *"   # 5pm ET (EST) refresh before primetime/night games
     - cron: "0 2 * * *"    # 9pm ET (EST, = 9pm Indianapolis) late digest
     - cron: "0 13 * * 1"   # Monday 8am ET weekly backtest report
@@ -33,7 +34,7 @@ jobs:
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
       - run: python -m statscout.main
         env:
-          STATSCOUT_BUDGET_PER_RUN: "10"   # 3 runs/day x 10 = 30/day cap; daily pacing (remaining // days_left) still applies on top
+          STATSCOUT_BUDGET_PER_RUN: "12"   # 4 runs/day x 12 = 48, bounded by credit_budget_per_day=45; monthly pacing still applies on top
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
