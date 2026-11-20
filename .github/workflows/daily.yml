@@ -3,6 +3,7 @@ on:
   schedule:
     - cron: "0 14 * * *"   # 9am ET morning digest before day games
     - cron: "0 21 * * *"   # 5pm ET refresh before primetime/night games
+    - cron: "0 2 * * *"    # 9pm ET (9pm Indianapolis) late digest after night games start
     - cron: "0 13 * * 1"   # Monday 8am ET weekly backtest report
   workflow_dispatch:
 
@@ -29,7 +30,7 @@ jobs:
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
       - run: python -m statscout.main
         env:
-          STATSCOUT_BUDGET_PER_RUN: "30"
+          STATSCOUT_BUDGET_PER_RUN: "10"   # 3 runs/day x 10 = 30/day cap; daily pacing (remaining // days_left) still applies on top
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -53,7 +54,7 @@ jobs:
           name: statscout-db-backup-${{ github.run_id }}
           path: statscout-backup-*.db
           retention-days: 90
-      - name: Liveness check — fail if no DB write in 26h (just over one 12h cron cycle)
+      - name: Liveness check — fail if no DB write in 26h (just over one ~8h cron cycle, 3 runs/day)
         run: |
           python3 -c "
           import sqlite3, time
