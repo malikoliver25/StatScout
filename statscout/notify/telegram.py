@@ -35,33 +35,31 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
             method="POST",
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as r:
-                if r.status != 200:
-                    ok = False
-                    print(f"telegram: status {r.status}")
-        except urllib.error.HTTPError as e:
+        sent = False
+        for attempt in range(3):  # retry each chunk: one 429/timeout must not drop the rest of the digest
+            try:
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    if r.status == 200:
+                        sent = True
+                        break
+                    print(f"telegram: status {r.status} (attempt {attempt+1})")
+            except urllib.error.HTTPError as e:
+                body = e.read().decode()[:200]
+                print(f"telegram: HTTP {e.code} {body} (attempt {attempt+1})")
+                if e.code == 429:
+                    try:
+                        import json as _j
+                        _t.sleep(int(_j.loads(body).get("parameters", {}).get("retry_after", 2)) + 1)
+                    except Exception:
+                        _t.sleep(3)
+                else:
+                    break  # non-429 4xx won't fix themselves
+            except Exception as e:
+                print(f"telegram: error {type(e).__name__} {e} (attempt {attempt+1})")
+            if attempt < 2:
+                _t.sleep(1.1)  # stay under Telegram ~1 msg/s per-chat rate limit
+        if not sent:
             ok = False
-            body = e.read().decode()[:200]
-            print(f"telegram: HTTP {e.code} {body}")
-            if e.code == 429:
-                retry_after = 2
-                try:
-                    import json as _j
-                    retry_after = int(_j.loads(body).get("parameters", {}).get("retry_after", 2)) + 1
-                except Exception:
-                    pass
-                _t.sleep(retry_after)
-                try:
-                    with urllib.request.urlopen(req, timeout=15) as r:
-                        if r.status == 200:
-                            ok = True
-                except Exception as e2:
-                    print(f"telegram: retry failed {getattr(e2, 'code', e2)}")
-        except Exception as e:
-            ok = False
-            print(f"telegram: error {type(e).__name__} {e}")
-        _t.sleep(1.1)  # stay under Telegram ~1 msg/s per-chat rate limit
     return ok
 
 

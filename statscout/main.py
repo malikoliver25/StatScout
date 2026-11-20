@@ -337,7 +337,7 @@ def espn_events_fallback(db, sport):
         # store into snapshots so cache/CLV paths see them
         try:
             for side in ev["sides"]:
-                dbmod.log_snapshot(db, eid, sport, "draftkings", side["market"], side["name"], side["price"], side.get("point"), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                dbmod.log_snapshot(db, eid, sport, "draftkings", side["market"], side["name"], side["price"], side.get("point"), event_date or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), event_date or None)
             dbmod.commit(db)
         except Exception:
             pass  # transient sqlite I/O — keep scoring, snapshots are cache-only
@@ -480,7 +480,7 @@ def run(cfg, notify=True):
     except Exception as e:
         failures.append(_redact(f"model compare error: {e}"))
     if quota_out:
-        failures.append("odds-api quota exhausted (x-requests-remaining=0) — ESPN fallback only; resets 1st of month")
+        failures.append("odds-api quota exhausted (x-requests-remaining=0) — no picks today; resets 1st of month")
     day = datetime.date.today().toordinal()
     rot = cfg["leagues"]["rotation"]
     active = _active_leagues_today(rot)
@@ -493,20 +493,15 @@ def run(cfg, notify=True):
             standings_map[sport] = {}
     for sport in todays:
         try:
-            events = odds_api.events(db, sport, bookmakers, budget=budget, cache_ok=not quota_out)
+            events = [] if quota_out else odds_api.events(db, sport, bookmakers, budget=budget, cache_ok=True)
         except odds_api.BudgetExceeded:
-            failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget})")
-            # Graceful degradation: cached snapshots first, then ESPN fallback
-            events = dbmod.cached_events(db, sport, max_age_min=24 * 60)
+            failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget}) — no picks from this league, Odds API exhausted")
+            events = dbmod.cached_events(db, sport, max_age_min=15)
             if not events:
-                events = espn_events_fallback(db, sport)
-            if not events:
-                continue  # one sport offseason shouldn't kill the rest
+                continue  # quota exhausted: no ESPN fallback picks — user gets the failure message instead
         except Exception as e:
-            failures.append(_redact(f"events {sport}: {type(e).__name__} (odds-api quota/key) — using ESPN fallback"))
-            events = espn_events_fallback(db, sport)
-            if not events:
-                continue
+            failures.append(_redact(f"events {sport}: {type(e).__name__} (odds-api quota/key) — skipped, no fallback picks"))
+            continue
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
                "public_betting_pct": {}}
         # Load public betting % from local file for RLM detection
@@ -710,7 +705,7 @@ def run(cfg, notify=True):
                             "market": m["key"], "point": out.get("point"), "side_role": role,
                         })
         if not events:
-            failures.append(f"{sport}: no games today (next slate is later this week or offseason) — skipped")
+            failures.append(f"{sport}: skipped — Odds API quota exhausted (no fallback lines by design)" if quota_out else f"{sport}: no games today (next slate is later this week or offseason) — skipped")
             continue
         sport_cands = score.score_slate(events, ctx, weights, db=db)
         for c in sport_cands:
@@ -835,26 +830,7 @@ def run(cfg, notify=True):
                     eid_espn, cid = match_espn_event(w["sport"], w["event"])
                     pb = _e.prop_bets(w["sport"], eid_espn, cid or eid_espn) if cid or eid_espn else []
                     if not pb:
-                        # Odds API fully exhausted — fall back to ESPN scoreboard events directly
-                        evs = espn_events_fallback(db, w["sport"])
-                        for ev2 in evs[:1]:
-                            pb = _e.prop_bets(w["sport"], ev2["id"], ev2["id"]) if ev2.get("id") else []
-                            if pb:
-                                ev = {"id": ev2["id"], "sport": w["sport"], "label": w.get("label", ""), "single_book_fallback": True,
-                                      "game": {"roster": 0.5, "teams": ev2.get("game", {}).get("teams", w.get("label", "")), "watchlist": True}, "sides": []}
-                                for pr in pb:
-                                    ev["sides"].append({
-                                        "name": f"{pr['player']} Over", "price": pr["price"], "market": pr["market"], "point": pr["point"],
-                                        "prop_player": pr["player"], "prop_side": "Over",
-                                        "side_team": pr["player"], "opponent": w.get("label", ""),
-                                    })
-                                sc = score.score_slate([ev], ctx, prop_weights, db=db)
-                                for c in sc:
-                                    c["side_team"] = c.get("prop_player", "")
-                                    c["opponent"] = w.get("label", "")
-                                    c["ctx"] = ctx
-                                    c["single_book_fallback"] = True
-                                prop_cands.extend(sc)
+                        # quota exhausted — no ESPN scoreboard fallback picks; the failure message covers it
                         continue
                 except Exception:
                     pass
@@ -1195,6 +1171,8 @@ def run(cfg, notify=True):
         ok = telegram.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
         if not ok:
             failures.append("Telegram warnings push failed (see telegram: log line above for HTTP status/body)")
+    if notify and quota_out:
+        telegram.push("StatScout: Odds API quota exhausted", "All keys at x-requests-remaining=0 — no picks sent today (no fallback lines by design). Resets the 1st of the month; add another ODDS_API_KEYS entry for more headroom.", priority=5, tags="warning")
     if notify:
         if not telegram.digest(final):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")

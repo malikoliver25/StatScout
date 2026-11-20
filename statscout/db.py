@@ -249,7 +249,7 @@ def cached_events(db, sport, max_age_min=15):
 
     cutoff = _t.time() - max_age_min * 60
     q = (
-        "SELECT event_id, book, market, outcome, price, point, MAX(ts) AS ts "
+        "SELECT event_id, book, market, outcome, price, point, MAX(ts) AS ts, MAX(commence_time) AS commence_time "
         "FROM odds_snapshots WHERE sport = ? AND ts > ? "
         "AND event_id IN ("
         "  SELECT DISTINCT event_id FROM odds_snapshots "
@@ -267,6 +267,8 @@ def cached_events(db, sport, max_age_min=15):
             r["event_id"],
             {"id": r["event_id"], "cached": True, "game": {}, "sides": [], "bookmakers": []},
         )
+        if r["commence_time"]:
+            ev["commence_time"] = r["commence_time"]
         bm = next((b for b in ev["bookmakers"] if b["key"] == r["book"]), None)
         if bm is None:
             bm = {"key": r["book"], "markets": []}
