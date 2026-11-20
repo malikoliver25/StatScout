@@ -14,14 +14,16 @@ BASE = "https://api.the-odds-api.com/v4"
 _KEYS = odds_api_keys()
 _KEY_IDX = 0  # round-robin pointer into _KEYS
 
-MONTHLY_CAP = 480 * len(_KEYS)   # Starter pool is 500/mo per key, resets the 1st; 20-credit margin per key
+def MONTHLY_CAP():  # 480/key margin; shrinks when a 401/402 retires a key mid-process
+    return 480 * len(_KEYS)
 
 
 def _over_budget(db, cost, budget):
-    """True when the monthly pool can't cover the call. `budget` is already a REMAINING
-    allowance (run() subtracts daily_credits), so daily_credits must NOT be re-added here —
-    double-counting made every run after the first of the day see budget exhausted."""
-    return cost > budget or dbmod.monthly_credits(db) + cost > MONTHLY_CAP
+    """True when the daily cap or monthly pool can't cover the call. `budget` is a RUN CAP:
+    run() passes daily_cap (the day ceiling), so daily_credits must be summed here for a
+    correct day-level check — the double-count bug was run() passing an already-netted figure,
+    fixed there by passing the ceiling instead."""
+    return dbmod.daily_credits(db) + cost > budget or dbmod.monthly_credits(db) + cost > MONTHLY_CAP()
 
 
 class BudgetExceeded(Exception):

@@ -417,17 +417,21 @@ def run(cfg, notify=True):
     per_run = os.getenv("STATSCOUT_BUDGET_PER_RUN")
     if per_run is not None:
         try:
-            # per-run ALLOWANCE bounded by what's left of the daily cap — NOT a blanket subtract:
-            # with 3 cron runs/day, min(per_run, ...) then subtracting daily_credits again made run 2
-            # get ~0 after run 1 spent, shipping the whole digest on stale cached lines
-            budget = min(max(0, int(per_run)), max(0, cfg["credit_budget_per_day"] - dbmod.daily_credits(db)))
+            per_run_allowance = max(0, int(per_run))
         except ValueError:
-            pass
+            per_run_allowance = None
     else:
-        budget = max(0, budget - dbmod.daily_credits(db))   # no per-run cap: classic don't-re-spend-the-day behavior
+        per_run_allowance = None
+    # run_cap = the DAY ceiling this run may push total daily spend to. _over_budget sums
+    # daily_credits + cost against it, so it must be a ceiling, not a netted allowance.
+    # Per-run share still bounds this run: this run may add at most per_run_allowance.
+    day_ceiling = budget  # after pacing: min(daily_cap, remaining//days_left)
+    run_share = min(per_run_allowance, max(0, day_ceiling - dbmod.daily_credits(db))) if per_run_allowance is not None else max(0, day_ceiling - dbmod.daily_credits(db))
+    run_cap = dbmod.daily_credits(db) + run_share  # ceiling for THIS run: today's spend + this run's allowance
+    budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
     bookmakers = cfg["bookmakers"]
     quota_out = remaining is not None and remaining <= 0
-    if budget <= 0 and not quota_out:
+    if run_share <= 0 and not quota_out:
         failures.append(f"daily odds-api budget spent (credits today {dbmod.daily_credits(db):.0f}) — no fresh lines this run, leagues skipped")
     # sport backfill runs AFTER budget is computed, with the remaining allowance — it used to run
     # first with its own 30cr and silently ate the whole per-run budget before the events loop
@@ -860,10 +864,15 @@ def run(cfg, notify=True):
             c["ctx"] = ctx
         prop_cands.extend(sc)
 
-    # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded; missing close -> clv_excluded
+    # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded; capped at 3cr/run total (was 3cr x 7 sports = 21)
+    pinnacle_spent = 0
     for sport in todays:
+        if pinnacle_spent >= 3:
+            break
         try:
+            before = dbmod.daily_credits(db)
             odds_api.pinnacle_close(db, sport, budget=budget)
+            pinnacle_spent += dbmod.daily_credits(db) - before
         except Exception as e:
             if notify:
                 telegram.push("StatScout fetch error", _redact(f"pinnacle_close {sport}: {e}"), priority=4, tags="warning")
@@ -1208,7 +1217,7 @@ def run(cfg, notify=True):
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
         if not ok:
             failures.append("Telegram self-test push failed (see telegram: log line above for HTTP status/body)")
-    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)}")
+    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)}")
     for f in failures[:15]:
         print("  failure:", f)
 

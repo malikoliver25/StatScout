@@ -24,7 +24,7 @@ def test_monthly_cap_raises_before_api_call():
         orig_retry = odds_api._get_retry
         odds_api._get_retry = lambda *a, **k: called.append(True) or (_ for _ in ()).throw(AssertionError("API called over monthly cap"))
         try:
-            dbmod.log_credit(db, "nfl", "h2h", odds_api.MONTHLY_CAP, ts=time.time() - 10 * 86400)  # this month
+            dbmod.log_credit(db, "nfl", "h2h", odds_api.MONTHLY_CAP(), ts=time.time() - 10 * 86400)  # this month
             dbmod.commit(db)
             try:
                 odds_api.events(db, "americanfootball_nfl", ["fanduel"], budget=18, cache_ok=False)
@@ -48,7 +48,7 @@ def test_event_odds_and_pinnacle_return_none_over_cap():
         orig_retry = odds_api._get_retry
         odds_api._get_retry = lambda *a, **k: called.append(True) or (_ for _ in ()).throw(AssertionError("API called over monthly cap"))
         try:
-            dbmod.log_credit(db, "nfl", "h2h", odds_api.MONTHLY_CAP)
+            dbmod.log_credit(db, "nfl", "h2h", odds_api.MONTHLY_CAP())
             dbmod.commit(db)
             assert odds_api.event_odds(db, "americanfootball_nfl", "e1", ["fanduel"], ["player_points"], credits=1) is None
             assert odds_api.pinnacle_close(db, "americanfootball_nfl", credits=3) is None
