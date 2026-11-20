@@ -433,6 +433,8 @@ def run(cfg, notify=True):
         budget = max(0, budget - dbmod.daily_credits(db))   # no per-run cap: classic don't-re-spend-the-day behavior
     bookmakers = cfg["bookmakers"]
     quota_out = remaining is not None and remaining <= 0
+    if budget <= 0 and not quota_out:
+        failures.append(f"daily odds-api budget spent (credits today {dbmod.daily_credits(db):.0f}) — no fresh lines this run, leagues skipped")
     weights = cfg["weights"]
     cands = []
     failures = []
@@ -496,9 +498,7 @@ def run(cfg, notify=True):
             events = [] if quota_out else odds_api.events(db, sport, bookmakers, budget=budget, cache_ok=True)
         except odds_api.BudgetExceeded:
             failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget}) — no picks from this league, Odds API exhausted")
-            events = dbmod.cached_events(db, sport, max_age_min=15)
-            if not events:
-                continue  # quota exhausted: no ESPN fallback picks — user gets the failure message instead
+            continue  # exhausted budget ships nothing — the failure message is the notification
         except Exception as e:
             failures.append(_redact(f"events {sport}: {type(e).__name__} (odds-api quota/key) — skipped, no fallback picks"))
             continue
@@ -1178,7 +1178,7 @@ def run(cfg, notify=True):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes):
             failures.append("Telegram props digest push failed (see telegram: log line above for HTTP status/body)")
-        if not final and not dfs:
+        if not final and not dfs and not quota_out:
             telegram.push("StatScout: no picks today", "All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.", priority=2)
         # Yesterday's graded results + rolling CLV, so the ledger is visible in Telegram
         settled = db.execute("SELECT result, units, clv_delta, market, sport FROM picks WHERE result IS NOT NULL ORDER BY ts DESC LIMIT 30").fetchall()
