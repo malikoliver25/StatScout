@@ -323,7 +323,7 @@ def espn_events_fallback(db, sport):
                     over_under = float(str(over_under).replace("o","").replace("u",""))
                 except Exception:
                     over_under = None
-        ev = {"id": eid, "sport": sport, "home_team": ht, "away_team": at, "game": {"roster": 0.5, "teams": f"{ht} vs {at}"}, "sides": []}
+        ev = {"id": eid, "sport": sport, "home_team": ht, "away_team": at, "commence_time": event_date, "game": {"roster": 0.5, "teams": f"{ht} vs {at}"}, "sides": []}
         if home_ml is not None:
             ev["sides"] += [{"name": ht, "price": home_ml, "market": "h2h"}]
         if away_ml is not None:
@@ -735,12 +735,16 @@ def run(cfg, notify=True):
                 ).fetchone()
                 lu = (row or {}).get("newest_lu") if row else None
                 if lu:
-                    from datetime import datetime as _dt_lu
-                    lu_dt = _dt_lu.fromisoformat(lu.replace("Z", "+00:00"))
-                    age_min = (time.time() - lu_dt.timestamp()) / 60.0
-                    if age_min > 5:
-                        c["stale_odds"] = True
-                        c["ctx"]["stale_odds_min"] = round(age_min, 1)
+                    if c.get("single_book_fallback"):
+                        c["stale_odds"] = True  # ESPN scoreboard odds are one book, read once at fetch — never a fresh line
+                        c["ctx"]["stale_odds_min"] = "fallback"
+                    else:
+                        from datetime import datetime as _dt_lu
+                        lu_dt = _dt_lu.fromisoformat(lu.replace("Z", "+00:00"))
+                        age_min = (time.time() - lu_dt.timestamp()) / 60.0
+                        if age_min > 5:
+                            c["stale_odds"] = True
+                            c["ctx"]["stale_odds_min"] = round(age_min, 1)
             except Exception:
                 pass
         cands.extend(sport_cands)
@@ -752,8 +756,12 @@ def run(cfg, notify=True):
         if not ct:
             return True
         try:
-            d = datetime.date.fromisoformat(ct[:10])
-            return _today - datetime.timedelta(days=1) <= d <= _today + datetime.timedelta(days=1)
+            ct_dt = datetime.datetime.fromisoformat(ct.replace("Z", "+00:00"))
+            now = datetime.datetime.now(datetime.timezone.utc)
+            if ct_dt < now:
+                return False  # game already started — line is stale by definition
+            d = ct_dt.date()
+            return _today <= d <= _today + datetime.timedelta(days=1)
         except Exception:
             return True
     cands = [c for c in cands if _in_window(c)]
