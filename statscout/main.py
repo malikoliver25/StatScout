@@ -1047,7 +1047,8 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     if max_prop_price is not None:
         prop_cands = [p for p in prop_cands if p["price"] <= max_prop_price]  # prop_cands have no best_price (attach_venues is cands-only)
-    prop_cands = [p for p in prop_cands if p.get("model_prob", 0.5) >= 0.5]  # model must at least beat even-money on this side
+    if rank_by != "edge":
+        prop_cands = [p for p in prop_cands if p.get("model_prob", 0.5) >= 0.5]  # win_prob ranking: model is a win prob, must beat even-money; edge ranking keeps biggest gaps instead
     # dedup: one row per (player, market, line, side) at the BEST price — the book rows for the
     # same prop were showing as 3-4 identical rows in the digest
     _best = {}
