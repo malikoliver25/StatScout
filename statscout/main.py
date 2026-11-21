@@ -649,16 +649,29 @@ def run(cfg, notify=True):
                 # canonical shape: team_history keyed by the RAW slate team name
                 g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
                 if _sp_def:
-                    # CFBD SP+ defense rating (lower = better) attached as cfbd_def; normalized school-name match
-                    _sp_norm = {_normalize_team(name): v for name, v in _sp_def.items()}
-                    # longest CFBD name first so "Texas A&M" beats "Texas", "Miami (OH)" beats "Miami"
-                    _sp_sorted = sorted(_sp_norm.items(), key=lambda kv: len(kv[0]), reverse=True)
+                    # CFBD SP+ defense attached as cfbd_def. Resolve ESPN displayName -> CFBD school via
+                    # alias map: exact school -> unique mascot word -> word-boundary school prefix (longest first)
+                    from statscout.fetch import league_apis as _la2
+                    school_map, mascot_map = _la2.cfbd_team_aliases()
+                    _sp_by_school = {name: v for name, v in _sp_def.items()}
+                    def _cfbd_lookup(espn_name):
+                        n = _normalize_team(espn_name)
+                        if n in school_map:
+                            return _sp_by_school.get(school_map[n])
+                        last = n.split()[-1]
+                        if last in mascot_map:
+                            return _sp_by_school.get(mascot_map[last])
+                        for a in sorted(school_map, key=len, reverse=True):
+                            if n.startswith(a + " "):
+                                return _sp_by_school.get(school_map[a])
+                        words = set(n.split())
+                        for a, s in school_map.items():
+                            if a in words:
+                                return _sp_by_school.get(s)
+                        return None
                     for t in slate_teams:
                         nt = _normalize_team(t)
-                        # exact match, else WORD-BOUNDARY prefix: "michigan wolverines".startswith("michigan ")
-                        dr = _sp_norm.get(nt)
-                        if dr is None:
-                            dr = next((v for name, v in _sp_sorted if nt.startswith(name + " ")), None)
+                        dr = _cfbd_lookup(t)
                         if dr is not None and nt in raw_hist:
                             raw_hist[nt][1]["cfbd_def"] = dr
                 g["player_stats"] = _stats_by_sport.get(sport, {})  # prefetched once per run above — no fetch in the hot loop

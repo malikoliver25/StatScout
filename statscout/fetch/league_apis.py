@@ -132,3 +132,51 @@ def cfbd_sp_defense(year=2026):
         return {}
 
 
+_CFBD_ALIAS_CACHE = {}
+
+
+def cfbd_team_aliases():
+    """FBS school alias map for matching ESPN displayNames to CFBD schools.
+    Returns (school_map, mascot_map): school_map is nt(school)->school (plain names preferred),
+    mascot_map is nt(mascot)->school for mascots unique across FBS. One /teams call, cached 24h."""
+    import time as _t
+    from collections import defaultdict
+    cached = _CFBD_ALIAS_CACHE.get("v1")
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, "cfbd_aliases", 86400)
+        if pv:
+            _CFBD_ALIAS_CACHE["v1"] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    from ..secrets import CFBD_API_KEY
+    if not CFBD_API_KEY:
+        return {}, {}
+    try:
+        from ..engine.calibrate import _normalize_team as _nt
+        d = _get("https://api.collegefootballdata.com/teams", headers={"Authorization": f"Bearer {CFBD_API_KEY}"}, timeout=20)
+        fbs = [t for t in (d or []) if (t.get("classification") or "").lower() == "fbs"]
+        school_map, mascot_owners = {}, defaultdict(list)
+        for t in sorted(fbs, key=lambda x: ("(" in (x.get("school") or ""), -len(x.get("school") or ""))):
+            s = t.get("school")
+            if s:
+                school_map.setdefault(_nt(s), s)
+            m = t.get("mascot")
+            if m:
+                mascot_owners[_nt(m)].append(s)
+        mascot_map = {m: o[0] for m, o in mascot_owners.items() if len(set(o)) == 1}
+        out = (school_map, mascot_map)
+        _CFBD_ALIAS_CACHE["v1"] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, "cfbd_aliases", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}, {}
+
+
