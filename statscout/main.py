@@ -962,7 +962,6 @@ def run(cfg, notify=True):
             continue
         # never prop a game that already started or finished — check the event's commence_time
         try:
-            _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)
             if _cev and _cev.get("final"):
                 failures.append(f"watchlist {w.get('label')}: event final — skipped")
                 continue
@@ -1005,7 +1004,7 @@ def run(cfg, notify=True):
                     pass
         if not data:
             continue
-        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {})}, "sides": []}
+        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {})}, "sides": []}
         w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)
         if w_espn_id and w_espn_id in _live_espn_by_sport.get(w["sport"], []):
             ev["game"]["live_stats"] = _live_stats_by_sport.get(w["sport"], {})
@@ -1141,6 +1140,7 @@ def run(cfg, notify=True):
     event_notes = {}
     last_ctx = ctx if "ctx" in dir() else {"injury_flags": []}
     for w in cfg.get("watchlist_events", []):
+        _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)  # hoisted: matched cand carries real "A vs B" teams
         teams = [t.strip() for t in w.get("label", "").split(" vs ") if t.strip() and "vs" not in t.lower()]
         inj = [f for f in last_ctx.get("injury_flags", []) if any(t in f for t in teams)]
         news = [a.get("headline") or a.get("title", "") for a in (espn.news(w["sport"]) or [])[:10] if any(t in (a.get("headline") or a.get("title") or "") for t in teams)]
