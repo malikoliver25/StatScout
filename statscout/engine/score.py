@@ -361,10 +361,9 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     steam_lag = ctx.get("steam_lag_min") if ctx else None
     if steam_lag is not None:
         if steam_lag > 10:
-            # our book is stale vs market — if line moved in our favor elsewhere,
-            # we can still catch the old price at our book
-            if implied_shift > 0:
-                score += min(0.10, steam_lag / 200.0)  # up to +0.10 for 20+ min lag
+            # stale line vs market: never a reward — the price is old, so any apparent edge is an
+            # artifact. Penalize instead (up to -0.10 for 20+ min lag); >120min is dropped upstream as stale_odds.
+            score -= min(0.10, steam_lag / 200.0)
         elif steam_lag < 3:
             # sharp books moved already, we're late — slight penalty
             score -= 0.05
