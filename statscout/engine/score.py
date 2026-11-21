@@ -77,6 +77,19 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if avg is not None and pt is not None and side in ("over", "under"):
             diff = avg - pt  # positive = player's average clears the line
             base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * (1 if side == "over" else -1)
+        # live in-play props: adjust by the player's CURRENT game stat vs the line, weighted by
+        # how much of the game is left (a 0 with 2 minutes left in Q4 is a real signal, not noise)
+        live = (game.get("live_stats") or {}).get(game.get("prop_player", "").lower())
+        if live and pt is not None and side in ("over", "under"):
+            cur = live.get(stat_key) if stat_key else None
+            frac_left = live.get("frac_left")  # 1.0 at tip, 0.0 at end
+            if cur is not None and frac_left is not None and frac_left > 0.05:
+                live_diff = cur - pt
+                # remaining-need rate: (line - current) / fraction left = pace needed to hit
+                need = (pt - cur) / frac_left
+                # scale by how much of the game remains and how far current is from the line
+                w = min(1.0, frac_left) * 0.20
+                base += w * max(-1.0, min(1.0, -need / 3.0)) * (1 if side == "over" else -1)
     ratings = game.get("ratings") or {}
     name_map = game.get("rating_name_map") or {}
     st = game.get("side_team") or ""
@@ -426,6 +439,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game["slate_teams"] = game.get("slate_teams") or []
             side_game["team_history"] = game.get("team_history") or {}
             side_game["player_stats"] = game.get("player_stats") or {}
+            side_game["live_stats"] = game.get("live_stats") or {}
+            side_game["live"] = game.get("live", ev.get("live", False))
             side_game["watchlist"] = game.get("watchlist", False)
             side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
             side_game["home_team"] = ev.get("home_team", "")
@@ -467,7 +482,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 "event_label": ev.get("game", {}).get("teams") or ev.get("label") or ((ev.get("home_team") or "") + " vs " + (ev.get("away_team") or "")).strip(" vs"),
                 "_teams": ev.get("_teams") or ev.get("game", {}).get("teams") or "",
                 "market": market, "point": point,
-                "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"),
+                "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"), "live": bool(ev.get("live")) or bool(side.get("live")),
                 "model_prob": mp, "implied": implied, "implied_raw": cand_raw, "edge": e,
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
                 "single_book_fallback": bool(ev.get("single_book_fallback")),

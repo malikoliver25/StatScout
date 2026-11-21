@@ -47,6 +47,46 @@ def _player_stats(sport):
         return _e.player_season_stats(sport) or {}
     except Exception:
         return {}
+
+
+def _live_stats(sport, espn_event_ids):
+    """For in-play events: {player_name_lower: {PTS/REB/AST current-game totals, frac_left}} from
+    ESPN's free summary endpoint (1 call per live event, 60s cached). frac_left = fraction of the
+    game remaining (period/clock based) so late-game zeros weigh correctly."""
+    import datetime as _dt
+    from statscout.fetch import espn as _e
+    out = {}
+    for eid in espn_event_ids:
+        try:
+            sb = _e.scoreboard(sport) or {}
+            ev = next((x for x in sb.get("events", []) if str(x.get("id")) == str(eid)), None)
+            if not ev:
+                continue
+            st = ((ev.get("competitions") or [{}])[0].get("status") or {})
+            period = st.get("period") or 1
+            clock = st.get("displayClock") or "0:00"
+            try:
+                mm, ss = clock.split(":"); secs_left_in_period = int(mm) * 60 + int(ss)
+            except Exception:
+                secs_left_in_period = 0
+            # NBA: 4x12min; NHL: 3x20min; NFL: 4x15min
+            if "football" in sport:
+                total_periods, period_min = 4, 15
+            elif "hockey" in sport:
+                total_periods, period_min = 3, 20
+            else:
+                total_periods, period_min = 4, 12
+            total_secs = total_periods * period_min * 60
+            elapsed = (period - 1) * period_min * 60 + (period_min * 60 - secs_left_in_period)
+            frac_left = max(0.0, min(1.0, 1.0 - elapsed / total_secs))
+            stats = _e.boxscore_player_stats(sport, eid) or {}
+            for pname, pstat in stats.items():
+                rec = {k: pstat.get(k) for k in ("PTS", "REB", "AST")}
+                rec["frac_left"] = round(frac_left, 3)
+                out[pname] = rec
+        except Exception:
+            continue
+    return out
 def _build_sides(ev, cfg):
     """Build ev['sides'] from bookmakers — shared by the pregame events loop and the live (in-play)
     list, so live team picks AND live player props both reach score_slate. player_* markets are
@@ -878,6 +918,20 @@ def run(cfg, notify=True):
     sport_events = {}
     for c in cands:
         sport_events.setdefault(c.get("sport"), c["event_id"])
+    # live in-game player stats for the watchlist events that already started (props on live games)
+    _live_ev_by_sport = {}
+    for c in cands:
+        if c.get("live") and c.get("sport"):
+            _live_ev_by_sport.setdefault(c["sport"], []).append(c["event_id"])
+    _live_stats_by_sport = {}
+    for sp, eids in _live_ev_by_sport.items():
+        espn_ids = []
+        for eid in eids:
+            e_eid, _ = match_espn_event(sp, eid)
+            if e_eid:
+                espn_ids.append(e_eid)
+        if espn_ids:
+            _live_stats_by_sport[sp] = _live_stats(sp, espn_ids)
     for w in cfg.get("watchlist_events", []):
         if not w.get("event") and w.get("sport") in sport_events:
             w = dict(w, event=sport_events[w["sport"]])
@@ -916,6 +970,9 @@ def run(cfg, notify=True):
         if not data:
             continue
         ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {})}, "sides": []}
+        if w.get("sport") in _live_ev_by_sport and w.get("event") in _live_ev_by_sport[w["sport"]]:
+            ev["game"]["live_stats"] = _live_stats_by_sport.get(w["sport"], {})
+            ev["live"] = True  # in-play event — its props are live prices, labeled [LIVE in-play]
         for bm in data.get("bookmakers", []):
             if bm["key"] not in cfg["my_books"] + ["prizepicks", "underdog"]:
                 continue
