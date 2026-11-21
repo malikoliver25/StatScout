@@ -740,11 +740,10 @@ def run(cfg, notify=True):
             # Use last_update (the BOOK's timestamp), not our local ts — every snapshot is written
             # in the same run so MAX(ts) is always ~now and never stale.
             try:
-                row = db.execute(
-                    "SELECT MAX(last_update) AS newest_lu FROM odds_snapshots WHERE event_id=?",
-                    (c["event_id"],),
-                ).fetchone()
-                lu = (row or {}).get("newest_lu") if row else None
+                # check the candidate's OWN market+side latest snapshot, not MAX across the whole event —
+                # one fresh row on another market must not mask this side's old price
+                snap = dbmod.latest_snapshot(db, c["event_id"], c.get("market", "h2h"), c["side"])
+                lu = snap["last_update"] if snap else None
                 if lu:
                     if c.get("single_book_fallback"):
                         c["stale_odds"] = True  # ESPN scoreboard odds are one book, read once at fetch — never a fresh line
@@ -753,7 +752,7 @@ def run(cfg, notify=True):
                         from datetime import datetime as _dt_lu
                         lu_dt = _dt_lu.fromisoformat(lu.replace("Z", "+00:00"))
                         age_min = (time.time() - lu_dt.timestamp()) / 60.0
-                        if age_min > 5:
+                        if age_min > 5 and not c.get("live"):
                             c["stale_odds"] = True
                             c["ctx"]["stale_odds_min"] = round(age_min, 1)
             except Exception:
