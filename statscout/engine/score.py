@@ -9,6 +9,7 @@ import math
 
 from . import odds_math as om
 from .. import db as dbmod
+from .calibrate import _normalize_team
 
 def load_team_ratings(csv_path="data/raptor.csv"):
     """Team ratings from the cached 538 player-level RAPTOR CSV: mean raptor_total per team,
@@ -88,8 +89,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # opponent defense vs the prop's stat: a bad defensive team (def_rating > 1.0) inflates
         # scoring props; a good one suppresses them. Approximated via scoring rate (PTS) since
         # per-position defense isn't available on free tiers.
-        from .calibrate import _normalize_team as _nt2
-        _opp = _nt2(opp) if (opp := game.get("opponent") or "") else ""
+        _opp = _normalize_team(opp) if (opp := game.get("opponent") or "") else ""
         _opp_hist = ((game.get("team_history") or {}).get(_opp) or (game.get("team_history") or {}).get(opp) or {})
         dr = _opp_hist.get("def_rating")
         if dr is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):
@@ -97,9 +97,8 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             base += 0.05 * max(-1.0, min(1.0, (dr - 1.0) * 5.0)) * (1 if side == "over" else -1)
         # teammate-out impact: if a starter on the prop's team is Out/IR, the usage shifts to this
         # player — bump the over side; if THIS player is out, the prop is void/moot (drop upstream)
-        from .calibrate import _normalize_team as _nt
-        _team_norms = {_nt(t) for t in str(game.get("teams", "")).split(" vs ") if t}
-        team_flags = [f for f in (ctx.get("injury_flags") or []) if _team_norms and _nt(f.split(":")[0]) in _team_norms]
+        _team_norms = {_normalize_team(t) for t in str(game.get("teams", "")).split(" vs ") if t}
+        team_flags = [f for f in (ctx.get("injury_flags") or []) if _team_norms and _normalize_team(f.split(":")[0]) in _team_norms]
         if team_flags and pt is not None and side in ("over", "under"):
             out_w = sum(1 for f in team_flags if any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")))
             if out_w > 0:
@@ -128,7 +127,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         base = 1 / (1 + math.exp(-diff / 3.0))
     # opponent quality (SOS-lite): a team's record is only as good as its opponents.
     # Adjust our matchup score by how far the opponent's win% is above league average.
-    from .calibrate import _normalize_team
     standings = game.get("standings") or {}
     if standings:
         # average only over teams in today's slate (normalized match) — the full map includes

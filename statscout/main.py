@@ -302,6 +302,9 @@ def _team_history(sport, days_back=120, last_n=10):
     except Exception:
         pass
     out = {}
+    # league mean points per game over THIS sport's games only (NBA ~112, NHL ~3 — per-sport normalization)
+    _all_games = [g for gs2 in games.values() for g in gs2]
+    league_avg_pts = max(1.0, sum(g[4] for g in _all_games) / max(1, len(_all_games)))
     for team, gs in games.items():
         last = gs[:last_n]
         wins = sum(1 for g in last if g[2])
@@ -311,8 +314,6 @@ def _team_history(sport, days_back=120, last_n=10):
         for g in gs:
             w, l = h2h.get(g[1], (0, 0))
             h2h[g[1]] = (w + (1 if g[2] else 0), l + (0 if g[2] else 1))
-        # league mean points per game across all teams (guard against empty/short history)
-        league_avg_pts = max(1.0, sum(g[4] for gs2 in games.values() for g in gs2) / max(1, sum(len(gs2) for gs2 in games.values())))
         pf = sum(g[4] for g in gs) / len(gs) if gs else None      # points scored per game
         pa = sum(g[5] for g in gs) / len(gs) if gs else None      # points allowed per game
         out[team] = {
@@ -323,7 +324,7 @@ def _team_history(sport, days_back=120, last_n=10):
             "games_seen": len(gs),
             "pts_for": round(pf, 1) if pf is not None else None,
             "pts_against": round(pa, 1) if pa is not None else None,
-            "def_rating": round(pa / league_avg_pts, 3) if pa is not None else None,  # 1.0 = avg defense, >1.0 = bad
+            "def_rating": round(min(1.5, max(0.5, pa / league_avg_pts)), 3) if (pa is not None and len(gs) >= 4) else None,  # >=4 games floor + clamp; 1.0 = avg, >1.0 = bad
         }
     if not hasattr(_team_history, "_cache"):
         _team_history._cache = {}
@@ -1030,12 +1031,13 @@ def run(cfg, notify=True):
                         "price": out["price"], "market": m["key"], "point": out.get("point"),
                         "prop_player": out.get("description", ""), "prop_side": out["name"],
                         "side_team": out.get("description", ""),   # player name, used to scope injuries/news
-                        "opponent": w.get("label", ""),
+                        "opponent": (next((t for t in str((_cev or {}).get("event_label") or "").split(" vs ") if t and t != (ev.get("game", {}).get("teams") or "").split(" vs ")[0]), None) or w.get("label", "")),
                     })
         sc = score.score_slate([ev], ctx, prop_weights, db=db)
         for c in sc:
             c["side_team"] = c.get("prop_player", "")
-            c["opponent"] = w.get("label", "")
+            _teams_ev = str((_cev or {}).get("event_label") or ev.get("game", {}).get("teams") or "")
+            c["opponent"] = next((t for t in _teams_ev.split(" vs ") if t and t != c["side_team"]), w.get("label", ""))
             c["ctx"] = ctx
         prop_cands.extend(sc)
 
