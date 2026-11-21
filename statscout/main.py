@@ -651,12 +651,14 @@ def run(cfg, notify=True):
                 if _sp_def:
                     # CFBD SP+ defense rating (lower = better) attached as cfbd_def; normalized school-name match
                     _sp_norm = {_normalize_team(name): v for name, v in _sp_def.items()}
+                    # longest CFBD name first so "Texas A&M" beats "Texas", "Miami (OH)" beats "Miami"
+                    _sp_sorted = sorted(_sp_norm.items(), key=lambda kv: len(kv[0]), reverse=True)
                     for t in slate_teams:
                         nt = _normalize_team(t)
-                        # exact match, else prefix containment (ESPN "Michigan Wolverines" vs CFBD "Michigan")
+                        # exact match, else WORD-BOUNDARY prefix: "michigan wolverines".startswith("michigan ")
                         dr = _sp_norm.get(nt)
                         if dr is None:
-                            dr = next((v for name, v in _sp_norm.items() if name.startswith(nt) or nt.startswith(name)), None)
+                            dr = next((v for name, v in _sp_sorted if nt.startswith(name + " ")), None)
                         if dr is not None and nt in raw_hist:
                             raw_hist[nt][1]["cfbd_def"] = dr
                 g["player_stats"] = _stats_by_sport.get(sport, {})  # prefetched once per run above — no fetch in the hot loop
