@@ -510,7 +510,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["goalie_home_team"] = game.get("goalie_home_team")
             side_game["goalie_away_team"] = game.get("goalie_away_team")
             _mk = side.get("market", "h2h")
-            _w = (market_weights or {}).get(_mk) or (market_weights or {}).get("h2h", weights) if market_weights else weights  # player_* falls back to h2h
+            _w = (market_weights or {}).get(_mk) or (market_weights or {}).get("h2h") or weights  # exact market -> h2h fallback -> global; never None
             scores = category_scores(side_game, ctx, _w, db=db)
             mp = model_prob(scores, _w)
             if db is not None:
