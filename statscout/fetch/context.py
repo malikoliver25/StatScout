@@ -15,12 +15,13 @@ def noaa_forecast(lat, lon):
     returns {} on any failure so one bad venue never aborts the slate's rest/travel context."""
     import time as _t
     key = (round(lat, 3), round(lon, 3))
+    dbkey = f"noaa:{key[0]}/{key[1]}"  # string key — JSON round-trip of a tuple key would miss
     cached = NOAA_CACHE.get(key)
     if cached and _t.time() - cached[0] < 1800:
         return cached[1]
     try:
         from .. import db as _dbmod
-        pv = _dbmod.cache_get(_dbmod.connect(), f"noaa:{key}", 1800)
+        pv = _dbmod.cache_get(_dbmod.connect(), dbkey, 1800)
         if pv is not None:
             NOAA_CACHE[key] = (_t.time(), pv)
             return pv
@@ -45,7 +46,7 @@ def noaa_forecast(lat, lon):
     NOAA_CACHE[key] = (_t.time(), period)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(_dbmod.connect(), f"noaa:{key}", period)
+        _dbmod.cache_set(_dbmod.connect(), dbkey, period)
     except Exception:
         pass
     return period

@@ -276,7 +276,7 @@ def _next_games(sport, only_teams=None):
     if cached and _t.time() - cached[0] < 21600:
         return cached[1]
     try:  # persistent across cold cron runs
-        pv = dbmod.cache_get(dbmod.connect(), f"next_games:{sport}:{cache_key[1]}", 21600)
+        pv = dbmod.cache_get(dbmod.connect(), f"next_games:{sport}:{sorted(cache_key[1]) if cache_key[1] else 'all'}", 21600)
         if pv is not None:
             if not hasattr(_next_games, "_cache"):
                 _next_games._cache = {}
@@ -339,7 +339,7 @@ def _next_games(sport, only_teams=None):
         _next_games._cache = {}
     _next_games._cache[cache_key] = (_t.time(), out)
     try:
-        dbmod.cache_set(dbmod.connect(), f"next_games:{sport}:{cache_key[1]}", out)
+        dbmod.cache_set(dbmod.connect(), f"next_games:{sport}:{sorted(cache_key[1]) if cache_key[1] else 'all'}", out)
     except Exception:
         pass
     return out

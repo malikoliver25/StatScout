@@ -1,7 +1,5 @@
-"""Picks output: ranked by model win probability (true odds). favorites mode keeps the
--150-or-better price filter; value mode is the full slate top-N. Cross-game parlays,
-client-side SGP legs (correlation-warned), teaser/round-robin. Venues: best price
-among my_books; prizepicks/underdog comparison-only; kalshi market-implied."""
+"""Picks output: ranked per config rank_by (win_prob = model win% first, edge = biggest model-vs-market gap).
+Venues: best price among my_books (instant line-shop CLV); prizepicks/underdog comparison-only; kalshi market-implied."""
 from . import odds_math as om
 
 
