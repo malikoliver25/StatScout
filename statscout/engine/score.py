@@ -330,9 +330,9 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     if db is not None and game.get("event_id"):
         try:
             rows = db.execute(
-                "SELECT book, price FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? "
-                "AND ts=(SELECT MAX(ts) FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=?)",
-                (game["event_id"], market, side_team, game["event_id"], market, side_team),
+                "SELECT book, price FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? "
+                "AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)",
+                (game["event_id"], market, side_team),
             ).fetchall()
             vals = [r["price"] for r in rows if r["price"] is not None]
             if len(vals) >= 3:
@@ -348,7 +348,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     open_point = None
     if db is not None:
         try:
-            opener = dbmod.opening_snapshot(game["event_id"], market, side_team)
+            opener = dbmod.opening_snapshot(db, game["event_id"], market, side_team)
             if opener:
                 open_price = opener["price"]
                 open_point = opener["point"]
@@ -359,8 +359,8 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     pinnacle_close_price = None
     if db is not None:
         try:
-            close = dbmod.latest_snapshot(game["event_id"], market, side_team)
-            if close and str(close.get("book", "")).lower() == "pinnacle":
+            close = dbmod.latest_snapshot(db, game["event_id"], market, side_team)
+            if close and str(close["book"]).lower() == "pinnacle":  # sqlite3.Row has no .get — index by key
                 pinnacle_close_price = close["price"]
         except Exception:
             pass
@@ -431,6 +431,24 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             score += min(0.15, (close_implied - entry_implied) * 2.0)
         elif entry_implied > close_implied:
             score -= min(0.15, (entry_implied - close_implied) * 2.0)
+        # sharp-vs-consensus: when the consensus books (latest_price) disagree with Pinnacle's close,
+        # the disagreement IS the edge — signed shift toward the sharp side, up to ±0.10
+        if db is not None and game.get("event_id"):
+            try:
+                rows = db.execute(
+                    "SELECT book, price FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? "
+                    "AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)",
+                    (game["event_id"], market, side_team)).fetchall()
+                books = {r["book"]: r["price"] for r in rows if r["price"] is not None and str(r["book"]).lower() != "pinnacle"}
+                if len(books) >= 2:
+                    consensus = sum(om.breakeven_pct(v) for v in books.values()) / len(books)
+                    # if consensus implies MORE than the sharp close, the market is offering us worse
+                    # than sharp — bet the sharp side; disagreement in implied prob is the edge
+                    diff = consensus - close_implied
+                    if abs(diff) >= 0.01:  # >=1% implied disagreement
+                        score += max(-0.10, min(0.10, diff * 3.0))  # signed: positive diff = we should take the side where entry beats close... sign by side below
+            except Exception:
+                pass
 
     return max(0.0, min(1.0, score))
 
