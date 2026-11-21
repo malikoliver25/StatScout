@@ -63,6 +63,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     s = {c: 0.5 for c in CATEGORIES}  # neutral default
     # category 1 matchup: style clash etc.; if team ratings are cached, derive a 0-1 matchup score
     base = game.get("matchup", 0.5)
+    _pre_stack = base  # snapshot BEFORE any additive adjustment — the clamp below applies to the delta only
     # player props: baseline = player's season average vs the prop line — the only real
     # signal available for props (watchlist game dicts carry no matchup/context data)
     if game.get("prop_player"):  # watchlist props AND live in-play player props
@@ -99,7 +100,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # logistic on rating diff: +5 rating edge -> ~0.88
         diff = ratings[st_key] - ratings[opp_key]
         base = 1 / (1 + math.exp(-diff / 3.0))
-    s["matchup"] = base
     # opponent quality (SOS-lite): a team's record is only as good as its opponents.
     # Adjust our matchup score by how far the opponent's win% is above league average.
     from .calibrate import _normalize_team
@@ -137,9 +137,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         base += 0.04 * (st_h["home_win_pct"] - 0.5) * 2
     elif role == "away" and st_h.get("away_win_pct") is not None:
         base += 0.04 * (st_h["away_win_pct"] - 0.5) * 2
-    # clamp the TOTAL additive stack (SOS 0.15 + h2h 0.10 + last10 0.06 + home/away 0.04 = up to ±0.35 uncapped)
-    # to ±0.20 — on a longshot dog the uncapped stack could manufacture a double-digit edge out of noise
-    s["matchup"] = max(0.0, min(1.0, 0.5 + max(-0.20, min(0.20, base - 0.5))))
+    # clamp only the additive adjustment STACK delta (SOS+h2h+last10+home/away) to ±0.20 —
+    # the base itself (direct input or ratings logistic) is untouched, and props skip the clamp entirely
+    if not game.get("prop_player"):
+        base = _pre_stack + max(-0.20, min(0.20, base - _pre_stack))
+    s["matchup"] = max(0.0, min(1.0, base))
 
     # category 2 context: rest/travel/weather/venue + trend gate
     ctx_score = game.get("context", 0.5)

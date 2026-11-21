@@ -25,7 +25,7 @@ def test_slate_edge():
     ev = [{"id": "e1", "sport": "basketball_nba", "side": "Lakers",
            "game": {"matchup": 0.9}, "sides": [{"name": "Lakers", "price": -200}]}]
     out = score.score_slate(ev, {"trend_checks": [True] * 8}, w)
-    assert out[0]["model_prob"] == 0.7  # matchup stack clamped to 0.5±0.20 (raw input was 0.9)
+    assert out[0]["model_prob"] == 0.9  # direct matchup input — NOT an adjustment stack, so no ±0.20 clamp
     assert out[0]["edge"] > 0  # 0.9 vs 66.7% implied
 
 
