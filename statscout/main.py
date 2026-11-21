@@ -47,6 +47,41 @@ def _player_stats(sport):
         return _e.player_season_stats(sport) or {}
     except Exception:
         return {}
+def _build_sides(ev, cfg):
+    """Build ev['sides'] from bookmakers — shared by the pregame events loop and the live (in-play)
+    list, so live team picks AND live player props both reach score_slate. player_* markets are
+    admitted only on events flagged ev['live']."""
+    ev.setdefault("sides", [])
+    for bm in ev.get("bookmakers", []):
+        bkey = bm["key"]
+        if bkey.startswith("espn-"):
+            bkey = bkey[len("espn-"):]
+        bm = dict(bm, key=bkey)  # normalize espn-DraftKings -> draftkings for my_books match
+        if bkey not in cfg["my_books"]:
+            continue
+        for m in bm.get("markets", []):
+            is_prop = m["key"].startswith("player_")
+            if m["key"] not in ("h2h", "spreads", "totals") and not (is_prop and ev.get("live")):
+                continue  # v1 scope: ML/spread/total + in-play player props only
+            for out in m.get("outcomes", []):
+                name = out["name"]
+                if m["key"] in ("spreads", "totals"):
+                    role = "over" if name.lower() == "over" else ("under" if name.lower() == "under" else name)
+                elif is_prop:
+                    role = name  # Over/Under
+                else:
+                    role = "home" if ev.get("home_team") and name == ev.get("home_team") else ("away" if ev.get("away_team") and name == ev.get("away_team") else name)
+                side = {
+                    "name": name, "price": out["price"],
+                    "market": m["key"], "point": out.get("point"), "side_role": role,
+                }
+                if is_prop:
+                    side["prop_player"] = out.get("description") or ev.get("game", {}).get("teams", "")
+                    side["prop_side"] = name
+                    side["side_team"] = side["prop_player"]
+                ev["sides"].append(side)
+
+
 def _rest_days(sport, days_back=4):
     """Return (rest_map, density_map, last_city_map): rest = days since last game (newest-first);
     density = games in last 4 days; last_city = city of the most recent game (for travel distance).
@@ -399,6 +434,10 @@ def run(cfg, notify=True):
         failures.append(_redact(f"side_role backfill error: {e}"))
     rot = cfg["leagues"]["rotation"]
     rating_name_map = {}
+    _stats_by_sport = {}
+    for w0 in cfg.get("watchlist_events", []):
+        if w0.get("sport") and w0["sport"] not in _stats_by_sport:
+            _stats_by_sport[w0["sport"]] = _player_stats(w0["sport"])  # once per sport per run, not per entry
 
     if ratings_cache:
         for sport in rot:
@@ -504,10 +543,6 @@ def run(cfg, notify=True):
     todays = active[: cfg["leagues"]["daily_sports"]]
     print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} budget={budget:.0f} active_leagues={len(_active_leagues_today(rot))} todays={todays} parsed_keys={len(odds_api._KEYS)} monthly_cap={odds_api.MONTHLY_CAP()}")
     standings_map = {}
-    _stats_by_sport = {}
-    for w0 in cfg.get("watchlist_events", []):
-        if w0.get("sport") and w0["sport"] not in _stats_by_sport:
-            _stats_by_sport[w0["sport"]] = _player_stats(w0["sport"])  # once per sport per run, not per entry
     for sport in todays:
         try:
             standings_map[sport] = espn.standings(sport)
@@ -541,7 +576,7 @@ def run(cfg, notify=True):
                 g = ev.setdefault("game", {})
                 # canonical shape: team_history keyed by the RAW slate team name
                 g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
-                g["player_stats"] = _stats_by_sport.get(sport) or _player_stats(sport)  # live in-play props score off these too
+                g["player_stats"] = _stats_by_sport.get(sport, {})  # prefetched once per run above — no fetch in the hot loop
         except Exception:
             pass
         if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "icehockey_nhl", "basketball_nba", "basketball_ncaab"):
@@ -704,35 +739,7 @@ def run(cfg, notify=True):
             ev["game"]["teams"] = " vs ".join(t for t in (ev.get("home_team"), ev.get("away_team")) if t)
             ev["game"]["standings"] = standings_map.get(sport, {})
             ev["_teams"] = ev["game"]["teams"]
-            ev.setdefault("sides", [])
-            for bm in ev.get("bookmakers", []):
-                bkey = bm["key"]
-                if bkey.startswith("espn-"):
-                    bkey = bkey[len("espn-"):]
-                bm = dict(bm, key=bkey)  # normalize espn-DraftKings -> draftkings for my_books match
-                if bkey not in cfg["my_books"]:
-                    continue
-                for m in bm.get("markets", []):
-                    is_prop = m["key"].startswith("player_")
-                    if m["key"] not in ("h2h", "spreads", "totals") and not (is_prop and ev.get("live")):
-                        continue  # v1 scope: ML/spread/total + in-play player props only
-                    for out in m.get("outcomes", []):
-                        name = out["name"]
-                        if m["key"] in ("spreads", "totals"):
-                            role = "over" if name.lower() == "over" else ("under" if name.lower() == "under" else name)
-                        elif is_prop:
-                            role = name  # Over/Under
-                        else:
-                            role = "home" if ev.get("home_team") and name == ev.get("home_team") else ("away" if ev.get("away_team") and name == ev.get("away_team") else name)
-                        side = {
-                            "name": name, "price": out["price"],
-                            "market": m["key"], "point": out.get("point"), "side_role": role,
-                        }
-                        if is_prop:
-                            side["prop_player"] = out.get("description") or ev.get("game", {}).get("teams", "")
-                            side["prop_side"] = name
-                            side["side_team"] = side["prop_player"]
-                        ev["sides"].append(side)
+            _build_sides(ev, cfg)
         if not events:
             failures.append(f"{sport}: skipped — Odds API quota exhausted (no fallback lines by design)" if quota_out else f"{sport}: no games today (next slate is later this week or offseason) — skipped")
             continue
@@ -798,20 +805,33 @@ def run(cfg, notify=True):
     # Live odds during game windows: refresh lines for each sport
     live_cap = cfg.get("live_odds_cap", 0)
     live_spent = 0
+    live_props = []
     if live_cap > 0 and not quota_out:
         for sport in todays:
             if live_spent >= live_cap:
                 break
             try:
-                live = odds_api.live_odds(db, sport, budget=budget - live_spent, credits=min(3, live_cap - live_spent), markets=("h2h", "spreads", "totals", "player_points", "player_rebounds", "player_assists"))
+                # inPlay rejects player_* markets (422) — team markets only; live props come from
+                # the watchlist's per-event call on in-play events instead
+                live = odds_api.live_odds(db, sport, budget=budget - live_spent, credits=min(3, live_cap - live_spent))
                 if live:
+                    for le in live:
+                        le["live"] = True
+                        le.setdefault("game", {})["teams"] = " vs ".join(t for t in (le.get("home_team"), le.get("away_team")) if t)
+                        le["game"]["standings"] = standings_map.get(sport, {})
+                        le["game"]["player_stats"] = _stats_by_sport.get(sport, {})
+                        _build_sides(le, cfg)
                     live_cands = score.score_slate(live, ctx, weights, db=db)
                     for lc in live_cands:
                         lc["live"] = True  # in-play pick — labeled in the digest
-                    cands.extend(live_cands)
+                        # live player props go to the props digest, not the main list
+                        if lc.get("market", "").startswith("player_"):
+                            lc["_live_prop"] = True
+                    cands.extend([c for c in live_cands if not c.get("_live_prop")])
+                    live_props.extend([c for c in live_cands if c.get("_live_prop")])
                     live_spent += 3
-            except Exception:
-                pass
+            except Exception as e:
+                failures.append(_redact(f"live odds {sport}: {e}"))
     # Key number analysis on main picks
     key_picks = picks_mod.key_number_picks(cands, cands[0].get("sport", "") if cands else "", n=5) if cands else []
     for c in key_picks:
@@ -1051,6 +1071,7 @@ def run(cfg, notify=True):
     for p in final:
         if "summary" not in p:
             p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
+    prop_cands.extend(live_props)  # in-play props join the props digest
     prop_cands_before_filter = len(prop_cands)
     if prop_min_edge > 0:
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
