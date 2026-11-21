@@ -1,0 +1,24 @@
+# StatScout external delivery scheduler — cron-job.org (free tier, no code)
+#
+# 1. Create a free account at https://cron-job.org and add a cron job:
+#    - URL:      https://api.github.com/repos/malikoliver25/StatScout/actions/workflows/daily.yml/dispatches
+#    - Method:   POST
+#    - Headers:  Authorization: Bearer <PAT with `workflow` scope>
+#                Accept: application/vnd.github+json
+#                Content-Type: application/json
+#                X-GitHub-Api-Version: 2022-11-28
+#    - Body:     {"ref":"main"}
+#    - Schedule: 0 14 * * *   (9am ET)   — add more jobs:
+#                0 18 * * *   (1pm ET)
+#                0 22 * * *   (5pm ET)
+#                0 2  * * *   (9pm ET)
+#    (UTC times; in EDT summer shift -1h. GitHub cron is UTC-fixed too.)
+#
+# 2. PAT: github.com → Settings → Developer settings → Personal access tokens (classic)
+#    → Generate → scope: `workflow` only. Store it as the Bearer token above.
+#
+# Why: GitHub's internal scheduler stopped firing `schedule` events for this repo
+# (probe-verified 2026-11-21: */2 cron, zero runs; manual dispatch works). This bypasses it entirely.
+#
+# Verify: after the first scheduled fire, check https://github.com/malikoliver25/StatScout/actions
+# for a new run with event = workflow_dispatch (external) — that's the worker's, distinct from schedule.
