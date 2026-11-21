@@ -189,7 +189,7 @@ def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
                     sport,
                     bm["key"],
                     market["key"],
-                    out["name"],
+                    (f"{out.get('description', '')} {out['name']}".strip() if market["key"].startswith("player_") else out["name"]),  # props: key by player+side so venue lookups don't collide across players
                     out.get("price"),
                     out.get("point"),
                     market.get("last_update"),

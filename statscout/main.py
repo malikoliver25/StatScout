@@ -571,6 +571,14 @@ def run(cfg, notify=True):
                 failures.append(f"league weights {sport}: {', '.join(f'{k}={v:.2f}' for k,v in lw.items())}")
     except Exception as e:
         failures.append(_redact(f"league weight tuning error: {e}"))
+    # per-market weight tuning (h2h vs spreads vs totals) from CLV — your ledger shows spreads lagging
+    market_weights = {}
+    try:
+        market_weights = calibrate.tune_weights_by_market(db, weights)
+        for mkt, mw in market_weights.items():
+            failures.append(f"market weights {mkt}: {', '.join(f'{k}={v:.2f}' for k, v in mw.items())}")
+    except Exception as e:
+        failures.append(_redact(f"market weight tuning error: {e}"))
     # rebuild prop weights from tuned weights (gap fix: props were using base weights)
     prop_weights = {
         "matchup": weights.get("props_matchup", weights["matchup"]),
@@ -806,7 +814,7 @@ def run(cfg, notify=True):
             else:
                 failures.append(f"{sport}: no upcoming games today (slate empty or all games already started) — skipped")
             continue
-        sport_cands = score.score_slate(events, ctx, weights, db=db)
+        sport_cands = score.score_slate(events, ctx, weights, db=db, market_weights=market_weights)
         for c in sport_cands:
             c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density"), "travel_miles": c.get("_side_travel_miles")}
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
@@ -1190,10 +1198,18 @@ def run(cfg, notify=True):
             p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
     prop_cands.extend(live_props)  # in-play props join the props digest
     prop_cands_before_filter = len(prop_cands)
+    # venue line-shop for props too: best price across my_books per prop (outcome keys are now 'Player Over')
+    for p in prop_cands:
+        prices = {}
+        for r in db.execute(
+            "SELECT book, price FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? AND ts=(SELECT MAX(ts) FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=?)",
+            (p["event_id"], p.get("market", "h2h"), p["side"], p["event_id"], p.get("market", "h2h"), p["side"])):
+            prices[r["book"]] = r["price"]
+        picks_mod.attach_venues(p, prices, cfg["my_books"])
     if prop_min_edge > 0:
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     if max_prop_price is not None:
-        prop_cands = [p for p in prop_cands if p["price"] <= max_prop_price]  # prop_cands have no best_price (attach_venues is cands-only)
+        prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) <= max_prop_price]  # was raw price only — now line-shopped
     if rank_by != "edge":
         prop_cands = [p for p in prop_cands if p.get("model_prob", 0.5) >= 0.5]  # win_prob ranking: model is a win prob, must beat even-money; edge ranking keeps biggest gaps instead
     # dedup: one row per (player, market, line, side) at the BEST price — the book rows for the

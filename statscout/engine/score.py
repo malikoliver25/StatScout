@@ -429,7 +429,7 @@ def model_prob(scores: dict, weights: dict) -> float:
     return sum(scores[c] * weights.get(c, 0) for c in CATEGORIES) / wsum
 
 
-def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[dict]:
+def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_weights: dict | None = None) -> list[dict]:
     """Score each event's sides. Returns list of pick candidates with model_prob, edge, EV.
     model_prob is computed PER SIDE (side-level features fall back to event-level), so the
     ranking is a true most-likely-to-win ordering."""
@@ -509,8 +509,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
                 side_game["days_until_next"] = game.get("days_until_next_away_team")
             side_game["goalie_home_team"] = game.get("goalie_home_team")
             side_game["goalie_away_team"] = game.get("goalie_away_team")
-            scores = category_scores(side_game, ctx, weights, db=db)
-            mp = model_prob(scores, weights)
+            _w = (market_weights or {}).get(side.get("market", "h2h"), weights)  # per-market tuned weights
+            scores = category_scores(side_game, ctx, _w, db=db)
+            mp = model_prob(scores, _w)
             if db is not None:
                 dbmod.log_model_prob(db, ev["id"], side.get("market", "h2h"), side["name"], mp)  # anti-anchoring: before prices; real market
             price = side["price"]

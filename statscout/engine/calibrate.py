@@ -13,6 +13,8 @@ from datetime import datetime, timezone, timedelta
 from ..fetch import league_apis as la
 from ..fetch import espn as espn_fetch
 
+CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]  # local copy — score.py imports from here (circular otherwise)
+
 BIN_EDGES = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 1.00]
 MIN_SAMPLES = 5  # don't trust a bin until it has at least this many settled picks
 
@@ -467,6 +469,52 @@ def tune_weights_by_league(db, current_weights, lr=0.05):
         if total > 0:
             new_weights = {c: v / total for c, v in new_weights.items()}
         out[sport] = new_weights
+    return out
+
+
+def tune_weights_by_market(db, current_weights, lr=0.05, min_n=15):
+    """Per-market (h2h/spreads/totals) weight tuning from CLV deltas: markets where we beat close
+    get more weight, markets where we lose get less. Returns {market: weights_dict}."""
+    rows = db.execute(
+        "SELECT market, result, clv_delta, category_scores FROM picks "
+        "WHERE result IS NOT NULL AND clv_delta IS NOT NULL AND clv_excluded=0 AND category_scores IS NOT NULL"
+    ).fetchall()
+    if len(rows) < min_n * 2:
+        return {}
+    by_mkt = {}
+    for r in rows:
+        by_mkt.setdefault(r["market"] or "h2h", []).append(r)
+    out = {}
+    for mkt, mrows in by_mkt.items():
+        if len(mrows) < min_n:
+            continue
+        avg_clv = sum(r["clv_delta"] for r in mrows) / len(mrows)
+        # boost categories that correlated with wins in this market, scaled by clv signal
+        new_weights = dict(current_weights)
+        try:
+            cat_win = {c: 0.0 for c in CATEGORIES}; cat_win_n = {c: 0 for c in CATEGORIES}
+            cat_loss = {c: 0.0 for c in CATEGORIES}; cat_loss_n = {c: 0 for c in CATEGORIES}
+            for r in mrows:
+                scores = json.loads(r["category_scores"])
+                is_win = r["result"].strip().lower() == "win"
+                for c in CATEGORIES:
+                    v = scores.get(c, 0.5)
+                    if is_win:
+                        cat_win[c] += v; cat_win_n[c] += 1
+                    else:
+                        cat_loss[c] += v; cat_loss_n[c] += 1
+            for c in CATEGORIES:
+                # discrimination vs the neutral 0.5 baseline: win_avg - 0.5 for all-win markets, etc.
+                win_avg = cat_win[c] / cat_win_n[c] if cat_win_n[c] else 0.5
+                loss_avg = cat_loss[c] / cat_loss_n[c] if cat_loss_n[c] else 0.5
+                signal = (win_avg - 0.5) if cat_win_n[c] else -(loss_avg - 0.5)
+                new_weights[c] = max(0.05, min(0.50, current_weights.get(c, 0.25) + lr * signal * (1 + max(0.0, avg_clv)) * 4.0))
+        except Exception:
+            pass
+        total = sum(new_weights.values())
+        if total > 0:
+            new_weights = {c: v / total for c, v in new_weights.items()}
+        out[mkt] = new_weights
     return out
 
 
