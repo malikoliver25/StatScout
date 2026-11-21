@@ -65,7 +65,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     base = game.get("matchup", 0.5)
     # player props: baseline = player's season average vs the prop line — the only real
     # signal available for props (watchlist game dicts carry no matchup/context data)
-    if game.get("watchlist") and game.get("prop_player"):
+    if game.get("prop_player"):  # watchlist props AND live in-play player props
         pstats = (game.get("player_stats") or {}).get(game["prop_player"].lower()) or {}
         mkt = game.get("market_key") or game.get("market", "")
         base_mkt = mkt.replace("prop_", "player_")  # prop_assists (ESPN fallback) -> player_assists
