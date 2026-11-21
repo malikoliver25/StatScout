@@ -79,10 +79,18 @@ def _live_stats(sport, espn_event_ids):
             total_secs = total_periods * period_min * 60
             elapsed = (period - 1) * period_min * 60 + (period_min * 60 - secs_left_in_period)
             frac_left = max(0.0, min(1.0, 1.0 - elapsed / total_secs))
+            # blowout risk: big current margin -> remaining minutes are garbage time for the trailing
+            # rotation — scale frac_left down so live stats from blowouts weigh less
+            comps = (ev.get("competitions") or [{}])[0].get("competitors") or []
+            scores = [float(c.get("score") or 0) for c in comps if c.get("score") is not None]
+            margin = abs(scores[0] - scores[1]) if len(scores) >= 2 else 0.0
+            # NBA ~2.5 pts/min expected scoring; a 20pt lead late ≈ blowout — scale linearly, floor 0.3
+            blowout_scale = max(0.3, 1.0 - margin / 40.0) if margin >= 10 else 1.0
             stats = _e.boxscore_player_stats(sport, eid) or {}
             for pname, pstat in stats.items():
                 rec = {k: pstat.get(k) for k in ("PTS", "REB", "AST")}
-                rec["frac_left"] = round(frac_left, 3)
+                rec["frac_left"] = round(frac_left * blowout_scale, 3)
+                rec["margin"] = round(margin, 1)
                 out[pname] = rec
         except Exception:
             continue
@@ -920,7 +928,11 @@ def run(cfg, notify=True):
     wl_cap = cfg.get("watchlist_credit_cap", 6)
     sport_events = {}
     for c in cands:
-        sport_events.setdefault(c.get("sport"), c["event_id"])
+        # prefer an event that has NOT started yet — a final/started game's props must not ship
+        if c.get("live"):
+            sport_events.setdefault(c.get("sport"), c["event_id"])  # live ok (in-play props are labeled)
+        elif c.get("sport") not in sport_events:
+            sport_events[c["sport"]] = c["event_id"]  # first upcoming event wins; live fills only if nothing upcoming
     # live in-game player stats for the watchlist events that already started (props on live games)
     # live in-game player stats for the watchlist events that already started (props on live games).
     # Track by ESPN event id (the space _live_stats is keyed in) so the watchlist match at the ev
@@ -940,6 +952,17 @@ def run(cfg, notify=True):
         if not w.get("event"):
             failures.append(f"watchlist {w.get('label')}: no live event id for {w.get('sport')} today")
             continue
+        # never prop a game that already started or finished — check the event's commence_time
+        try:
+            _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)
+            _ct = (_cev or {}).get("commence_time") or ""
+            if _ct:
+                import datetime as _dtw
+                if _dtw.datetime.fromisoformat(_ct.replace("Z", "+00:00")) < _dtw.datetime.now(_dtw.timezone.utc):
+                    failures.append(f"watchlist {w.get('label')}: event already started/final — skipped")
+                    continue
+        except Exception:
+            pass
         try:
             cost = len(w["markets"].split(",")) if w.get("markets") else 0
             if cost == 0:
