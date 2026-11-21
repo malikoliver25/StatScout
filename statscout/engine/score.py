@@ -446,7 +446,11 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                     # than sharp — bet the sharp side; disagreement in implied prob is the edge
                     diff = consensus - close_implied
                     if abs(diff) >= 0.01:  # >=1% implied disagreement
-                        score += max(-0.10, min(0.10, diff * 3.0))  # signed: positive diff = we should take the side where entry beats close... sign by side below
+                        # orientation: we bet side S at latest_price. If consensus implied for S is ABOVE the
+                        # sharp close (diff>0), the market over-rates S vs sharp -> betting S is bad -> lower.
+                        # If consensus is BELOW the close (diff<0), the market under-rates S -> better than
+                        # sharp price offered -> raise. So the term is -diff.
+                        score -= max(-0.10, min(0.10, diff * 3.0))
             except Exception:
                 pass
 
