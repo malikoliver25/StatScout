@@ -141,6 +141,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             league_avg = sum(t.get("win_pct", 0.5) for t in norm_standings.values()) / max(len(norm_standings), 1)
             opp_adj = opp_rec.get("win_pct", 0.5) - league_avg
             base = max(0.0, min(1.0, base + 0.15 * opp_adj))
+            # CFBD SP+ defensive rating for NCAAF (lower = better defense): a weak opponent defense
+            # makes our team's record look better than it is — shift the SOS read down
+            _opp_hist = ((game.get("team_history") or {}).get(opp) or {})
+            _cdef = _opp_hist.get("cfbd_def")
+            if _cdef is not None:
+                base -= 0.05 * max(-1.0, min(1.0, (_cdef - 25.0) / 15.0))  # SP+ def ~25 = avg; 40 = bad -> -0.05
         st_rec = norm_standings.get(_normalize_team(st), {})
     else:
         st_rec = {}

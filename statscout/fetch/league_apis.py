@@ -89,3 +89,46 @@ def nhl_team_goalies(season_id=20262027):
     return out
 
 
+_CFBD_SP_CACHE = {}
+
+
+def cfbd_sp_defense(year=2026):
+    """Map team school name -> SP+ defensive rating from CFBD /ratings/sp (free key, 1000 calls/mo).
+    Lower = better defense. Cached 12h in-process + fetch_cache. Returns {} without a key."""
+    import time as _t
+    from ..secrets import CFBD_API_KEY
+    if not CFBD_API_KEY:
+        return {}
+    cached = _CFBD_SP_CACHE.get(year)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"cfbd_sp:{year}", 43200)
+        if pv is not None:
+            _CFBD_SP_CACHE[year] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        d = _get(f"https://api.collegefootballdata.com/ratings/sp?year={year}",
+                 headers={"Authorization": f"Bearer {CFBD_API_KEY}"}, timeout=20)
+        out = {}
+        for r in d or []:
+            team = r.get("team") or ""
+            defense = r.get("defense")
+            if team and isinstance(defense, dict):
+                dr = defense.get("rating")
+                if isinstance(dr, (int, float)):
+                    out[team] = round(float(dr), 2)  # SP+ defense is nested: defense.rating, lower = better
+        _CFBD_SP_CACHE[year] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"cfbd_sp:{year}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+

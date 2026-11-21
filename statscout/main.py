@@ -641,6 +641,20 @@ def run(cfg, notify=True):
                 g = ev.setdefault("game", {})
                 # canonical shape: team_history keyed by the RAW slate team name
                 g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
+                if sport == "americanfootball_ncaaf":
+                    # CFBD SP+ defensive rating (lower = better) as def_rating for the SOS/history signal
+                    try:
+                        from statscout.fetch import league_apis as _la
+                        sp_def = _la.cfbd_sp_defense()
+                        if sp_def:
+                            import json as _json
+                            for t in slate_teams:
+                                nt = _normalize_team(t)
+                                dr = next((v for name, v in sp_def.items() if _normalize_team(name) == nt), None)
+                                if dr is not None and nt in raw_hist:
+                                    raw_hist[nt][1]["cfbd_def"] = dr
+                    except Exception:
+                        pass
                 g["player_stats"] = _stats_by_sport.get(sport, {})  # prefetched once per run above — no fetch in the hot loop
                 g["player_last5"] = _last5_by_sport.get(sport, {})
         except Exception:
