@@ -144,9 +144,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             # CFBD SP+ defensive rating for NCAAF (lower = better defense): a weak opponent defense
             # makes our team's record look better than it is — shift the SOS read down
             _opp_hist = ((game.get("team_history") or {}).get(opp) or {})
+            # one source of truth for opponent defense: CFBD SP+ (real opponent-adjusted rating) when
+            # present, else the ESPN-derived def_rating ratio. SP+ is signed with ~0 = average and lower=better,
+            # so convert to [-1,1] via /20 — do NOT mix units with def_rating's ratio-around-1.0.
             _cdef = _opp_hist.get("cfbd_def")
             if _cdef is not None:
-                base -= 0.05 * max(-1.0, min(1.0, (_cdef - 25.0) / 15.0))  # SP+ def ~25 = avg; 40 = bad -> -0.05
+                base -= 0.05 * max(-1.0, min(1.0, -_cdef / 20.0))  # elite D (low/negative SP+) -> +, bad D -> -
+            else:
+                _dr = _opp_hist.get("def_rating")
+                if _dr is not None:
+                    base -= 0.05 * max(-1.0, min(1.0, (1.0 - _dr) * 5.0))  # ratio: 1.0 avg, >1 bad -> -
         st_rec = norm_standings.get(_normalize_team(st), {})
     else:
         st_rec = {}
