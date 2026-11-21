@@ -1090,8 +1090,10 @@ def run(cfg, notify=True):
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) <= min_price]
         print(f"FILTER after min_price={min_price}: {len(eligible)}")
     n_stale = sum(1 for c in eligible if c.get("stale_odds"))
+    n_final = sum(1 for c in eligible if c.get("final"))
     eligible = [c for c in eligible if not c.get("stale_odds")]  # stale market data (>5min) -> drop, don't score
-    print(f"FILTER after stale-drop: {len(eligible)} (dropped {n_stale} stale)")
+    eligible = [c for c in eligible if not c.get("final")]      # final games (started >3h ago) are never picks — even with fresh in-play last_update
+    print(f"FILTER after stale-drop: {len(eligible) + n_final} (dropped {n_stale} stale, {n_final} final)")
     # Rank per config: win_prob = most-likely winners first; edge = biggest gap.
     # Key-number lines (right side of 3/7 etc.) get a small boost as tiebreak — high-ROI per key-number economics.
     # NOTE: model_prob is the model's opinion, not a measured win rate until the ledger has 100+ graded picks.
