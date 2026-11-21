@@ -85,6 +85,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             blended = 0.6 * avg + 0.4 * l5
             diff = blended - pt
             base += 0.10 * max(-1.0, min(1.0, diff / 3.0)) * (1 if side == "over" else -1)
+        # opponent defense vs the prop's stat: a bad defensive team (def_rating > 1.0) inflates
+        # scoring props; a good one suppresses them. Approximated via scoring rate (PTS) since
+        # per-position defense isn't available on free tiers.
+        from .calibrate import _normalize_team as _nt2
+        _opp = _nt2(opp) if (opp := game.get("opponent") or "") else ""
+        _opp_hist = ((game.get("team_history") or {}).get(_opp) or (game.get("team_history") or {}).get(opp) or {})
+        dr = _opp_hist.get("def_rating")
+        if dr is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):
+            # dr 0.9 = good defense, 1.1 = bad; shift ±0.05 at the extremes
+            base += 0.05 * max(-1.0, min(1.0, (dr - 1.0) * 5.0)) * (1 if side == "over" else -1)
         # teammate-out impact: if a starter on the prop's team is Out/IR, the usage shifts to this
         # player — bump the over side; if THIS player is out, the prop is void/moot (drop upstream)
         from .calibrate import _normalize_team as _nt

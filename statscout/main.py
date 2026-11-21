@@ -297,8 +297,8 @@ def _team_history(sport, days_back=120, last_n=10):
                         if not n0 or not n1:
                             continue
                         h0 = comps[0].get("homeAway") == "home"
-                        games.setdefault(n0, []).append((d, n1, s0 > s1, h0))
-                        games.setdefault(n1, []).append((d, n0, s1 > s0, not h0))
+                        games.setdefault(n0, []).append((d, n1, s0 > s1, h0, s0, s1))  # +scored, +allowed for defensive rating
+                        games.setdefault(n1, []).append((d, n0, s1 > s0, not h0, s1, s0))
     except Exception:
         pass
     out = {}
@@ -311,12 +311,19 @@ def _team_history(sport, days_back=120, last_n=10):
         for g in gs:
             w, l = h2h.get(g[1], (0, 0))
             h2h[g[1]] = (w + (1 if g[2] else 0), l + (0 if g[2] else 1))
+        # league mean points per game across all teams (guard against empty/short history)
+        league_avg_pts = max(1.0, sum(g[4] for gs2 in games.values() for g in gs2) / max(1, sum(len(gs2) for gs2 in games.values())))
+        pf = sum(g[4] for g in gs) / len(gs) if gs else None      # points scored per game
+        pa = sum(g[5] for g in gs) / len(gs) if gs else None      # points allowed per game
         out[team] = {
             "last10_win_pct": wins / len(last) if last else None,
             "h2h": h2h,
             "home_win_pct": (sum(1 for g in home if g[2]) / len(home)) if home else None,
             "away_win_pct": (sum(1 for g in away if g[2]) / len(away)) if away else None,
             "games_seen": len(gs),
+            "pts_for": round(pf, 1) if pf is not None else None,
+            "pts_against": round(pa, 1) if pa is not None else None,
+            "def_rating": round(pa / league_avg_pts, 3) if pa is not None else None,  # 1.0 = avg defense, >1.0 = bad
         }
     if not hasattr(_team_history, "_cache"):
         _team_history._cache = {}
@@ -955,8 +962,10 @@ def run(cfg, notify=True):
     for sp, espn_ids in _live_espn_by_sport.items():
         _live_stats_by_sport[sp] = _live_stats(sp, espn_ids)
     for w in cfg.get("watchlist_events", []):
+        _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)  # hoisted: matched cand carries real "A vs B" teams
         if not w.get("event") and w.get("sport") in sport_events:
             w = dict(w, event=sport_events[w["sport"]])
+            _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)  # re-match after auto-fill
         if not w.get("event"):
             failures.append(f"watchlist {w.get('label')}: no live event id for {w.get('sport')} today")
             continue
@@ -1140,7 +1149,6 @@ def run(cfg, notify=True):
     event_notes = {}
     last_ctx = ctx if "ctx" in dir() else {"injury_flags": []}
     for w in cfg.get("watchlist_events", []):
-        _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)  # hoisted: matched cand carries real "A vs B" teams
         teams = [t.strip() for t in w.get("label", "").split(" vs ") if t.strip() and "vs" not in t.lower()]
         inj = [f for f in last_ctx.get("injury_flags", []) if any(t in f for t in teams)]
         news = [a.get("headline") or a.get("title", "") for a in (espn.news(w["sport"]) or [])[:10] if any(t in (a.get("headline") or a.get("title") or "") for t in teams)]
