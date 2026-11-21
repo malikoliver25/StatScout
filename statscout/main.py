@@ -502,6 +502,7 @@ def run(cfg, notify=True):
     rot = cfg["leagues"]["rotation"]
     active = _active_leagues_today(rot)
     todays = active[: cfg["leagues"]["daily_sports"]]
+    print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} budget={budget:.0f} active_leagues={len(_active_leagues_today(rot))} todays={todays}")
     standings_map = {}
     for sport in todays:
         try:
