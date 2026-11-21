@@ -28,8 +28,6 @@ def _get(url, timeout=8):
         return json.loads(r.read().decode())
 
 
-
-
 def _safe_url(url):
     """Only fetch response-supplied URLs that are https and on an ESPN host — a $ref like
     file:///etc/passwd from a hostile upstream must never reach urlopen."""
@@ -121,28 +119,6 @@ def prop_bets(league_key, event_id, competition_id, provider_id="100"):
             move = max(-1.0, min(1.0, move))  # clamp
             model_prob = 0.5 + 0.05 * move  # ±5% max adjustment
             out.append({"player": player, "market": f"prop_{t.lower().replace(' ', '_')}", "point": float(tgt), "price": price, "model_prob": model_prob})
-    return out
-
-
-def event_odds(league_key, event_id, competition_id, provider_id="100"):
-    """Per-event odds from ESPN core odds endpoint. Returns [{book, market, outcome, price, point}]."""
-    sport, lg = SPORT_MAP[league_key]
-    ref = f"{CORE}/{sport}/leagues/{lg}/events/{event_id}/competitions/{competition_id}/odds/{provider_id}"
-    d = _safe(_get, ref)
-    if not d:
-        return []
-    out = []
-    for bm in d.get("bookmakers", []) or []:
-        bkey = bm.get("key", "")
-        for m in bm.get("markets", []) or []:
-            for out_ in m.get("outcomes", []) or []:
-                out.append({
-                    "book": bkey,
-                    "market": m.get("key", ""),
-                    "outcome": out_.get("name", ""),
-                    "price": out_.get("price"),
-                    "point": out_.get("point"),
-                })
     return out
 
 

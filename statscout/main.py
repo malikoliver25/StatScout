@@ -332,112 +332,6 @@ def match_espn_event(sport, odds_event_id):
     return None, None
 
 
-def espn_events_fallback(db, sport):
-    """Quota-free fallback: ESPN scoreboard schedule + ESPN core per-event odds.
-    Reads odds inline from scoreboard competitions[0].odds — no second API call per event.
-    No Odds API dependency — works when the quota is exhausted."""
-    import time
-    import datetime
-    from statscout.fetch import espn as _espn
-    today_str = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    sb = _espn.scoreboard(sport) or {}
-    events = []
-    for ev in sb.get("events", [])[:12]:
-        comp = (ev.get("competitions") or [{}])[0]
-        competitors = comp.get("competitors", [])
-        if len(competitors) < 2:
-            continue
-        # Skip events not happening today (avoid yesterday's finished games).
-        # ESPN dates are UTC; allow ±1 day so games near midnight local aren't dropped.
-        event_date = ev.get("date", "")
-        if event_date:
-            try:
-                ev_day = datetime.date.fromisoformat(event_date[:10])
-                today = datetime.datetime.now(datetime.timezone.utc).date()
-                if abs((ev_day - today).days) > 1:
-                    continue
-            except Exception:
-                pass
-        ht = competitors[0].get("team", {}).get("displayName", "")
-        at = competitors[1].get("team", {}).get("displayName", "")
-        eid = ev.get("id")
-        # Read odds inline from competition odds array (DraftKings via ESPN)
-        odds_list = comp.get("odds") or []
-        o = odds_list[0] if odds_list else {}
-        home_ml = None
-        away_ml = None
-        spread_point = None
-        home_spread_price = None
-        away_spread_price = None
-        over_under = None
-        over_price = None
-        under_price = None
-        moneyline = o.get("moneyline") or {}
-        home_ml_str = (moneyline.get("home") or {}).get("close", {}).get("odds")
-        away_ml_str = (moneyline.get("away") or {}).get("close", {}).get("odds")
-        if home_ml_str is not None:
-            try:
-                home_ml = int(home_ml_str)
-            except Exception:
-                home_ml = None
-        if away_ml_str is not None:
-            try:
-                away_ml = int(away_ml_str)
-            except Exception:
-                away_ml = None
-        spread = o.get("pointSpread") or {}
-        if spread:
-            try:
-                spread_point = int(spread.get("home", {}).get("close", {}).get("line", "0").replace("o","").replace("u",""))
-            except Exception:
-                spread_point = None
-            try:
-                home_spread_price = int(spread.get("home", {}).get("close", {}).get("odds"))
-            except Exception:
-                home_spread_price = None
-            try:
-                away_spread_price = int(spread.get("away", {}).get("close", {}).get("odds"))
-            except Exception:
-                away_spread_price = None
-        total = o.get("total") or {}
-        if total:
-            over_under = total.get("over", {}).get("close", {}).get("line")
-            try:
-                over_price = int(total.get("over", {}).get("close", {}).get("odds"))
-            except Exception:
-                over_price = None
-            try:
-                under_price = int(total.get("under", {}).get("close", {}).get("odds"))
-            except Exception:
-                under_price = None
-            if over_under:
-                try:
-                    over_under = float(str(over_under).replace("o","").replace("u",""))
-                except Exception:
-                    over_under = None
-        ev = {"id": eid, "sport": sport, "home_team": ht, "away_team": at, "commence_time": event_date, "game": {"roster": 0.5, "teams": f"{ht} vs {at}"}, "sides": []}
-        if home_ml is not None:
-            ev["sides"] += [{"name": ht, "price": home_ml, "market": "h2h"}]
-        if away_ml is not None:
-            ev["sides"].append({"name": at, "price": away_ml, "market": "h2h"})
-        if spread_point is not None and home_spread_price is not None:
-            ev["sides"] += [
-                {"name": ht, "price": home_spread_price, "market": "spreads", "point": spread_point},
-                {"name": at, "price": away_spread_price, "market": "spreads", "point": -spread_point},
-            ]
-        # Skip totals from scoreboard — no reliable over/under price in scoreboard data
-        # store into snapshots so cache/CLV paths see them
-        try:
-            for side in ev["sides"]:
-                dbmod.log_snapshot(db, eid, sport, "draftkings", side["market"], side["name"], side["price"], side.get("point"), event_date or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), event_date or None)
-            dbmod.commit(db)
-        except Exception:
-            pass  # transient sqlite I/O — keep scoring, snapshots are cache-only
-        ev["single_book_fallback"] = True
-        events.append(ev)
-    return events
-
-
 def _redact(s: str) -> str:
     """Strip credentials from any string before it reaches logs/Telegram.
     Covers ?apiKey=/token= query params (urllib HTTPError.url embeds the full URL),
@@ -1383,7 +1277,6 @@ def run(cfg, notify=True):
     print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
     for f in failures[:15]:
         print("  failure:", f)
-
 
 
 def main():
