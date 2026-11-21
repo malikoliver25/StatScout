@@ -36,8 +36,8 @@ def reason_for(cand: dict, ctx: dict) -> str:
     if cctx.get("altitude_ft", 0) >= 4000 and cand.get("side_role") == "away":
         parts.append(f"altitude {cctx['altitude_ft']}ft")
     lag = ctx.get("steam_lag_min")
-    if lag is not None and lag >= 10:
-        parts.append(f"steam lag {lag:.0f}min")
+    if lag is not None and lag > 0.5:
+        parts.append(f"steam lag {lag:.0f}min")  # book-to-book last_update spread; >0 shown so data-quality issues are visible
     if ctx.get("line_moved_for"):
         parts.append(f"line moved {ctx['line_moved_for']:+.1f}")
     if cand.get("stale_odds"):

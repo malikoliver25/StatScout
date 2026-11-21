@@ -2,6 +2,7 @@
 import sqlite3
 import os
 import time
+import datetime
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS odds_snapshots (
@@ -233,7 +234,8 @@ def book_lag_minutes(db, event_id, market, outcome):
     parsed = []
     for s in stamps:
         try:
-            parsed.append(time.mktime(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ")))
+            # last_update is UTC ('...Z') — parse as UTC, not localtime (mktime added the TZ offset, inflating lag by it)
+            parsed.append(datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp())
         except Exception:
             continue
     if len(parsed) < 2:
