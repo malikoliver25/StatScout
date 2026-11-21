@@ -5,14 +5,6 @@ among my_books; prizepicks/underdog comparison-only; kalshi market-implied."""
 from . import odds_math as om
 
 
-def favorites(cands: list[dict], max_odds: float = -150) -> list[dict]:
-    """Only sides priced at max_odds or better (more negative = bigger favorite)."""
-    favs = [c for c in cands if c["price"] <= max_odds]
-    return sorted(favs, key=lambda c: (c["model_prob"], c["edge"]), reverse=True)  # win% first, edge breaks ties
-
-
-
-
 def reason_for(cand: dict, ctx: dict) -> str:
     """One-line why: every context category that actually fired for this pick. Numbers only."""
     parts = []
@@ -58,8 +50,6 @@ def attach_reason(cand: dict, ctx: dict) -> dict:
     return cand
 
 
-
-
 def event_summary(cand: dict, ctx: dict) -> str:
     """2-3 sentence rationale for the pick, built only from facts about THIS event:
     the event's own injuries/news (already scoped), rest/schedule, weather, line value."""
@@ -79,8 +69,6 @@ def event_summary(cand: dict, ctx: dict) -> str:
     if not sents:
         sents.append(f"{st} at {cand['price']:+.0f}: model {cand['model_prob']:.0%} vs market {cand['implied']:.0%} (edge {cand['edge']:+.1%}).")
     return " ".join(sents[:3])
-
-
 
 
 def key_numbers_for(sport: str) -> list[float]:
@@ -122,8 +110,6 @@ def key_number_alt_lines(cands: list[dict], alt_lines: list[dict], sport: str) -
                 break
     matches.sort(key=lambda x: x["dist"])
     return matches
-
-
 
 
 def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
