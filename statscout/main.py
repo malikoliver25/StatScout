@@ -798,7 +798,10 @@ def run(cfg, notify=True):
             try:
                 lag = dbmod.book_lag_minutes(db, c["event_id"], c.get("market", "h2h"), c["side"])
                 if lag is not None:
-                    c["ctx"]["steam_lag_min"] = lag   # measured last_update lag -> steam/stale-line play 2
+                    c["ctx"]["steam_lag_min"] = lag   # book-to-book last_update spread (UTC-corrected)
+                    if lag > 120:
+                        c["stale_odds"] = True  # a >2h spread means the slowest book's price is days old — the line is not tradable
+                        c["ctx"]["stale_odds_min"] = f"lag {lag:.0f}min"
             except Exception:
                 pass
             # Stale-data guard (framework: feed delayed >5min during game windows -> don't score).
@@ -1045,13 +1048,19 @@ def run(cfg, notify=True):
     # Filter the candidate pool BEFORE selection so a filtered-out favorite falls back to
     # its second-best market for the same event instead of dropping the event entirely.
     eligible = cands
+    print(f"FILTER start cands={len(eligible)}")
     if min_edge > 0:
         eligible = [c for c in eligible if c["edge"] >= min_edge]
+        print(f"FILTER after min_edge={min_edge}: {len(eligible)}")
     if max_price is not None:
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) >= max_price]
+        print(f"FILTER after max_price={max_price}: {len(eligible)}")
     if min_price is not None:
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) <= min_price]
+        print(f"FILTER after min_price={min_price}: {len(eligible)}")
+    n_stale = sum(1 for c in eligible if c.get("stale_odds"))
     eligible = [c for c in eligible if not c.get("stale_odds")]  # stale market data (>5min) -> drop, don't score
+    print(f"FILTER after stale-drop: {len(eligible)} (dropped {n_stale} stale)")
     # Rank per config: win_prob = most-likely winners first; edge = biggest gap.
     # Key-number lines (right side of 3/7 etc.) get a small boost as tiebreak — high-ROI per key-number economics.
     # NOTE: model_prob is the model's opinion, not a measured win rate until the ledger has 100+ graded picks.

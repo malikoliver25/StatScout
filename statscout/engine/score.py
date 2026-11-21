@@ -137,7 +137,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         base += 0.04 * (st_h["home_win_pct"] - 0.5) * 2
     elif role == "away" and st_h.get("away_win_pct") is not None:
         base += 0.04 * (st_h["away_win_pct"] - 0.5) * 2
-    s["matchup"] = max(0.0, min(1.0, base))
+    # clamp the TOTAL additive stack (SOS 0.15 + h2h 0.10 + last10 0.06 + home/away 0.04 = up to ±0.35 uncapped)
+    # to ±0.20 — on a longshot dog the uncapped stack could manufacture a double-digit edge out of noise
+    s["matchup"] = max(0.0, min(1.0, 0.5 + max(-0.20, min(0.20, base - 0.5))))
 
     # category 2 context: rest/travel/weather/venue + trend gate
     ctx_score = game.get("context", 0.5)
