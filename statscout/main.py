@@ -846,6 +846,8 @@ def run(cfg, notify=True):
             now = datetime.datetime.now(datetime.timezone.utc)
             if ct_dt < now:
                 c["live"] = True  # already started — allowed for live betting, labeled as such
+                if now - ct_dt > datetime.timedelta(hours=3):
+                    c["final"] = True  # started >3h ago: game is over for betting purposes — never pick or prop it
                 return True
             d = ct_dt.date()
             return _today <= d <= _today + datetime.timedelta(days=1)
@@ -928,11 +930,14 @@ def run(cfg, notify=True):
     wl_cap = cfg.get("watchlist_credit_cap", 6)
     sport_events = {}
     for c in cands:
-        # prefer an event that has NOT started yet — a final/started game's props must not ship
-        if c.get("live"):
-            sport_events.setdefault(c.get("sport"), c["event_id"])  # live ok (in-play props are labeled)
+        # auto-fill preference order: upcoming (not started) > live in-progress > nothing.
+        # A FINAL game (started >3h ago, c['final']) is never eligible for props.
+        if c.get("final"):
+            continue
+        if not c.get("live"):
+            sport_events[c["sport"]] = c["event_id"]  # upcoming wins outright
         elif c.get("sport") not in sport_events:
-            sport_events[c["sport"]] = c["event_id"]  # first upcoming event wins; live fills only if nothing upcoming
+            sport_events[c["sport"]] = c["event_id"]  # live only as fallback
     # live in-game player stats for the watchlist events that already started (props on live games)
     # live in-game player stats for the watchlist events that already started (props on live games).
     # Track by ESPN event id (the space _live_stats is keyed in) so the watchlist match at the ev
@@ -955,6 +960,9 @@ def run(cfg, notify=True):
         # never prop a game that already started or finished — check the event's commence_time
         try:
             _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)
+            if _cev and _cev.get("final"):
+                failures.append(f"watchlist {w.get('label')}: event final — skipped")
+                continue
             _ct = (_cev or {}).get("commence_time") or ""
             if _ct:
                 import datetime as _dtw
