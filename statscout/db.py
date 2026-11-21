@@ -326,6 +326,30 @@ def meta_set(db, key, value):
     db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, str(value)))
     db.commit()
 
+
+def cache_get(db, key, ttl):
+    """Persistent TTL cache in the meta table: returns the JSON value if fresh, else None.
+    Survives cold cron processes (the Actions cache restores statscout.db), unlike in-process dicts."""
+    import json as _json
+    row = db.execute("SELECT value FROM meta WHERE key=?", (f"cache:{key}",)).fetchone()
+    if not row:
+        return None
+    try:
+        ts, val = _json.loads(row["value"])
+        if time.time() - ts < ttl:
+            return val
+    except Exception:
+        pass
+    return None
+
+
+def cache_set(db, key, value):
+    """Store (ts, value) as JSON in meta. Caller passes the raw value; ts is stamped here."""
+    import json as _json
+    db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+               (f"cache:{key}", _json.dumps([time.time(), value])))
+    db.commit()
+
 MODEL_VERSION = "v2_202611"
 
 def migrate(db):

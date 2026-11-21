@@ -214,15 +214,30 @@ def _resolve_role(outcome: str, teams: list[str]) -> str:
 def _sport_for_event(db, event_id):
     row = db.execute("SELECT sport FROM picks WHERE event_id=? LIMIT 1", (event_id,)).fetchone()
     return row["sport"] if row else None
+def _days_back(n, fmt):
+    """The last n date strings (UTC), oldest..newest not required; fmt like '%Y-%m-%d' or '%Y%m%d'."""
+    return [(datetime.now(timezone.utc) - timedelta(days=off)).strftime(fmt) for off in range(n)]
+
+
+def _map_days(days, fetch):
+    """Parallel-fetch a payload per day string; returns [payload or None] aligned with days."""
+    from concurrent.futures import ThreadPoolExecutor
+    def _f(d):
+        try:
+            return fetch(d)
+        except Exception:
+            return None
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        return list(ex.map(_f, days))
+
+
 def _final_scores(sport, event_id, event_label=""):
     """Return (home_score, away_score) as floats, or None if not found/final.
     Sources: ESPN scoreboard (NBA/WNBA/NCAAB/NFL/NCAAF), NHL api-web, MLB statsapi.
     ESPN/NHL/MLB event IDs differ from Odds-API hex IDs, so ESPN matches by team names."""
     try:
         if sport == "icehockey_nhl":
-            for offset in range(30):
-                d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y-%m-%d")
-                sb = la.nhl_scoreboard(d)
+            for sb in _map_days(_days_back(30, "%Y-%m-%d"), lambda d: la.nhl_scoreboard(d) or {}):
                 for g in sb.get("games", []):
                     if str(g.get("id")) == str(event_id):
                         a = g.get("awayTeam", {}).get("score")
@@ -240,9 +255,7 @@ def _final_scores(sport, event_id, event_label=""):
                             reg_home, reg_away = float(h), float(a)
                         return float(h), float(a), went_ot, reg_home, reg_away
         elif sport == "baseball_mlb":
-            for offset in range(30):
-                d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y-%m-%d")
-                sched = la.mlb_schedule(d)
+            for sched in _map_days(_days_back(30, "%Y-%m-%d"), lambda d: la.mlb_schedule(d) or {}):
                 for date_block in sched.get("dates", []):
                     for g in date_block.get("games", []):
                         if str(g.get("gamePk")) == str(event_id):
@@ -257,9 +270,7 @@ def _final_scores(sport, event_id, event_label=""):
             if len(teams) != 2:
                 return None
             norm_teams = {_normalize_team(t) for t in teams}
-            for offset in range(30):
-                d = (datetime.now(timezone.utc) - timedelta(days=offset)).strftime("%Y%m%d")
-                sb = espn_fetch.scoreboard(sport, d)
+            for sb in _map_days(_days_back(30, "%Y%m%d"), lambda d: espn_fetch.scoreboard(sport, d)):
                 if not sb:
                     continue
                 for ev in sb.get("events", []):
@@ -755,9 +766,8 @@ def grade_prop_picks(db) -> dict:
             import datetime as _dt
             from statscout.fetch import espn as _espn
             espn_eid = None
-            for off in range(0, 3):
-                d = (_dt.date.today() - _dt.timedelta(days=off)).strftime("%Y%m%d")
-                sb = _espn.scoreboard(sport, d) or {}
+            for sb in _map_days(_days_back(3, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {}):
+                d = "current"
                 for e in sb.get("events", []):
                     comp = (e.get("competitions") or [{}])[0]
                     names = {c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])}

@@ -136,7 +136,8 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
     cost = 3
     if _over_budget(db, cost, budget):
         if cache_ok:
-            return dbmod.cached_events(db, sport, max_age_min=15)  # budget-exhausted fallback: only fresh (15min) snapshots, never day-old lines
+            import os as _os
+            return dbmod.cached_events(db, sport, max_age_min=int(_os.environ.get("ODDS_CACHE_MIN", "15")))  # budget-exhausted fallback: only fresh snapshots, never day-old lines
         raise BudgetExceeded(f"budget: {dbmod.daily_credits(db)}+{cost} > {budget}")
     params = {"bookmakers": bookmakers, "markets": ",".join(markets)}
     if date_from:

@@ -1,6 +1,6 @@
 """Orchestrator: fetch -> score -> picks -> notify -> ledger. One process.
 
-Usage: python -m statscout.main [--leagues basketball_nba,...] [--mode favorites|value]
+Usage: python -m statscout.main [--config statscout/config.yaml]   # ranking mode is config 'rank_by: win_prob|edge'
 Schedules via GitHub Actions (private repo) or local cron.
 """
 import argparse
@@ -138,6 +138,15 @@ def _rest_days(sport, days_back=4):
     cached = getattr(_rest_days, "_cache", {}).get(sport)
     if cached and _t.time() - cached[0] < 21600:
         return cached[1]
+    try:
+        pv = dbmod.cache_get(dbmod.connect(), f"rest_days:{sport}", 21600)
+        if pv is not None:
+            if not hasattr(_rest_days, "_cache"):
+                _rest_days._cache = {}
+            _rest_days._cache[sport] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
     import datetime as _dt
     from statscout.fetch import espn as _e
     last_game = {}
@@ -168,6 +177,10 @@ def _rest_days(sport, days_back=4):
         _rest_days._cache = {}
     result = (last_game, density, last_city)
     _rest_days._cache[sport] = (_t.time(), result)
+    try:
+        dbmod.cache_set(dbmod.connect(), f"rest_days:{sport}", [list(last_game.items()), list(density.items()), list(last_city.items())])
+    except Exception:
+        pass
     return result
 
 
@@ -180,6 +193,15 @@ def _team_history(sport, days_back=120, last_n=10):
     cached = getattr(_team_history, "_cache", {}).get(sport)
     if cached and _t.time() - cached[0] < 21600:
         return cached[1]
+    try:  # persistent cache across cold cron runs (db is cache-restored in Actions)
+        pv = dbmod.cache_get(dbmod.connect(), f"team_history:{sport}", 21600)
+        if pv is not None:
+            if not hasattr(_team_history, "_cache"):
+                _team_history._cache = {}
+            _team_history._cache[sport] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
     import datetime as _dt
     from statscout.fetch import espn as _e
     from .engine.calibrate import _normalize_team
@@ -236,6 +258,10 @@ def _team_history(sport, days_back=120, last_n=10):
     if not hasattr(_team_history, "_cache"):
         _team_history._cache = {}
     _team_history._cache[sport] = (_t.time(), out)
+    try:
+        dbmod.cache_set(dbmod.connect(), f"team_history:{sport}", out)
+    except Exception:
+        pass
     return out
 def _next_games(sport, only_teams=None):
     from .engine.calibrate import _normalize_team
@@ -249,6 +275,15 @@ def _next_games(sport, only_teams=None):
     cached = getattr(_next_games, "_cache", {}).get(cache_key)
     if cached and _t.time() - cached[0] < 21600:
         return cached[1]
+    try:  # persistent across cold cron runs
+        pv = dbmod.cache_get(dbmod.connect(), f"next_games:{sport}:{cache_key[1]}", 21600)
+        if pv is not None:
+            if not hasattr(_next_games, "_cache"):
+                _next_games._cache = {}
+            _next_games._cache[cache_key] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
     import datetime as _dt
     from statscout.fetch import espn as _e
     today = datetime.datetime.now(datetime.timezone.utc).date()
@@ -303,6 +338,10 @@ def _next_games(sport, only_teams=None):
     if not hasattr(_next_games, "_cache"):
         _next_games._cache = {}
     _next_games._cache[cache_key] = (_t.time(), out)
+    try:
+        dbmod.cache_set(dbmod.connect(), f"next_games:{sport}:{cache_key[1]}", out)
+    except Exception:
+        pass
     return out
 def match_espn_event(sport, odds_event_id):
     """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
@@ -345,6 +384,7 @@ def _redact(s: str) -> str:
 
 
 def run(cfg, notify=True):
+    os.environ.setdefault("ODDS_CACHE_MIN", str(cfg.get("odds_cache_min", 15)))
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
     backfill = cfg.get("backfill_results", True)

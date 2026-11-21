@@ -19,6 +19,14 @@ def noaa_forecast(lat, lon):
     if cached and _t.time() - cached[0] < 1800:
         return cached[1]
     try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(_dbmod.connect(), f"noaa:{key}", 1800)
+        if pv is not None:
+            NOAA_CACHE[key] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
         req = urllib.request.Request(f"https://api.weather.gov/points/{lat},{lon}",
                                      headers={"User-Agent": "statscout/1.0"})
         with urllib.request.urlopen(req, timeout=20) as r:
@@ -35,6 +43,11 @@ def noaa_forecast(lat, lon):
     except Exception:
         return {}
     NOAA_CACHE[key] = (_t.time(), period)
+    try:
+        from .. import db as _dbmod
+        _dbmod.cache_set(_dbmod.connect(), f"noaa:{key}", period)
+    except Exception:
+        pass
     return period
 
 
@@ -113,6 +126,14 @@ def bluesky_signals(league_key, limit=25):
     cached = _BSKY_CACHE.get(league_key)
     if cached and time.time() - cached[0] < 1800:
         return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(_dbmod.connect(), f"bsky:{league_key}", 1800)
+        if pv is not None:
+            _BSKY_CACHE[league_key] = (time.time(), pv)
+            return pv
+    except Exception:
+        pass
     kw_re = re.compile(r"\b(?:" + "|".join(re.escape(k) + r"\b" for k in BSKY_SIGNAL_KW) + r")", re.I)
     out = []
     try:
@@ -139,4 +160,9 @@ def bluesky_signals(league_key, limit=25):
     except Exception:
         pass
     _BSKY_CACHE[league_key] = (time.time(), out)
+    try:
+        from .. import db as _dbmod
+        _dbmod.cache_set(_dbmod.connect(), f"bsky:{league_key}", out)
+    except Exception:
+        pass
     return out
