@@ -145,7 +145,7 @@ def player_season_stats(league_key):
         return cached[1]
     try:  # persistent across cold cron runs (24h TTL in the db)
         from .. import db as _dbmod
-        pv = _dbmod.cache_get(_dbmod.connect(), f"player_stats:{league_key}", 86400)
+        pv = _dbmod.cache_get(None, f"player_stats:{league_key}", 86400)
         if pv is not None:
             _PLAYER_STATS_CACHE[league_key] = (_t.time(), pv)
             return pv
@@ -194,7 +194,7 @@ def player_season_stats(league_key):
     _PLAYER_STATS_CACHE[league_key] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(_dbmod.connect(), f"player_stats:{league_key}", out)
+        _dbmod.cache_set(None, f"player_stats:{league_key}", out)
     except Exception:
         pass
     return out
@@ -208,8 +208,7 @@ def standings(league_key):
     # persistent cache across cold cron runs (Actions restores statscout.db via cache)
     from .. import db as _dbmod
     try:
-        db = _dbmod.connect()
-        pv = _dbmod.cache_get(db, f"standings:{league_key}", 21600)
+        pv = _dbmod.cache_get(None, f"standings:{league_key}", 21600)
         if pv is not None:
             if not hasattr(standings, "_cache"):
                 standings._cache = {}
@@ -251,7 +250,7 @@ def standings(league_key):
     standings._cache[league_key] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(_dbmod.connect(), f"standings:{league_key}", out)
+        _dbmod.cache_set(None, f"standings:{league_key}", out)
     except Exception:
         pass
     return out
@@ -301,7 +300,7 @@ def team_cities(league_key):
         return cached[1]
     try:  # persistent 24h across cold cron runs
         from .. import db as _dbmod
-        pv = _dbmod.cache_get(_dbmod.connect(), f"team_cities:{league_key}", 86400)
+        pv = _dbmod.cache_get(None, f"team_cities:{league_key}", 86400)
         if pv is not None:
             team_cities._cache[league_key] = (_t.time(), pv)
             return pv
@@ -323,7 +322,7 @@ def team_cities(league_key):
     team_cities._cache[league_key] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(_dbmod.connect(), f"team_cities:{league_key}", out)
+        _dbmod.cache_set(None, f"team_cities:{league_key}", out)
     except Exception:
         pass
     return out

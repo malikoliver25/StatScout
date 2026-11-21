@@ -21,7 +21,7 @@ def noaa_forecast(lat, lon):
         return cached[1]
     try:
         from .. import db as _dbmod
-        pv = _dbmod.cache_get(_dbmod.connect(), dbkey, 1800)
+        pv = _dbmod.cache_get(None, dbkey, 1800)
         if pv is not None:
             NOAA_CACHE[key] = (_t.time(), pv)
             return pv
@@ -46,7 +46,7 @@ def noaa_forecast(lat, lon):
     NOAA_CACHE[key] = (_t.time(), period)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(_dbmod.connect(), dbkey, period)
+        _dbmod.cache_set(None, dbkey, period)
     except Exception:
         pass
     return period
@@ -129,7 +129,7 @@ def bluesky_signals(league_key, limit=25):
         return cached[1]
     try:
         from .. import db as _dbmod
-        pv = _dbmod.cache_get(_dbmod.connect(), f"bsky:{league_key}", 1800)
+        pv = _dbmod.cache_get(None, f"bsky:{league_key}", 1800)
         if pv is not None:
             _BSKY_CACHE[league_key] = (time.time(), pv)
             return pv
@@ -163,7 +163,7 @@ def bluesky_signals(league_key, limit=25):
     _BSKY_CACHE[league_key] = (time.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(_dbmod.connect(), f"bsky:{league_key}", out)
+        _dbmod.cache_set(None, f"bsky:{league_key}", out)
     except Exception:
         pass
     return out

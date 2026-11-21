@@ -139,7 +139,7 @@ def _rest_days(sport, days_back=4):
     if cached and _t.time() - cached[0] < 21600:
         return cached[1]
     try:
-        pv = dbmod.cache_get(dbmod.connect(), f"rest_days:{sport}", 21600)
+        pv = dbmod.cache_get(None, f"rest_days:{sport}", 21600)
         if pv is not None:
             if not hasattr(_rest_days, "_cache"):
                 _rest_days._cache = {}
@@ -178,7 +178,7 @@ def _rest_days(sport, days_back=4):
     result = (last_game, density, last_city)
     _rest_days._cache[sport] = (_t.time(), result)
     try:
-        dbmod.cache_set(dbmod.connect(), f"rest_days:{sport}", [list(last_game.items()), list(density.items()), list(last_city.items())])
+        dbmod.cache_set(None, f"rest_days:{sport}", [list(last_game.items()), list(density.items()), list(last_city.items())])
     except Exception:
         pass
     return result
@@ -194,7 +194,7 @@ def _team_history(sport, days_back=120, last_n=10):
     if cached and _t.time() - cached[0] < 21600:
         return cached[1]
     try:  # persistent cache across cold cron runs (db is cache-restored in Actions)
-        pv = dbmod.cache_get(dbmod.connect(), f"team_history:{sport}", 21600)
+        pv = dbmod.cache_get(None, f"team_history:{sport}", 21600)
         if pv is not None:
             if not hasattr(_team_history, "_cache"):
                 _team_history._cache = {}
@@ -259,7 +259,7 @@ def _team_history(sport, days_back=120, last_n=10):
         _team_history._cache = {}
     _team_history._cache[sport] = (_t.time(), out)
     try:
-        dbmod.cache_set(dbmod.connect(), f"team_history:{sport}", out)
+        dbmod.cache_set(None, f"team_history:{sport}", out)
     except Exception:
         pass
     return out
@@ -276,7 +276,7 @@ def _next_games(sport, only_teams=None):
     if cached and _t.time() - cached[0] < 21600:
         return cached[1]
     try:  # persistent across cold cron runs
-        pv = dbmod.cache_get(dbmod.connect(), f"next_games:{sport}:{sorted(cache_key[1]) if cache_key[1] else 'all'}", 21600)
+        pv = dbmod.cache_get(None, f"next_games:{sport}:{sorted(cache_key[1]) if cache_key[1] else 'all'}", 21600)
         if pv is not None:
             if not hasattr(_next_games, "_cache"):
                 _next_games._cache = {}
@@ -339,7 +339,7 @@ def _next_games(sport, only_teams=None):
         _next_games._cache = {}
     _next_games._cache[cache_key] = (_t.time(), out)
     try:
-        dbmod.cache_set(dbmod.connect(), f"next_games:{sport}:{sorted(cache_key[1]) if cache_key[1] else 'all'}", out)
+        dbmod.cache_set(None, f"next_games:{sport}:{sorted(cache_key[1]) if cache_key[1] else 'all'}", out)
     except Exception:
         pass
     return out

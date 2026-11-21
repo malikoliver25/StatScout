@@ -333,10 +333,25 @@ def meta_set(db, key, value):
     db.commit()
 
 
+
+_SHARED_DB = None
+
+
+def _shared_db():
+    """One memoized connection per process for the cache helpers — callers pass db=None to reuse it.
+    Avoids connect() (schema script + prune) per cache lookup."""
+    global _SHARED_DB
+    if _SHARED_DB is None:
+        _SHARED_DB = connect()
+    return _SHARED_DB
+
+
 def cache_get(db, key, ttl):
     """Persistent TTL cache in fetch_cache: returns the JSON value if fresh, else None.
     Survives cold cron processes (the Actions cache restores statscout.db), unlike in-process dicts."""
     import json as _json
+    if db is None:
+        db = _shared_db()
     try:
         row = db.execute("SELECT ts, payload FROM fetch_cache WHERE k=?", (key,)).fetchone()
     except sqlite3.OperationalError:
@@ -354,6 +369,8 @@ def cache_get(db, key, ttl):
 def cache_set(db, key, value):
     """Store (ts, payload) in fetch_cache. Locked db degrades to in-memory-only (never crashes the run)."""
     import json as _json
+    if db is None:
+        db = _shared_db()
     try:
         db.execute("INSERT OR REPLACE INTO fetch_cache (k, ts, payload) VALUES (?, ?, ?)",
                    (key, time.time(), _json.dumps(value)))
