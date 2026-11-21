@@ -1122,7 +1122,7 @@ def run(cfg, notify=True):
         prices = {}
         snap = dbmod.latest_snapshot(db, c["event_id"], c.get("market", "h2h"), c["side"])
         # gather all books' prices from latest snapshot batch
-        for r in db.execute("SELECT book, price, point FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)", (c["event_id"], c["market"], c["side"], c["event_id"], c["market"], c["side"])):
+        for r in db.execute("SELECT book, price, point FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)", (c["event_id"], c["market"], c["side"])):
             prices[r["book"]] = r["price"]
         picks_mod.attach_venues(c, prices, cfg["my_books"])
         picks_mod.attach_reason(c, c.get("ctx", {}))
@@ -1236,7 +1236,7 @@ def run(cfg, notify=True):
         prices = {}
         for r in db.execute(
             "SELECT book, price FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)",
-            (p["event_id"], p.get("market", "h2h"), p["side"], p["event_id"], p.get("market", "h2h"), p["side"])):
+            (p["event_id"], p.get("market", "h2h"), p["side"])):
             prices[r["book"]] = r["price"]
         picks_mod.attach_venues(p, prices, cfg["my_books"])
     if prop_min_edge > 0:
