@@ -1174,29 +1174,28 @@ def run(cfg, notify=True):
         final = sorted(eligible, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
 
     # one pick per event (best market per event) so the digest isn't 10 copies of one game
-    seen, deduped = set(), []
+    # one side per event, winner-take-all by model_prob — never ship both sides of a game
+    best_by_event = {}
     for c in final:
-        if c["event_id"] in seen:
-            continue
-        seen.add(c["event_id"])
-        deduped.append(c)
-        if len(deduped) == 10:
-            break
+        cur = best_by_event.get(c["event_id"])
+        if cur is None or c["model_prob"] > cur["model_prob"]:
+            best_by_event[c["event_id"]] = c
+    deduped = sorted(best_by_event.values(), key=lambda c: c["model_prob"], reverse=True)[:10]
     final = deduped
     # Fallback: if games exist (cands non-empty) but nothing cleared the edge floor, ship the top
     # picks by model_prob labeled as fallback — the ledger flag lets grading tell us whether
     # unqualified picks beat the market before we ever lower the floor on vibes.
     if not final and cands:
         fb = sorted(cands, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
-        seen, final = set(), []
+        fb_best = {}
         for c in fb:
-            if c["event_id"] in seen:
-                continue
-            seen.add(c["event_id"])
+            cur = fb_best.get(c["event_id"])
+            if cur is None or c["model_prob"] > cur["model_prob"]:
+                fb_best[c["event_id"]] = c
+        final = []
+        for c in sorted(fb_best.values(), key=lambda c: c["model_prob"], reverse=True)[:10]:
             c["fallback_no_edge"] = True
             final.append(c)
-            if len(final) == 10:
-                break
         failures.append(f"no pick cleared min_edge={min_edge} — shipped {len(final)} fallback picks by model_prob (flagged fallback_no_edge)")
     # Alternate lines for top FINAL picks (after selection/filtering)
     alt_cap = cfg.get("alt_lines_cap", 0)
