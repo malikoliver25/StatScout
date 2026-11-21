@@ -509,7 +509,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 side_game["days_until_next"] = game.get("days_until_next_away_team")
             side_game["goalie_home_team"] = game.get("goalie_home_team")
             side_game["goalie_away_team"] = game.get("goalie_away_team")
-            _w = (market_weights or {}).get(side.get("market", "h2h"), weights)  # per-market tuned weights
+            _mk = side.get("market", "h2h")
+            _w = (market_weights or {}).get(_mk) or (market_weights or {}).get("h2h", weights) if market_weights else weights  # player_* falls back to h2h
             scores = category_scores(side_game, ctx, _w, db=db)
             mp = model_prob(scores, _w)
             if db is not None:
