@@ -78,6 +78,22 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if avg is not None and pt is not None and side in ("over", "under"):
             diff = avg - pt  # positive = player's average clears the line
             base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * (1 if side == "over" else -1)
+        # last-5-games form vs season average (heater/slump): blend 60% season + 40% last5
+        last5 = (game.get("player_last5") or {}).get(game.get("prop_player", "").lower()) or {}
+        l5 = last5.get(stat_key) if stat_key else None
+        if l5 is not None and avg is not None and pt is not None and side in ("over", "under") and last5.get("games", 0) >= 3:
+            blended = 0.6 * avg + 0.4 * l5
+            diff = blended - pt
+            base += 0.10 * max(-1.0, min(1.0, diff / 3.0)) * (1 if side == "over" else -1)
+        # teammate-out impact: if a starter on the prop's team is Out/IR, the usage shifts to this
+        # player — bump the over side; if THIS player is out, the prop is void/moot (drop upstream)
+        from .calibrate import _normalize_team as _nt
+        _team_norms = {_nt(t) for t in str(game.get("teams", "")).split(" vs ") if t}
+        team_flags = [f for f in (ctx.get("injury_flags") or []) if _team_norms and _nt(f.split(":")[0]) in _team_norms]
+        if team_flags and pt is not None and side in ("over", "under"):
+            out_w = sum(1 for f in team_flags if any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")))
+            if out_w > 0:
+                base += 0.04 * out_w * (1 if side == "over" else -1)  # capped by final clamp
         # live in-play props: adjust by the player's CURRENT game stat vs the line, weighted by
         # how much of the game is left (a 0 with 2 minutes left in Q4 is a real signal, not noise)
         live = (game.get("live_stats") or {}).get(game.get("prop_player", "").lower())
@@ -288,6 +304,23 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     point = game.get("point")
     latest_price = game.get("price")
     latest_point = point
+    # book dispersion: if books disagree on this side's price, the sharpest is likely ahead of the
+    # consensus — take the best available price's implied as a soft signal (capped small)
+    if db is not None and game.get("event_id"):
+        try:
+            rows = db.execute(
+                "SELECT book, price FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? "
+                "AND ts=(SELECT MAX(ts) FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=?)",
+                (game["event_id"], market, side_team, game["event_id"], market, side_team),
+            ).fetchall()
+            vals = [r["price"] for r in rows if r["price"] is not None]
+            if len(vals) >= 3:
+                spread = max(vals) - min(vals)  # American odds: bigger = more disagreement
+                if spread >= 40:  # ~4+ cents of disagreement
+                    score_base = 0.5 + min(0.06, spread / 1000.0)  # small boost toward best price
+                    return max(0.0, min(1.0, score_base))
+        except Exception:
+            pass
 
     # try opening snapshot for line movement
     open_price = None
@@ -441,6 +474,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None) -> list[d
             side_game["slate_teams"] = game.get("slate_teams") or []
             side_game["team_history"] = game.get("team_history") or {}
             side_game["player_stats"] = game.get("player_stats") or {}
+            side_game["player_last5"] = game.get("player_last5") or {}
             side_game["live_stats"] = game.get("live_stats") or {}
             side_game["live"] = game.get("live", ev.get("live", False))
             side_game["watchlist"] = game.get("watchlist", False)

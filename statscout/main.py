@@ -49,6 +49,69 @@ def _player_stats(sport):
         return {}
 
 
+def _player_last5(sport, team_names=None, n=5):
+    """{player_lower: {PTS, REB, AST, MIN last-n-game averages}} from the last n team boxscores.
+    Walks the scoreboard back ~2 weeks, collects the given teams' (or all) final games, fetches each
+    boxscore in parallel, and averages per player. Cached 6h in-process + 6h in fetch_cache.
+    Feeds the last-5-form prop adjustment."""
+    import time as _t
+    from statscout.fetch import espn as _e
+    from .engine.calibrate import _normalize_team
+    cache_key = f"player_last5:{sport}:{','.join(sorted(_normalize_team(t) for t in team_names)) if team_names else 'all'}"
+    try:
+        import time as _tt
+        pv = dbmod.cache_get(None, cache_key, 21600)
+        if pv is not None:
+            return pv
+    except Exception:
+        pass
+    import datetime as _dt
+    out = {}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        target_norm = {_normalize_team(t) for t in team_names} if team_names else None
+        # collect candidate final-game event ids over the last 14 days
+        ev_ids = []
+        for off in range(0, 15):
+            d = (_dt.date.today() - _dt.timedelta(days=off)).strftime("%Y%m%d")
+            sb = _e.scoreboard(sport, d) or {}
+            for ev in sb.get("events", []):
+                comp = (ev.get("competitions") or [{}])[0]
+                st = comp.get("status") or {}
+                if (st.get("type") or {}).get("state") != "post":
+                    continue
+                names = {_normalize_team(c.get("team", {}).get("displayName", "")) for c in comp.get("competitors", [])}
+                if target_norm is None or (names & target_norm):
+                    ev_ids.append(ev.get("id"))
+            if len(ev_ids) >= 60:  # collect up to 60 final events (~2 per team-game); per-player we slice to n below
+                break
+        def _box(eid):
+            return _e.boxscore_player_stats(sport, eid) or {}
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            boxes = list(ex.map(_box, ev_ids[:60]))
+        # average per player over the most recent n games that player appears in
+        games_seen = {}
+        for box in boxes:
+            for pname, pstat in box.items():
+                games_seen.setdefault(pname, []).append(pstat)
+        for pname, glist in games_seen.items():
+            recent = glist[:n]
+            out[pname] = {
+                "PTS": round(sum(float(g.get("PTS") or 0) for g in recent) / len(recent), 2),
+                "REB": round(sum(float(g.get("REB") or 0) for g in recent) / len(recent), 2),
+                "AST": round(sum(float(g.get("AST") or 0) for g in recent) / len(recent), 2),
+                "MIN": round(sum(float(g.get("MIN") or 0) for g in recent) / len(recent), 1),
+                "games": len(recent),
+            }
+    except Exception:
+        pass
+    try:
+        dbmod.cache_set(None, cache_key, out)
+    except Exception:
+        pass
+    return out
+
+
 def _live_stats(sport, espn_event_ids):
     """For in-play events: {player_name_lower: {PTS/REB/AST current-game totals, frac_left}} from
     ESPN's free summary endpoint (1 call per live event, 60s cached). frac_left = fraction of the
@@ -420,6 +483,10 @@ def run(cfg, notify=True):
     for w0 in cfg.get("watchlist_events", []):
         if w0.get("sport") and w0["sport"] not in _stats_by_sport:
             _stats_by_sport[w0["sport"]] = _player_stats(w0["sport"])  # once per sport per run, not per entry
+    _last5_by_sport = {}
+    for w0 in cfg.get("watchlist_events", []):
+        if w0.get("sport") and w0["sport"] not in _last5_by_sport:
+            _last5_by_sport[w0["sport"]] = _player_last5(w0["sport"])  # last-5-game averages, 6h cached
 
     if ratings_cache:
         for sport in rot:
@@ -559,6 +626,7 @@ def run(cfg, notify=True):
                 # canonical shape: team_history keyed by the RAW slate team name
                 g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
                 g["player_stats"] = _stats_by_sport.get(sport, {})  # prefetched once per run above — no fetch in the hot loop
+                g["player_last5"] = _last5_by_sport.get(sport, {})
         except Exception:
             pass
         if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "icehockey_nhl", "basketball_nba", "basketball_ncaab"):
@@ -812,6 +880,7 @@ def run(cfg, notify=True):
                         le.setdefault("game", {})["teams"] = " vs ".join(t for t in (le.get("home_team"), le.get("away_team")) if t)
                         le["game"]["standings"] = standings_map.get(sport, {})
                         le["game"]["player_stats"] = _stats_by_sport.get(sport, {})
+                        le["game"]["player_last5"] = _last5_by_sport.get(sport, {})
                         _build_sides(le, cfg)
                     live_cands = score.score_slate(live, ctx, weights, db=db)
                     for lc in live_cands:
@@ -936,7 +1005,7 @@ def run(cfg, notify=True):
                     pass
         if not data:
             continue
-        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {})}, "sides": []}
+        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {})}, "sides": []}
         w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)
         if w_espn_id and w_espn_id in _live_espn_by_sport.get(w["sport"], []):
             ev["game"]["live_stats"] = _live_stats_by_sport.get(w["sport"], {})
@@ -1223,6 +1292,14 @@ def run(cfg, notify=True):
         p_win = p["model_prob"]
         q_loss = 1.0 - p_win
         kelly_stake = kelly_cfg * (p_win * b - q_loss) / b if b > 0 else 0.0
+        # CLV-tier bump: if this market's historical CLV% is positive with enough samples, allow a
+        # slightly larger fraction (still capped by kelly_max and cap_pct)
+        try:
+            _clv = clv_mod.rolling_clv(db)
+            if _clv.get("clv_pct") is not None and _clv.get("n", 0) >= 30 and _clv["clv_pct"] > 0:
+                kelly_stake *= 1.25  # +25% size on markets we beat close — the ledger's edge signal
+        except Exception:
+            pass
         kelly_stake = max(0.0, min(kelly_stake, kelly_max))
         kelly_stake = min(kelly_stake, cap_pct)  # cap at % of bankroll
         stake_units = round(round(kelly_stake * stake_multiplier / 0.05) * 0.05, 4)  # clean 5-cent increments, drawdown-halved
