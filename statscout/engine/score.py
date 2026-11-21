@@ -304,6 +304,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             adj -= 0.10
         elif sv_diff <= -0.010:
             adj += 0.10
+        # backup spot: if the season leader isn't starting today, the effective goalie is a backup —
+        # big swing. Penalize the side whose starter is resting.
+        if g_own.get("backup_spot"):
+            adj += 0.12   # our goalie is a backup today — hurts us (adj subtracted below)
+        if g_opp.get("backup_spot"):
+            adj -= 0.12   # their goalie is a backup today — helps us
     s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
 
     # category 4 market: line movement / RLM / measured lag (gap fix 1 + 4)

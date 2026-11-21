@@ -57,6 +57,72 @@ def mlb_umpire_impact(date):
 _GOALIE_CACHE = {}
 
 
+_TODAY_STARTERS_CACHE = {}
+
+
+def nhl_today_starters(date=None):
+    """Map team abbrev -> starting goalie name for today's NHL slate. For pre-game (FUT) games the
+    gamecenter landing's matchup.goalieComparison.<side>Team.leaders[0] (most gamesPlayed = season
+    starter, i.e. probable starter); for LIVE games summary.iceSurface goalies[0]. Parallel per game,
+    30min cached in-process + fetch_cache. Returns {} on failure."""
+    import time as _t
+    from concurrent.futures import ThreadPoolExecutor
+    import datetime as _dt
+    d = date or _dt.date.today().strftime("%Y-%m-%d")
+    cached = _TODAY_STARTERS_CACHE.get(d)
+    if cached and _t.time() - cached[0] < 1800:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"nhl_starters:{d}", 1800)
+        if pv is not None:
+            _TODAY_STARTERS_CACHE[d] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        sched = _get(f"https://api-web.nhle.com/v1/schedule/{d}")
+        games = [g for w in (sched.get("gameWeek") or []) for g in w.get("games") or []]
+        def _one(g):
+            gid = g.get("id")
+            res = []
+            try:
+                land = _get(f"https://api-web.nhle.com/v1/gamecenter/{gid}/landing") or {}
+                gc = (land.get("matchup") or {}).get("goalieComparison") or {}
+                ice = (land.get("summary") or {}).get("iceSurface") or {}
+                for side in ("homeTeam", "awayTeam"):
+                    abbr = ((g.get(side) or {}).get("abbrev"))
+                    if not abbr:
+                        continue
+                    # LIVE games: iceSurface goalies list (starter first). FUT games: goalieComparison leaders[0] (most GP).
+                    gl = (ice.get(side) or {}).get("goalies") or []
+                    if gl:
+                        name = gl[0].get("name", {}).get("default", "")
+                    else:
+                        leaders = ((gc.get(side) or {}).get("leaders") or [])
+                        name = (leaders[0].get("name", {}).get("default", "") if leaders else "")
+                    if name:
+                        res.append((abbr, name))
+            except Exception:
+                pass
+            return res
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for pairs in ex.map(_one, games):
+                for abbr, name in pairs:
+                    if name and abbr not in out:
+                        out[abbr] = name
+        _TODAY_STARTERS_CACHE[d] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"nhl_starters:{d}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
 def nhl_team_goalies(season_id=20262027):
     """Map team abbreviation -> leading goalie {name, save_pct, gaa, games_started} from the free
     NHL stats REST API (top by gamesStarted per team). Cached 12h. Drives the NHL goalie-matchup
