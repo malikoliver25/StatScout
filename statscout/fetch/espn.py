@@ -205,8 +205,8 @@ def player_season_stats(league_key):
                         "REB": per.get("avgRebounds"),
                         "AST": per.get("avgAssists"),
                     }
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"player_season_stats {league_key} failed: {type(e).__name__}: {e}")  # visible in Actions log — empty result was indistinguishable from 'no stats'
     _PLAYER_STATS_CACHE[league_key] = (_t.time(), out)
     return out
 def standings(league_key):

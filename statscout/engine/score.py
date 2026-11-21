@@ -84,7 +84,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             cur = live.get(stat_key) if stat_key else None
             frac_left = live.get("frac_left")  # 1.0 at tip, 0.0 at end
             if cur is not None and frac_left is not None and frac_left > 0.05:
-                live_diff = cur - pt
                 # remaining-need rate: (line - current) / fraction left = pace needed to hit
                 need = (pt - cur) / frac_left
                 # scale by how much of the game remains and how far current is from the line

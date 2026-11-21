@@ -919,19 +919,18 @@ def run(cfg, notify=True):
     for c in cands:
         sport_events.setdefault(c.get("sport"), c["event_id"])
     # live in-game player stats for the watchlist events that already started (props on live games)
-    _live_ev_by_sport = {}
+    # live in-game player stats for the watchlist events that already started (props on live games).
+    # Track by ESPN event id (the space _live_stats is keyed in) so the watchlist match at the ev
+    # dict can't miss because w['event'] is an odds-api id, not an espn id.
+    _live_espn_by_sport = {}
+    _live_stats_by_sport = {}
     for c in cands:
         if c.get("live") and c.get("sport"):
-            _live_ev_by_sport.setdefault(c["sport"], []).append(c["event_id"])
-    _live_stats_by_sport = {}
-    for sp, eids in _live_ev_by_sport.items():
-        espn_ids = []
-        for eid in eids:
-            e_eid, _ = match_espn_event(sp, eid)
+            e_eid, _ = match_espn_event(c["sport"], c["event_id"])
             if e_eid:
-                espn_ids.append(e_eid)
-        if espn_ids:
-            _live_stats_by_sport[sp] = _live_stats(sp, espn_ids)
+                _live_espn_by_sport.setdefault(c["sport"], []).append(e_eid)
+    for sp, espn_ids in _live_espn_by_sport.items():
+        _live_stats_by_sport[sp] = _live_stats(sp, espn_ids)
     for w in cfg.get("watchlist_events", []):
         if not w.get("event") and w.get("sport") in sport_events:
             w = dict(w, event=sport_events[w["sport"]])
@@ -970,7 +969,8 @@ def run(cfg, notify=True):
         if not data:
             continue
         ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {})}, "sides": []}
-        if w.get("sport") in _live_ev_by_sport and w.get("event") in _live_ev_by_sport[w["sport"]]:
+        w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)
+        if w_espn_id and w_espn_id in _live_espn_by_sport.get(w["sport"], []):
             ev["game"]["live_stats"] = _live_stats_by_sport.get(w["sport"], {})
             ev["live"] = True  # in-play event — its props are live prices, labeled [LIVE in-play]
         for bm in data.get("bookmakers", []):
@@ -1338,7 +1338,7 @@ def run(cfg, notify=True):
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
         if not ok:
             failures.append("Telegram self-test push failed (see telegram: log line above for HTTP status/body)")
-    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)}")
+    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
     for f in failures[:15]:
         print("  failure:", f)
 
