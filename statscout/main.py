@@ -741,7 +741,12 @@ def run(cfg, notify=True):
             ev["_teams"] = ev["game"]["teams"]
             _build_sides(ev, cfg)
         if not events:
-            failures.append(f"{sport}: skipped — Odds API quota exhausted (no fallback lines by design)" if quota_out else f"{sport}: no games today (next slate is later this week or offseason) — skipped")
+            if quota_out:
+                failures.append(f"{sport}: skipped — Odds API quota exhausted (no fallback lines by design)")
+            elif dbmod.daily_credits(db) >= cfg["credit_budget_per_day"] or budget <= 0:
+                failures.append(f"{sport}: skipped — daily odds-api budget spent, cache empty (no fresh lines this run)")
+            else:
+                failures.append(f"{sport}: no upcoming games today (slate empty or all games already started) — skipped")
             continue
         sport_cands = score.score_slate(events, ctx, weights, db=db)
         for c in sport_cands:
