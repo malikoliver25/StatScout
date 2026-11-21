@@ -770,7 +770,8 @@ def run(cfg, notify=True):
             ct_dt = datetime.datetime.fromisoformat(ct.replace("Z", "+00:00"))
             now = datetime.datetime.now(datetime.timezone.utc)
             if ct_dt < now:
-                return False  # game already started — line is stale by definition
+                c["live"] = True  # already started — allowed for live betting, labeled as such
+                return True
             d = ct_dt.date()
             return _today <= d <= _today + datetime.timedelta(days=1)
         except Exception:
@@ -793,6 +794,8 @@ def run(cfg, notify=True):
                 live = odds_api.live_odds(db, sport, budget=budget - live_spent, credits=min(3, live_cap - live_spent))
                 if live:
                     live_cands = score.score_slate(live, ctx, weights, db=db)
+                    for lc in live_cands:
+                        lc["live"] = True  # in-play pick — labeled in the digest
                     cands.extend(live_cands)
                     live_spent += 3
             except Exception:
