@@ -3,7 +3,7 @@
 # 1. Create a free account at https://cron-job.org and add a cron job:
 #    - URL:      https://api.github.com/repos/malikoliver25/StatScout/actions/workflows/daily.yml/dispatches
 #    - Method:   POST
-#    - Headers:  Authorization: Bearer <PAT with `workflow` scope>
+#    - Headers:  Authorization: token <PAT with `workflow` scope>   # both token and Bearer verified HTTP 204 on 2026-11-21
 #                Accept: application/vnd.github+json
 #                Content-Type: application/json
 #                X-GitHub-Api-Version: 2022-11-28
