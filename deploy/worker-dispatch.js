@@ -17,7 +17,7 @@ export default {
       {
         method: "POST",
         headers: {
-          "Authorization": `Bearer ${env.GITHUB_PAT}`,
+          "Authorization": `token ${env.GITHUB_PAT}`  # both token and Bearer are accepted (verified 204 both) — token is the classic-safe form,
           "Accept": "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
           "User-Agent": "statscout-delivery-worker",
