@@ -1,0 +1,13 @@
+name: cron-probe
+on:
+  schedule:
+    - cron: "*/2 * * * *"
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "cron probe fired at $(date -u)"
