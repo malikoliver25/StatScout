@@ -62,6 +62,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     """game: league-module outputs; ctx: fetched context (injuries/news/weather/odds history).
     db: optional SQLite connection for opening-snapshot line movement."""
     s = {c: 0.5 for c in CATEGORIES}  # neutral default
+    sport = game.get("sport", "")  # hoisted: used by matchup (NHL strength) and context blocks below
     # category 1 matchup: style clash etc.; if team ratings are cached, derive a 0-1 matchup score
     base = game.get("matchup", 0.5)
     _pre_stack = base  # snapshot BEFORE any additive adjustment — the clamp below applies to the delta only
@@ -194,6 +195,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         base += 0.04 * (st_h["home_win_pct"] - 0.5) * 2
     elif role == "away" and st_h.get("away_win_pct") is not None:
         base += 0.04 * (st_h["away_win_pct"] - 0.5) * 2
+    # NHL team strength (matchup): goal-diff/60 + shot-diff/60 + special teams, ours vs theirs.
+    # +1.0 gd edge ~ +0.05, +10 cfd ~ +0.04, PP/PK edge ~ ±0.03 — part of the ±0.20 stack clamp.
+    if sport == "icehockey_nhl":
+        ts_own = game.get("team_strength_home_team") if role == "home" else game.get("team_strength_away_team")
+        ts_opp = game.get("team_strength_away_team") if role == "home" else game.get("team_strength_home_team")
+        if ts_own and ts_opp:
+            base += 0.05 * max(-1.0, min(1.0, (ts_own.get("gd", 0) - ts_opp.get("gd", 0)) / 2.0))
+            base += 0.04 * max(-1.0, min(1.0, (ts_own.get("cfd", 0) - ts_opp.get("cfd", 0)) / 10.0))
+            pp_diff = (ts_own.get("pp") or 0.2) - (ts_opp.get("pp") or 0.2)
+            pk_diff = (ts_own.get("pk") or 0.8) - (ts_opp.get("pk") or 0.8)
+            base += 0.03 * max(-1.0, min(1.0, (pp_diff + (0.8 - pk_diff)) / 0.2))
     # clamp only the additive adjustment STACK delta (SOS+h2h+last10+home/away) to ±0.20 —
     # the base itself (direct input or ratings logistic) is untouched, and props skip the clamp entirely
     if not game.get("prop_player"):
@@ -205,7 +217,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     if not trend_gate_ok(ctx.get("trend_checks", [True] * 8)):
         ctx_score = min(ctx_score, 0.5)  # unverified trend contributes nothing
 
-    sport = game.get("sport", "")
     # rest penalty: back-to-back / short rest for this side's team
     rest_days = game.get("rest_days")
     if rest_days is not None and rest_days in REST_PENALTY:
@@ -571,6 +582,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 side_game["days_until_next"] = game.get("days_until_next_away_team")
             side_game["goalie_home_team"] = game.get("goalie_home_team")
             side_game["goalie_away_team"] = game.get("goalie_away_team")
+            side_game["team_strength_home_team"] = game.get("team_strength_home_team")
+            side_game["team_strength_away_team"] = game.get("team_strength_away_team")
             _mk = side.get("market", "h2h")
             _w = (market_weights or {}).get(_mk) or (market_weights or {}).get("h2h") or weights  # exact market -> h2h fallback -> global; never None
             scores = category_scores(side_game, ctx, _w, db=db)

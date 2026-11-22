@@ -155,6 +155,51 @@ def nhl_team_goalies(season_id=20262027):
     return out
 
 
+_NHL_TEAM_CACHE = {}
+
+
+def nhl_team_strength(season_id=20262027):
+    """Map teamFullName -> {gf60, ga60, sf60, sa60, cfd (shot diff/60), pp, pk} from the free
+    NHL stats REST team summary. Cached 12h. Drives the NHL team-strength matchup signal
+    (goal differential + shot differential + special teams), complementing the goalie signal."""
+    import time as _t
+    cached = _NHL_TEAM_CACHE.get(season_id)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"nhl_team_strength:{season_id}", 43200)
+        if pv is not None:
+            _NHL_TEAM_CACHE[season_id] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        d = _get(f"https://api.nhle.com/stats/rest/en/team/summary?cayenneExp=seasonId={season_id}&limit=50")
+        for r in d.get("data") or []:
+            name = r.get("teamFullName") or ""
+            if not name:
+                continue
+            gf, ga = r.get("goalsForPerGame") or 0, r.get("goalsAgainstPerGame") or 0
+            sf, sa = r.get("shotsForPerGame") or 0, r.get("shotsAgainstPerGame") or 0
+            out[name] = {
+                "gf60": round(gf, 3), "ga60": round(ga, 3),
+                "gd": round(gf - ga, 3),
+                "cfd": round(sf - sa, 3),
+                "pp": r.get("powerPlayPct"), "pk": r.get("penaltyKillPct"),
+            }
+    except Exception:
+        pass
+    _NHL_TEAM_CACHE[season_id] = (_t.time(), out)
+    try:
+        from .. import db as _dbmod
+        _dbmod.cache_set(None, f"nhl_team_strength:{season_id}", out)
+    except Exception:
+        pass
+    return out
+
+
 _CFBD_SP_CACHE = {}
 
 

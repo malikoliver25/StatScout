@@ -783,6 +783,7 @@ def run(cfg, notify=True):
                     try:
                         from statscout.fetch import league_apis as _la
                         team_goalies = _la.nhl_team_goalies()
+                        team_strength = _la.nhl_team_strength()  # 1 call/run, 12h cached: gd/cfd/pp/pk per team
                         starters = _la.nhl_today_starters()  # abbr -> probable starter name today (30min cached)
                         abbr_map = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (espn.teams(sport) or [])}
                         for ev in events:
@@ -797,6 +798,9 @@ def run(cfg, notify=True):
                                         # if the season leader is NOT starting today, this is a backup spot — flag it
                                         g["backup_spot"] = (starter != g.get("name"))
                                     ev.setdefault("game", {})[f"goalie_{side_key}"] = g  # {name, save_pct, gaa, games_started, starter_today?, backup_spot?}
+                                ts = team_strength.get(team)
+                                if ts:
+                                    ev.setdefault("game", {})[f"team_strength_{side_key}"] = ts
                     except Exception:
                         pass
             except Exception:
