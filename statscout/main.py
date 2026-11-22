@@ -531,6 +531,15 @@ def run(cfg, notify=True):
             cfbd_elo = _la0.cfbd_elo_ratings()  # one call per run, 12h cached
         except Exception:
             pass
+    # ESPN core team advanced stats (pace, off_rtg, eFG, TS) for basketball leagues — free,
+    # 12h cached; used as the ratings-logistic input for NCAAB (RAPTOR csv is NBA-only)
+    team_adv = {}
+    for _sp in rot:
+        if _sp in ("basketball_nba", "basketball_ncaab", "basketball_wnba"):
+            try:
+                team_adv[_sp] = espn.team_season_advanced(_sp)
+            except Exception:
+                pass
     if ratings_cache:
         for sport in rot:
             if sport != "basketball_nba":
@@ -884,6 +893,17 @@ def run(cfg, notify=True):
             if ratings_cache and sport == "basketball_nba":
                 ev.setdefault("game", {})["ratings"] = ratings_cache
                 ev["game"]["rating_name_map"] = rating_name_map
+            _adv = team_adv.get(sport) or {}
+            if _adv and sport in ("basketball_ncaab", "basketball_wnba"):
+                # NCAAB/WNBA have no RAPTOR cache; use ESPN off_rtg (pts/100 poss) as the
+                # ratings-logistic input, keyed by raw slate team names
+                _rtg_by_name = {}
+                for t in {x for x in (ev.get("home_team"), ev.get("away_team")) if x}:
+                    if t in _adv and _adv[t].get("off_rtg") is not None:
+                        _rtg_by_name[t] = _adv[t]["off_rtg"]
+                if _rtg_by_name:
+                    ev.setdefault("game", {})["ratings"] = _rtg_by_name
+                    ev["game"]["rating_name_map"] = {k: k for k in _rtg_by_name}
             if cfbd_elo and sport == "americanfootball_ncaaf":
                 # CFBD elo keyed by RAW slate team names (school resolved via alias map), so
                 # score.py's ratings logistic works with a trivial name map

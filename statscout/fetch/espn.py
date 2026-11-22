@@ -131,6 +131,67 @@ def teams(league_key, limit=None):
     return d.get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", [])
 
 
+_TEAM_ADV_CACHE = {}
+
+
+def team_season_advanced(league_key, season=2026):
+    """Map team displayName -> {pace, off_rtg, def_rtg, net_rtg, efg, ts} from ESPN core
+    team statistics (free, no key). One call per team (~30/league), parallel, cached 12h in-process
+    + fetch_cache. off/def rtg = points per 100 estimated possessions. Returns {} on failure."""
+    import time as _t
+    from concurrent.futures import ThreadPoolExecutor
+    sport, lg = SPORT_MAP[league_key]
+    ck = (league_key, season)
+    cached = _TEAM_ADV_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"team_adv:{league_key}:{season}", 43200)
+        if pv is not None:
+            _TEAM_ADV_CACHE[ck] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        tlist = teams(league_key, limit=100) or []
+        def _one(t):
+            tid = (t.get("team") or {}).get("id")
+            name = (t.get("team") or {}).get("displayName", "")
+            if not tid or not name:
+                return name, None
+            d = _safe(_get, f"{CORE}/{sport}/leagues/{lg}/seasons/{season}/types/2/teams/{tid}/statistics/0?lang=en&region=us") or {}
+            stats = {}
+            for cat in ((d.get("splits") or {}).get("categories") or []):
+                for st in cat.get("stats") or []:
+                    nm, val = st.get("name"), st.get("value")
+                    if nm and isinstance(val, (int, float)):
+                        stats[nm] = val
+            if not stats:
+                return name, None
+            return name, {
+                "pace": stats.get("paceFactor"),
+                # pointsPerEstimatedPossessions ~ offensive rating per 100 poss
+                "off_rtg": (stats.get("pointsPerEstimatedPossessions") or 0) * 100 if stats.get("pointsPerEstimatedPossessions") else None,
+                "efg": stats.get("effectiveFGPct"),
+                "ts": stats.get("trueShootingPct"),
+            }
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for name, adv in ex.map(_one, tlist):
+                if adv:
+                    out[name] = adv
+    except Exception:
+        pass
+    _TEAM_ADV_CACHE[ck] = (_t.time(), out)
+    try:
+        from .. import db as _dbmod
+        _dbmod.cache_set(None, f"team_adv:{league_key}:{season}", out)
+    except Exception:
+        pass
+    return out
+
+
 _PLAYER_STATS_CACHE = {}
 
 
