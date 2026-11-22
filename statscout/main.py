@@ -665,42 +665,52 @@ def run(cfg, notify=True):
             from .engine.calibrate import _normalize_team
             raw_hist = {_normalize_team(k): (k, v) for k, v in hist.items()}  # norm -> (raw name, rec)
             _sp_def = {}
+            _sp_both = {}
             if sport == "americanfootball_ncaaf":
                 try:
                     from statscout.fetch import league_apis as _la
-                    _sp_def = _la.cfbd_sp_defense()  # once per run (12h cached), not per event
+                    _sp_def = _la.cfbd_sp_defense()   # once per run (12h cached), not per event
+                    _sp_both = _la.cfbd_sp_ratings()  # same endpoint, offense+defense
                 except Exception:
                     pass
             for ev in events:
                 g = ev.setdefault("game", {})
                 # canonical shape: team_history keyed by the RAW slate team name
                 g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
-                if _sp_def:
-                    # CFBD SP+ defense attached as cfbd_def. Resolve ESPN displayName -> CFBD school via
+                if _sp_def or _sp_both:
+                    # CFBD SP+ attached as cfbd_def / cfbd_off. Resolve ESPN displayName -> CFBD school via
                     # alias map: exact school -> unique mascot word -> word-boundary school prefix (longest first)
                     from statscout.fetch import league_apis as _la2
                     school_map, mascot_map = _la2.cfbd_team_aliases()
                     _sp_by_school = {name: v for name, v in _sp_def.items()}
-                    def _cfbd_lookup(espn_name):
+                    _sp_both_by_school = {name: v for name, v in _sp_both.items()}
+                    def _cfbd_school(espn_name):
                         n = _normalize_team(espn_name)
                         if n in school_map:
-                            return _sp_by_school.get(school_map[n])
+                            return school_map[n]
                         last = n.split()[-1]
                         if last in mascot_map:
-                            return _sp_by_school.get(mascot_map[last])
+                            return mascot_map[last]
                         for a in sorted(school_map, key=len, reverse=True):
                             if n.startswith(a + " "):
-                                return _sp_by_school.get(school_map[a])
+                                return school_map[a]
                         words = set(n.split())
-                        for a, s in school_map.items():
+                        for a in school_map:
                             if a in words:
-                                return _sp_by_school.get(s)
+                                return school_map[a]
                         return None
                     for t in slate_teams:
                         nt = _normalize_team(t)
-                        dr = _cfbd_lookup(t)
-                        if dr is not None and nt in raw_hist:
+                        school = _cfbd_school(t)
+                        if school is None or nt not in raw_hist:
+                            continue
+                        dr = _sp_by_school.get(school)
+                        if dr is not None:
                             raw_hist[nt][1]["cfbd_def"] = dr
+                        both = _sp_both_by_school.get(school)
+                        if both:
+                            raw_hist[nt][1]["cfbd_off"] = both.get("off")
+                            raw_hist[nt][1]["cfbd_def"] = both.get("def", dr)
                 g["player_stats"] = _stats_by_sport.get(sport, {})  # prefetched once per run above — no fetch in the hot loop
                 g["player_last5"] = _last5_by_sport.get(sport, {})
         except Exception:

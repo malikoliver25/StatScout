@@ -161,6 +161,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 _dr = _opp_hist.get("def_rating")
                 if _dr is not None:
                     base -= 0.05 * max(-1.0, min(1.0, (1.0 - _dr) * 5.0))  # ratio: 1.0 avg, >1 bad -> -
+            # our own SP+ offense (NCAAF): high-offense teams cover more reliably — prices the
+            # side's scoring ability, not just the opponent's weakness
+            _st_hist = ((game.get("team_history") or {}).get(st) or {})
+            _coff = _st_hist.get("cfbd_off")
+            if _coff is not None:
+                base += 0.05 * max(-1.0, min(1.0, _coff / 20.0))  # SP+ off +40 elite -> +0.10 cap
         st_rec = norm_standings.get(_normalize_team(st), {})
     else:
         st_rec = {}
