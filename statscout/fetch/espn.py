@@ -147,7 +147,7 @@ def team_season_advanced(league_key, season=2026):
         return cached[1]
     try:
         from .. import db as _dbmod
-        pv = _dbmod.cache_get(None, f"team_adv:{league_key}:{season}", 43200)
+        pv = _dbmod.cache_get(None, f"team_adv:v2:{league_key}:{season}", 43200)  # v2 = limit=1000 full team list; old key served a 100-team map for up to 12h
         if pv is not None:
             _TEAM_ADV_CACHE[ck] = (_t.time(), pv)
             return pv
@@ -186,7 +186,7 @@ def team_season_advanced(league_key, season=2026):
     _TEAM_ADV_CACHE[ck] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, f"team_adv:{league_key}:{season}", out)
+        _dbmod.cache_set(None, f"team_adv:v2:{league_key}:{season}", out)
     except Exception:
         pass
     return out
