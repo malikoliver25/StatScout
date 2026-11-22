@@ -56,3 +56,30 @@ def per_sport_clv(db) -> dict:
         mean = sum(ds) / len(ds)
         out.setdefault(sport, {})[m] = {"n": len(ds), "mean": mean, "vol": (sum((d - mean) ** 2 for d in ds) / len(ds)) ** 0.5}
     return out
+
+
+def per_team_clv(db, min_n=5) -> dict:
+    """CLV by team (from picks.outcome for team markets). Surfaces always-fade leaks:
+    teams where we consistently lose CLV. min_n filters noise. Returns
+    {team: {"n", "clv_pct", "avg_delta", "vol"}} sorted worst-first."""
+    rows = db.execute(
+        "SELECT outcome, clv_delta FROM picks WHERE clv_delta IS NOT NULL AND clv_excluded=0 "
+        "AND market IN ('h2h','spreads','totals')"
+    ).fetchall()
+    from collections import defaultdict
+    by = defaultdict(list)
+    for r in rows:
+        by[r["outcome"]].append(r["clv_delta"])
+    out = {}
+    for team, ds in by.items():
+        if len(ds) < min_n:
+            continue
+        n = len(ds)
+        mean = sum(ds) / n
+        out[team] = {
+            "n": n,
+            "clv_pct": sum(1 for d in ds if d > 0) / n,
+            "avg_delta": mean,
+            "vol": (sum((d - mean) ** 2 for d in ds) / n) ** 0.5,
+        }
+    return dict(sorted(out.items(), key=lambda kv: kv[1]["avg_delta"]))

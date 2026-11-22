@@ -1516,6 +1516,11 @@ def run(cfg, notify=True):
             lines = [f"settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}, CLV% {clv['clv_pct']:.0%} (n={clv['n']}, excluded={clv.get('n_excluded',0)})" if clv['clv_pct'] is not None else f"settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}"]
             for m, st in (clv.get("by_market") or {}).items():
                 lines.append(f"  CLV {m}: avg {st['avg_delta']:+.2f} vol {st['vol']:.2f} (n={st['n']})")
+            # standing leak report: teams where we lose CLV consistently (n>=5) — always-fade candidates
+            leaks = clv_mod.per_team_clv(db, min_n=5)
+            worst = [(t, s) for t, s in leaks.items() if s["avg_delta"] < 0][:3]
+            if worst:
+                lines.append("  CLV leaks: " + "; ".join(f"{t} {s['avg_delta']:+.2f} (n={s['n']})" for t, s in worst))
             prop_settled = db.execute("SELECT result, units FROM prop_picks WHERE result IS NOT NULL ORDER BY ts DESC LIMIT 30").fetchall()
             if prop_settled:
                 pw = sum(1 for s in prop_settled if s["result"] == "win")

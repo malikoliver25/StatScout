@@ -32,6 +32,7 @@ def main():
         dbmod.migrate(db)
         print(clv_mod.rolling_clv(db))
         print(clv_mod.per_sport_clv(db))
+        print(clv_mod.per_team_clv(db))
     elif args.cmd == "teaser":
         legs = [float(x) for x in args.legs.split(",") if x]
         print("Wong-ok:", om.wong_tease_ok(legs))
