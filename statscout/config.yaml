@@ -28,6 +28,7 @@ favorites_mode: false        # v1 default off: favorites filter (price <= -150, 
 rank_by: win_prob               # win_prob = most-likely winners first (model_prob); edge = biggest model-vs-market gap first
 favorites_max_odds: -150     # keep fixed when re-enabled: CLV baseline needs a fixed market definition
 min_edge_to_pick: 0.04        # only ship picks with >=4% model-vs-market edge (drops 49%-vs-47% coin flips)
+min_model_prob: 0.5          # hard floor on calibrated model_prob — a degenerate 0%/near-0 candidate can never ship even if a data bug produces it
 max_pick_price: -500          # skip extreme favorites (worse than -500): price already assumes the win, negative EV after vig
 min_pick_price: 250           # skip longshot dogs longer than +250 (was +300): at +295 the vig eats ~4.5% and the model's stacked matchup adj over-credits them
 max_prop_price: 300           # skip extreme prop dogs (longer than +300)

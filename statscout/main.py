@@ -1269,6 +1269,11 @@ def run(cfg, notify=True):
     if min_edge > 0:
         eligible = [c for c in eligible if c["edge"] >= min_edge]
         print(f"FILTER after min_edge={min_edge}: {len(eligible)}")
+    min_mp = cfg.get("min_model_prob")
+    if min_mp is not None:
+        n_before = len(eligible)
+        eligible = [c for c in eligible if c.get("model_prob", 0.0) >= min_mp]  # degenerate win-0% candidates can never ship
+        print(f"FILTER after min_model_prob={min_mp}: {len(eligible)} (dropped {n_before - len(eligible)})")
     if max_price is not None:
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) >= max_price]
         print(f"FILTER after max_price={max_price}: {len(eligible)}")
