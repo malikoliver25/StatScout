@@ -129,13 +129,14 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     st_key = name_map.get(st, st)
     opp_key = name_map.get(opp, opp)
     if ratings and st_key in ratings and opp_key in ratings:
-        # logistic on rating diff. RAPTOR diffs are ~±10 (use /3, as before); Elo diffs are
-        # ~±400 and Elo's own win expectancy is 1/(1+10^(-diff/400)) — we use the logistic form
-        # with /100, a deliberate 4x flattening of the standard /400 scale so one category
-        # can't pin matchup to 0/1 and dominate the other three; the ±0.20 stack clamp below
-        # then trims the residual stack. Standard scale: /400 (diff 400 -> 0.982).
+        # logistic on rating diff, divisor per rating system — switched on the rating_scale
+        # tag set at attach time in main.py (NEVER guessed from magnitudes: off_rtg can be
+        # 97.5, which a magnitude heuristic would mis-sort into the RAPTOR branch and saturate)
+        #   raptor: diffs ~±10, div 3 (diff 5 -> 0.88)
+        #   off_rtg: pts/100 poss, typical edge ±10-15; div 25 maps +13.4 -> 0.63, +28 -> 0.75,
+        #     +48 (elite-vs-worst) -> 0.87 — a routine gap never saturates the category
         diff = ratings[st_key] - ratings[opp_key]
-        div = 3.0 if max(abs(diff), 1) <= 50 else 100.0  # RAPTOR-scale vs Elo-scale (flattened, see above)
+        div = {"elo": 100.0, "off_rtg": 25.0}.get(game.get("rating_scale") or "", 3.0)  # default raptor
         base = 1 / (1 + math.exp(-diff / div))
         _pre_stack = base  # the ratings logistic IS the base — the ±0.20 stack clamp below applies to the SOS/h2h/form adjustments only, not to it
     # opponent quality (SOS-lite): a team's record is only as good as its opponents.
@@ -539,6 +540,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
             side_game["standings"] = game.get("standings") or {}
             side_game["rating_name_map"] = game.get("rating_name_map")
+            side_game["rating_scale"] = game.get("rating_scale", "")
             side_game["slate_teams"] = game.get("slate_teams") or []
             side_game["team_history"] = game.get("team_history") or {}
             side_game["player_stats"] = game.get("player_stats") or {}

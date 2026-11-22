@@ -155,7 +155,7 @@ def team_season_advanced(league_key, season=2026):
         pass
     out = {}
     try:
-        tlist = teams(league_key, limit=100) or []
+        tlist = teams(league_key, limit=1000) or []  # NCAAB has 365 teams; limit=100 silently dropped most (Kansas -> None)
         def _one(t):
             tid = (t.get("team") or {}).get("id")
             name = (t.get("team") or {}).get("displayName", "")

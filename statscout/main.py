@@ -893,6 +893,7 @@ def run(cfg, notify=True):
             if ratings_cache and sport == "basketball_nba":
                 ev.setdefault("game", {})["ratings"] = ratings_cache
                 ev["game"]["rating_name_map"] = rating_name_map
+                ev["game"]["rating_scale"] = "raptor"
             _adv = team_adv.get(sport) or {}
             if _adv and sport in ("basketball_ncaab", "basketball_wnba"):
                 # NCAAB/WNBA have no RAPTOR cache; use ESPN off_rtg (pts/100 poss) as the
@@ -904,6 +905,7 @@ def run(cfg, notify=True):
                 if _rtg_by_name:
                     ev.setdefault("game", {})["ratings"] = _rtg_by_name
                     ev["game"]["rating_name_map"] = {k: k for k in _rtg_by_name}
+                    ev["game"]["rating_scale"] = "off_rtg"  # pts/100 poss — score.py picks divisor 25
             if cfbd_elo and sport == "americanfootball_ncaaf":
                 # CFBD elo keyed by RAW slate team names (school resolved via alias map), so
                 # score.py's ratings logistic works with a trivial name map
@@ -924,6 +926,7 @@ def run(cfg, notify=True):
                 if _elo_by_name:
                     ev.setdefault("game", {})["ratings"] = _elo_by_name
                     ev["game"]["rating_name_map"] = {k: k for k in _elo_by_name}
+                    ev["game"]["rating_scale"] = "elo"
             ev.setdefault("game", {})["roster"] = 0.5
             ev["game"]["weather"] = ev.get("game", {}).get("weather", {})
             if not ev.get("home_team") and ev.get("bookmakers"):
