@@ -1252,7 +1252,8 @@ def run(cfg, notify=True):
     # picks by model_prob labeled as fallback — the ledger flag lets grading tell us whether
     # unqualified picks beat the market before we ever lower the floor on vibes.
     if not final and cands:
-        fb = sorted(cands, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
+        fb_pool = [c for c in cands if not c.get("stale_odds") and not c.get("final")]  # never ship stale/final lines even as fallback
+        fb = sorted(fb_pool, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
         fb_best = {}
         for c in fb:
             cur = fb_best.get(c["event_id"])
