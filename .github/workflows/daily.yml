@@ -4,10 +4,10 @@ on:
     # All cron times are UTC (GitHub has no DST). Indianapolis = America/Indiana/Indianapolis = ET.
     # Winter (EST, UTC-5): 9am/1pm/5pm/9pm local = 14:00/18:00/22:00/02:00 UTC. Summer (EDT, UTC-4) these
     # fire 1h early local (8a/12p/4p/8p) — shift to 13/17/21/01 UTC in March if exact local times matter then.
-    - cron: "0 14 * * *"   # 9am ET (EST) morning digest before day games
-    - cron: "0 18 * * *"   # 1pm ET (EST) midday refresh — catches post-shootaround line movement before afternoon games
-    - cron: "0 22 * * *"   # 5pm ET (EST) refresh before primetime/night games
-    - cron: "0 2 * * *"    # 9pm ET (EST, = 9pm Indianapolis) late digest
+    - cron: "50 13 * * *"   # 8:50am ET (EST) -> digest lands 9am
+    - cron: "50 17 * * *"   # 12:50pm ET -> lands 1pm
+    - cron: "50 21 * * *"   # 4:50pm ET -> lands 5pm
+    - cron: "50 1 * * *"    # 8:50pm ET -> lands 9pm
     - cron: "0 13 * * 1"   # Monday 8am ET weekly backtest report
   workflow_dispatch:
 
