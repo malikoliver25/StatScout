@@ -166,7 +166,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _st_hist = ((game.get("team_history") or {}).get(st) or {})
             _coff = _st_hist.get("cfbd_off")
             if _coff is not None:
-                base += 0.05 * max(-1.0, min(1.0, _coff / 20.0))  # SP+ off +40 elite -> +0.10 cap
+                base += 0.05 * max(-1.0, min(1.0, _coff / 20.0))  # SP+ off +40 elite -> +0.05 cap (clamp hits 1.0)
         st_rec = norm_standings.get(_normalize_team(st), {})
     else:
         st_rec = {}
