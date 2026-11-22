@@ -147,7 +147,9 @@ def _api(method: str, **params):
         with urllib.request.urlopen(req, timeout=35) as r:
             return _json.loads(r.read().decode())
     except Exception as e:
-        print(f"telegram api {method}: {type(e).__name__} {e}")
+        # urllib HTTPError embeds the full URL (with bot token) — never log it raw
+        from ..main import _redact as _red
+        print(f"telegram api {method}: {type(e).__name__} {_red(str(e))}")
         return None
 
 
@@ -165,7 +167,8 @@ def _cmd_text(chat_id: str, text: str) -> bool:
         with urllib.request.urlopen(req, timeout=15) as r:
             return r.status == 200
     except Exception as e:
-        print(f"telegram reply: {type(e).__name__} {e}")
+        from ..main import _redact as _red
+        print(f"telegram reply: {type(e).__name__} {_red(str(e))}")
         return False
 
 
@@ -215,9 +218,14 @@ def _handle_command(chat_id: str, cmd: str, args: str):
 
 
 def poll_loop():
-    """Long-poll getUpdates and answer commands. Runs forever; launchd KeepAlive supervises."""
+    """Long-poll getUpdates and answer commands. Runs forever; launchd KeepAlive supervises.
+    Exits non-zero immediately if credentials are missing so the failure is visible in
+    launchd state instead of silently retrying a dead listener."""
     import time as _t
-    print("telegram listener: starting long-poll (getUpdates)")
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("telegram listener: TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID not set — exiting non-zero", flush=True)
+        raise SystemExit(2)
+    print("telegram listener: starting long-poll (getUpdates)", flush=True)
     offset = None
     while True:
         params = {"timeout": 25, "allowed_updates": ["message"]}

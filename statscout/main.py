@@ -475,7 +475,8 @@ def _redact(s: str) -> str:
     s = str(s)
     s = _re.sub(r"(?i)(apikey|token|authorization)=[^\s&\"']+", r"\1=<redacted>", s)
     s = _re.sub(r"(?i)bearer\s+[^\s\"']+", "Bearer <redacted>", s)
-    s = _re.sub(r"(api\.telegram\.org/bot)[^/\s\"']+", r"\1<redacted>", s)
+    s = _re.sub(r"(?i)(api\.telegram\.org/bot)[^/\s\"']+", r"\1<redacted>", s)
+    s = _re.sub(r"(?i)\b(bot)([0-9]{5,}:[A-Za-z0-9_-]{10,})", r"\1<redacted>", s)  # bare bot<token> in any URL
     return s
 
 
