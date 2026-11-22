@@ -295,6 +295,9 @@ def _final_scores(sport, event_id, event_label=""):
     return None
 
 
+from functools import lru_cache
+
+@lru_cache(maxsize=4096)
 def _normalize_team(name: str) -> str:
     """Normalize team name for fuzzy matching across Odds API / ESPN."""
     import re, unicodedata

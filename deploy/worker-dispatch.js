@@ -1,14 +1,24 @@
-# StatScout external delivery scheduler — Cloudflare Worker (free tier)
-#
-# Deploy: https://dash.cloudflare.com → Workers & Pages → Create Worker → paste this,
-#         add a Worker route or just call the worker URL from cron-job.org.
-# Schedule via Worker "Triggers" → Cron (e.g. "0 14,18,22 * * *" and "0 2 * * *" for 9a/1p/5p/9p ET winter).
-#
-# Env/secret: set WORKER env var GITHUB_PAT to a PAT with `workflow` scope (github.com → Settings →
-# Developer settings → PAT (classic) → scope: workflow). Repo must be the one the PAT can dispatch.
-#
-# This is independent of GitHub's internal cron scheduler (which is currently not firing
-# scheduled runs for this repo — probe-verified 2026-11-21), while `workflow_dispatch` works.
+// StatScout external delivery scheduler — Cloudflare Worker (free tier)
+//
+// WHY: GitHub's internal cron scheduler is not firing `schedule` events for this repo
+// (probe-verified 2026-11-21: a */2 * * * * probe got zero runs in 12 min while
+// workflow_dispatch worked; repo is active, not archived, file bytes verified on main).
+// This worker calls the dispatch endpoint directly, fully bypassing the broken scheduler.
+//
+// DEPLOY (~5 min):
+//   1. npm i -g wrangler && wrangler login
+//   2. wrangler secret put GITHUB_PAT   # fine-grained PAT: this repo only, Actions:write, with expiry
+//   3. wrangler deploy worker-dispatch.js --name statscout-dispatch
+//   4. In the Worker dashboard → Triggers → Add Cron trigger:
+//        "0 14,18,22 * * *"  and  "0 2 * * *"
+//      (UTC; 9am/1pm/5pm/9pm ET in winter. In EDT summer shift -1h: "0 13,17,21 * * *", "0 1 * * *")
+//
+// VERIFY: after the next slot, https://github.com/malikoliver25/StatScout/actions shows a new
+// run (event = workflow_dispatch from the worker). The workflow itself logs nothing special.
+//
+// CAVEAT: free-tier Worker cron triggers are best-effort (documented lag on */N patterns);
+// at 4 fixed daily slots this is fine. For a stronger guarantee use cron-job.org calling
+// this worker's URL (see cron-job-org-setup.md).
 
 export default {
   async scheduled(event, env, ctx) {
@@ -17,7 +27,8 @@ export default {
       {
         method: "POST",
         headers: {
-          "Authorization": `token ${env.GITHUB_PAT}`  # both token and Bearer are accepted (verified 204 both) — token is the classic-safe form,
+          // both `token` and `Bearer` verified HTTP 204 against this endpoint on 2026-11-21
+          "Authorization": `token ${env.GITHUB_PAT}`,
           "Accept": "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
           "User-Agent": "statscout-delivery-worker",
@@ -25,9 +36,11 @@ export default {
         body: JSON.stringify({ ref: "main" }),
       }
     );
-    console.log("dispatch status:", res.status);
+    console.log("dispatch status:", res.status, "at", new Date(event.scheduledTime).toISOString());
     if (res.status !== 204) {
-      console.log("body:", await res.text());
+      console.log("dispatch failed, body:", await res.text());
+      // rethrow so the cron trigger shows as failed in the dashboard
+      throw new Error(`dispatch failed: ${res.status}`);
     }
   },
 };
