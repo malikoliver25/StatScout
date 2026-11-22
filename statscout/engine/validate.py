@@ -17,13 +17,11 @@ KALSHI_SERIES = {
     "americanfootball_ncaaf": "KXNCAAFGAME",
     "basketball_ncaab": "KXNCAAMBGAME",
     "icehockey_nhl": "KXNHLGAME",
-    # NBA/WNBA/MLB have no winner series on Kalshi in-season — game markets live under
-    # SPREAD/TOTAL ladders; the pick'em-ish spread (|line| <= 1.5) is the closest win-prob proxy.
-    "basketball_nba": "KXNBASPREAD",
-    "basketball_wnba": "KXWNBASPREAD",   # 0 markets in Nov (offseason) — harmless
-    "baseball_mlb": "KXMLBSPREAD",        # 0 markets in Nov (offseason) — harmless
+    # NBA/WNBA/MLB intentionally absent: Kalshi has no game-winner series for them in-season —
+    # only spread/total ladders (KXNBASPREAD etc.) whose price is P(win by over X), NOT P(win),
+    # and KXNBA/KXMLB* are season futures. Ladder prices must never feed the h2h consensus vote.
+    # MLB/WNBA game series return in season; add keys then.
 }
-KALSHI_SPREAD_LADDER = {"KXNBASPREAD", "KXWNBASPREAD", "KXMLBSPREAD"}  # pick near-pick'em line instead of yes_sub_title team match
 _KALSHI_CACHE = {}
 
 
@@ -62,29 +60,6 @@ def kalshi_implied(sport: str, team_names: list[str]):
         _KALSHI_CACHE[ck] = (_t.time(), markets)
     from .calibrate import _normalize_team as _nt
     want = {_nt(t) for t in team_names if t}
-    if series in KALSHI_SPREAD_LADDER:
-        # NBA/WNBA/MLB have no winner series; use the pick'em-ish spread (|line| <= 1.5)
-        # on the event whose teams match. "X wins by over L" yes-mid ~ P(X wins outright) proxy.
-        import re as _re
-        best = None  # (abs(line), team, mid)
-        for m in markets:
-            t = m.get("title") or ""
-            mm = _re.match(r"(.+?) wins by over (-?\d+(?:\.\d+)?)", t)
-            if not mm:
-                continue
-            side_name, line_s = mm.group(1), float(mm.group(2))
-            ns = _nt(side_name)
-            if not any((ns in w or w in ns) for w in want if len(ns) >= 4 and len(w) >= 4):
-                continue
-            if abs(line_s) > 1.5:
-                continue
-            try:
-                mid = (float(m.get("yes_bid_dollars")) + float(m.get("yes_ask_dollars"))) / 2.0
-            except (TypeError, ValueError):
-                continue
-            if best is None or abs(line_s) < best[0]:
-                best = (abs(line_s), side_name, mid)
-        return (best[1], best[2]) if best else None
     for m in markets:
         sub = (m.get("yes_sub_title") or "").strip()
         if not sub:
