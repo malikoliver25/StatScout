@@ -129,11 +129,13 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     st_key = name_map.get(st, st)
     opp_key = name_map.get(opp, opp)
     if ratings and st_key in ratings and opp_key in ratings:
-        # logistic on rating diff. Scale depends on the rating system: RAPTOR diffs are ~±10,
-        # Elo diffs are ~±400 — use a per-system divisor so both produce sensible probabilities
-        # (Elo: diff 400 -> ~0.87; RAPTOR: diff 5 -> ~0.88)
+        # logistic on rating diff. RAPTOR diffs are ~±10 (use /3, as before); Elo diffs are
+        # ~±400 and Elo's own win expectancy is 1/(1+10^(-diff/400)) — we use the logistic form
+        # with /100, a deliberate 4x flattening of the standard /400 scale so one category
+        # can't pin matchup to 0/1 and dominate the other three; the ±0.20 stack clamp below
+        # then trims the residual stack. Standard scale: /400 (diff 400 -> 0.982).
         diff = ratings[st_key] - ratings[opp_key]
-        div = 3.0 if max(abs(diff), 1) <= 50 else 100.0  # RAPTOR-scale vs Elo-scale
+        div = 3.0 if max(abs(diff), 1) <= 50 else 100.0  # RAPTOR-scale vs Elo-scale (flattened, see above)
         base = 1 / (1 + math.exp(-diff / div))
         _pre_stack = base  # the ratings logistic IS the base — the ±0.20 stack clamp below applies to the SOS/h2h/form adjustments only, not to it
     # opponent quality (SOS-lite): a team's record is only as good as its opponents.

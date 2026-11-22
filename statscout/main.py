@@ -521,10 +521,11 @@ def run(cfg, notify=True):
         if w0.get("sport") and w0["sport"] not in _last5_by_sport:
             _last5_by_sport[w0["sport"]] = _player_last5(w0["sport"])  # last-5-game averages, 6h cached
 
-    # CFBD Elo (opponent-adjusted, updated after every game) for football leagues —
-    # keyed by CFBD school name; mapped onto ESPN displayNames via the alias map at attach time
+    # CFBD Elo (opponent-adjusted, updated after every game) for NCAAF only — CFBD's
+    # football data is college (verified: /teams has no classification==nfl, /games league=nfl
+    # returns NCAA teams). Attaching it to NFL events would score pro teams with college Elo.
     cfbd_elo = {}
-    if "americanfootball_ncaaf" in rot or "americanfootball_nfl" in rot:
+    if "americanfootball_ncaaf" in rot:
         try:
             from statscout.fetch import league_apis as _la0
             cfbd_elo = _la0.cfbd_elo_ratings()  # one call per run, 12h cached
@@ -883,7 +884,7 @@ def run(cfg, notify=True):
             if ratings_cache and sport == "basketball_nba":
                 ev.setdefault("game", {})["ratings"] = ratings_cache
                 ev["game"]["rating_name_map"] = rating_name_map
-            if cfbd_elo and sport in ("americanfootball_ncaaf", "americanfootball_nfl"):
+            if cfbd_elo and sport == "americanfootball_ncaaf":
                 # CFBD elo keyed by RAW slate team names (school resolved via alias map), so
                 # score.py's ratings logistic works with a trivial name map
                 from statscout.fetch import league_apis as _la3
