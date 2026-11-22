@@ -237,6 +237,48 @@ def cfbd_sp_ratings(year=2026):
         return {}
 
 
+_CFBD_ELO_CACHE = {}
+
+
+def cfbd_elo_ratings(year=2026):
+    """Map team school name -> current Elo from CFBD /ratings/elo (free key, 1000 calls/mo).
+    Opponent-adjusted, updated after every game — the best free matchup rating for NCAAF
+    (and NFL, which CFBD also covers). Cached 12h. Returns {} without a key."""
+    import time as _t
+    from ..secrets import CFBD_API_KEY
+    if not CFBD_API_KEY:
+        return {}
+    cached = _CFBD_ELO_CACHE.get(year)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"cfbd_elo:{year}", 43200)
+        if pv is not None:
+            _CFBD_ELO_CACHE[year] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        d = _get(f"https://api.collegefootballdata.com/ratings/elo?year={year}",
+                 headers={"Authorization": f"Bearer {CFBD_API_KEY}"}, timeout=20)
+        out = {}
+        for r in d or []:
+            team = r.get("team") or ""
+            elo = r.get("elo")
+            if team and isinstance(elo, (int, float)):
+                out[team] = round(float(elo), 1)
+        _CFBD_ELO_CACHE[year] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"cfbd_elo:{year}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
 _CFBD_ALIAS_CACHE = {}
 
 

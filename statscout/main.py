@@ -521,6 +521,15 @@ def run(cfg, notify=True):
         if w0.get("sport") and w0["sport"] not in _last5_by_sport:
             _last5_by_sport[w0["sport"]] = _player_last5(w0["sport"])  # last-5-game averages, 6h cached
 
+    # CFBD Elo (opponent-adjusted, updated after every game) for football leagues —
+    # keyed by CFBD school name; mapped onto ESPN displayNames via the alias map at attach time
+    cfbd_elo = {}
+    if "americanfootball_ncaaf" in rot or "americanfootball_nfl" in rot:
+        try:
+            from statscout.fetch import league_apis as _la0
+            cfbd_elo = _la0.cfbd_elo_ratings()  # one call per run, 12h cached
+        except Exception:
+            pass
     if ratings_cache:
         for sport in rot:
             if sport != "basketball_nba":
@@ -874,6 +883,26 @@ def run(cfg, notify=True):
             if ratings_cache and sport == "basketball_nba":
                 ev.setdefault("game", {})["ratings"] = ratings_cache
                 ev["game"]["rating_name_map"] = rating_name_map
+            if cfbd_elo and sport in ("americanfootball_ncaaf", "americanfootball_nfl"):
+                # CFBD elo keyed by RAW slate team names (school resolved via alias map), so
+                # score.py's ratings logistic works with a trivial name map
+                from statscout.fetch import league_apis as _la3
+                from .engine.calibrate import _normalize_team as _nt3
+                school_map, mascot_map = _la3.cfbd_team_aliases()
+                _elo_by_name = {}
+                for t in {x for x in (ev.get("home_team"), ev.get("away_team")) if x}:
+                    n = _nt3(t)
+                    school = school_map.get(n) or mascot_map.get(n.split()[-1])
+                    if not school:
+                        for a in sorted(school_map, key=len, reverse=True):
+                            if n.startswith(a + " "):
+                                school = school_map[a]
+                                break
+                    if school and school in cfbd_elo:
+                        _elo_by_name[t] = cfbd_elo[school]
+                if _elo_by_name:
+                    ev.setdefault("game", {})["ratings"] = _elo_by_name
+                    ev["game"]["rating_name_map"] = {k: k for k in _elo_by_name}
             ev.setdefault("game", {})["roster"] = 0.5
             ev["game"]["weather"] = ev.get("game", {}).get("weather", {})
             if not ev.get("home_team") and ev.get("bookmakers"):
