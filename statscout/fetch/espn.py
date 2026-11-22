@@ -188,6 +188,12 @@ def player_season_stats(league_key):
                         "PTS": per.get("avgPoints"),
                         "REB": per.get("avgRebounds"),
                         "AST": per.get("avgAssists"),
+                        # football baselines — NFL watchlist props (receptions, anytime TD)
+                        # otherwise scored at the 0.5 neutral default with no player signal
+                        "REC": per.get("avgReceptions"),
+                        "TD": per.get("avgTouchdowns"),
+                        "RUSH_YDS": per.get("avgRushingYards"),
+                        "REC_YDS": per.get("avgReceivingYards"),
                     }
     except Exception as e:
         print(f"player_season_stats {league_key} failed: {type(e).__name__}: {e}")  # visible in Actions log — empty result was indistinguishable from 'no stats'

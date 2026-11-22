@@ -72,13 +72,20 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         mkt = game.get("market_key") or game.get("market", "")
         base_mkt = mkt.replace("prop_", "player_")  # prop_assists (ESPN fallback) -> player_assists
         stat_key = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST",
-                    "points": "PTS", "rebounds": "REB", "assists": "AST"}.get(base_mkt, "")
+                    "player_total_points": "PTS", "player_total_rebounds": "REB", "player_total_assists": "AST",
+                    "player_receptions": "REC", "player_touchdowns": "TD", "player_anytime_td": "TD",
+                    "player_rushing_yards": "RUSH_YDS", "player_receiving_yards": "REC_YDS",
+                    "points": "PTS", "rebounds": "REB", "assists": "AST",
+                    "receptions": "REC"}.get(base_mkt, "")
         avg = pstats.get(stat_key) if stat_key else None
         pt = game.get("point")
         side = (game.get("prop_side") or "").lower()
-        if avg is not None and pt is not None and side in ("over", "under"):
+        # side "o/u" (ESPN fallback, no over/under discriminator in the payload): apply the
+        # baseline MAGNITUDE only — direction would be a coin flip and invert the pick
+        sign = 1 if side == "over" else (-1 if side == "under" else 0)
+        if avg is not None and pt is not None and side in ("over", "under", "o/u"):
             diff = avg - pt  # positive = player's average clears the line
-            base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * (1 if side == "over" else -1)
+            base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * sign
         # last-5-games form vs season average (heater/slump): blend 60% season + 40% last5
         last5 = (game.get("player_last5") or {}).get(game.get("prop_player", "").lower()) or {}
         l5 = last5.get(stat_key) if stat_key else None

@@ -40,6 +40,31 @@ def _active_leagues_today(rotation):
     return active
 
 
+def _free_event_today(sport):
+    """First upcoming (not started) Odds-API event id for a sport today, via the free
+    /events endpoint (schedule only, no credits). Used to auto-fill blank watchlist
+    event ids when the paid slate call was budget-skipped and the cache is stale."""
+    import json as _json
+    import urllib.request as _ur, urllib.parse as _up
+    from statscout.secrets import odds_api_keys as _keys
+    from statscout.fetch import odds as _odds
+    keys = _keys() or [_odds.ODDS_API_KEY]
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for key in keys:
+        try:
+            url = f"{_odds.BASE}/sports/{sport}/events?" + _up.urlencode({"apiKey": key, "regions": "us"})
+            with _ur.urlopen(_ur.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
+                sched = _json.loads(r.read().decode())
+            upcoming = [e for e in sched if e.get("commence_time") and
+                        datetime.datetime.fromisoformat(e["commence_time"].replace("Z", "+00:00")) > now]
+            if upcoming:
+                upcoming.sort(key=lambda e: e["commence_time"])
+                return upcoming[0]["id"]
+        except Exception:
+            continue
+    return None
+
+
 def _player_stats(sport):
     """Season per-game averages per player for prop scoring; cached in-process by espn module."""
     try:
@@ -515,10 +540,12 @@ def run(cfg, notify=True):
         failures.append(_redact(f"quota_remaining failed: {e}"))
     budget = cfg["credit_budget_per_day"]
     if remaining is not None:
-        # stateless pacing: spend at most the even monthly allowance, no DB persistence needed
+        # stateless pacing: spend at most the even monthly allowance, no DB persistence needed.
+        # ponytail: floor at 3 (one slate call) — a sub-day_left remainder (remaining < days_left)
+        # floors to 0 and would silently disable the whole run while credits remain.
         first_of_next = (datetime.datetime.now(datetime.timezone.utc).date().replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
         days_left = max((first_of_next - datetime.datetime.now(datetime.timezone.utc).date()).days, 1)
-        budget = min(budget, max(0, remaining // days_left))   # reconcile local ledger with server header
+        budget = min(budget, max(3 if remaining > 0 else 0, remaining // days_left))   # reconcile local ledger with server header
     per_run = os.getenv("STATSCOUT_BUDGET_PER_RUN")
     if per_run is not None:
         try:
@@ -537,7 +564,7 @@ def run(cfg, notify=True):
     bookmakers = cfg["bookmakers"]
     quota_out = remaining is not None and remaining <= 0
     if run_share <= 0 and not quota_out:
-        failures.append(f"daily odds-api budget spent (credits today {dbmod.daily_credits(db):.0f}) — no fresh lines this run, leagues skipped")
+        failures.append(f"daily odds-api budget spent (credits today {dbmod.daily_credits(db):.0f}, quota remaining {remaining}) — no fresh lines this run, leagues skipped")
     # sport backfill runs AFTER budget is computed, with the remaining allowance — it used to run
     # first with its own 30cr and silently ate the whole per-run budget before the events loop
     try:
@@ -1017,6 +1044,10 @@ def run(cfg, notify=True):
             w = dict(w, event=sport_events[w["sport"]])
             _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)  # re-match after auto-fill
         if not w.get("event"):
+            # paid slate was budget-skipped and cache stale -> free /events schedule (no credits)
+            w = dict(w, event=_free_event_today(w.get("sport")))
+            _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)
+        if not w.get("event"):
             failures.append(f"watchlist {w.get('label')}: no live event id for {w.get('sport')} today")
             continue
         # never prop a game that already started or finished — check the event's commence_time
@@ -1050,18 +1081,43 @@ def run(cfg, notify=True):
             failures.append(_redact(f"watchlist {w.get('label')}: {e}"))
             continue
         if not data:
-            # quota exhausted or no odds — pull ESPN propBets for today's live event instead
+            # quota exhausted / no paid odds — ESPN free propBets for this event instead
+            pb = []
             if w.get("event"):
                 try:
                     from statscout.fetch import espn as _e
                     eid_espn, cid = match_espn_event(w["sport"], w["event"])
-                    pb = _e.prop_bets(w["sport"], eid_espn, cid or eid_espn) if cid or eid_espn else []
-                    if not pb:
-                        # quota exhausted — no ESPN scoreboard fallback picks; the failure message covers it
-                        continue
+                    if cid or eid_espn:
+                        pb = _e.prop_bets(w["sport"], eid_espn, cid or eid_espn)
                 except Exception:
                     pass
-        if not data:
+            if not pb:
+                continue
+            ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""),
+                  "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True,
+                           "player_stats": _stats_by_sport.get(w["sport"], {}),
+                           "player_last5": _last5_by_sport.get(w["sport"], {})},
+                  "sides": []}
+            for p in pb:
+                # ESPN core propBets carry NO over/under discriminator (verified against raw
+                # JSON: items only have type/odds/current/open; the side is not encoded), so
+                # label the side "O/U" rather than guessing from the price sign — a wrong
+                # Over/Under flips the pick. The line itself (point) is unambiguous.
+                ev["sides"].append({
+                    "name": f"{p['player']} {p['market']} O/U",
+                    "price": p["price"], "market": p["market"], "point": p["point"],
+                    "prop_player": p["player"], "prop_side": "O/U",
+                    "side_team": p["player"],
+                    "opponent": w.get("label", ""),
+                    "_espn_prob": p.get("model_prob"),
+                })
+            sc = score.score_slate([ev], ctx, prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
+            for c in sc:
+                c["side_team"] = c.get("prop_player", "")
+                c["opponent"] = w.get("label", "")
+                c["ctx"] = ctx
+                c["source"] = "espn"
+            prop_cands.extend(sc)
             continue
         ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {})}, "sides": []}
         w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)
@@ -1261,6 +1317,9 @@ def run(cfg, notify=True):
             (p["event_id"], p.get("market", "h2h"), p["side"])):
             prices[r["book"]] = r["price"]
         picks_mod.attach_venues(p, prices, cfg["my_books"])
+    # side-unknown props (ESPN fallback "O/U"): model stays 0.5, so edge = 0.5 - implied clears
+    # the floor on any longshot price — artifact edge, not value. Drop them from pick contention.
+    prop_cands = [p for p in prop_cands if (p.get("prop_side") or "").lower() not in ("o/u", "")]
     if prop_min_edge > 0:
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     if max_prop_price is not None:
