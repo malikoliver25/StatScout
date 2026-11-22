@@ -8,10 +8,10 @@
 #                Content-Type: application/json
 #                X-GitHub-Api-Version: 2022-11-28
 #    - Body:     {"ref":"main"}
-#    - Schedule: 50 13 * * *  (8:50am ET -> digest lands 9am)   — add more jobs:
-#                50 17 * * *  (12:50pm ET -> lands 1pm)
-#                50 21 * * *  (4:50pm ET -> lands 5pm)
-#                50 1  * * *  (8:50pm ET -> lands 9pm)
+#    - Schedule: 45 13 * * *  (8:45am ET -> digest lands 9am)   — add more jobs:
+#                45 17 * * *  (12:45pm ET -> lands 1pm)
+#                45 21 * * *  (4:45pm ET -> lands 5pm)
+#                45 1  * * *  (8:45pm ET -> lands 9pm)
 #    (UTC times; in EDT summer shift -1h. GitHub cron is UTC-fixed too.)
 #
 # 2. PAT: github.com → Settings → Developer settings → Personal access tokens (classic)
