@@ -83,8 +83,6 @@ def fmt_pick(p: dict) -> str:
     out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | win {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%}{juice_txt}. {why}."
     if p.get("live"):
         out += " [LIVE in-play]"
-    if p.get("fallback_no_edge"):
-        out += " [NO-EDGE-FLOOR fallback]"
     if p.get("key_number"):
         out += " [KEY-NUMBER line]"
     if p.get("alt_lines"):

@@ -1306,22 +1306,8 @@ def run(cfg, notify=True):
             best_by_event[c["event_id"]] = c
     deduped = sorted(best_by_event.values(), key=lambda c: c["model_prob"], reverse=True)[:10]
     final = deduped
-    # Fallback: if games exist (cands non-empty) but nothing cleared the edge floor, ship the top
-    # picks by model_prob labeled as fallback — the ledger flag lets grading tell us whether
-    # unqualified picks beat the market before we ever lower the floor on vibes.
     if not final and cands:
-        fb_pool = [c for c in cands if not c.get("stale_odds") and not c.get("final")]  # never ship stale/final lines even as fallback
-        fb = sorted(fb_pool, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
-        fb_best = {}
-        for c in fb:
-            cur = fb_best.get(c["event_id"])
-            if cur is None or c["model_prob"] > cur["model_prob"]:
-                fb_best[c["event_id"]] = c
-        final = []
-        for c in sorted(fb_best.values(), key=lambda c: c["model_prob"], reverse=True)[:10]:
-            c["fallback_no_edge"] = True
-            final.append(c)
-        failures.append(f"no pick cleared min_edge={min_edge} — shipped {len(final)} fallback picks by model_prob (flagged fallback_no_edge)")
+        failures.append(f"no pick cleared min_edge={min_edge} — nothing shipped (no NO-EDGE-FLOOR fallback by policy)")
     # Alternate lines for top FINAL picks (after selection/filtering)
     alt_cap = cfg.get("alt_lines_cap", 0)
     alt_spent = 0
