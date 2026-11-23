@@ -383,9 +383,9 @@ MODEL_VERSION = "v2_202611"
 def migrate(db):
     """Add missing columns to existing picks tables."""
     cols = [r["name"] for r in db.execute("PRAGMA table_info(picks)").fetchall()]
-    for col in ("model_version", "category_scores", "sport", "units", "clv_delta", "result", "event_label", "side_role", "fallback_no_edge", "win_prob"):
+    for col in ("model_version", "category_scores", "sport", "units", "clv_delta", "result", "event_label", "side_role", "fallback_no_edge", "win_prob", "commence_time"):
         if col not in cols:
-            db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role") else f"ALTER TABLE picks ADD COLUMN {col} REAL")
+            db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role", "commence_time") else f"ALTER TABLE picks ADD COLUMN {col} REAL")
             db.commit()
     cols = [r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
     for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake", "result", "units"):
