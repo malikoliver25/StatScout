@@ -622,11 +622,18 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             if market == "spreads" and point is not None:
                 # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
                 # Comparing them raw is a units error that manufactures +15-23% fake edge on spreads.
-                mp = om.cover_prob(mp, float(point), side_game.get("sport", ""), _rdiff, side_game.get("rating_scale", ""))
+                # Neutral-band block: if the pre-conversion P(win) is a coin flip (0.45-0.55), the
+                # margin mu ~ 0 and the cover% is driven by the LINE SIZE, not the model — skip it.
+                if 0.45 <= _win_prob <= 0.55:
+                    mp = 0.5  # neutral: no signal, edge stays ~0, floor blocks it
+                else:
+                    mp = om.cover_prob(mp, float(point), side_game.get("sport", ""), _rdiff, side_game.get("rating_scale", ""))
             elif market == "totals" and point is not None:
                 # totals: market implied is P(total > line) for Over; model needs the same quantity,
                 # estimated from the strength differential via the totals model (not from P(win))
                 p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point))
+                if _rdiff is None or abs(_rdiff) < 1.0:
+                    p_over = 0.5  # no strength edge -> neutral, floor blocks it
                 mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
             e = mp - implied
             out.append({
