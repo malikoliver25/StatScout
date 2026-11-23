@@ -256,6 +256,51 @@ def _final_scores(sport, event_id, event_label=""):
                         else:
                             reg_home, reg_away = float(h), float(a)
                         return float(h), float(a), went_ot, reg_home, reg_away
+
+        if sport == "icehockey_nhl" and event_label:
+            # odds-api hex event_id never equals api-web game id — match by team ABBREV set.
+            # event_label carries full names ("Vegas Golden Knights"); api-web carries abbrevs ("VGK"),
+            # so map label names to abbrevs via the ESPN teams list (mascot = last word).
+            from ..fetch import espn as _e
+            abbr_of = {}
+            for t in (_e.teams("icehockey_nhl") or []):
+                disp = (t.get("team") or {}).get("displayName", "")
+                ab = (t.get("team") or {}).get("abbreviation", "")
+                if disp and ab:
+                    abbr_of[_normalize_team(disp)] = {"TB": "TBL", "LA": "LAK", "SJ": "SJS"}.get(ab.upper(), ab.upper())  # api-web uses TBL/LAK/SJS; ESPN uses TB/LA/SJ
+            want = set()
+            for t in event_label.split(" vs "):
+                t = t.strip()
+                if not t:
+                    continue
+                n = _normalize_team(t)
+                if n in abbr_of:
+                    want.add(abbr_of[n].upper())
+                else:
+                    nick = n.split()[-1]
+                    for dn, ab in abbr_of.items():
+                        if dn.split()[-1] == nick:
+                            want.add(ab.upper())
+                            break
+            if len(want) == 2:
+                for sb in _map_days(_days_back(60, "%Y-%m-%d"), lambda d: la.nhl_scoreboard(d) or {}):
+                    if not sb:
+                        continue
+                    for g in sb.get("games", []):
+                        names = {g.get("awayTeam", {}).get("abbrev", ""), g.get("homeTeam", {}).get("abbrev", "")}  # raw abbrevs — _normalize_team would mangle them (DAL->dallas)
+                        if names and names == want:
+                            a = g.get("awayTeam", {}).get("score"); h = g.get("homeTeam", {}).get("score")
+                            if a is None or h is None:
+                                return None
+                            pd = g.get("periodDescriptor") or {}
+                            went_ot = (g.get("period") or 0) > 3 or pd.get("periodType") in ("OT", "SO") or pd.get("type") in ("OT", "SO")
+                            reg_goals = [x for x in (g.get("goals") or []) if (x.get("period") or 0) <= (pd.get("maxRegulationPeriods") or 3)]
+                            if reg_goals:
+                                last = reg_goals[-1]
+                                reg_home, reg_away = float(last.get("homeScore", h)), float(last.get("awayScore", a))
+                            else:
+                                reg_home, reg_away = float(h), float(a)
+                            return float(h), float(a), went_ot, reg_home, reg_away
         elif sport == "baseball_mlb":
             for sched in _map_days(_days_back(30, "%Y-%m-%d"), lambda d: la.mlb_schedule(d) or {}):
                 for date_block in sched.get("dates", []):
@@ -744,7 +789,8 @@ def backfill_side_role(db) -> int:
     """Fill picks.side_role for rows logged before the column existed, using
     event_label team order + outcome name (normalized). Returns rows updated."""
     rows = db.execute(
-        "SELECT id, outcome, event_label, market FROM picks WHERE (side_role IS NULL OR side_role='') AND event_label IS NOT NULL AND event_label != ''"
+        "SELECT id, outcome, event_label, market, side_role FROM picks WHERE (side_role IS NULL OR side_role='') AND event_label IS NOT NULL AND event_label != ''"
+        " UNION SELECT id, outcome, event_label, market, side_role FROM picks WHERE market='spreads' AND side_role NOT IN ('home','away','over','under')"
     ).fetchall()
     n = 0
     for r in rows:

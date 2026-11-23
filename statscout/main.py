@@ -202,7 +202,13 @@ def _build_sides(ev, cfg):
             for out in m.get("outcomes", []):
                 name = out["name"]
                 if m["key"] in ("spreads", "totals"):
-                    role = "over" if name.lower() == "over" else ("under" if name.lower() == "under" else name)
+                    if m["key"] == "totals":
+                        role = "over" if name.lower() == "over" else ("under" if name.lower() == "under" else name)
+                    else:
+                        # spreads: outcome name IS the team — role must be that team's home/away
+                        # side, or grading can't compute the margin sign (was storing the team
+                        # name, which grade_unsettled_picks skips as not in (home, away))
+                        role = "home" if ev.get("home_team") and name == ev.get("home_team") else ("away" if ev.get("away_team") and name == ev.get("away_team") else name)
                 elif is_prop:
                     role = name  # Over/Under
                 else:
