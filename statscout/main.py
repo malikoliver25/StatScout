@@ -1357,7 +1357,7 @@ def run(cfg, notify=True):
         cur = best_by_event.get(c["event_id"])
         if cur is None or c["model_prob"] > cur["model_prob"]:
             best_by_event[c["event_id"]] = c
-    deduped = sorted(best_by_event.values(), key=lambda c: c["model_prob"], reverse=True)[:10]
+    deduped = sorted(best_by_event.values(), key=lambda c: c["model_prob"], reverse=True)[:10]  # cap 10, but fewer is fine — never pad
     final = deduped
     if not final and cands:
         failures.append(f"no pick cleared min_edge={min_edge} — nothing shipped (no NO-EDGE-FLOOR fallback by policy)")
@@ -1432,7 +1432,10 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     if max_prop_price is not None:
         prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) <= max_prop_price]  # was raw price only — now line-shopped
-    if rank_by != "edge":
+    min_mp = cfg.get("min_model_prob")
+    if min_mp is not None:
+        prop_cands = [p for p in prop_cands if p.get("model_prob", 0.0) >= min_mp]  # same calibrated-prob floor as main picks
+    elif rank_by != "edge":
         prop_cands = [p for p in prop_cands if p.get("model_prob", 0.5) >= 0.5]  # win_prob ranking: model is a win prob, must beat even-money; edge ranking keeps biggest gaps instead
     # dedup: one row per (player, market, line, side) at the BEST price — the book rows for the
     # same prop were showing as 3-4 identical rows in the digest
