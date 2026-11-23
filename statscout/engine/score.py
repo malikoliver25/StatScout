@@ -598,16 +598,30 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             cand_raw = key in ev.get("_raw_keys", set())
             # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
             # Comparing them raw is a units error that manufactures +15-23% fake edge on spreads.
-            _win_prob = mp  # pre-conversion P(win); on spreads mp becomes P(cover) below — keep both
-            if market == "spreads" and point is not None:
-                _rdiff = None
-                _rt = side_game.get("ratings") or {}
-                _nm = side_game.get("rating_name_map") or {}
+            _win_prob = mp  # pre-conversion P(win); on spreads mp becomes P(cover), on totals P(over) — keep all
+            _rdiff = None
+            _rt = side_game.get("ratings") or {}
+            _nm = side_game.get("rating_name_map") or {}
+            if market == "totals":
+                # totals sides are named Over/Under — use the EVENT's two teams for the strength diff
+                _teams = [t for t in str(side_game.get("teams", "")).split(" vs ") if t]
+                _ks = [_nm.get(t, t) for t in _teams]
+                if len(_ks) == 2 and _ks[0] in _rt and _ks[1] in _rt:
+                    _rdiff = _rt[_ks[0]] - _rt[_ks[1]]
+            else:
                 _stk = _nm.get(side_game.get("side_team") or "", side_game.get("side_team") or "")
                 _opk = _nm.get(side_game.get("opponent") or "", side_game.get("opponent") or "")
                 if _stk in _rt and _opk in _rt:
                     _rdiff = _rt[_stk] - _rt[_opk]
+            if market == "spreads" and point is not None:
+                # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
+                # Comparing them raw is a units error that manufactures +15-23% fake edge on spreads.
                 mp = om.cover_prob(mp, float(point), side_game.get("sport", ""), _rdiff, side_game.get("rating_scale", ""))
+            elif market == "totals" and point is not None:
+                # totals: market implied is P(total > line) for Over; model needs the same quantity,
+                # estimated from the strength differential via the totals model (not from P(win))
+                p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point))
+                mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),

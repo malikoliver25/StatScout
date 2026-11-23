@@ -72,6 +72,31 @@ def cover_prob(win_prob: float, point: float, sport: str, rating_diff: float | N
     mu = sigma * logit
     return 1.0 / (1.0 + math.exp(-1.702 * (mu + point) / sigma))  # logistic approx of normal CDF: P(M > -point), M~N(mu,sigma)
 
+
+# league mean total points per game (approximate, for the totals model)
+LEAGUE_MEAN_TOTAL = {
+    "americanfootball_nfl": 45.0,
+    "americanfootball_ncaaf": 55.0,
+    "basketball_nba": 228.0,
+    "basketball_ncaab": 145.0,
+    "basketball_wnba": 160.0,
+    "icehockey_nhl": 6.4,
+    "baseball_mlb": 9.0,
+}
+
+
+def total_prob(rating_diff: float | None, rating_scale: str, sport: str, line: float) -> float:
+    """P(total > line) for the over side. T ~ N(mu_T, sigma_T); mu_T = league mean + scoring edge
+    from the strength differential (off_rtg diff * ~1.1 pts, elo / 40, raptor * 1.5), sigma_T =
+    margin sigma * sqrt(2)."""
+    import math
+    sigma_m = MARGIN_SIGMA.get(sport, 12.0)
+    sigma_t = sigma_m * math.sqrt(2)
+    mu = LEAGUE_MEAN_TOTAL.get(sport, 2 * sigma_m)
+    if rating_diff:
+        k = {"elo": 0.025, "off_rtg": 0.55, "raptor": 0.75}.get(rating_scale, 0.5)  # rating diff -> expected TOTAL points (split between both teams)
+        mu += rating_diff * k
+    return 1.0 / (1.0 + math.exp(-1.702 * (mu - line) / sigma_t))
 # ---------- teaser / round robin ----------
 WONG_TEASER_POINTS = 6
 
