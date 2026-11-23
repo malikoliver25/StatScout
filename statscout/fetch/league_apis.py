@@ -168,7 +168,7 @@ def nhl_skater_stats(season_id=20262027):
         return cached[1]
     try:
         from .. import db as _dbmod
-        pv = _dbmod.cache_get(None, f"nhl_skater:v2:{season_id}", 43200)  # v2 = paginated full roster (old key had the 100-row cap)
+        pv = _dbmod.cache_get(None, f"nhl_skater:v3:{season_id}", 43200)  # v3 = full 'start'-paged roster (v2 was the 100-row capped fetch)
         if pv is not None:
             _SKATER_CACHE[season_id] = (_t.time(), pv)
             return pv
@@ -177,17 +177,27 @@ def nhl_skater_stats(season_id=20262027):
     out = {}
     try:
         import urllib.parse as _up
-        d = _get("https://api.nhle.com/stats/rest/en/skater/summary?" + _up.urlencode({"cayenneExp": f"seasonId={season_id} and gamesPlayed>=10", "limit": "100"}))
-        # the API ignores 'offset' and caps at 100 rows, repeating the same page — so a single call
-        # is all we get; dedupe by name below (each player appears once per team stint).
-        # 100 rows sorted by points desc covers the regulars that matter for props.
-        seen_names = set()
+        d = _get("https://api.nhle.com/stats/rest/en/skater/summary?" + _up.urlencode({"cayenneExp": f"seasonId={season_id}", "limit": "100", "start": "0"}))
+        # page with 'start' (the only working page param — 'offset' repeats page 0); default order is
+        # NOT points-sorted, so collect all pages and keep max-GP row per player below.
+        total = d.get("total") or 100
+        start = 100
+        while start < total:
+            page = _get("https://api.nhle.com/stats/rest/en/skater/summary?" + _up.urlencode({"cayenneExp": f"seasonId={season_id}", "limit": "100", "start": str(start)}))
+            rows = page.get("data") or []
+            if not rows:
+                break
+            d.setdefault("data", []).extend(rows)
+            start += len(rows)
+        best_gp = {}
         for r in d.get("data") or []:
             name = (r.get("skaterFullName") or "").lower()
-            gp = r.get("gamesPlayed") or 1
-            if not name or name in seen_names:
-                continue  # the API repeats each player once per team stint; first (highest-GP, sorted desc) wins
-            seen_names.add(name)
+            gp = r.get("gamesPlayed") or 0
+            if not name or gp < 10:
+                continue  # regulars only (filter in Python — the compound cayenne predicate 400s)
+            if name in best_gp and best_gp[name] >= gp:
+                continue  # a player's season can split across teams; keep the max-GP row, not first-seen
+            best_gp[name] = gp
             out[name] = {
                 "PTS": round((r.get("points") or 0) / gp, 2),
                 "GOALS": round((r.get("goals") or 0) / gp, 2),
@@ -199,7 +209,7 @@ def nhl_skater_stats(season_id=20262027):
     _SKATER_CACHE[season_id] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, f"nhl_skater:v2:{season_id}", out)
+        _dbmod.cache_set(None, f"nhl_skater:v3:{season_id}", out)  # v3 = 'start'-paged full roster, max-GP dedup, Python GP filter (v2 was the 100-row capped fetch)
     except Exception:
         pass
     return out

@@ -8,6 +8,7 @@ historical backtest support.
 """
 import math
 import json
+from functools import lru_cache
 from datetime import datetime, timezone, timedelta
 
 from ..fetch import league_apis as la
@@ -236,6 +237,7 @@ def _map_days(days, fetch):
         return list(ex.map(_f, days))
 
 
+@lru_cache(maxsize=4096)  # one scoreboard scan per (sport, event, label) per run — grading 10+ unsettled picks must not re-fetch 30-60 days of scoreboards each
 def _final_scores(sport, event_id, event_label=""):
     """Return (home_score, away_score) as floats, or None if not found/final.
     Sources: ESPN scoreboard (NBA/WNBA/NCAAB/NFL/NCAAF), NHL api-web, MLB statsapi.
@@ -343,7 +345,6 @@ def _final_scores(sport, event_id, event_label=""):
     return None
 
 
-from functools import lru_cache
 
 @lru_cache(maxsize=4096)
 def _normalize_team(name: str) -> str:
