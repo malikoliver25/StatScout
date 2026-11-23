@@ -109,7 +109,7 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
     skipped = 0
     errors = 0
     rows = db.execute(
-        "SELECT id, event_id, market, outcome, entry_price, entry_point, event_label, side_role FROM picks WHERE result IS NULL"
+        "SELECT id, event_id, market, outcome, entry_price, entry_point, event_label, side_role, commence_time FROM picks WHERE result IS NULL"
     ).fetchall()
     for r in rows:
         pid = r["id"]
@@ -125,7 +125,7 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
             if sport is None:
                 skipped += 1
                 continue
-            scores = _final_scores(sport, event_id, event_label)
+            scores = _final_scores(sport, event_id, event_label, around=(r["commence_time"] if "commence_time" in r.keys() else None))
             if scores is None:
                 skipped += 1
                 continue
@@ -237,14 +237,34 @@ def _map_days(days, fetch):
         return list(ex.map(_f, days))
 
 
-@lru_cache(maxsize=4096)  # one scoreboard scan per (sport, event, label) per run — grading 10+ unsettled picks must not re-fetch 30-60 days of scoreboards each
-def _final_scores(sport, event_id, event_label=""):
+@lru_cache(maxsize=4096)  # one scoreboard scan per (sport, event, label, around) per run
+def _final_scores(sport, event_id, event_label="", around=None):
     """Return (home_score, away_score) as floats, or None if not found/final.
     Sources: ESPN scoreboard (NBA/WNBA/NCAAB/NFL/NCAAF), NHL api-web, MLB statsapi.
-    ESPN/NHL/MLB event IDs differ from Odds-API hex IDs, so ESPN matches by team names."""
+    ESPN/NHL/MLB event IDs differ from Odds-API hex IDs, so ESPN matches by team names.
+    `around` = the pick's commence_time: scan ±3 days around it FIRST (1-7 calls, almost
+    always hits), then fall back to the wide 30/60d scan only on a miss."""
+    if around:
+        try:
+            ct = datetime.fromisoformat(str(around).replace("Z", "+00:00"))
+            narrow = [(ct + timedelta(days=off)).strftime("%Y-%m-%d") for off in range(-3, 4)]
+            got = _final_scores_scan(sport, event_id, event_label, narrow)
+            if got is not None:
+                return got
+        except Exception:
+            pass
+    return _final_scores_scan(sport, event_id, event_label, None)
+
+
+def _final_scores_scan(sport, event_id, event_label, days):
+    """days=None -> wide fallback window; days=[...] -> explicit date list (narrow ±3d window)."""
+    _win = days if days is not None else None
     try:
-        if sport == "icehockey_nhl":
-            for sb in _map_days(_days_back(30, "%Y-%m-%d"), lambda d: la.nhl_scoreboard(d) or {}):
+        if sport == "icehockey_nhl" and not _win:
+            # wide window only: the id-branch — odds-api hex ids never equal api-web numeric
+            # game ids, so this is a legacy path that can't hit; kept for safety on wide scans
+            _days = _days_back(30, "%Y-%m-%d")
+            for sb in _map_days(_days, lambda d: la.nhl_scoreboard(d) or {}):
                 for g in sb.get("games", []):
                     if str(g.get("id")) == str(event_id):
                         a = g.get("awayTeam", {}).get("score")
@@ -253,7 +273,6 @@ def _final_scores(sport, event_id, event_label=""):
                             return None
                         pd = g.get("periodDescriptor") or {}
                         went_ot = (g.get("period") or 0) > 3 or pd.get("periodType") in ("OT", "SO") or pd.get("type") in ("OT", "SO")
-                        # regulation score = last goal with period <= 3 (maxRegulationPeriods)
                         reg_goals = [x for x in (g.get("goals") or []) if (x.get("period") or 0) <= (pd.get("maxRegulationPeriods") or 3)]
                         if reg_goals:
                             last = reg_goals[-1]
@@ -262,6 +281,8 @@ def _final_scores(sport, event_id, event_label=""):
                             reg_home, reg_away = float(h), float(a)
                         return float(h), float(a), went_ot, reg_home, reg_away
 
+        if sport == "icehockey_nhl" and event_label and _win:
+            pass  # narrow window: id-branch skipped (can't match hex ids); abbrev branch below scans the same 7 dates
         if sport == "icehockey_nhl" and event_label:
             # odds-api hex event_id never equals api-web game id — match by team ABBREV set.
             # event_label carries full names ("Vegas Golden Knights"); api-web carries abbrevs ("VGK"),
@@ -288,7 +309,8 @@ def _final_scores(sport, event_id, event_label=""):
                             want.add(ab.upper())
                             break
             if len(want) == 2:
-                for sb in _map_days(_days_back(60, "%Y-%m-%d"), lambda d: la.nhl_scoreboard(d) or {}):
+                _days2 = _win or _days_back(60, "%Y-%m-%d")  # narrow window first; 60d only as fallback
+                for sb in _map_days(_days2, lambda d: la.nhl_scoreboard(d) or {}):
                     if not sb:
                         continue
                     for g in sb.get("games", []):
@@ -307,7 +329,8 @@ def _final_scores(sport, event_id, event_label=""):
                                 reg_home, reg_away = float(h), float(a)
                             return float(h), float(a), went_ot, reg_home, reg_away
         elif sport == "baseball_mlb":
-            for sched in _map_days(_days_back(30, "%Y-%m-%d"), lambda d: la.mlb_schedule(d) or {}):
+            _days3 = _win or _days_back(30, "%Y-%m-%d")
+            for sched in _map_days(_days3, lambda d: la.mlb_schedule(d) or {}):
                 for date_block in sched.get("dates", []):
                     for g in date_block.get("games", []):
                         if str(g.get("gamePk")) == str(event_id):
@@ -322,7 +345,8 @@ def _final_scores(sport, event_id, event_label=""):
             if len(teams) != 2:
                 return None
             norm_teams = {_normalize_team(t) for t in teams}
-            for sb in _map_days(_days_back(30, "%Y%m%d"), lambda d: espn_fetch.scoreboard(sport, d)):
+            _days4 = [d.replace("-", "") for d in _win] if _win else _days_back(30, "%Y%m%d")
+            for sb in _map_days(_days4, lambda d: espn_fetch.scoreboard(sport, d)):
                 if not sb:
                     continue
                 for ev in sb.get("events", []):
