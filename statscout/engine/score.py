@@ -621,20 +621,24 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     _rdiff = _rt[_stk] - _rt[_opk]
             if market == "spreads" and point is not None:
                 # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
-                # Comparing them raw is a units error that manufactures +15-23% fake edge on spreads.
-                # Neutral-band block: if the pre-conversion P(win) is a coin flip (0.45-0.55), the
-                # margin mu ~ 0 and the cover% is driven by the LINE SIZE, not the model — skip it.
-                if 0.45 <= _win_prob <= 0.55:
-                    mp = 0.5  # neutral: no signal, edge stays ~0, floor blocks it
+                # Neutral-band block: if the pre-conversion P(win) is a coin flip, mu ~ 0 and the
+                # cover% is driven by the LINE SIZE, not the model — skip it. Band widened to
+                # 0.40-0.60 because today's Kings +12.5 pick at win=0.448 still shipped cover 0.75.
+                # Also require a real strength input (_rdiff) — no rating edge, no opinion.
+                if 0.40 <= _win_prob <= 0.60 or _rdiff is None:
+                    mp = 0.5  # neutral: edge ~0, floor blocks it
                 else:
                     mp = om.cover_prob(mp, float(point), side_game.get("sport", ""), _rdiff, side_game.get("rating_scale", ""))
             elif market == "totals" and point is not None:
-                # totals: market implied is P(total > line) for Over; model needs the same quantity,
-                # estimated from the strength differential via the totals model (not from P(win))
-                p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point))
+                # totals: market implied is P(total > line) for Over. Anchor mu to the market's
+                # implied total, then let the strength diff adjust: with no _rdiff there is no
+                # opinion -> neutral (previously league-mean mu made every no-rating NHL total
+                # print exactly 0.60 and pass the 0.56 floor on a tie-break artifact).
                 if _rdiff is None or abs(_rdiff) < 1.0:
-                    p_over = 0.5  # no strength edge -> neutral, floor blocks it
-                mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
+                    mp = 0.5
+                else:
+                    p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point))
+                    mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
