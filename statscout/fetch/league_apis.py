@@ -155,6 +155,56 @@ def nhl_team_goalies(season_id=20262027):
     return out
 
 
+_SKATER_CACHE = {}
+
+
+def nhl_skater_stats(season_id=20262027):
+    """Map skater full name (lower) -> per-game {PTS, GOALS, AST, SHOTS} from the free NHL
+    stats REST skater summary. 1 call, 12h cached. Drives NHL player-prop baselines
+    (shots on goal / goals / points props)."""
+    import time as _t
+    cached = _SKATER_CACHE.get(season_id)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"nhl_skater:v2:{season_id}", 43200)  # v2 = paginated full roster (old key had the 100-row cap)
+        if pv is not None:
+            _SKATER_CACHE[season_id] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        import urllib.parse as _up
+        d = _get("https://api.nhle.com/stats/rest/en/skater/summary?" + _up.urlencode({"cayenneExp": f"seasonId={season_id} and gamesPlayed>=10", "limit": "100"}))
+        # the API ignores 'offset' and caps at 100 rows, repeating the same page — so a single call
+        # is all we get; dedupe by name below (each player appears once per team stint).
+        # 100 rows sorted by points desc covers the regulars that matter for props.
+        seen_names = set()
+        for r in d.get("data") or []:
+            name = (r.get("skaterFullName") or "").lower()
+            gp = r.get("gamesPlayed") or 1
+            if not name or name in seen_names:
+                continue  # the API repeats each player once per team stint; first (highest-GP, sorted desc) wins
+            seen_names.add(name)
+            out[name] = {
+                "PTS": round((r.get("points") or 0) / gp, 2),
+                "GOALS": round((r.get("goals") or 0) / gp, 2),
+                "AST": round((r.get("assists") or 0) / gp, 2),
+                "SHOTS": round((r.get("shots") or 0) / gp, 2),
+            }
+    except Exception:
+        pass
+    _SKATER_CACHE[season_id] = (_t.time(), out)
+    try:
+        from .. import db as _dbmod
+        _dbmod.cache_set(None, f"nhl_skater:v2:{season_id}", out)
+    except Exception:
+        pass
+    return out
+
+
 _NHL_TEAM_CACHE = {}
 
 

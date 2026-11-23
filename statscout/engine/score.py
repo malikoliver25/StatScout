@@ -75,9 +75,15 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         stat_key = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST",
                     "player_total_points": "PTS", "player_total_rebounds": "REB", "player_total_assists": "AST",
                     "player_receptions": "REC", "player_touchdowns": "TD", "player_anytime_td": "TD",
-                    "player_rushing_yards": "RUSH_YDS", "player_receiving_yards": "REC_YDS",
-                    "points": "PTS", "rebounds": "REB", "assists": "AST",
-                    "receptions": "REC"}.get(base_mkt, "")
+                    "player_first_td": "TD", "player_rushing_yards": "RUSH_YDS", "player_receiving_yards": "REC_YDS",
+                    "player_passing_yards": "PASS_YDS", "player_passing_tds": "TD", "player_completions": "COMP",
+                    "player_rush_attempts": "RUSH_ATT",
+                    "player_shots_on_goal": "SHOTS", "player_goals": "GOALS", "player_saves": "SAVES",
+                    "player_threes_made": "3PM", "player_steals": "STL", "player_blocks": "BLK",
+                    "player_points_rebounds_assists": "PRA", "player_points_rebounds": "PR", "player_points_assists": "PA",
+                    "player_hits": "HITS", "player_total_bases": "TB", "player_home_runs": "HR",
+                    "player_runs_rbis": "RBI", "player_strikeouts": "K",
+                    "points": "PTS", "rebounds": "REB", "assists": "AST", "receptions": "REC"}.get(base_mkt, "")
         avg = pstats.get(stat_key) if stat_key else None
         pt = game.get("point")
         side = (game.get("prop_side") or "").lower()

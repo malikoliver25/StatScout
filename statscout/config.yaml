@@ -11,14 +11,16 @@ leagues:
 watchlist_events:            # DFS props: per-event market calls (1 credit per market key per region); budget-guarded.
   # event: "" = auto-pick the first live event of that sport from today's odds call (recommended; hardcoded IDs expire).
   # NOTE: while the Odds API quota is exhausted (until the 1st of the month), props come from ESPN's free propBets instead.
-  - {event: "", sport: "basketball_nba", markets: "player_points,player_rebounds,player_assists,player_points_rebounds_assists,player_points_rebounds", label: "NBA"}
-  - {event: "", sport: "americanfootball_nfl", markets: "player_receptions,player_anytime_td", label: "NFL"}
-  - {event: "", sport: "icehockey_nhl", markets: "", label: "NHL"}        # no Odds-API prop keys probed yet; ESPN propBets cover it meanwhile
-  - {event: "", sport: "basketball_ncaab", markets: "", label: "NCAAB"}
-  - {event: "", sport: "americanfootball_ncaaf", markets: "", label: "NCAAF"}
+  - {event: "", sport: "basketball_nba", markets: "player_points,player_rebounds,player_assists,player_threes_made,player_steals,player_blocks,player_points_rebounds_assists,player_points_rebounds", label: "NBA"}
+  - {event: "", sport: "basketball_wnba", markets: "player_points,player_rebounds,player_assists,player_points_rebounds_assists", label: "WNBA"}   # activates in season
+  - {event: "", sport: "americanfootball_nfl", markets: "player_passing_yards,player_passing_tds,player_receptions,player_rushing_yards,player_receiving_yards,player_anytime_td", label: "NFL"}
+  - {event: "", sport: "americanfootball_ncaaf", markets: "player_passing_yards,player_rushing_yards,player_receptions,player_receiving_yards,player_anytime_td", label: "NCAAF"}
+  - {event: "", sport: "icehockey_nhl", markets: "player_shots_on_goal,player_goals,player_assists,player_points", label: "NHL"}
+  - {event: "", sport: "basketball_ncaab", markets: "player_points,player_rebounds,player_assists,player_threes_made,player_points_rebounds_assists", label: "NCAAB"}
+  - {event: "", sport: "baseball_mlb", markets: "player_hits,player_total_bases,player_home_runs,player_runs_rbis,player_strikeouts", label: "MLB"}   # activates in season
 
 credit_budget_per_day: 45    # hard cap/day (1,350/mo with 4 keys, under the 1,920 MONTHLY_CAP); 4 runs x ~12cr each; pre-flight checked before every call
-watchlist_credit_cap: 6      # max credits/day for prop watchlist calls
+watchlist_credit_cap: 24     # max credits/day for prop watchlist calls (widened for 7 leagues; still budget-guarded per event)
 odds_cache_min: 15
 steam_lag_min: 10            # play 2 gate: measured last_update lag threshold
 

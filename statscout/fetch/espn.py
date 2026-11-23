@@ -250,11 +250,24 @@ def player_season_stats(league_key):
                         "REB": per.get("avgRebounds"),
                         "AST": per.get("avgAssists"),
                         # football baselines — NFL watchlist props (receptions, anytime TD)
-                        # otherwise scored at the 0.5 neutral default with no player signal
                         "REC": per.get("avgReceptions"),
                         "TD": per.get("avgTouchdowns"),
                         "RUSH_YDS": per.get("avgRushingYards"),
                         "REC_YDS": per.get("avgReceivingYards"),
+                        # hockey / NBA / MLB extras (ESPN core names differ per league)
+                        "GOALS": per.get("avgGoals"),
+                        "SHOTS": per.get("avgShots") or per.get("avgShotsOnGoal"),
+                        "SAVES": per.get("avgSaves"),
+                        "SV_PCT": per.get("avgSavePct") or per.get("savePct"),
+                        "3PM": per.get("avgThreePointFieldGoalsMade") or per.get("avgThreesMade"),
+                        "STL": per.get("avgSteals"),
+                        "BLK": per.get("avgBlocks"),
+                        "MIN": per.get("avgMinutes"),
+                        "HITS": per.get("avgHits"),
+                        "TB": per.get("avgTotalBases"),
+                        "HR": per.get("avgHomeRuns"),
+                        "RBI": per.get("avgRunsBattedIn"),
+                        "K": per.get("avgStrikeouts"),
                     }
     except Exception as e:
         print(f"player_season_stats {league_key} failed: {type(e).__name__}: {e}")  # visible in Actions log — empty result was indistinguishable from 'no stats'

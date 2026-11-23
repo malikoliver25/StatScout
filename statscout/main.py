@@ -100,10 +100,17 @@ def _free_schedule_today(sport):
 
 
 def _player_stats(sport):
-    """Season per-game averages per player for prop scoring; cached in-process by espn module."""
+    """Season per-game averages per player for prop scoring; cached in-process by espn module.
+    NHL merges the NHL REST skater stats (ESPN core's NHL athlete payloads only carry goalie
+    fields, so skater SHOTS/GOALS/PTS come from api.nhle.com)."""
     try:
         from statscout.fetch import espn as _e
-        return _e.player_season_stats(sport) or {}
+        out = _e.player_season_stats(sport) or {}
+        if sport == "icehockey_nhl":
+            from statscout.fetch import league_apis as _la
+            for name, st in (_la.nhl_skater_stats() or {}).items():
+                out.setdefault(name, {}).update(st)
+        return out
     except Exception:
         return {}
 
