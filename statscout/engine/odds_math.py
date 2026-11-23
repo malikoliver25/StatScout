@@ -40,6 +40,38 @@ KEY_NUMBERS = {
     "baseball_mlb": None,  # totals: round/half-run ladder handled separately
 }
 
+# ---------- spread/total margin model ----------
+# P(cover) is NOT P(win): the market's spread implied prob is P(margin > point), while the
+# model's model_prob is P(win). Comparing them is a units error that inflates spread edge
+# by ~15-23% synthetically. Convert via a normal margin distribution whose sigma comes from
+# the sport, then P(cover) = Phi((mu - point)/sigma) for the favored side (mirror for dogs).
+# sigma per sport ~ std-dev of final margin (NFL ~13.5, NBA ~11.5, NHL ~1.4 goals, NCAAB ~12).
+MARGIN_SIGMA = {
+    "americanfootball_nfl": 13.5,
+    "americanfootball_ncaaf": 13.0,
+    "basketball_nba": 11.5,
+    "basketball_ncaab": 12.0,
+    "basketball_wnba": 10.5,
+    "icehockey_nhl": 1.45,
+    "baseball_mlb": 4.5,
+}
+
+
+def cover_prob(win_prob: float, point: float, sport: str, rating_diff: float | None = None, rating_scale: str = "") -> float:
+    """P(cover) for the side priced at `point` (negative = favorite) given P(win) and an
+    optional strength differential. The rating shift happens in WIN-PROB space (logit),
+    scaled per rating system, THEN converted to a margin via mu = sigma * logit(p) — so the
+    shift is always sigma-relative and can't saturate. P(cover) = P(margin > -point)."""
+    import math
+    sigma = MARGIN_SIGMA.get(sport, 12.0)
+    p = max(0.01, min(0.99, win_prob))
+    logit = math.log(p / (1.0 - p))
+    if rating_diff:
+        k = {"elo": 0.004, "off_rtg": 0.06, "raptor": 0.12}.get(rating_scale, 0.1)
+        logit += rating_diff * k
+    mu = sigma * logit
+    return 1.0 / (1.0 + math.exp(-1.702 * (mu + point) / sigma))  # logistic approx of normal CDF: P(M > -point), M~N(mu,sigma)
+
 # ---------- teaser / round robin ----------
 WONG_TEASER_POINTS = 6
 

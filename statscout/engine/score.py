@@ -596,6 +596,17 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             key = (market, side["name"])
             implied = ev.get("_devigged", {}).get(key, om.breakeven_pct(price))
             cand_raw = key in ev.get("_raw_keys", set())
+            # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
+            # Comparing them raw is a units error that manufactures +15-23% fake edge on spreads.
+            if market == "spreads" and point is not None:
+                _rdiff = None
+                _rt = side_game.get("ratings") or {}
+                _nm = side_game.get("rating_name_map") or {}
+                _stk = _nm.get(side_game.get("side_team") or "", side_game.get("side_team") or "")
+                _opk = _nm.get(side_game.get("opponent") or "", side_game.get("opponent") or "")
+                if _stk in _rt and _opk in _rt:
+                    _rdiff = _rt[_stk] - _rt[_opk]
+                mp = om.cover_prob(mp, float(point), side_game.get("sport", ""), _rdiff, side_game.get("rating_scale", ""))
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
