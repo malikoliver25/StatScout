@@ -65,6 +65,40 @@ def _free_event_today(sport):
     return None
 
 
+def _free_schedule_today(sport):
+    """All upcoming (not started) events for a sport from the FREE Odds-API /events endpoint
+    (schedule only — no odds, no credits). Returns event dicts shaped like odds_api.events()
+    output but with empty bookmakers, so _build_sides produces no sides and score_slate skips
+    them for picks; they still count for slate detection and watchlist auto-fill. Cached 30min."""
+    import json as _json
+    import time as _t
+    import urllib.request as _ur, urllib.parse as _up
+    from statscout.secrets import odds_api_keys as _keys
+    from statscout.fetch import odds as _odds
+    cache = getattr(_free_schedule_today, "_cache", {})
+    if sport in cache and _t.time() - cache[sport][0] < 1800:
+        return cache[sport][1]
+    keys = _keys() or [_odds.ODDS_API_KEY]
+    now = datetime.datetime.now(datetime.timezone.utc)
+    out = []
+    for key in keys:
+        try:
+            url = f"{_odds.BASE}/sports/{sport}/events?" + _up.urlencode({"apiKey": key, "regions": "us"})
+            with _ur.urlopen(_ur.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
+                sched = _json.loads(r.read().decode())
+            upcoming = [e for e in sched if e.get("commence_time") and
+                        datetime.datetime.fromisoformat(e["commence_time"].replace("Z", "+00:00")) > now]
+            if upcoming:
+                out = sorted(upcoming, key=lambda e: e["commence_time"])
+                break
+        except Exception:
+            continue
+    if not hasattr(_free_schedule_today, "_cache"):
+        _free_schedule_today._cache = {}
+    _free_schedule_today._cache[sport] = (_t.time(), out)
+    return out
+
+
 def _player_stats(sport):
     """Season per-game averages per player for prop scoring; cached in-process by espn module."""
     try:
@@ -669,6 +703,14 @@ def run(cfg, notify=True):
     for sport in todays:
         try:
             events = [] if quota_out else odds_api.events(db, sport, bookmakers, budget=budget, cache_ok=True)
+            if not events and not quota_out:
+                # budget-spent cache window (odds_cache_min) may be too tight for off-hours slots —
+                # fall back to the FREE /events schedule (no credits) so the slate is never "empty"
+                # just because paid lines went stale; ESPN propBets / cross-check still work off it.
+                sched = _free_schedule_today(sport)
+                if sched:
+                    events = sched
+                    failures.append(f"{sport}: {len(sched)} upcoming events from free schedule (paid slate/cache empty)")
         except odds_api.BudgetExceeded:
             failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget}) — no picks from this league, Odds API exhausted")
             continue  # exhausted budget ships nothing — the failure message is the notification
