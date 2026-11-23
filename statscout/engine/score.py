@@ -598,6 +598,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             cand_raw = key in ev.get("_raw_keys", set())
             # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
             # Comparing them raw is a units error that manufactures +15-23% fake edge on spreads.
+            _win_prob = mp  # pre-conversion P(win); on spreads mp becomes P(cover) below — keep both
             if market == "spreads" and point is not None:
                 _rdiff = None
                 _rt = side_game.get("ratings") or {}
@@ -615,7 +616,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 "_teams": ev.get("_teams") or ev.get("game", {}).get("teams") or "",
                 "market": market, "point": point,
                 "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"), "live": bool(ev.get("live")) or bool(side.get("live")),
-                "model_prob": mp, "implied": implied, "implied_raw": cand_raw, "edge": e,
+                "model_prob": mp, "win_prob": _win_prob, "implied": implied, "implied_raw": cand_raw, "edge": e,
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
                 "single_book_fallback": bool(ev.get("single_book_fallback")),
                 "category_scores": scores,

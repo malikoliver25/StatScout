@@ -32,6 +32,9 @@ def calibrate(db, model_prob: float) -> float:
     model_prob. Falls back to raw model_prob when no settled data exists for the
     bin or neighboring bins."""
     rows = db.execute(
+        # bin on model_prob against each market's own graded outcome: spreads grade on COVER and
+        # since c015856 model_prob on spreads IS P(cover) — self-consistent; h2h grades on win and
+        # model_prob is P(win). win_prob column is analysis-only, never binned here.
         "SELECT model_prob, result FROM picks WHERE result IS NOT NULL"
     ).fetchall()
     if not rows:

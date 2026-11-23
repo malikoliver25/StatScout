@@ -1559,7 +1559,7 @@ def run(cfg, notify=True):
             dbmod.meta_set(db, "drawdown_bets_left", float(_dd_left) - 1)  # decrement per logged pick
         dbmod.log_pick(db, {
             "ts": time.time(), "event_id": p["event_id"], "event_label": p.get("event_label", ""), "side_role": p.get("side_role", p.get("side", "")), "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"),
-            "model_prob": p["model_prob"], "implied_prob": p["implied"], "fallback_no_edge": int(bool(p.get("fallback_no_edge"))),
+            "model_prob": p["model_prob"], "win_prob": p.get("win_prob"), "implied_prob": p["implied"], "fallback_no_edge": int(bool(p.get("fallback_no_edge"))),
             "edge": p["edge"], "ev_per_unit": p["ev"], "venues": str(p.get("venues", {})),
             "confidence": "A" if p["edge"] > 0.03 else "B", "kelly_frac": cfg["bankroll"]["kelly_fraction"],
             "stake": stake_units, "pinnacle_close_price": None, "pinnacle_close_ts": None,
