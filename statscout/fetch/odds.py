@@ -241,8 +241,10 @@ def live_odds(
     Returns snapshots for live games only; returns None when budget exhausted."""
     if _over_budget(db, credits, budget):
         return None
-    params = {"bookmakers": bookmakers or "", "markets": ",".join(markets),
-              "regions": "us", "inPlay": "true"}
+    # bookmakers="" triggers 422 on some feeds — omit the param entirely instead
+    params = {"markets": ",".join(markets), "regions": "us", "inPlay": "true"}
+    if bookmakers:
+        params["bookmakers"] = bookmakers
     body, _ = _get(f"/sports/{sport}/odds/", params)
     _spend(db, sport, "live:" + ",".join(markets), credits)
     import json
