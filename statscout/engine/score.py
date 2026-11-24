@@ -365,6 +365,27 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     ev_teams = game.get("teams", "")
     side_team = game.get("side_team", "")
     market = game.get("market", "h2h")
+    # NCAAF open->close movement from CFBD /lines (free, zero credits): if the line moved toward
+    _cfbd_move = (ctx or {}).get("cfbd_line_moves") or {}
+    _mv = _cfbd_move.get(game.get("event_id")) if isinstance(_cfbd_move, dict) else None
+    if _mv:
+        role = (game.get("side_role") or "").lower()
+        _shifts = []
+        for m in _mv:
+            if market in ("spreads", "team_totals") and m.get("spread") is not None and m.get("spreadOpen") is not None:
+                _shifts.append(float(m["spread"]) - float(m["spreadOpen"]))
+            elif "total" in market and m.get("overUnder") is not None and m.get("overUnderOpen") is not None:
+                _shifts.append(float(m["overUnder"]) - float(m["overUnderOpen"]))
+        if _shifts:
+            _avg = sum(_shifts) / len(_shifts)
+            # for the side we bet: home spread negative = fav; line moving toward our side helps
+            _helps = _avg if role == "home" else -_avg
+            if market == "totals" or market == "team_totals":
+                _helps = _avg if "over" in str(game.get("side_team") or game.get("side") or "").lower() or "over" in str(side_team).lower() else -_avg
+            score = 0.5 + max(-0.08, min(0.08, _helps * 0.04))  # ±2pt move = ±0.08
+            if db is not None and game.get("event_id"):
+                ctx.setdefault("line_moved_for", None)
+            return max(0.0, min(1.0, score))
     point = game.get("point")
     latest_price = game.get("price")
     latest_point = point

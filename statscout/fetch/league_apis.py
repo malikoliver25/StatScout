@@ -432,3 +432,56 @@ def cfbd_team_aliases():
         return {}, {}
 
 
+_CFBD_LINES_CACHE = {}
+
+
+def cfbd_lines(year=2026, week=None):
+    """CFBD /lines: per-game per-provider spread/overUnder with spreadOpen/overUnderOpen —
+    free open->close movement for NCAAF (steam/RLM signal, zero Odds-API credits).
+    Returns {game_id: {"home": str, "away": str, "moves": [{provider, spread, spreadOpen,
+    overUnder, overUnderOpen}]}}. Cached 12h. Empty without a key."""
+    import time as _t
+    from ..secrets import CFBD_API_KEY
+    if not CFBD_API_KEY:
+        return {}
+    ck = (year, week)
+    cached = _CFBD_LINES_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"cfbd_lines:{year}:{week}", 43200)
+        if pv is not None:
+            _CFBD_LINES_CACHE[ck] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        params = {"year": year, "seasonType": "regular"}
+        if week:
+            params["week"] = week
+        import urllib.parse as _up
+        d = _get("https://api.collegefootballdata.com/lines?" + _up.urlencode(params),
+                 headers={"Authorization": f"Bearer {CFBD_API_KEY}"}, timeout=25)
+        for g in d or []:
+            moves = []
+            for ln in g.get("lines") or []:
+                moves.append({
+                    "provider": ln.get("provider"),
+                    "spread": ln.get("spread"), "spreadOpen": ln.get("spreadOpen"),
+                    "overUnder": ln.get("overUnder"), "overUnderOpen": ln.get("overUnderOpen"),
+                })
+            if g.get("id") is not None:
+                out[str(g["id"])] = {"home": g.get("homeTeam"), "away": g.get("awayTeam"), "moves": moves}
+    except Exception:
+        pass
+    _CFBD_LINES_CACHE[ck] = (_t.time(), out)
+    try:
+        from .. import db as _dbmod
+        _dbmod.cache_set(None, f"cfbd_lines:{year}:{week}", out)
+    except Exception:
+        pass
+    return out
+
+

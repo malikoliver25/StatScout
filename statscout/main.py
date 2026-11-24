@@ -711,6 +711,12 @@ def run(cfg, notify=True):
             standings_map[sport] = {}
     for sport in todays:
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {}, "public_betting_pct": {}}  # define before the loop body: if every league skips, later code (event_notes) must not hit an unbound ctx
+        if sport == "americanfootball_ncaaf":
+            try:
+                from statscout.fetch import league_apis as _la4
+                ctx["cfbd_line_moves"] = _la4.cfbd_lines()  # free open->close movement, 12h cached
+            except Exception:
+                pass
         try:
             _mkts = ("h2h", "spreads", "totals", "team_totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
             events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=budget, cache_ok=True)  # base 4cr/sport + 1cr per extra market key
