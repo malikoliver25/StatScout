@@ -63,12 +63,9 @@ bankroll:
   stop_loss_day_units: 3
   stop_loss_week_units: 10
 sport_backfill_budget: 30   # Odds API credits to spend on sport backfill per run
-extra_markets:               # per-league extra market keys for the slate fetch (1 credit each per sport). Period keys verified live: NFL has h2h_q1..q4/spreads_q1/totals_q1 (+1h/2h variants); NBA/NHL only alts (period keys 422 there). MLB offseason.
-  americanfootball_nfl: ["h2h_q1", "spreads_q1", "totals_q1", "h2h_1h", "spreads_1h", "totals_1h"]
-  americanfootball_ncaaf: ["h2h_q1", "spreads_q1", "totals_q1"]
-  baseball_mlb: ["h2h_f5", "totals_f5"]
+extra_markets: {}            # period/derivative markets OFF: probed live and h2h_q1/spreads_1q/totals_1q/h2h_1h/2h all returned 422 or [] on this plan/feed. If they ever appear they need their OWN sigma (quarter margin sigma is ~1/4 of full-game) and their own floor — never the full-game spread gate. Alts are separate (alternate_lines path).
 live_odds_cap: 3            # credits per run for live in-play odds (3cr = one sport per run; in-play picks labeled LIVE)
-alt_lines_cap: 6            # alt-lines credits per run (was 0: unmeasured). alternate_spreads/alternate_totals verified live on NFL/NBA/NHL events; key-number shopping path exists in picks.py
+alt_lines_cap: 0            # alts verified available (alternate_spreads/totals return data on all leagues) and reuse cover_prob correctly (same final margin, different line) — but stay OFF until the post-fix ledger has CLV data in the alt-line bins; key-number alt shopping is wired in picks.py
 trend_gate: true
 llm_summarize: true
 house_rules:                  # settlement rules actually enforced in grading (calibrate.py reads these via cfg)
