@@ -710,6 +710,7 @@ def run(cfg, notify=True):
         except Exception:
             standings_map[sport] = {}
     for sport in todays:
+        ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {}, "public_betting_pct": {}}  # define before the loop body: if every league skips, later code (event_notes) must not hit an unbound ctx
         try:
             _mkts = ("h2h", "spreads", "totals", "team_totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
             events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=budget, cache_ok=True)  # base 4cr/sport + 1cr per extra market key
@@ -1397,7 +1398,7 @@ def run(cfg, notify=True):
     prop_min_edge = cfg.get("props_min_edge", cfg["weights"].get("props_min_edge", 0.0))
     # per-event context notes: ONLY this event's teams' injuries + headlines (no cross-game leakage)
     event_notes = {}
-    last_ctx = ctx if "ctx" in dir() else {"injury_flags": []}
+    last_ctx = ctx  # ctx is defined before the sport loop now — never unbound
     for w in cfg.get("watchlist_events", []):
         teams = [t.strip() for t in w.get("label", "").split(" vs ") if t.strip() and "vs" not in t.lower()]
         inj = [f for f in last_ctx.get("injury_flags", []) if any(t in f for t in teams)]

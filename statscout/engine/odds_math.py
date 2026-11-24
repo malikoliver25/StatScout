@@ -86,15 +86,16 @@ LEAGUE_MEAN_TOTAL = {
 
 
 def total_prob(rating_diff: float | None, rating_scale: str, sport: str, line: float) -> float:
-    """P(total > line) for the over side. T ~ N(mu_T, sigma_T); mu_T = league mean + scoring edge
-    from the strength differential (off_rtg diff * ~1.1 pts, elo / 40, raptor * 1.5), sigma_T =
-    margin sigma * sqrt(2)."""
+    """P(total > line) for the Over side. MARKET-ANCHORED: mu_T = the posted line (the market's
+    implied combined total), adjusted only by the strength edge; sigma_T = margin sigma * sqrt(2).
+    Anchoring to the league mean instead made every high-line game read ~82% under regardless of
+    the teams — the manufactured-edge pattern (the 11-23 NCAAB batch of ten 71%-under picks)."""
     import math
     sigma_m = MARGIN_SIGMA.get(sport, 12.0)
     sigma_t = sigma_m * math.sqrt(2)
-    mu = LEAGUE_MEAN_TOTAL.get(sport, 2 * sigma_m)
+    mu = line  # market-anchored
     if rating_diff:
-        k = {"elo": 0.025, "off_rtg": 0.55, "raptor": 0.75}.get(rating_scale, 0.5)  # rating diff -> expected TOTAL points (split between both teams)
+        k = {"elo": 0.025, "off_rtg": 0.55, "raptor": 0.75}.get(rating_scale, 0.5)
         mu += rating_diff * k
     return 1.0 / (1.0 + math.exp(-1.702 * (mu - line) / sigma_t))
 
