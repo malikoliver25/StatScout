@@ -303,7 +303,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # ev_team_list[0] is home; attribute by the side's actual role, not always index 0
         role = game.get("side_role", "")
         own_name = ev_team_list[0] if role == "home" else (ev_team_list[1] if role == "away" else side_team)
-        opp_name = ev_team_list[1] if own_name == ev_team_list[0] and len(ev_team_list) > 1 else (ev_team_list[0] if len(ev_team_list) > 1 else "")
+        opp_name = next((t for t in ev_team_list if t != own_name), "")  # never double-count own team as opponent
         own_news = sum(1 for t, _ in news_hits if t == own_name)
         opp_news = sum(1 for t, _ in news_hits if t == opp_name) if opp_name else 0
     else:
