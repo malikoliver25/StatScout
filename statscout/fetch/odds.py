@@ -141,7 +141,7 @@ def sports(db):
 
 
 def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_from=None, budget=15, cache_ok=True):
-    """Featured markets for a league. Costs 3 credits/sport (1 region x 3 markets).
+    """Featured markets for a league. Costs 1 credit per market key per region (us = 1 region).
     HARD pre-flight: returns cached snapshots instead of calling when the daily budget
     can't cover the call — API limits are never reached by design, not by retry."""
     cost = 1 * len(markets)  # 1 credit per market key per region; the old hardcoded 3 assumed exactly h2h,spreads,totals
@@ -154,7 +154,7 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
     if date_from:
         params["dateFormat"] = "iso"
     body, remaining = _get(f"/sports/{sport}/odds/", params)
-    _spend(db, sport, ",".join(markets), 3)
+    _spend(db, sport, ",".join(markets), cost)  # charge what the API charges: 1 credit per market key per region
     import json
 
     data = json.loads(body)

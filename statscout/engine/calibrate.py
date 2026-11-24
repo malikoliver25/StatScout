@@ -131,10 +131,11 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                 continue
             home_score, away_score = scores[0], scores[1]
             went_ot = bool(scores[2]) if len(scores) > 2 else False
+            went_so = bool(scores[5]) if len(scores) > 5 else False  # only SO pushes under the 60-min house rule; OT-decided grades on final
             reg_home, reg_away = (scores[3], scores[4]) if len(scores) > 4 else (scores[0], scores[1])
             teams = [t.strip() for t in event_label.split(" vs ")]
             if mkt_is_h2h_family(market):
-                if sport == "icehockey_nhl" and went_ot and hr.get("nhl", {}).get("exclude_shootout", True):
+                if sport == "icehockey_nhl" and went_so and hr.get("nhl", {}).get("exclude_shootout", True):
                     # 60-min regulation line: grade on regulation score, not OT/SO final
                     if reg_home == reg_away:
                         result = "push"
@@ -178,7 +179,22 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                 if role not in ("over", "under"):
                     skipped += 1
                     continue
-                total = home_score + away_score
+                if market == "team_totals":
+                    # team total: grade on that team's score, not the combined total — outcome is "<Team> Over/Under"
+                    side_team = (r["side_role"] if "side_role" in r.keys() else "") or ""
+                    # side_team holds the team name for team_totals (set at pick time); fall back to parsing the outcome
+                    if not side_team:
+                        side_team = outcome.rsplit(" ", 1)[0] if " " in outcome else ""
+                    team_norm = _normalize_team(side_team)
+                    t0, t1 = _normalize_team(teams[0]), _normalize_team(teams[1]) if len(teams) == 2 else ""
+                    if team_norm == t0:
+                        total = home_score
+                    elif len(teams) == 2 and team_norm == t1:
+                        total = away_score
+                    else:
+                        total = home_score + away_score  # fallback: combined (shouldn't happen)
+                else:
+                    total = home_score + away_score
                 if total > entry_point:
                     result = "win" if role == "over" else "loss"
                 elif total == entry_point:
@@ -285,14 +301,16 @@ def _final_scores_scan(sport, event_id, event_label, days):
                         if a is None or h is None:
                             return None
                         pd = g.get("periodDescriptor") or {}
-                        went_ot = (g.get("period") or 0) > 3 or pd.get("periodType") in ("OT", "SO") or pd.get("type") in ("OT", "SO")
+                        pd_type = pd.get("periodType") or pd.get("type")
+                        went_ot = (g.get("period") or 0) > 3 or pd_type in ("OT", "SO")
+                        went_so = pd_type == "SO"  # only shootouts push under the 60-min-regulation house rule; OT-decided games grade on the final
                         reg_goals = [x for x in (g.get("goals") or []) if (x.get("period") or 0) <= (pd.get("maxRegulationPeriods") or 3)]
                         if reg_goals:
                             last = reg_goals[-1]
                             reg_home, reg_away = float(last.get("homeScore", h)), float(last.get("awayScore", a))
                         else:
                             reg_home, reg_away = float(h), float(a)
-                        return float(h), float(a), went_ot, reg_home, reg_away
+                        return float(h), float(a), went_ot, reg_home, reg_away, went_so
 
         if sport == "icehockey_nhl" and event_label and _win:
             pass  # narrow window: id-branch skipped (can't match hex ids); abbrev branch below scans the same 7 dates
@@ -333,14 +351,16 @@ def _final_scores_scan(sport, event_id, event_label, days):
                             if a is None or h is None:
                                 return None
                             pd = g.get("periodDescriptor") or {}
-                            went_ot = (g.get("period") or 0) > 3 or pd.get("periodType") in ("OT", "SO") or pd.get("type") in ("OT", "SO")
+                            pd_type = pd.get("periodType") or pd.get("type")
+                            went_ot = (g.get("period") or 0) > 3 or pd_type in ("OT", "SO")
+                            went_so = pd_type == "SO"
                             reg_goals = [x for x in (g.get("goals") or []) if (x.get("period") or 0) <= (pd.get("maxRegulationPeriods") or 3)]
                             if reg_goals:
                                 last = reg_goals[-1]
                                 reg_home, reg_away = float(last.get("homeScore", h)), float(last.get("awayScore", a))
                             else:
                                 reg_home, reg_away = float(h), float(a)
-                            return float(h), float(a), went_ot, reg_home, reg_away
+                            return float(h), float(a), went_ot, reg_home, reg_away, went_so
         elif sport == "baseball_mlb":
             _days3 = _win or _days_back(30, "%Y-%m-%d")
             for sched in _map_days(_days3, lambda d: la.mlb_schedule(d) or {}):

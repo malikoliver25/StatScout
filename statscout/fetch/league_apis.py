@@ -282,22 +282,16 @@ def cfbd_sp_defense(year=2026):
     except Exception:
         pass
     try:
-        d = _get(f"https://api.collegefootballdata.com/ratings/sp?year={year}",
-                 headers={"Authorization": f"Bearer {CFBD_API_KEY}"}, timeout=20)
-        out = {}
-        for r in d or []:
-            team = r.get("team") or ""
-            defense = r.get("defense")
-            if team and isinstance(defense, dict):
-                dr = defense.get("rating")
-                if isinstance(dr, (int, float)):
-                    out[team] = round(float(dr), 2)  # SP+ defense is nested: defense.rating, lower = better
-        _CFBD_SP_CACHE[year] = (_t.time(), out)
-        try:
-            from .. import db as _dbmod
-            _dbmod.cache_set(None, f"cfbd_sp:{year}", out)
-        except Exception:
-            pass
+        # one /ratings/sp call per run: derive defense from the shared off+def fetcher
+        _both = cfbd_sp_ratings(year)
+        out = {t: v["def"] for t, v in _both.items() if v.get("def") is not None}
+        if out:
+            _CFBD_SP_CACHE[year] = (_t.time(), out)
+            try:
+                from .. import db as _dbmod
+                _dbmod.cache_set(None, f"cfbd_sp:{year}", out)
+            except Exception:
+                pass
         return out
     except Exception:
         return {}
@@ -335,6 +329,7 @@ def cfbd_sp_ratings(year=2026):
         try:
             from .. import db as _dbmod
             _dbmod.cache_set(None, f"cfbd_sp_both:{year}", out)
+            _dbmod.cache_set(None, f"cfbd_sp:{year}", _CFBD_SP_CACHE[year][1])
         except Exception:
             pass
         return out

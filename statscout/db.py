@@ -383,7 +383,7 @@ MODEL_VERSION = "v2_202611"
 def migrate(db):
     """Add missing columns to existing picks tables."""
     cols = [r["name"] for r in db.execute("PRAGMA table_info(picks)").fetchall()]
-    for col in ("model_version", "category_scores", "sport", "units", "clv_delta", "result", "event_label", "side_role", "fallback_no_edge", "win_prob", "commence_time"):
+    for col in ("model_version", "category_scores", "sport", "units", "clv_delta", "result", "event_label", "side_role", "fallback_no_edge", "win_prob", "commence_time", "stake", "clv_excluded"):
         if col not in cols:
             db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role", "commence_time") else f"ALTER TABLE picks ADD COLUMN {col} REAL")
             db.commit()
@@ -394,6 +394,7 @@ def migrate(db):
             db.commit()
 
 def backfill_mlb_results(db, days_back=30):
+    from .engine.calibrate import _normalize_team  # lazy: calibrate's consumers import db, so top-level would cycle
     """Grade unsettled MLB picks using historical statsapi schedules (calibration seed)."""
     from statscout.fetch import league_apis as la
     import datetime
@@ -423,8 +424,16 @@ def backfill_mlb_results(db, days_back=30):
                         home_score = teams.get("home", {}).get("score")
                         if away_score is None or home_score is None:
                             continue
-                        winner = "home" if home_score > away_score else "away"
-                        result = "win" if outcome.strip().lower() == winner else "loss"
+                        # outcome stores the team NAME, not "home"/"away" — resolve winner to the team name and compare normalized
+                        home_name = (teams.get("home", {}).get("team", {}) or {}).get("name", "")
+                        away_name = (teams.get("away", {}).get("team", {}) or {}).get("name", "")
+                        winner_name = home_name if home_score > away_score else away_name
+                        if home_score == away_score:
+                            result = "push"
+                        elif _normalize_team(outcome) == _normalize_team(winner_name):
+                            result = "win"
+                        else:
+                            result = "loss"
                         db.execute("UPDATE picks SET result=? WHERE id=?", (result, pid))
                         graded += 1
                         found = True
@@ -439,6 +448,7 @@ def backfill_mlb_results(db, days_back=30):
     return {"graded": graded, "skipped": skipped, "errors": errors}
 
 def backfill_nhl_results(db, days_back=30):
+    from .engine.calibrate import _normalize_team  # lazy (see backfill_mlb_results)
     """Grade unsettled NHL picks using historical api-web scoreboards (calibration seed)."""
     from statscout.fetch import league_apis as la
     import datetime
@@ -465,8 +475,15 @@ def backfill_nhl_results(db, days_back=30):
                     if str(g.get("id")) == str(event_id):
                         away_score = g.get("awayScore", 0)
                         home_score = g.get("homeScore", 0)
-                        winner = "home" if home_score > away_score else "away"
-                        result = "win" if outcome.strip().lower() == winner else "loss"
+                        home_name = (g.get("homeTeam") or {}).get("name", "")
+                        away_name = (g.get("awayTeam") or {}).get("name", "")
+                        winner_name = home_name if home_score > away_score else away_name
+                        if home_score == away_score:
+                            result = "push"
+                        elif _normalize_team(outcome) == _normalize_team(winner_name):
+                            result = "win"
+                        else:
+                            result = "loss"
                         db.execute("UPDATE picks SET result=? WHERE id=?", (result, pid))
                         graded += 1
                         found = True
