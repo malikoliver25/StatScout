@@ -649,11 +649,29 @@ def run(cfg, notify=True):
         if tuned != weights:
             weights = tuned
             failures.append(f"weights tuned: {', '.join(f'{k}={v:.2f}' for k,v in weights.items())}")
-            # persist tuned weights to config.yaml
+            # persist tuned weights to config.yaml — rewrite ONLY the weights: block in place so
+            # authored comments and key order elsewhere in the file survive (yaml.dump of the whole
+            # cfg used to alphabetize keys and strip every comment)
             try:
                 cfg["weights"] = weights
-                with open("statscout/config.yaml", "w") as f:
-                    yaml.dump(cfg, f, default_flow_style=False)
+                path = "statscout/config.yaml"
+                src = open(path).read()
+                i = src.find("weights:")
+                if i >= 0:
+                    # end of block = first following line that is not indented and not blank
+                    k = i
+                    while True:
+                        k = src.find("\n", k) + 1
+                        if k == 0 or k >= len(src):
+                            k = len(src); break
+                        line = src[k:src.find("\n", k) if src.find("\n", k) != -1 else len(src)]
+                        if line.strip() and not line.startswith((" ", "\t")):
+                            break
+                    block = "weights:\n" + "".join(f"  {kk}: {vv}\n" for kk, vv in weights.items())
+                    open(path, "w").write(src[:i] + block + src[k:])
+                else:
+                    with open(path, "a") as f:
+                        f.write("\nweights:\n" + "".join(f"  {kk}: {vv}\n" for kk, vv in weights.items()))
             except Exception as e:
                 failures.append(_redact(f"weight persist error: {e}"))
     except Exception as e:
