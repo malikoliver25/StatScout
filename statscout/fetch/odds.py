@@ -82,6 +82,17 @@ def _get(path, params, timeout=30):
         except Exception as e:
             code = getattr(e, "code", None)
             if code in (401, 402):
+                # 401 also fires for OUT_OF_USAGE_CREDITS (key spent but not revoked) — rotate, don't retire
+                msg = ""
+                try:
+                    msg = e.read().decode()[:200]
+                except Exception:
+                    pass
+                if "OUT_OF_USAGE_CREDITS" in msg or "quota" in msg.lower():
+                    _KEY_IDX += 1
+                    tried += 1
+                    last_exc = e
+                    continue  # spent key — try the next one
                 # revoked/invalid key: retire it permanently, don't round-robin retry it every Nth call
                 keys.pop(_KEY_IDX % len(keys))
                 if not keys:

@@ -731,8 +731,13 @@ def run(cfg, notify=True):
             failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget}) — no picks from this league, Odds API exhausted")
             continue  # exhausted budget ships nothing — the failure message is the notification
         except Exception as e:
-            failures.append(_redact(f"events {sport}: {type(e).__name__} (odds-api quota/key) — skipped, no fallback picks"))
-            continue
+            failures.append(_redact(f"events {sport}: {type(e).__name__} (odds-api quota/key) — falling back to free schedule"))
+            sched = _free_schedule_today(sport)
+            if sched:
+                events = sched
+                failures.append(f"{sport}: {len(sched)} upcoming events from free schedule (paid call failed)")
+            else:
+                continue
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
                "public_betting_pct": {}}
         # Load public betting % from local file for RLM detection
@@ -1344,10 +1349,16 @@ def run(cfg, notify=True):
         # Gate spreads on the PRE-conversion win_prob (a big line inflates P(cover), so mp alone
         # leaks coin-flip dogs); gate totals/h2h on model_prob only — for totals mp IS P(over),
         # computed from the strength edge, and win_prob is an unrelated quantity there.
+        # Gate on the PRE-conversion win_prob, not the converted model_prob: on spreads/totals
+        # model_prob is P(cover)/P(over), which a big line inflates — a 28%-win team clears a 0.56
+        # cover floor naturally. win_prob is the user's 0.56-threshold quantity; converted mp is a
+        # secondary check only. Cache-path events have no strength input (_rdiff None -> cover
+        # neutralized), so there the win_prob gate is skipped and only the converted mp gate applies.
         def _floor_ok(c):
             if "spread" in c.get("market", ""):
-                wp_ok = (c.get("win_prob", c.get("model_prob", 0.0))) >= min_mp
-                # dogs (point > 0): cover% is line-size-inflated, so require the separate dog floor on mp
+                has_strength = c.get("_has_rdiff", False)
+                wp = c.get("win_prob", c.get("model_prob", 0.0))
+                wp_ok = wp >= min_mp if has_strength else True
                 dog_floor = cfg.get("min_cover_prob_dog")
                 mp_floor = dog_floor if (dog_floor is not None and (c.get("point") or 0) > 0) else min_mp
                 return wp_ok and c.get("model_prob", 0.0) >= mp_floor
