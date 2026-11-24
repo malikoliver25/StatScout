@@ -133,12 +133,23 @@ def wong_tease_ok(legs: list[float], sport: str = "americanfootball_nfl") -> boo
             return False
     return True
 
-def parlay_odds(prices: list[float]) -> float:
-    """Decimal parlay payout multiplier (independence assumed for cross-game only)."""
+def parlay_odds(prices: list[float], same_game: bool = False) -> float:
+    """Decimal parlay payout multiplier. Cross-game legs: independence assumed (fine).
+    SAME-GAME legs (SGP): legs share one outcome, so independence overstates the true
+    parlay probability — apply a correlation haircut to the combined decimal odds.
+    SGP_HAIRCUT pulls the combined multiplier down (e.g. 0.85 = 15% haircut on the payout)."""
     d = 1.0
     for p in prices:
         d *= american_to_decimal(p)
+    if same_game:
+        d *= SGP_HAIRCUT
     return d
+
+
+# Same-game parlay correlation haircut: legs on one game are strongly correlated (spread +
+# team total + player prop on the same side all move together), so the true hit probability
+# is well below the independent-leg product. 0.85 = 15% off the combined payout.
+SGP_HAIRCUT = 0.85
 
 
 def round_robin(legs: list, k: int):

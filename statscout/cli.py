@@ -36,9 +36,13 @@ def main():
     elif args.cmd == "teaser":
         legs = [float(x) for x in args.legs.split(",") if x]
         print("Wong-ok:", om.wong_tease_ok(legs))
+        # teaser legs on the same game are correlated — haircut the payout
+        print("teaser payout (same-game haircut):", round(om.parlay_odds(legs, same_game=True), 4), "vs naive", round(om.parlay_odds(legs), 4))
     elif args.cmd == "roundrobin":
         legs = [float(x) for x in args.legs.split(",") if x]
-        print(om.round_robin(legs, args.k))
+        for combo in om.round_robin(legs, args.k):
+            prices = [legs[i] for i in combo]
+            print("legs", [legs[i] for i in combo], "naive", round(om.parlay_odds(prices), 4), "sgp-haircut", round(om.parlay_odds(prices, same_game=True), 4))
     elif args.cmd == "health":
         db = dbmod.connect()
         dbmod.migrate(db)

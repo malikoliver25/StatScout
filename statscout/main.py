@@ -1373,7 +1373,9 @@ def run(cfg, notify=True):
         final = sorted(eligible, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
 
     # one pick per event (best market per event) so the digest isn't 10 copies of one game
-    # one side per event, winner-take-all by model_prob — never ship both sides of a game
+    # one side per event, winner-take-all by model_prob — never ship both sides of a game.
+    # This also means the digest can never contain a same-game parlay (two legs of one event),
+    # which is where the SGP correlation haircut would matter.
     best_by_event = {}
     for c in final:
         cur = best_by_event.get(c["event_id"])
