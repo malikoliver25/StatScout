@@ -493,7 +493,7 @@ def match_espn_event(sport, odds_event_id):
     import urllib.request, urllib.parse, json
     from statscout.secrets import odds_api_keys
     from statscout.fetch import espn as _e
-    keys = odds_api_keys() or [ODDS_API_KEY]
+    keys = odds_api_keys() or [_odds.ODDS_API_KEY]
     for key in keys:
         try:
             url = f"https://api.the-odds-api.com/v4/sports/{sport}/events?" + urllib.parse.urlencode({"apiKey": key, "regions": "us"})
@@ -642,8 +642,6 @@ def run(cfg, notify=True):
     except Exception as e:
         failures.append(_redact(f"sport backfill error: {e}"))
     weights = cfg["weights"]
-    cands = []
-    failures = []
     try:
         tuned = calibrate.tune_weights(db, weights)
         if tuned != weights:
@@ -757,7 +755,7 @@ def run(cfg, notify=True):
             else:
                 continue
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
-               "public_betting_pct": {}}
+               "public_betting_pct": {}, **{k: v for k, v in ctx.items() if k == "cfbd_line_moves"}}  # keep NCAAF line-movement moves across the reset
         # Load public betting % from local file for RLM detection
         try:
             from statscout.fetch import public_betting as _pb
@@ -924,6 +922,7 @@ def run(cfg, notify=True):
         ctx["event_news"] = []
         ctx["news_items"] = news_items  # full per-sport news list for LLM fact-building
         # Google News RSS team-specific injury/news lookups (free, no key)
+        import hashlib  # moved up: the Google-News dedupe at :934 uses it before the old import at :941 (NameError was swallowed by except-pass)
         try:
             for ev in events[:1]:  # cap the ~1s/query Google News fan-out — first event only
                 teams = [t for t in (ev.get("_teams") or ev.get("game", {}).get("teams", "")).split(" vs ") if t]
@@ -1151,7 +1150,7 @@ def run(cfg, notify=True):
     # per run (persisted offset) so CLV coverage spreads across the 4 runs/day instead of one run
     # closing all 7 (21cr) or only 1 — every league still gets periodic closes for CLV%.
     pin_off = int(dbmod.meta_get(db, "pinnacle_offset") or 0)
-    pin_order = todays[pin_off % len(todays):] + todays[:pin_off % len(todays)]
+    pin_order = todays[pin_off % len(todays):] + todays[:pin_off % len(todays)] if todays else []
     for sport in pin_order:
         try:
             before = dbmod.daily_credits(db)
@@ -1449,7 +1448,7 @@ def run(cfg, notify=True):
             parts.append("injuries: " + "; ".join(inj[:4]))
         if news:
             parts.append("news: " + " | ".join(news[:2]))
-        event_notes[w["event"]] = " ".join(parts) or "no team-specific news/injuries"
+        event_notes[w.get("event") or w.get("label", "")] = " ".join(parts) or "no team-specific news/injuries"  # key by resolved event id when auto-filled, else label
 
     # Optional LLM prose summaries (flag-gated, cached, fallback = local template). Never in the probability path.
     if cfg.get("llm_summarize", False):
@@ -1587,6 +1586,7 @@ def run(cfg, notify=True):
         # still grade/backfill and push warnings, but don't log new picks
         final = []
         dfs = []
+        parlays = []  # halted run ships no parlays either
     for p in dfs:
         if "summary" not in p:
             p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
@@ -1640,6 +1640,8 @@ def run(cfg, notify=True):
             "SELECT 1 FROM prop_picks WHERE event_id=? AND market=? AND side=? AND date(ts,'unixepoch')=date('now') LIMIT 1",
             (p["event_id"], p.get("market", "h2h"), p["side"]),
         ).fetchone()
+        if existing:
+            continue  # one prop row per (event, market, side) per day — same as main picks
         # Kelly sizing for props: use props_kelly_fraction instead of main kelly_fraction
         kelly_cfg_prop = bankroll_cfg.get("props_kelly_fraction", bankroll_cfg.get("kelly_fraction", 0.125))
         kelly_max_prop = bankroll_cfg.get("kelly_fraction_max", 0.25)
@@ -1650,7 +1652,7 @@ def run(cfg, notify=True):
         q_loss_prop = 1.0 - p_win_prop
         kelly_stake_prop = kelly_cfg_prop * (p_win_prop * b_prop - q_loss_prop) / b_prop if b_prop > 0 else 0.0
         kelly_stake_prop = max(0.0, min(kelly_stake_prop, kelly_max_prop))
-        kelly_stake_prop = min(kelly_stake_prop, cap_pct_prop)
+        kelly_stake_prop = min(kelly_stake_prop, cap_pct_prop) * stake_multiplier  # drawdown halves prop stakes too, like main picks at :1624
         dbmod.log_prop_pick(db, {
             "ts": time.time(),
             "event_id": p["event_id"],
@@ -1707,7 +1709,8 @@ def run(cfg, notify=True):
                 pp = sum(1 for s in prop_settled if s["result"] == "push")
                 punits = sum(s["units"] or 0 for s in prop_settled)
                 lines.append(f"props: {pw}W-{pl}L-{pp}P, units {punits:+.2f} (last 30)")
-            telegram.push("StatScout results", "\n".join(lines), priority=3)
+            if not telegram.push("StatScout results", "\n".join(lines), priority=3):
+                failures.append("Telegram results push failed (see telegram: log line above for HTTP status/body)")
     # deliver any failures that accumulated during digest delivery before the self-test
     if failures and notify:
         ok = telegram.push("StatScout push failures", "\n".join(failures), priority=4, tags="warning")
