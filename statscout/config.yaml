@@ -22,7 +22,7 @@ watchlist_events:            # DFS props: per-event market calls (1 credit per m
 credit_budget_per_day: 45    # hard cap/day (1,350/mo with 4 keys, under the 1,920 MONTHLY_CAP); 4 runs x ~12cr each; pre-flight checked before every call
 watchlist_credit_cap: 24     # max credits/day for prop watchlist calls (widened for 7 leagues; still budget-guarded per event)
 odds_cache_min: 15
-steam_lag_min: 10            # play 2 gate: measured last_update lag threshold
+steam_lag_min: 30            # play 2 gate: book-to-book last_update spread above which the line is stale (was 10 — too tight, dropped fresh lines; 30 matches the framework's steam window)
 
 my_books: [fanduel, draftkings, betmgm, betrivers, lowvig, espnbet, hardrockbet]  # takeable venues; prizepicks/underdog comparison-only, kalshi market-implied only
 
