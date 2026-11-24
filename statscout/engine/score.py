@@ -352,20 +352,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # category 4 market: line movement / RLM / measured lag (gap fix 1 + 4)
     market_clv = _market_clv_score(game, ctx, db)
     s["market_clv"] = market_clv
-    # live in-play totals: if the game is already high-scoring vs the line, the Over is likelier;
-    # blowout margin scales the adjustment down (garbage time). Uses live_stats[event] margin/frac_left.
-    if "total" in str(game.get("market", "")) and game.get("live"):
-        _ls = (game.get("live_stats") or {})
-        # live_stats is keyed by player; the event-level margin lives on any rec's 'margin'
-        _margin = next((r.get("margin") for r in _ls.values() if isinstance(r, dict) and r.get("margin") is not None), None)
-        _fl = next((r.get("frac_left") for r in _ls.values() if isinstance(r, dict) and r.get("frac_left") is not None), None)
-        if _margin is not None and _fl is not None and _fl > 0.05:
-            _cur_total = next((r.get("total_score") for r in _ls.values() if isinstance(r, dict) and r.get("total_score") is not None), 0) or 0
-            _pt = game.get("point") or 0
-            _pace_edge = (_cur_total - _pt * (1.0 - _fl)) / max(_fl, 0.05)  # points above/below line pace
-            _is_over = "over" in str(game.get("side") or "").lower() or "over" in str(game.get("side_team") or "").lower()
-            _dir = 1.0 if _is_over else -1.0
-            s["market_clv"] = max(0.0, min(1.0, market_clv + _dir * min(0.15, abs(_pace_edge) * 0.01 * max(0.3, 1.0 - (_margin or 0) / 40.0))))
     return s
 
 

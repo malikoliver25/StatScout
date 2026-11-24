@@ -27,7 +27,7 @@ def reason_for(cand: dict, ctx: dict) -> str:
         parts.append(f"altitude {cctx['altitude_ft']}ft")
     lag = ctx.get("steam_lag_min")
     if lag is not None and lag > 0.5:
-        parts.append(f"steam lag {lag:.0f}min")  # book-to-book last_update spread; >0 shown so data-quality issues are visible
+        parts.append(f"steam lag {lag:.0f}min")  # data-quality note only — the stale-drop gate uses steam_lag_min (config), not this threshold
     if ctx.get("line_moved_for"):
         parts.append(f"line moved {ctx['line_moved_for']:+.1f}")
     if cand.get("stale_odds"):

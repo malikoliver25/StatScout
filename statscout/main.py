@@ -220,7 +220,6 @@ def _live_stats(sport, espn_event_ids):
                 rec = {k: pstat.get(k) for k in ("PTS", "REB", "AST")}
                 rec["frac_left"] = round(frac_left * blowout_scale, 3)
                 rec["margin"] = round(margin, 1)
-                rec["total_score"] = round(sum(scores), 1) if scores else None  # current combined score for live totals
         except Exception:
             continue
     return out
@@ -1031,7 +1030,7 @@ def run(cfg, notify=True):
                 lag = dbmod.book_lag_minutes(db, c["event_id"], c.get("market", "h2h"), c["side"])
                 if lag is not None:
                     c["ctx"]["steam_lag_min"] = lag   # book-to-book last_update spread (UTC-corrected)
-                    if lag > cfg.get("steam_lag_min", 30):
+                    if lag > cfg.get("steam_lag_min", 120):
                         c["stale_odds"] = True  # a >2h spread means the slowest book's price is days old — the line is not tradable
                         c["ctx"]["stale_odds_min"] = f"lag {lag:.0f}min"
             except Exception:
@@ -1103,10 +1102,6 @@ def run(cfg, notify=True):
                         le["game"]["standings"] = standings_map.get(sport, {})
                         le["game"]["player_stats"] = _stats_by_sport.get(sport, {})
                         le["game"]["player_last5"] = _last5_by_sport.get(sport, {})
-                        _le_eid, _ = match_espn_event(sport, le.get("id", ""))  # live game state for totals adjustment
-                        if _le_eid:
-                            le["game"]["live_stats"] = _live_stats_by_sport.get(sport, {})
-                            le["_live_espn_id"] = _le_eid
                         _build_sides(le, cfg)
                     live_cands = score.score_slate(live, ctx, weights, db=db, market_weights=market_weights)
                     for lc in live_cands:
