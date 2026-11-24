@@ -45,7 +45,8 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
                     print(f"telegram: status {r.status} (attempt {attempt+1})")
             except urllib.error.HTTPError as e:
                 body = e.read().decode()[:200]
-                print(f"telegram: HTTP {e.code} {body} (attempt {attempt+1})")
+                from ..main import _redact as _red
+                print(f"telegram: HTTP {e.code} {_red(body)} (attempt {attempt+1})")
                 if e.code == 429:
                     try:
                         import json as _j
@@ -55,7 +56,8 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
                 else:
                     break  # non-429 4xx won't fix themselves
             except Exception as e:
-                print(f"telegram: error {type(e).__name__} {e} (attempt {attempt+1})")
+                from ..main import _redact as _red
+                print(f"telegram: error {type(e).__name__} {_red(str(e))} (attempt {attempt+1})")
             if attempt < 2:
                 _t.sleep(1.1)  # stay under Telegram ~1 msg/s per-chat rate limit
         if not sent:
@@ -85,7 +87,7 @@ def fmt_pick(p: dict) -> str:
         win_label = "under" if str(p.get("side", "")).lower() == "under" else "over"
     else:
         win_label = "cover" if "spread" in p.get("market", "") else "win"
-    out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%}{juice_txt}. {why}."
+    out = f"{p['side']} — {mkt}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%}{juice_txt}. {why}."
     if p.get("live"):
         out += " [LIVE in-play]"
     if p.get("key_number"):
@@ -131,7 +133,7 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
         ev = p.get("event_label") or p.get("opponent") or ""
         evtxt = f" [{ev}]" if ev else ""
         mktpct = f"{p['implied']:.0%} (devigged)" if not p.get("implied_raw") else f"{p['implied']:.0%} (raw)"
-        lines.append(f"{p['side']} {label}{line}{evtxt} @ {p['price']:+.0f} | model {p['model_prob']:.0%} vs market {mktpct}")
+        lines.append(f"{p['side']} {label}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | model {p['model_prob']:.0%} vs market {mktpct}")
         note = p.get("summary") or note
         if note:
             lines.append(f"   {note}")
@@ -206,7 +208,7 @@ def _handle_command(chat_id: str, cmd: str, args: str):
         if not rows:
             _cmd_text(chat_id, "no picks logged today yet")
         else:
-            lines = [f"{r['outcome']} {r['market']} @ {r['entry_price']:+.0f}" + (f" ({r['entry_point']:+.1f})" if r["entry_point"] else "") + f" | mp {r['model_prob']:.0%} edge {r['edge']:+.1%}" for r in rows]
+            lines = [f"{r['outcome']} {r['market']} @ {r['entry_price']:+.0f}" + (f" ({r['entry_point']:+.1f})" if r["entry_point"] else "") + f" | mp {r['model_prob']:.0%} edge {r['edge']:+.1%}" if r["model_prob"] is not None and r["edge"] is not None else f"{r['outcome']} {r['market']} @ {r['entry_price']:+.0f}" + (f" ({r['entry_point']:+.1f})" if r["entry_point"] else "") + " | manual entry (no model)" for r in rows]
             _cmd_text(chat_id, "Today's picks:\n" + "\n".join(lines))
         return
     if cmd == "results":
@@ -266,7 +268,11 @@ def poll_loop():
             if chat_id != str(TELEGRAM_CHAT_ID):
                 continue
             parts = text.split()
-            _handle_command(chat_id, parts[0], " ".join(parts[1:]))
+            try:
+                _handle_command(chat_id, parts[0], " ".join(parts[1:]))
+            except Exception as e:
+                from ..main import _redact as _red
+                print(f"telegram: command error {_red(str(e))}")  # one bad command must not kill the poll loop
         _t.sleep(1.1)  # stay under ~1 req/s per-bot rate limit
 
 

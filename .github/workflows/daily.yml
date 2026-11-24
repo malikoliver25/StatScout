@@ -15,6 +15,11 @@ permissions: read-all
 
 jobs:
   run:
+    # three schedulers (GitHub cron + cron-job.org + Cloudflare Worker) can dispatch this workflow
+    # concurrently — serialize so two runs never double-spend credits or double-push the digest
+    concurrency:
+      group: daily-run
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
