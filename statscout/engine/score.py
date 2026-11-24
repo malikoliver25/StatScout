@@ -619,7 +619,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 _opk = _nm.get(side_game.get("opponent") or "", side_game.get("opponent") or "")
                 if _stk in _rt and _opk in _rt:
                     _rdiff = _rt[_stk] - _rt[_opk]
-            if market == "spreads" and point is not None:
+            if "spread" in market and point is not None:
                 # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
                 # Neutral-band block: if the pre-conversion P(win) is a coin flip, mu ~ 0 and the
                 # cover% is driven by the LINE SIZE, not the model — skip it. Band widened to
@@ -629,7 +629,18 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     mp = 0.5  # neutral: edge ~0, floor blocks it
                 else:
                     mp = om.cover_prob(mp, float(point), side_game.get("sport", ""), _rdiff, side_game.get("rating_scale", ""))
-            elif market in ("totals", "team_totals") and point is not None:
+            elif market == "team_totals" and point is not None:
+                # team total = P(team_score > line). Market-anchored: the line IS the market's
+                # implied team total; strength only adjusts around it. sigma_team = margin_sigma/sqrt(2).
+                # No strength input -> neutral 0.5 (never ship a manufactured team-total edge).
+                if _rdiff is None or abs(_rdiff) < 1.0:
+                    mp = 0.5
+                else:
+                    mp = om.team_total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point),
+                                            str(side.get("side_team") or "").lower() == (side_game.get("teams", "").split(" vs ")[0] if side_game.get("teams") else "").lower())
+                    if "under" in str(side.get("name", "")).lower():
+                        mp = 1.0 - mp
+            elif "total" in market and point is not None:
                 # totals: market implied is P(total > line) for Over. Anchor mu to the market's
                 # implied total, then let the strength diff adjust: with no _rdiff there is no
                 # opinion -> neutral (previously league-mean mu made every no-rating NHL total

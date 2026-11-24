@@ -133,7 +133,7 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
             went_ot = bool(scores[2]) if len(scores) > 2 else False
             reg_home, reg_away = (scores[3], scores[4]) if len(scores) > 4 else (scores[0], scores[1])
             teams = [t.strip() for t in event_label.split(" vs ")]
-            if market == "h2h":
+            if mkt_is_h2h_family(market):
                 if sport == "icehockey_nhl" and went_ot and hr.get("nhl", {}).get("exclude_shootout", True):
                     # 60-min regulation line: grade on regulation score, not OT/SO final
                     if reg_home == reg_away:
@@ -156,7 +156,7 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     else:
                         skipped += 1
                         continue
-            elif market == "spreads" and entry_point is not None:
+            elif mkt_is_spread_family(market) and entry_point is not None:
                 # side_role is stored at pick time ("home"/"away" = which team took the spread),
                 # so margin sign is deterministic regardless of label/ESPN team ordering.
                 role = side_role or _resolve_role(outcome, teams)
@@ -173,7 +173,7 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     result = "push"
                 else:
                     result = "loss"
-            elif market in ("totals", "team_totals") and entry_point is not None:
+            elif mkt_is_total_family(market) and entry_point is not None:
                 role = side_role or ("over" if "over" in outcome.lower() else "under")
                 if role not in ("over", "under"):
                     skipped += 1
@@ -220,6 +220,19 @@ def _resolve_role(outcome: str, teams: list[str]) -> str:
 def _sport_for_event(db, event_id):
     row = db.execute("SELECT sport FROM picks WHERE event_id=? LIMIT 1", (event_id,)).fetchone()
     return row["sport"] if row else None
+
+
+def mkt_is_h2h_family(market: str) -> bool:
+    """h2h and period/alt h2h keys (h2h_q1, h2h_1h, h2h_f5...) grade on the moneyline outcome."""
+    return market == "h2h" or market.startswith("h2h_")
+
+
+def mkt_is_spread_family(market: str) -> bool:
+    return "spread" in market  # spreads, spreads_q1, alternate_spreads
+
+
+def mkt_is_total_family(market: str) -> bool:
+    return "total" in market  # totals, totals_q1, team_totals, alternate_totals, totals_f5
 def _days_back(n, fmt):
     """The last n date strings (UTC), oldest..newest not required; fmt like '%Y-%m-%d' or '%Y%m%d'."""
     return [(datetime.now(timezone.utc) - timedelta(days=off)).strftime(fmt) for off in range(n)]

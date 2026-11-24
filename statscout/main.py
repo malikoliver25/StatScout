@@ -238,27 +238,27 @@ def _build_sides(ev, cfg):
             continue
         for m in bm.get("markets", []):
             is_prop = m["key"].startswith("player_")
-            if m["key"] not in ("h2h", "spreads", "totals", "team_totals") and not (is_prop and ev.get("live")):
-                continue  # v1 scope: ML/spread/total/team-total + in-play player props only
+            _extra = set(cfg.get("extra_markets", {}).get(ev.get("sport") or ev.get("sport_key") or "", ()))
+            if m["key"] not in ("h2h", "spreads", "totals", "team_totals") and m["key"] not in _extra and not (is_prop and ev.get("live")):
+                continue  # v1 scope: ML/spread/total/team-total + config extra_markets (period markets) + in-play player props only
             for out in m.get("outcomes", []):
                 name = out["name"]
-                if m["key"] in ("spreads", "totals", "team_totals"):
-                    if m["key"] == "spreads":
-                        # spreads: outcome name IS the team — role must be that team's home/away
-                        # side, or grading can't compute the margin sign (was storing the team
-                        # name, which grade_unsettled_picks skips as not in (home, away))
-                        role = "home" if ev.get("home_team") and name == ev.get("home_team") else ("away" if ev.get("away_team") and name == ev.get("away_team") else name)
-                    else:
-                        # totals & team_totals outcomes are "Over"/"Under" (team_totals prefixes the team name)
-                        base = name.lower().replace((ev.get("home_team") or "").lower(), "").replace((ev.get("away_team") or "").lower(), "").strip()
-                        role = "over" if "over" in base else ("under" if "under" in base else (base or name))
+                if "spreads" in m["key"]:
+                    # spread-family keys (spreads, spreads_q1, alternate spreads): outcome name IS the team
+                    role = "home" if ev.get("home_team") and name == ev.get("home_team") else ("away" if ev.get("away_team") and name == ev.get("away_team") else name)
+                elif m["key"] in ("totals", "team_totals") or "totals" in m["key"]:
+                    # total-family keys (totals, totals_q1, team_totals): outcomes are Over/Under (team_totals prefixes the team)
+                    base = name.lower().replace((ev.get("home_team") or "").lower(), "").replace((ev.get("away_team") or "").lower(), "").strip()
+                    role = "over" if "over" in base else ("under" if "under" in base else (base or name))
                 elif is_prop:
                     role = name  # Over/Under
                 else:
                     role = "home" if ev.get("home_team") and name == ev.get("home_team") else ("away" if ev.get("away_team") and name == ev.get("away_team") else name)
                 side = {
-                    "name": name, "price": out["price"],
+                    "name": (f"{out.get('description', '')} {name}".strip() if m["key"] == "team_totals" else name),  # team_totals: description carries the team
+                    "price": out["price"],
                     "market": m["key"], "point": out.get("point"), "side_role": role,
+                    "side_team": out.get("description") if m["key"] == "team_totals" else None,
                 }
                 if is_prop:
                     side["prop_player"] = out.get("description") or ev.get("game", {}).get("teams", "")
@@ -711,7 +711,8 @@ def run(cfg, notify=True):
             standings_map[sport] = {}
     for sport in todays:
         try:
-            events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=("h2h", "spreads", "totals", "team_totals"), budget=budget, cache_ok=True)  # +team_totals = 4cr/sport, adds per-team O/U picks
+            _mkts = ("h2h", "spreads", "totals", "team_totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
+            events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=budget, cache_ok=True)  # base 4cr/sport + 1cr per extra market key
             if not events and not quota_out:
                 # budget-spent cache window (odds_cache_min) may be too tight for off-hours slots —
                 # fall back to the FREE /events schedule (no credits) so the slate is never "empty"
@@ -1333,7 +1334,7 @@ def run(cfg, notify=True):
         # leaks coin-flip dogs); gate totals/h2h on model_prob only — for totals mp IS P(over),
         # computed from the strength edge, and win_prob is an unrelated quantity there.
         def _floor_ok(c):
-            if c.get("market") == "spreads":
+            if "spread" in c.get("market", ""):
                 wp_ok = (c.get("win_prob", c.get("model_prob", 0.0))) >= min_mp
                 # dogs (point > 0): cover% is line-size-inflated, so require the separate dog floor on mp
                 dog_floor = cfg.get("min_cover_prob_dog")

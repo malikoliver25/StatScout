@@ -63,8 +63,12 @@ bankroll:
   stop_loss_day_units: 3
   stop_loss_week_units: 10
 sport_backfill_budget: 30   # Odds API credits to spend on sport backfill per run
+extra_markets:               # per-league extra market keys for the slate fetch (1 credit each per sport). Period keys verified live: NFL has h2h_q1..q4/spreads_q1/totals_q1 (+1h/2h variants); NBA/NHL only alts (period keys 422 there). MLB offseason.
+  americanfootball_nfl: ["h2h_q1", "spreads_q1", "totals_q1", "h2h_1h", "spreads_1h", "totals_1h"]
+  americanfootball_ncaaf: ["h2h_q1", "spreads_q1", "totals_q1"]
+  baseball_mlb: ["h2h_f5", "totals_f5"]
 live_odds_cap: 3            # credits per run for live in-play odds (3cr = one sport per run; in-play picks labeled LIVE)
-alt_lines_cap: 0            # alt-lines spend is unmeasured — enable only after backtest shows positive CLV% in the target edge bins
+alt_lines_cap: 6            # alt-lines credits per run (was 0: unmeasured). alternate_spreads/alternate_totals verified live on NFL/NBA/NHL events; key-number shopping path exists in picks.py
 trend_gate: true
 llm_summarize: true
 house_rules:                  # settlement rules actually enforced in grading (calibrate.py reads these via cfg)

@@ -69,7 +69,7 @@ def fmt_pick(p: dict) -> str:
     pt = p.get("point")
     if pt is None:
         line = ""
-    elif p.get("market") == "spreads":
+    elif "spread" in p.get("market", ""):
         line = f" {pt:+.1f}"  # signed: +10.5 vs -10.5 are different bets
     else:
         line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}"  # totals have no sign
@@ -81,10 +81,10 @@ def fmt_pick(p: dict) -> str:
     juice = p.get("_overround_pct")  # real two-way overround stored at scoring time (None for single-sided markets)
     juice_txt = f" | juice {juice:.1f}%" if juice is not None else ""
     # spreads: model_prob is P(cover); totals: P(over) for Over sides, P(under)=1-P(over) for Under; else P(win)
-    if p.get("market") in ("totals", "team_totals"):
+    if "total" in p.get("market", ""):
         win_label = "under" if str(p.get("side", "")).lower() == "under" else "over"
     else:
-        win_label = "cover" if p.get("market") == "spreads" else "win"
+        win_label = "cover" if "spread" in p.get("market", "") else "win"
     out = f"{p['side']} — {mkt}{line}{evtxt} @ {p['price']:+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%}{juice_txt}. {why}."
     if p.get("live"):
         out += " [LIVE in-play]"

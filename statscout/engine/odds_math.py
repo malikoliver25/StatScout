@@ -97,6 +97,18 @@ def total_prob(rating_diff: float | None, rating_scale: str, sport: str, line: f
         k = {"elo": 0.025, "off_rtg": 0.55, "raptor": 0.75}.get(rating_scale, 0.5)  # rating diff -> expected TOTAL points (split between both teams)
         mu += rating_diff * k
     return 1.0 / (1.0 + math.exp(-1.702 * (mu - line) / sigma_t))
+
+
+def team_total_prob(rating_diff: float, rating_scale: str, sport: str, line: float, is_home_side: bool = True) -> float:
+    """P(team_score > line) for a team-total Over. Market-anchored: mu = the posted line (the
+    market's implied team total) plus the side's share of the strength edge; sigma_team =
+    margin_sigma / sqrt(2). rating_diff is the FULL matchup diff (side A minus side B)."""
+    import math
+    sigma_m = MARGIN_SIGMA.get(sport, 12.0)
+    sigma_t = sigma_m / math.sqrt(2)
+    k = {"elo": 0.0125, "off_rtg": 0.28, "raptor": 0.38}.get(rating_scale, 0.25)  # ~half of total_prob's k — one team's share
+    shift = (rating_diff if is_home_side else -rating_diff) * k
+    return 1.0 / (1.0 + math.exp(-1.702 * shift / sigma_t))
 # ---------- teaser / round robin ----------
 WONG_TEASER_POINTS = 6
 
