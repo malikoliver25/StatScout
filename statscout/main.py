@@ -1327,12 +1327,14 @@ def run(cfg, notify=True):
     min_mp = cfg.get("min_model_prob")
     if min_mp is not None:
         n_before = len(eligible)
-        # Gate on the PRE-conversion win_prob, not the converted model_prob: on spreads/totals
-        # model_prob is P(cover)/P(over), which a big line inflates — a 28%-win team clears a 0.56
-        # cover floor naturally. win_prob is the user's 0.56-threshold quantity; converted mp is a
-        # secondary check only.
-        eligible = [c for c in eligible if c.get("win_prob", c.get("model_prob", 0.0)) >= min_mp
-                    and c.get("model_prob", 0.0) >= min_mp]
+        # Gate spreads on the PRE-conversion win_prob (a big line inflates P(cover), so mp alone
+        # leaks coin-flip dogs); gate totals/h2h on model_prob only — for totals mp IS P(over),
+        # computed from the strength edge, and win_prob is an unrelated quantity there.
+        def _floor_ok(c):
+            if c.get("market") == "spreads":
+                return c.get("win_prob", c.get("model_prob", 0.0)) >= min_mp and c.get("model_prob", 0.0) >= min_mp
+            return c.get("model_prob", 0.0) >= min_mp
+        eligible = [c for c in eligible if _floor_ok(c)]
         print(f"FILTER after min_model_prob={min_mp}: {len(eligible)} (dropped {n_before - len(eligible)})")
     if max_price is not None:
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) >= max_price]
