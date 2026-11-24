@@ -81,7 +81,7 @@ def fmt_pick(p: dict) -> str:
     juice = p.get("_overround_pct")  # real two-way overround stored at scoring time (None for single-sided markets)
     juice_txt = f" | juice {juice:.1f}%" if juice is not None else ""
     # spreads: model_prob is P(cover); totals: P(over) for Over sides, P(under)=1-P(over) for Under; else P(win)
-    if p.get("market") == "totals":
+    if p.get("market") in ("totals", "team_totals"):
         win_label = "under" if str(p.get("side", "")).lower() == "under" else "over"
     else:
         win_label = "cover" if p.get("market") == "spreads" else "win"
@@ -101,7 +101,7 @@ def fmt_pick(p: dict) -> str:
 
 def _mkt_label(mkt: str) -> str:
     return {
-        "h2h": "ML", "spreads": "SPREAD", "totals": "TOTAL",
+        "h2h": "ML", "spreads": "SPREAD", "totals": "TOTAL", "team_totals": "TEAM TOT",
         "player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST",
         "player_points_rebounds_assists": "PRA", "player_points_rebounds": "PR",
         "player_points_assists": "PA", "player_receptions": "REC",

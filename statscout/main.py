@@ -238,18 +238,20 @@ def _build_sides(ev, cfg):
             continue
         for m in bm.get("markets", []):
             is_prop = m["key"].startswith("player_")
-            if m["key"] not in ("h2h", "spreads", "totals") and not (is_prop and ev.get("live")):
-                continue  # v1 scope: ML/spread/total + in-play player props only
+            if m["key"] not in ("h2h", "spreads", "totals", "team_totals") and not (is_prop and ev.get("live")):
+                continue  # v1 scope: ML/spread/total/team-total + in-play player props only
             for out in m.get("outcomes", []):
                 name = out["name"]
-                if m["key"] in ("spreads", "totals"):
-                    if m["key"] == "totals":
-                        role = "over" if name.lower() == "over" else ("under" if name.lower() == "under" else name)
-                    else:
+                if m["key"] in ("spreads", "totals", "team_totals"):
+                    if m["key"] == "spreads":
                         # spreads: outcome name IS the team — role must be that team's home/away
                         # side, or grading can't compute the margin sign (was storing the team
                         # name, which grade_unsettled_picks skips as not in (home, away))
                         role = "home" if ev.get("home_team") and name == ev.get("home_team") else ("away" if ev.get("away_team") and name == ev.get("away_team") else name)
+                    else:
+                        # totals & team_totals outcomes are "Over"/"Under" (team_totals prefixes the team name)
+                        base = name.lower().replace((ev.get("home_team") or "").lower(), "").replace((ev.get("away_team") or "").lower(), "").strip()
+                        role = "over" if "over" in base else ("under" if "under" in base else (base or name))
                 elif is_prop:
                     role = name  # Over/Under
                 else:
@@ -709,7 +711,7 @@ def run(cfg, notify=True):
             standings_map[sport] = {}
     for sport in todays:
         try:
-            events = [] if quota_out else odds_api.events(db, sport, bookmakers, budget=budget, cache_ok=True)
+            events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=("h2h", "spreads", "totals", "team_totals"), budget=budget, cache_ok=True)  # +team_totals = 4cr/sport, adds per-team O/U picks
             if not events and not quota_out:
                 # budget-spent cache window (odds_cache_min) may be too tight for off-hours slots —
                 # fall back to the FREE /events schedule (no credits) so the slate is never "empty"

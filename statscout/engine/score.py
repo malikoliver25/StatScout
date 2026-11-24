@@ -629,7 +629,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     mp = 0.5  # neutral: edge ~0, floor blocks it
                 else:
                     mp = om.cover_prob(mp, float(point), side_game.get("sport", ""), _rdiff, side_game.get("rating_scale", ""))
-            elif market == "totals" and point is not None:
+            elif market in ("totals", "team_totals") and point is not None:
                 # totals: market implied is P(total > line) for Over. Anchor mu to the market's
                 # implied total, then let the strength diff adjust: with no _rdiff there is no
                 # opinion -> neutral (previously league-mean mu made every no-rating NHL total

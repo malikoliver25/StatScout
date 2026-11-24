@@ -133,7 +133,7 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
     """Featured markets for a league. Costs 3 credits/sport (1 region x 3 markets).
     HARD pre-flight: returns cached snapshots instead of calling when the daily budget
     can't cover the call — API limits are never reached by design, not by retry."""
-    cost = 3
+    cost = 1 * len(markets)  # 1 credit per market key per region; the old hardcoded 3 assumed exactly h2h,spreads,totals
     if _over_budget(db, cost, budget):
         if cache_ok:
             import os as _os

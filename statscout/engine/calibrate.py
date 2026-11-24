@@ -173,7 +173,7 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     result = "push"
                 else:
                     result = "loss"
-            elif market == "totals" and entry_point is not None:
+            elif market in ("totals", "team_totals") and entry_point is not None:
                 role = side_role or ("over" if "over" in outcome.lower() else "under")
                 if role not in ("over", "under"):
                     skipped += 1
