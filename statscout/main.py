@@ -1332,7 +1332,11 @@ def run(cfg, notify=True):
         # computed from the strength edge, and win_prob is an unrelated quantity there.
         def _floor_ok(c):
             if c.get("market") == "spreads":
-                return c.get("win_prob", c.get("model_prob", 0.0)) >= min_mp and c.get("model_prob", 0.0) >= min_mp
+                wp_ok = (c.get("win_prob", c.get("model_prob", 0.0))) >= min_mp
+                # dogs (point > 0): cover% is line-size-inflated, so require the separate dog floor on mp
+                dog_floor = cfg.get("min_cover_prob_dog")
+                mp_floor = dog_floor if (dog_floor is not None and (c.get("point") or 0) > 0) else min_mp
+                return wp_ok and c.get("model_prob", 0.0) >= mp_floor
             return c.get("model_prob", 0.0) >= min_mp
         eligible = [c for c in eligible if _floor_ok(c)]
         print(f"FILTER after min_model_prob={min_mp}: {len(eligible)} (dropped {n_before - len(eligible)})")
