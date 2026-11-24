@@ -33,6 +33,7 @@ min_edge_to_pick: 0.04        # only ship picks with >=4% model-vs-market edge (
 min_model_prob: 0.56         # hard floor on calibrated model_prob — only ship picks the model is >=56% on (sub-0.56 buckets are 0-4W in the ledger); fewer than 10 picks is fine, the list can be short
 min_cover_prob_dog: 0.70     # separate floor for spread DOGS (point > 0): at win>=0.56 a big dog's cover% is line-size-inflated (NBA +12.5 -> 91%), so require cover>=70% on dogs too; favorites unaffected (their cover at win 0.56 is 21-56%, already gated by the win floor + mp check)
 min_parlay_prob: 0.25        # floor on the COMBINED parlay win prob (product of leg probs, SGP-haircut). 2 legs at 0.56 floor each = 0.31 combined, so 0.25 keeps 2-leg parlays reachable while blocking 3-leg coin-flip stacks (0.17). Fewer than 5 parlays (or none) ships as-is — never padded
+max_parlay_legs: 4           # hard cap on parlay size. The win prob is a product, so each leg multiplies it down — with the 0.56 leg floor, 4 legs = 0.098 combined, below the 0.25 parlay floor, so the cap only binds for stronger legs; the min_parlay_prob floor is the real constraint
 max_pick_price: -500          # skip extreme favorites (worse than -500): price already assumes the win, negative EV after vig
 min_pick_price: 250           # skip longshot dogs longer than +250 (was +300): at +295 the vig eats ~4.5% and the model's stacked matchup adj over-credits them
 max_prop_price: 300           # skip extreme prop dogs (longer than +300)
