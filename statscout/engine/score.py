@@ -526,19 +526,32 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
         ev["_raw_keys"] = set()    # single-sided markets, labeled raw in the digest
         by_mkt = {}
         for (mkt, name), group in by_market.items():
-            by_mkt.setdefault(mkt, {})[name] = group[0]["price"]  # first book's price per outcome
-        for mkt, outcomes in by_mkt.items():
+            # team_totals has 4 outcomes (2 teams x O/U) but devigs per team pair: key by (market, team, side)
+            if mkt == "team_totals":
+                team = name.rsplit(" ", 1)[0]  # "Miami Heat Over" -> "Miami Heat"
+                side = name.rsplit(" ", 1)[1]
+                by_mkt.setdefault((mkt, team), {})[side] = group[0]["price"]
+            else:
+                by_mkt.setdefault(mkt, {})[name] = group[0]["price"]  # first book's price per outcome
+        for mkt_key, outcomes in by_mkt.items():
+            # mkt_key is either a market string or a (market, team) tuple for team_totals
+            mkt = mkt_key[0] if isinstance(mkt_key, tuple) else mkt_key
+            team = mkt_key[1] if isinstance(mkt_key, tuple) else None
             if len(outcomes) == 2:
                 names = list(outcomes.keys())
                 p1, p2 = om.breakeven_pct(outcomes[names[0]]), om.breakeven_pct(outcomes[names[1]])
                 d1, d2 = om.devig_two_way(p1, p2)
-                ev["_devigged"][(mkt, names[0])] = d1
-                ev["_devigged"][(mkt, names[1])] = d2
-                ev.setdefault("_overround", {})[mkt] = (p1 + p2 - 1.0) * 100  # juice % on this market
+                # reconstruct the full side name: "Over" -> "Miami Heat Over" for team_totals
+                full0 = f"{team} {names[0]}" if team else names[0]
+                full1 = f"{team} {names[1]}" if team else names[1]
+                ev["_devigged"][(mkt, full0)] = d1
+                ev["_devigged"][(mkt, full1)] = d2
+                ev.setdefault("_overround", {})[mkt_key] = (p1 + p2 - 1.0) * 100  # juice % on this market
             elif len(outcomes) == 1:
                 nm = list(outcomes.keys())[0]
-                ev["_devigged"][(mkt, nm)] = om.breakeven_pct(outcomes[nm])
-                ev["_raw_keys"].add((mkt, nm))
+                full = f"{team} {nm}" if team else nm
+                ev["_devigged"][(mkt, full)] = om.breakeven_pct(outcomes[nm])
+                ev["_raw_keys"].add((mkt, full))
         for side in ev.get("sides", []):
             side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
             side_game["market"] = game.get("market", 0.5)  # market score is event-level (line movement), not per-side
@@ -653,7 +666,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
-                "_overround_pct": (ev.get("_overround") or {}).get(market),
+                "_overround_pct": (ev.get("_overround") or {}).get(market if market != "team_totals" else (market, str(side.get("side_team") or ""))),  # team_totals juice is per (market, team)
                 "event_label": ev.get("game", {}).get("teams") or ev.get("label") or ((ev.get("home_team") or "") + " vs " + (ev.get("away_team") or "")).strip(" vs"),
                 "_teams": ev.get("_teams") or ev.get("game", {}).get("teams") or "",
                 "market": market, "point": point,
