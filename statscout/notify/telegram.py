@@ -139,6 +139,23 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
     return push("StatScout Player Props", "\n".join(lines))
 
 
+def parlay_digest(parlays: list[dict]) -> bool:
+    """Parlays section: ranked by parlay win% (highest first). SGP legs flagged + haircut shown."""
+    if not parlays:
+        return True
+    lines = ["StatScout Parlays (ranked by win%, SGP legs haircut):"]
+    for p in parlays:
+        tag = " [SGP haircut]" if p.get("same_game") else ""
+        leg_txt = " + ".join(
+            f"{c['side']} {c.get('market','')}" + (f" {c['point']:+.1f}" if c.get("point") is not None else "")
+            + f" @{(c.get('best_price') or c['price']):+.0f}" + (f" [{c.get('event_label') or ''}]" if c.get("event_label") else "")
+            for c in p["legs"]
+        )
+        lines.append(f"win {p['model_prob']:.0%} | payout {p['payout_decimal']:.2f}x{tag}\n   {leg_txt}")
+        lines.append("")
+    return push("StatScout Parlays", "\n".join(lines))
+
+
 def _api(method: str, **params):
     """Call a Telegram Bot API method (GET with query params). Returns parsed JSON or None."""
     import json as _json

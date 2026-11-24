@@ -126,3 +126,43 @@ def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     cand["best_venue"] = best
     cand["best_price"] = venues.get(best) if best else None
     return cand
+
+
+def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5) -> list[dict]:
+    """Build same- and cross-game parlays from a pool of already-filtered picks/props.
+    pool items need: event_id, sport, side, price, model_prob (the market's own probability),
+    market, event_label, point. Cross-game legs: parlay win prob = product of leg probs.
+    Same-game legs: SGP correlation haircut applies (probability AND payout). Ranked by
+    parlay model_prob (highest true win chance first), top_n returned."""
+    import itertools
+    legs_by_event = {}
+    for c in pool:
+        legs_by_event.setdefault(c["event_id"], []).append(c)
+    legs = []
+    for ev, cs in legs_by_event.items():
+        for c in sorted(cs, key=lambda x: x.get("model_prob", 0.0), reverse=True)[:2]:
+            legs.append(c)
+    legs = sorted(legs, key=lambda c: c.get("model_prob", 0.0), reverse=True)[:12]
+    out = []
+    for k in range(2, min(max_legs, len(legs)) + 1):
+        for combo in itertools.combinations(legs, k):
+            events = {c["event_id"] for c in combo}
+            same_game = len(events) < len(combo)
+            p = 1.0
+            for c in combo:
+                p *= max(0.01, min(0.99, c.get("model_prob", 0.5)))
+            if same_game:
+                p *= om.SGP_HAIRCUT
+            prices = [c.get("best_price") or c["price"] for c in combo]
+            payout = om.parlay_odds(prices, same_game=same_game)
+            out.append({
+                "legs": list(combo),
+                "events": events,
+                "same_game": same_game,
+                "model_prob": p,
+                "payout_decimal": payout,
+                "label": " + ".join(f"{c['side']} ({c.get('market','')})" for c in combo),
+                "sports": sorted({c.get("sport", "") for c in combo}),
+            })
+    out.sort(key=lambda x: x["model_prob"], reverse=True)
+    return out[:top_n]

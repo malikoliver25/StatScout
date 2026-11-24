@@ -1470,7 +1470,10 @@ def run(cfg, notify=True):
             _best[k] = p
     prop_cands = list(_best.values())
     _prop_key = (lambda p: (p["edge"], p["model_prob"])) if rank_by == "edge" else (lambda p: (p["model_prob"], p["edge"]))
-    dfs = sorted(prop_cands, key=_prop_key, reverse=True)[:10]  # one best prop per player/market/line, top 10
+    dfs = sorted(prop_cands, key=_prop_key, reverse=True)[:10]  # cap 10, but fewer is fine — never pad; one best prop per player/market/line
+    # Parlays from the already-filtered main picks + props (highest combined win chance wins);
+    # cross-league/cross-event by default, same-game legs allowed but SGP-haircut. Ranked by parlay win prob.
+    parlays = picks_mod.build_parlays(list(final) + list(dfs)) if (final or dfs) else []
     # stop-loss enforcement: stateful circuit breaker. Losses are measured in *stake* units
     # (picks.stake from Kelly), not raw count, and the halt persists in the DB so the next
     # scheduled run doesn't reset it.
@@ -1638,6 +1641,8 @@ def run(cfg, notify=True):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes):
             failures.append("Telegram props digest push failed (see telegram: log line above for HTTP status/body)")
+        if parlays and not telegram.parlay_digest(parlays):
+            failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
         if not final and not dfs and not quota_out:
             telegram.push("StatScout: no picks today", "All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.", priority=2)
         # Yesterday's graded results + rolling CLV, so the ledger is visible in Telegram
