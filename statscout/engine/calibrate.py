@@ -180,19 +180,19 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     skipped += 1
                     continue
                 if market == "team_totals":
-                    # team total: grade on that team's score, not the combined total — outcome is "<Team> Over/Under"
-                    side_team = (r["side_role"] if "side_role" in r.keys() else "") or ""
-                    # side_team holds the team name for team_totals (set at pick time); fall back to parsing the outcome
-                    if not side_team:
-                        side_team = outcome.rsplit(" ", 1)[0] if " " in outcome else ""
+                    # team total: grade on that team's score, not the combined total.
+                    # Production rows have side_role="home"/"away" — the team name is the
+                    # outcome prefix ("<Team> Over"/"<Team> Under"), so parse it unconditionally.
+                    side_team = outcome.rsplit(" ", 1)[0] if " " in outcome else ""
                     team_norm = _normalize_team(side_team)
-                    t0, t1 = _normalize_team(teams[0]), _normalize_team(teams[1]) if len(teams) == 2 else ""
+                    t0 = _normalize_team(teams[0])
+                    t1 = _normalize_team(teams[1]) if len(teams) == 2 else ""
                     if team_norm == t0:
                         total = home_score
                     elif len(teams) == 2 and team_norm == t1:
                         total = away_score
                     else:
-                        total = home_score + away_score  # fallback: combined (shouldn't happen)
+                        total = home_score + away_score  # fallback: combined (unparseable outcome)
                 else:
                     total = home_score + away_score
                 if total > entry_point:

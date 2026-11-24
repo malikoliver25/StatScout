@@ -300,8 +300,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # For props side_team is a player name, so match news against the EVENT's two teams, not the player.
     ev_team_list = [t.strip() for t in ev_teams.split(" vs ") if t]
     if ev_team_list:
-        own_news = sum(1 for t, _ in news_hits if t == ev_team_list[0])
-        opp_news = sum(1 for t, _ in news_hits if t == ev_team_list[1]) if len(ev_team_list) > 1 else 0
+        # ev_team_list[0] is home; attribute by the side's actual role, not always index 0
+        role = game.get("side_role", "")
+        own_name = ev_team_list[0] if role == "home" else (ev_team_list[1] if role == "away" else side_team)
+        opp_name = ev_team_list[1] if own_name == ev_team_list[0] and len(ev_team_list) > 1 else (ev_team_list[0] if len(ev_team_list) > 1 else "")
+        own_news = sum(1 for t, _ in news_hits if t == own_name)
+        opp_news = sum(1 for t, _ in news_hits if t == opp_name) if opp_name else 0
     else:
         own_news = sum(1 for t, _ in news_hits if t == side_team)
         opp_news = sum(1 for t, _ in news_hits if t != side_team)
@@ -575,7 +579,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 ev["_raw_keys"].add((mkt, full))
         for side in ev.get("sides", []):
             side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
-            side_game["market"] = game.get("market", 0.5)  # market score is event-level (line movement), not per-side
+            side_game["market"] = side.get("market", "h2h")  # per-side market — _market_clv_score reads game["market"], so it must be the side's market, not an event-level fallback
             side_game["teams"] = game.get("teams", "")  # keep event teams so injury flags match
             side_game["sport"] = ev.get("sport") or ev.get("sport_key", "")
             side_game["weather"] = game.get("weather") or ev.get("game", {}).get("weather") or {}
@@ -674,7 +678,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                                             str(side.get("side_team") or "").lower() == (side_game.get("teams", "").split(" vs ")[0] if side_game.get("teams") else "").lower())
                     if "under" in str(side.get("name", "")).lower():
                         mp = 1.0 - mp
-            elif "total" in market and point is not None:
+            elif market == "totals" and point is not None:  # exact match — "total" substring also hits player_total_* props, which must keep their player baseline
                 # totals: market implied is P(total > line) for Over. Anchor mu to the market's
                 # implied total, then let the strength diff adjust: with no _rdiff there is no
                 # opinion -> neutral (previously league-mean mu made every no-rating NHL total

@@ -220,6 +220,7 @@ def _live_stats(sport, espn_event_ids):
                 rec = {k: pstat.get(k) for k in ("PTS", "REB", "AST")}
                 rec["frac_left"] = round(frac_left * blowout_scale, 3)
                 rec["margin"] = round(margin, 1)
+                out[pname] = rec  # (was missing — live prop stats were built then discarded)
         except Exception:
             continue
     return out
