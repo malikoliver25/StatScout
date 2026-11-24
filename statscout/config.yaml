@@ -90,12 +90,7 @@ watchlist_events:
   markets: player_hits,player_total_bases,player_home_runs,player_runs_rbis,player_strikeouts
   sport: baseball_mlb
 weights:
-  context: 0.23447850666523182
-  market_clv: 0.23447850666523182
-  matchup: 0.2952823193948007
-  roster_news: 0.23576066727473569
-  props_matchup: 0.15
-  props_context: 0.10
-  props_roster_news: 0.35
-  props_market_clv: 0.20
-
+  matchup: 0.29687190365516425
+  context: 0.23420546089949165
+  roster_news: 0.234898640292567
+  market_clv: 0.23402399515277716
