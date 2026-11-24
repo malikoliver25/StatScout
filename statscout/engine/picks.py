@@ -128,7 +128,7 @@ def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     return cand
 
 
-def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5) -> list[dict]:
+def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob: float = 0.25) -> list[dict]:
     """Build same- and cross-game parlays from a pool of already-filtered picks/props.
     pool items need: event_id, sport, side, price, model_prob (the market's own probability),
     market, event_label, point. Cross-game legs: parlay win prob = product of leg probs.
@@ -165,4 +165,5 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5) -> list[d
                 "sports": sorted({c.get("sport", "") for c in combo}),
             })
     out.sort(key=lambda x: x["model_prob"], reverse=True)
+    out = [p for p in out if p["model_prob"] >= min_prob]  # combined-prob floor; short/empty list is fine — never padded
     return out[:top_n]
