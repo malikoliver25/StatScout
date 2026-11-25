@@ -23,7 +23,7 @@ house_rules:
   nhl:
     exclude_shootout: true
 leagues:
-  slots_per_day: 4  # matches the 4 StartCalendarInterval entries in com.statscout.daily.plist (10:30/14:00/19:30/22:30 ET)
+  slots_per_day: 1  # matches the live plist (19:30 ET only) through Nov 30; set to 3 on Dec 1 with plist intervals 10:30/14:00/19:30 ET
   daily_sports: 7
   rotation:
   - basketball_nba
@@ -103,7 +103,7 @@ watchlist_events:
   # for baseball — would 422 the whole call when the season starts in March)
   sport: baseball_mlb
 weights:
-  matchup: 0.3519554359011203
-  context: 0.22600810704939323
-  roster_news: 0.20745364646791564
-  market_clv: 0.21458281058157075
+  matchup: 0.3570039611251669
+  context: 0.22531464938481008
+  roster_news: 0.20520740933095927
+  market_clv: 0.21247398015906377
