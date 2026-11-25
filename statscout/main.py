@@ -758,18 +758,6 @@ def run(cfg, notify=True):
             except Exception:
                 pass
             failures.append(_redact(f"events {sport}: {type(e).__name__} code={code} (odds-api) body={body!r} — falling back to free schedule"))
-            # diagnostic retry: drop kalshi first (not an Odds-API book; the only way to
-            # isolate it is one variable per run) — prizepicks/underdog stay, the props
-            # path consumes them (main.py watchlist filter). Logs which filter passes.
-            try:
-                _safe_books = ",".join(b for b in bookmakers.split(",") if b != "kalshi")
-                if _safe_books != bookmakers:
-                    _probe = odds_api.events(db, sport, _safe_books, markets=_mkts, budget=budget, cache_ok=False)
-                    failures.append(f"events {sport}: retry without kalshi -> {len(_probe) if _probe else 0} events")
-                    if _probe:
-                        events = _probe  # retried events flow into normal scoring below
-            except Exception as e2:
-                failures.append(_redact(f"events {sport}: safe-books retry failed code={getattr(e2, 'code', None)}"))
             if not events:
                 sched = _free_schedule_today(sport)
                 if sched:
@@ -1447,7 +1435,16 @@ def run(cfg, notify=True):
     deduped = sorted(best_by_event.values(), key=lambda c: c["model_prob"], reverse=True)[:10]  # cap 10, but fewer is fine — never pad
     final = deduped
     if not final and cands:
-        failures.append(f"no pick cleared min_edge={min_edge} — nothing shipped (no NO-EDGE-FLOOR fallback by policy)")
+        # name the filter that emptied the pool — min_edge vs min_model_prob vs price/stale differ
+        n_edge = sum(1 for c in cands if c["edge"] >= min_edge)
+        pool = [c for c in cands if c["edge"] >= min_edge]
+        n_mp = sum(1 for c in pool if c.get("model_prob", 0) >= (min_mp or 0))
+        if n_edge == 0:
+            failures.append(f"no pick cleared min_edge={min_edge} ({len(cands)} cands, all below edge) — nothing shipped")
+        elif n_mp == 0:
+            failures.append(f"no pick cleared min_model_prob={min_mp} ({n_edge} passed edge, 0 passed prob floor) — nothing shipped")
+        else:
+            failures.append(f"no pick survived price/stale filters ({n_mp} passed edge+prob) — nothing shipped")
     # Alternate lines for top FINAL picks (after selection/filtering)
     alt_cap = cfg.get("alt_lines_cap", 0)
     alt_spent = 0
