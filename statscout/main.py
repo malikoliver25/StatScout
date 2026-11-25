@@ -633,7 +633,16 @@ def run(cfg, notify=True):
     # later slots fall to cache/free automatically once the day's pace is spent — keys always reach the 1st.
     slots_per_day = cfg["leagues"].get("slots_per_day", 2)  # estimate only; not used to divide the pace
     day_pace = (remaining // days_left) if remaining is not None else None
-    day_remainder = max(0, day_pace - dbmod.daily_credits(db)) if day_pace is not None else None
+    # Server-side daily spend, derived from the remaining header: store remaining at the first
+    # run of each UTC day; spent_today = stored - remaining_now. The local ledger can't be used
+    # (it counts eu:/live: calls and historical spend, and dwarfs the pace at thin pools).
+    _today_key = "pace_day_" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    _stored = dbmod.meta_get(db, _today_key)
+    if remaining is not None and _stored is None:
+        dbmod.meta_set(db, _today_key, str(remaining))
+        _stored = str(remaining)
+    server_spent_today = max(0, int(float(_stored)) - remaining) if (remaining is not None and _stored) else 0
+    day_remainder = max(0, day_pace - server_spent_today) if day_pace is not None else None
     if per_run_allowance is not None and day_remainder is not None:
         run_share = min(per_run_allowance, day_remainder)
     elif per_run_allowance is not None:

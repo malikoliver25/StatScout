@@ -315,6 +315,16 @@ def daily_credits(db, day=None):
     ).fetchone()
     return row["c"] or 0.0
 
+def daily_credits_us(db, day=None):
+    """US-region credits only (excludes eu:/live: rows) — closest local proxy for the server-side
+    x-requests-remaining drain, which the pace math (remaining//days_left) is denominated in."""
+    day = day or time.strftime("%Y-%m-%d", time.gmtime())
+    row = db.execute(
+        "SELECT SUM(credits) AS c FROM credit_log WHERE date(ts,'unixepoch')=? AND market NOT LIKE 'eu:%' AND market NOT LIKE 'live:%'",
+        (day,),
+    ).fetchone()
+    return row["c"] or 0.0
+
 def monthly_credits(db, month=None):
     month = month or time.strftime("%Y-%m", time.gmtime())
     row = db.execute(
