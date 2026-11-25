@@ -65,7 +65,9 @@ watchlist_credit_cap: 24
 watchlist_events:
 - event: ''
   label: NBA
-  markets: player_points,player_rebounds,player_assists,player_threes_made,player_steals,player_blocks,player_points_rebounds_assists,player_points_rebounds
+  markets: player_points,player_rebounds,player_assists,player_steals,player_blocks,player_points_rebounds_assists,player_points_rebounds
+  # player_threes_made removed 2026-11-25: INVALID_MARKET on the event-level endpoint — one bad
+  # key 422s the WHOLE prop call (verified live), which is why NBA props never shipped
   sport: basketball_nba
 - event: ''
   label: WNBA
@@ -73,11 +75,13 @@ watchlist_events:
   sport: basketball_wnba
 - event: ''
   label: NFL
-  markets: player_passing_yards,player_passing_tds,player_receptions,player_rushing_yards,player_receiving_yards,player_anytime_td
+  markets: player_receptions,player_anytime_td
+  # passing/rushing/receiving yards+tds are INVALID_MARKET on the event endpoint (verified
+  # 2026-11-25) — one bad key 422s the whole call. Only receptions + anytime TD are valid.
   sport: americanfootball_nfl
 - event: ''
   label: NCAAF
-  markets: player_passing_yards,player_rushing_yards,player_receptions,player_receiving_yards,player_anytime_td
+  markets: player_receptions,player_anytime_td
   sport: americanfootball_ncaaf
 - event: ''
   label: NHL
@@ -85,7 +89,8 @@ watchlist_events:
   sport: icehockey_nhl
 - event: ''
   label: NCAAB
-  markets: player_points,player_rebounds,player_assists,player_threes_made,player_points_rebounds_assists
+  markets: player_points,player_rebounds,player_assists,player_points_rebounds_assists
+  # player_threes_made INVALID_MARKET on event endpoint (verified 2026-11-25)
   sport: basketball_ncaab
 - event: ''
   label: MLB
