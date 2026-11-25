@@ -23,7 +23,7 @@ house_rules:
   nhl:
     exclude_shootout: true
 leagues:
-  slots_per_day: 2  # launchd StartCalendarInterval count — keep in sync with com.statscout.daily.plist; bump to 4 on Dec 1 for year-round coverage
+  slots_per_day: 4  # matches the 4 StartCalendarInterval entries in com.statscout.daily.plist (10:30/14:00/19:30/22:30 ET)
   daily_sports: 7
   rotation:
   - basketball_nba
