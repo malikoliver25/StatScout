@@ -626,7 +626,7 @@ def run(cfg, notify=True):
     # run_cap = the DAY ceiling this run may push total daily spend to. _over_budget sums
     # daily_credits + cost against it, so it must be a ceiling, not a netted allowance.
     # Per-run share still bounds this run: this run may add at most per_run_allowance.
-    day_ceiling = budget  # after pacing: min(daily_cap, remaining//days_left)
+    day_ceiling = max(budget, dbmod.daily_credits(db))  # paced ceiling, but never below what's already spent today
     run_share = min(per_run_allowance, max(0, day_ceiling - dbmod.daily_credits(db))) if per_run_allowance is not None else max(0, day_ceiling - dbmod.daily_credits(db))
     run_cap = dbmod.daily_credits(db) + run_share  # ceiling for THIS run: today's spend + this run's allowance
     budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
