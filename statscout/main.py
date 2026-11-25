@@ -1532,8 +1532,10 @@ def run(cfg, notify=True):
     _prop_key = (lambda p: (p["edge"], p["model_prob"])) if rank_by == "edge" else (lambda p: (p["model_prob"], p["edge"]))
     dfs = sorted(prop_cands, key=_prop_key, reverse=True)[:10]  # cap 10, but fewer is fine — never pad; one best prop per player/market/line
     # Parlays from the already-filtered main picks + props (highest combined win chance wins);
-    # cross-league/cross-event by default, same-game legs allowed but SGP-haircut. Ranked by parlay win prob.
-    parlays = picks_mod.build_parlays(list(final) + list(dfs), max_legs=cfg.get("max_parlay_legs", 3), min_prob=cfg.get("min_parlay_prob", 0.25)) if (final or dfs) else []
+    # cross-league/cross-event by default, same-game legs allowed but SGP-haircut.
+    # LIVE legs excluded: in-play lines move against you between selection and placement.
+    parlay_pool = [c for c in list(final) + list(dfs) if not c.get("live")]
+    parlays = picks_mod.build_parlays(parlay_pool, max_legs=cfg.get("max_parlay_legs", 3), min_prob=cfg.get("min_parlay_prob", 0.25)) if parlay_pool else []
     # stop-loss enforcement: stateful circuit breaker. Losses are measured in *stake* units
     # (picks.stake from Kelly), not raw count, and the halt persists in the DB so the next
     # scheduled run doesn't reset it.
