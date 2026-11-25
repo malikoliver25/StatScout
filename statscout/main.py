@@ -632,7 +632,7 @@ def run(cfg, notify=True):
     # at a thin pool the floor would outrun the pace (42cr/6d: floor 12/day vs pace 7/day -> keys dead
     # ~Nov 28, days before the refresh). Below that threshold the floor drops to the raw per-slot pace
     # (may be 0 -> cache/free-slate only) so the pool always lasts to the 1st.
-    slots_per_day = 4  # launchd plist StartCalendarInterval entries; ponytail: hardcoded 4, matches the plist
+    slots_per_day = 2  # launchd plist StartCalendarInterval entries (12:45 + 20:45 EST); ponytail: hardcoded 2, matches the plist
     raw_pace_per_run = (remaining or 0) // days_left // slots_per_day if remaining is not None else None
     pace_per_run = (max(3, raw_pace_per_run) if 3 * slots_per_day <= (remaining or 0) // days_left else raw_pace_per_run) if remaining is not None else None
     if per_run_allowance is not None and pace_per_run is not None:
