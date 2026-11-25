@@ -627,11 +627,12 @@ def run(cfg, notify=True):
     # daily_credits + cost against it, so it must be a ceiling, not a netted allowance.
     # Per-run share still bounds this run: this run may add at most per_run_allowance.
     day_ceiling = max(budget, dbmod.daily_credits(db))  # paced ceiling, but never below what's already spent today
-    # Per-run env is an allowance for this run, bounded by the even monthly pace so the keys
-    # last to the 1st. BUT: the floor must cover the minimum useful spend (one slate 3cr +
-    # one watchlist prop call 7cr = 10) — flooring at 3 let slates through while every prop
-    # call (7cr) hit _over_budget and returned None, which is why props never shipped.
-    pace_per_run = max(10 if (remaining or 0) > 0 else 0, (remaining or 0) // days_left // 4) if remaining is not None else None
+    # Per-run allowance = even monthly pace split across the day's slots (remaining//days_left//slots),
+    # floored at 3 (one slate call) so a thin pool still gets one league's lines. No bigger floor:
+    # a 15cr floor x 4 slots = 60/day outruns the pace at any pool below 360 and burns the keys
+    # before the 1st. Props draw from whatever headroom remains after the slate (wl_reserve below).
+    slots_per_day = 4  # launchd plist StartCalendarInterval entries; ponytail: hardcoded 4, matches the plist
+    pace_per_run = max(3 if (remaining or 0) > 0 else 0, (remaining or 0) // days_left // slots_per_day) if remaining is not None else None
     if per_run_allowance is not None and pace_per_run is not None:
         run_share = min(per_run_allowance, pace_per_run)
     elif per_run_allowance is not None:
@@ -639,10 +640,12 @@ def run(cfg, notify=True):
     else:
         run_share = max(0, day_ceiling - dbmod.daily_credits(db))
     run_cap = dbmod.daily_credits(db) + run_share  # ceiling for THIS run: today's spend + this run's allowance
-    # Reserve watchlist prop credits BEFORE the slate loop: the slate (3cr/league) runs first and
-    # would otherwise consume the whole per-run headroom, leaving event_odds (2-7cr) to return
-    # None via _over_budget — props never shipped because of this ordering (spy-confirmed).
-    wl_reserve = min(cfg.get("watchlist_credit_cap", 24), max(0, run_cap - dbmod.daily_credits(db)))
+    # Reserve watchlist prop credits only from headroom BEYOND the slate minimum, so the slate
+    # (primary picks path) is never starved by the reservation itself.
+    wl_cost_total = sum(len(w.get("markets", "").split(",")) for w in cfg.get("watchlist_events", []) if w.get("markets"))
+    headroom = max(0, run_cap - dbmod.daily_credits(db))
+    slate_min = 15  # 5 active leagues x 3cr slate cost; ponytail: hardcoded 5, matches the 7-league rotation's daily_sports slice
+    wl_reserve = min(min(cfg.get("watchlist_credit_cap", 24), wl_cost_total), max(0, headroom - slate_min))
     slate_budget = run_cap - wl_reserve  # slate calls get the cap minus the watchlist reservation
     budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
     bookmakers = cfg["bookmakers"]
@@ -1268,6 +1271,7 @@ def run(cfg, notify=True):
             failures.append(_redact(f"watchlist {w.get('label')}: {e}"))
             continue
         if not data:
+            failures.append(f"watchlist {w.get('label')}: no paid prop data (budget-skip or empty books) — ESPN propBets fallback")
             # quota exhausted / no paid odds — ESPN free propBets for this event instead
             pb = []
             if w.get("event"):
@@ -1756,7 +1760,7 @@ def run(cfg, notify=True):
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
         if not ok:
             failures.append("Telegram self-test push failed (see telegram: log line above for HTTP status/body)")
-    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
+    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} parlays={len(parlays)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
     for f in failures[:15]:
         print("  failure:", f)
 
