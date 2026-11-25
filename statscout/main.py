@@ -641,10 +641,12 @@ def run(cfg, notify=True):
         run_share = max(0, day_ceiling - dbmod.daily_credits(db))
     run_cap = dbmod.daily_credits(db) + run_share  # ceiling for THIS run: today's spend + this run's allowance
     # Reserve watchlist prop credits only from headroom BEYOND the slate minimum, so the slate
-    # (primary picks path) is never starved by the reservation itself.
+    # (primary picks path) is never starved by the reservation itself. slate_min uses the
+    # configured rotation slice (todays is computed below at line 738 and needs the network
+    # probe; using cfg directly here avoids a second /sports call at budget time).
     wl_cost_total = sum(len(w.get("markets", "").split(",")) for w in cfg.get("watchlist_events", []) if w.get("markets"))
     headroom = max(0, run_cap - dbmod.daily_credits(db))
-    slate_min = 3 * len(_active_leagues_today(cfg["leagues"]["rotation"])[: cfg["leagues"]["daily_sports"]])  # 3cr/league x the leagues actually slated today (offseason ones filtered out by _active_leagues_today)
+    slate_min = 3 * len(cfg["leagues"]["rotation"][: cfg["leagues"]["daily_sports"]])  # 3cr/league x rotation slice (no-op vs 15 today: 5 of 7 leagues in season)
     wl_reserve = min(min(cfg.get("watchlist_credit_cap", 24), wl_cost_total), max(0, headroom - slate_min))
     slate_budget = run_cap - wl_reserve  # slate calls get the cap minus the watchlist reservation
     budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
