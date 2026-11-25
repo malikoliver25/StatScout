@@ -1236,7 +1236,13 @@ def run(cfg, notify=True):
                 _live_espn_by_sport.setdefault(c["sport"], []).append(e_eid)
     for sp, espn_ids in _live_espn_by_sport.items():
         _live_stats_by_sport[sp] = _live_stats(sp, espn_ids)
-    for w in cfg.get("watchlist_events", []):
+    # rotate which watchlist entries get first call each run (persisted offset, same pattern as
+    # pinnacle_offset) so one big entry (NBA 7cr) can't monopolize the daily watchlist budget
+    _wl_entries = cfg.get("watchlist_events", [])
+    _wl_off = int(dbmod.meta_get(db, "watchlist_offset") or 0) % len(_wl_entries) if _wl_entries else 0
+    _wl_order = _wl_entries[_wl_off:] + _wl_entries[:_wl_off] if _wl_entries else []
+    dbmod.meta_set(db, "watchlist_offset", (_wl_off + 1) % len(_wl_entries) if _wl_entries else 0)
+    for w in _wl_order:
         _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)  # hoisted: matched cand carries real "A vs B" teams
         if not w.get("event") and w.get("sport") in sport_events:
             w = dict(w, event=sport_events[w["sport"]])
