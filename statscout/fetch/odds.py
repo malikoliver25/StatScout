@@ -116,20 +116,20 @@ def _spend(db, sport, market, credits):
 
 
 def quota_remaining():
-    """Quota-free pre-flight: GET /sports once per key, return max remaining across keys."""
-    best = None
+    """Quota-free pre-flight: GET /sports once per key, return the SUM of remaining across
+    keys — the total spendable pool. (max would report one key's balance while the others
+    sit at 0, overstating the pool for pacing.)"""
+    total = 0
     keys = _KEYS or [ODDS_API_KEY]
     for key in keys:
         try:
             p = {"apiKey": key}
             body, remaining = _get_retry(f"{BASE}/sports/?{urllib.parse.urlencode(p)}", timeout=30)
             if remaining is not None:
-                r = int(remaining)
-                if best is None or r > best:
-                    best = r
+                total += int(remaining)
         except Exception:
             continue
-    return best
+    return total if keys else None
 
 
 def sports(db):
