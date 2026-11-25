@@ -1735,14 +1735,17 @@ def run(cfg, notify=True):
             "stake": kelly_stake_prop,
         })
     dbmod.commit(db)
-    # push warnings (pre-digest failures); retry any failure immediately so nothing is silently dropped
-    if failures and notify:
+    # push warnings (pre-digest failures); retry any failure immediately so nothing is silently dropped.
+    # Cache-only slots (run_share==0, no paid data this run) stay silent: no warnings/digests pushed,
+    # so unfunded intervals through Nov 30 don't spam Telegram until the pool funds them.
+    _funded = run_share > 0
+    if failures and notify and _funded:
         ok = telegram.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
         if not ok:
             failures.append("Telegram warnings push failed (see telegram: log line above for HTTP status/body)")
     if notify and quota_out:
         telegram.push("StatScout: Odds API quota exhausted", "All keys at x-requests-remaining=0 — no picks sent today (no fallback lines by design). Resets the 1st of the month; add another ODDS_API_KEYS entry for more headroom.", priority=5, tags="warning")
-    if notify:
+    if notify and _funded:
         if not telegram.digest(final):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes):
