@@ -649,7 +649,7 @@ def run(cfg, notify=True):
         run_share = per_run_allowance
     else:
         run_share = max(0, day_ceiling - dbmod.daily_credits(db))
-    run_cap = dbmod.daily_credits(db) + run_share  # ceiling for THIS run: today's spend + this run's allowance
+    run_cap = dbmod.daily_credits_us(db) + run_share  # ceiling for THIS run; US-region ledger matches the server-pool terms _over_budget checks
     budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
     # Reserve watchlist prop credits only from headroom BEYOND the slate minimum, so the slate
     # (primary picks path) is never starved by the reservation itself. slate_min uses the

@@ -27,10 +27,10 @@ _REMAINING_POOL = [None]  # mutable cell: quota_remaining()'s summed remaining, 
 
 def _over_budget(db, cost, budget):
     """True when the daily cap or monthly pool can't cover the call. `budget` is a RUN CAP:
-    run() passes daily_cap (the day ceiling), so daily_credits must be summed here for a
-    correct day-level check — the double-count bug was run() passing an already-netted figure,
-    fixed there by passing the ceiling instead."""
-    return dbmod.daily_credits(db) + cost > budget or dbmod.monthly_credits(db) + cost > MONTHLY_CAP()
+    run() passes a ceiling, so today's spend must be summed here. The DAILY branch uses
+    daily_credits_us (server-pool terms — eu:/live: rows don't drain x-requests-remaining);
+    the monthly branch uses the true server-side ceiling MONTHLY_CAP."""
+    return dbmod.daily_credits_us(db) + cost > budget or dbmod.monthly_credits(db) + cost > MONTHLY_CAP()
 
 
 class BudgetExceeded(Exception):
