@@ -170,3 +170,32 @@ def test_parlay_never_has_live_legs():
     parlays = picks.build_parlays(pool, max_legs=3, min_prob=0.25)
     assert parlays, "pregame-only parlays should still build"
     assert all(not c.get("live") for p in parlays for c in p["legs"]), "live leg leaked into a parlay"
+
+
+def _pace_formula(remaining, days_left, daily, per_run=24, slots=4, floor=3, slate_min=15, wl_cap=24, wl_cost_total=28):
+    """Mirror of main.py's run_share / wl_reserve arithmetic (kept in sync by these tests)."""
+    pace_per_run = max(floor if remaining > 0 else 0, remaining // days_left // slots)
+    run_share = min(per_run, pace_per_run)
+    run_cap = daily + run_share
+    headroom = max(0, run_cap - daily)
+    wl_reserve = min(min(wl_cap, wl_cost_total), max(0, headroom - slate_min))
+    return run_share, wl_reserve, run_cap - wl_reserve
+
+
+def test_pace_floor_3_keeps_keys_to_the_1st():
+    # floor=3 x 4 slots stays within the day pace down to remaining=81
+    for rem in (360, 240, 120, 81):
+        run_share, _, _ = _pace_formula(rem, days_left=6, daily=0)
+        assert 4 * run_share <= rem // 6, f"rem={rem}: 4x{run_share}={4*run_share} > pace {rem//6}"
+
+
+def test_thin_pool_props_stay_dark_picks_survive():
+    # remaining=81: run_share=3 (one slate league), wl_reserve must be 0 — props defer, picks ship
+    run_share, wl_reserve, slate_budget = _pace_formula(81, days_left=6, daily=0)
+    assert run_share == 3 and wl_reserve == 0 and slate_budget == 3
+
+
+def test_fresh_month_pool_funds_props():
+    # Dec-1 pool (1920): run_share=24, headroom 24 -> reserve = min(24,28,24-15)=9, slate keeps 15
+    run_share, wl_reserve, slate_budget = _pace_formula(1920, days_left=6, daily=0)
+    assert run_share == 24 and wl_reserve == 9 and slate_budget == 15

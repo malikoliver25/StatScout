@@ -644,7 +644,7 @@ def run(cfg, notify=True):
     # (primary picks path) is never starved by the reservation itself.
     wl_cost_total = sum(len(w.get("markets", "").split(",")) for w in cfg.get("watchlist_events", []) if w.get("markets"))
     headroom = max(0, run_cap - dbmod.daily_credits(db))
-    slate_min = 15  # 5 active leagues x 3cr slate cost; ponytail: hardcoded 5, matches the 7-league rotation's daily_sports slice
+    slate_min = 3 * len(_active_leagues_today(cfg["leagues"]["rotation"])[: cfg["leagues"]["daily_sports"]])  # 3cr/league x the leagues actually slated today (offseason ones filtered out by _active_leagues_today)
     wl_reserve = min(min(cfg.get("watchlist_credit_cap", 24), wl_cost_total), max(0, headroom - slate_min))
     slate_budget = run_cap - wl_reserve  # slate calls get the cap minus the watchlist reservation
     budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
