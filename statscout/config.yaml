@@ -56,6 +56,9 @@ pinnacle_cadence_min: 30
 pinnacle_pregame_min: 10
 pinnacle_region: eu
 props_min_edge: 0.04
+props_min_model_prob: 0.53  # prop model spread is small (matchup-only signal: mp tops out ~0.58),
+                             # so the game-level 0.56 floor kills every prop. 0.53 keeps a real
+                             # edge requirement without demanding game-pick confidence from a prop model.
 rank_by: win_prob
 sport_backfill_budget: 30
 steam_lag_min: 120
@@ -97,7 +100,7 @@ watchlist_events:
   markets: player_hits,player_total_bases,player_home_runs,player_runs_rbis,player_strikeouts
   sport: baseball_mlb
 weights:
-  matchup: 0.3111949732736517
-  context: 0.23178780112623212
-  roster_news: 0.22704387907095772
-  market_clv: 0.22997334652915843
+  matchup: 0.33322491434721835
+  context: 0.22858090269896758
+  roster_news: 0.2157874055840509
+  market_clv: 0.22240677736976308

@@ -1526,9 +1526,9 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     if max_prop_price is not None:
         prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) <= max_prop_price]  # was raw price only — now line-shopped
-    min_mp = cfg.get("min_model_prob")
+    min_mp = cfg.get("props_min_model_prob", cfg.get("min_model_prob"))
     if min_mp is not None:
-        prop_cands = [p for p in prop_cands if p.get("model_prob", 0.0) >= min_mp]  # same calibrated-prob floor as main picks
+        prop_cands = [p for p in prop_cands if p.get("model_prob", 0.0) >= min_mp]  # prop-specific floor; game-level min_model_prob is too high for the prop model's narrow spread
     elif rank_by != "edge":
         prop_cands = [p for p in prop_cands if p.get("model_prob", 0.5) >= 0.5]  # win_prob ranking: model is a win prob, must beat even-money; edge ranking keeps biggest gaps instead
     # dedup: one row per (player, market, line, side) at the BEST price — the book rows for the
