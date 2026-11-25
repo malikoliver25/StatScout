@@ -158,3 +158,15 @@ def test_kalshi_thin_market_does_not_vote():
         assert r2 is not None and abs(r2[1] - 0.685) < 1e-9, r2
     finally:
         validate._KALSHI_CACHE.pop("KXNFLGAME", None)
+
+
+def test_parlay_never_has_live_legs():
+    from statscout.engine import picks
+    pool = [
+        {"event_id": "e1", "side": "A", "price": -110, "model_prob": 0.6, "market": "h2h", "event_label": "A vs B", "sport": "basketball_nba"},
+        {"event_id": "e2", "side": "C", "price": -110, "model_prob": 0.6, "market": "h2h", "event_label": "C vs D", "sport": "basketball_nba"},
+        {"event_id": "e3", "side": "E", "price": -150, "model_prob": 0.9, "market": "h2h", "event_label": "E vs F", "sport": "basketball_nba", "live": True},
+    ]
+    parlays = picks.build_parlays(pool, max_legs=3, min_prob=0.25)
+    assert parlays, "pregame-only parlays should still build"
+    assert all(not c.get("live") for p in parlays for c in p["legs"]), "live leg leaked into a parlay"

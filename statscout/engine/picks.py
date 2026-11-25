@@ -132,11 +132,14 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob:
     """Build same- and cross-game parlays from a pool of already-filtered picks/props.
     pool items need: event_id, sport, side, price, model_prob (the market's own probability),
     market, event_label, point. Cross-game legs: parlay win prob = product of leg probs.
-    Same-game legs: SGP correlation haircut applies (probability AND payout). Ranked by
-    parlay model_prob (highest true win chance first), top_n returned."""
+    Same-game legs: SGP correlation haircut applies (probability AND payout). LIVE in-play
+    legs are always skipped (in-play lines move between selection and placement) — the
+    picks themselves still ship solo. Ranked by parlay model_prob (highest first), top_n."""
     import itertools
     legs_by_event = {}
     for c in pool:
+        if c.get("live"):
+            continue  # no live legs in parlays, from any caller
         legs_by_event.setdefault(c["event_id"], []).append(c)
     legs = []
     for ev, cs in legs_by_event.items():
