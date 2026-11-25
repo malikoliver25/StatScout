@@ -734,7 +734,10 @@ def run(cfg, notify=True):
             except Exception:
                 pass
         try:
-            _mkts = ("h2h", "spreads", "totals", "team_totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
+            events = []  # defined before any raise: the except handler reads it at line 770
+            _mkts = ("h2h", "spreads", "totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
+            # team_totals is event-level only: /sports/{sport}/odds/ rejects it with 422 INVALID_MARKET
+            # and kills the whole slate call. Team totals are fetched per-event downstream if needed.
             events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=budget, cache_ok=True)  # base 4cr/sport + 1cr per extra market key
             if not events and not quota_out:
                 # budget-spent cache window (odds_cache_min) may be too tight for off-hours slots —
@@ -748,13 +751,32 @@ def run(cfg, notify=True):
             failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget}) — no picks from this league, Odds API exhausted")
             continue  # exhausted budget ships nothing — the failure message is the notification
         except Exception as e:
-            failures.append(_redact(f"events {sport}: {type(e).__name__} (odds-api quota/key) — falling back to free schedule"))
-            sched = _free_schedule_today(sport)
-            if sched:
-                events = sched
-                failures.append(f"{sport}: {len(sched)} upcoming events from free schedule (paid call failed)")
-            else:
-                continue
+            code = getattr(e, "code", None)
+            body = ""
+            try:
+                body = e.read().decode()[:120]
+            except Exception:
+                pass
+            failures.append(_redact(f"events {sport}: {type(e).__name__} code={code} (odds-api) body={body!r} — falling back to free schedule"))
+            # diagnostic retry: drop kalshi first (not an Odds-API book; the only way to
+            # isolate it is one variable per run) — prizepicks/underdog stay, the props
+            # path consumes them (main.py watchlist filter). Logs which filter passes.
+            try:
+                _safe_books = ",".join(b for b in bookmakers.split(",") if b != "kalshi")
+                if _safe_books != bookmakers:
+                    _probe = odds_api.events(db, sport, _safe_books, markets=_mkts, budget=budget, cache_ok=False)
+                    failures.append(f"events {sport}: retry without kalshi -> {len(_probe) if _probe else 0} events")
+                    if _probe:
+                        events = _probe  # retried events flow into normal scoring below
+            except Exception as e2:
+                failures.append(_redact(f"events {sport}: safe-books retry failed code={getattr(e2, 'code', None)}"))
+            if not events:
+                sched = _free_schedule_today(sport)
+                if sched:
+                    events = sched
+                    failures.append(f"{sport}: {len(sched)} upcoming events from free schedule (paid call failed)")
+                else:
+                    continue
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
                "public_betting_pct": {}, **{k: v for k, v in ctx.items() if k == "cfbd_line_moves"}}  # keep NCAAF line-movement moves across the reset
         # Load public betting % from local file for RLM detection
@@ -1074,7 +1096,9 @@ def run(cfg, notify=True):
                         from datetime import datetime as _dt_lu
                         lu_dt = _dt_lu.fromisoformat(lu.replace("Z", "+00:00"))
                         age_min = (time.time() - lu_dt.timestamp()) / 60.0
-                        if age_min > 5 and not c.get("live"):
+                        # ponytail: 30min ceiling — pre-game lines age between slate fetch and scoring;
+                        # 5min marked every fresh API line stale and zeroed the pick pool (run3: 118->0)
+                        if age_min > 30 and not c.get("live"):
                             c["stale_odds"] = True
                             c["ctx"]["stale_odds_min"] = round(age_min, 1)
             except Exception:

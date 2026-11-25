@@ -15,9 +15,11 @@ from ..fetch import league_apis as la
 from ..fetch import espn as espn_fetch
 
 CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]  # local copy — score.py imports from here (circular otherwise)
-
 BIN_EDGES = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 1.00]
 MIN_SAMPLES = 5  # don't trust a bin until it has at least this many settled picks
+MIN_LEDGER = 100  # below this many settled picks the whole ledger is too thin to remap
+                  # model_prob (the 0.56 floor then gates on the model's own opinion, not a
+                  # noisy bin rate) — ponytail: 100 chosen so ~30-pick ledgers never remap
 
 
 def _bin_index(prob: float) -> int:
@@ -40,6 +42,8 @@ def calibrate(db, model_prob: float) -> float:
     ).fetchall()
     if not rows:
         return model_prob
+    if len(rows) < MIN_LEDGER:
+        return model_prob  # thin ledger: raw model_prob, not a per-bin empirical rate
 
     # accumulate per-bin wins/total
     wins = [0] * (len(BIN_EDGES) - 1)

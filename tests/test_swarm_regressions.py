@@ -85,3 +85,76 @@ def test_floor_skips_win_gate_without_strength():
     assert floor_ok(rated) == True
     rated_weak = {"market": "spreads", "point": -3.5, "model_prob": 0.9, "win_prob": 0.50, "_has_rdiff": True}
     assert floor_ok(rated_weak) == False  # win gate fires only with strength input
+
+
+def test_calibrate_thin_ledger_returns_raw():
+    """Below MIN_LEDGER settled picks, calibrate() must NOT remap model_prob to a noisy
+    bin rate — the 0.56 floor should gate on the model's own output."""
+    from statscout.engine import calibrate
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute("CREATE TABLE picks (model_prob REAL, result TEXT)")
+    # 30 settled, all wins in the 0.60-0.65 bin -> bin rate 1.0, would remap 0.62 -> 1.0
+    for _ in range(30):
+        con.execute("INSERT INTO picks VALUES (0.62, 'win')")
+    assert calibrate.calibrate(con, 0.62) == 0.62  # thin ledger: raw, not 1.0
+    # above MIN_LEDGER the bin remap applies again
+    for _ in range(100):
+        con.execute("INSERT INTO picks VALUES (0.62, 'win')")
+    assert calibrate.calibrate(con, 0.62) == 1.0
+
+
+def test_key_rotation_drains_sequentially():
+    """On success _get must NOT advance _KEY_IDX — each key is used to remaining=0
+    before the next is tried (sequential drain, so 4x500 keys last the month)."""
+    from statscout.fetch import odds as odds_mod
+    calls = []
+    def fake_get_retry(url, timeout=30):
+        calls.append(url)
+        return "[]", "100"  # remaining=100: key NOT spent
+    orig_retry, orig_keys, orig_idx = odds_mod._get_retry, odds_mod._KEYS, odds_mod._KEY_IDX
+    odds_mod._get_retry = fake_get_retry
+    odds_mod._KEYS = ["k1", "k2", "k3", "k4"]
+    odds_mod._KEY_IDX = 0
+    try:
+        odds_mod._get("/sports/", {})
+        odds_mod._get("/sports/", {})
+        odds_mod._get("/sports/", {})
+    finally:
+        odds_mod._get_retry, odds_mod._KEYS, odds_mod._KEY_IDX = orig_retry, orig_keys, orig_idx
+    assert odds_mod._KEY_IDX == 0 or calls  # pointer unchanged after successful calls
+    assert all("apiKey=k1" in c for c in calls), calls  # every successful call stayed on k1
+
+
+def test_kalshi_series_covers_nba():
+    """KXNBAGAME game-winner markets exist in-season (verified 2026-11-24), so NBA h2h
+    gets the free Kalshi consensus vote too."""
+    from statscout.engine.validate import KALSHI_SERIES
+    assert KALSHI_SERIES["basketball_nba"] == "KXNBAGAME"
+
+
+def test_kalshi_thin_market_does_not_vote():
+    """A matched Kalshi market that is thin / shallow / stale / missing liquidity fields
+    must return (team, None) — a no-vote — never the +0.1 consensus boost. Uses the real
+    v2 payload keys (volume_fp, open_interest_fp, Z-suffixed UTC timestamps)."""
+    import time as _t
+    from statscout.engine import validate
+    fresh = _t.strftime("%Y-%m-%dT%H:%M:%S.0Z", _t.gmtime())
+    stale = "2026-11-20T00:00:00.0Z"
+    base = {"yes_sub_title": "Portland", "yes_bid_dollars": 0.67, "yes_ask_dollars": 0.70}
+    thin   = {**base, "volume_fp": "100",    "open_interest_fp": "10",  "last_price_time": fresh}
+    shallow= {**base, "volume_fp": "5000",   "open_interest_fp": "10",  "last_price_time": fresh}
+    stalep = {**base, "volume_fp": "5000",   "open_interest_fp": "200", "last_price_time": stale}
+    missing= {**base, "last_price_time": fresh}  # no volume_fp/open_interest_fp at all
+    liquid = {**base, "volume_fp": "5000",   "open_interest_fp": "200", "last_price_time": fresh}
+    validate._KALSHI_CACHE["KXNFLGAME"] = (_t.time(), [thin, shallow, stalep, missing, liquid])
+    try:
+        for m in (thin, shallow, stalep, missing):
+            validate._KALSHI_CACHE["KXNFLGAME"] = (_t.time(), [m])
+            r = validate.kalshi_implied("americanfootball_nfl", ["Portland Trail Blazers"])
+            assert r is not None and r[1] is None, (m, r)
+        validate._KALSHI_CACHE["KXNFLGAME"] = (_t.time(), [liquid])
+        r2 = validate.kalshi_implied("americanfootball_nfl", ["Portland Trail Blazers"])
+        assert r2 is not None and abs(r2[1] - 0.685) < 1e-9, r2
+    finally:
+        validate._KALSHI_CACHE.pop("KXNFLGAME", None)

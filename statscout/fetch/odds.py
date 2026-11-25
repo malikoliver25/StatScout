@@ -12,7 +12,7 @@ from ..secrets import ODDS_API_KEY, odds_api_keys
 BASE = "https://api.the-odds-api.com/v4"
 
 _KEYS = odds_api_keys()
-_KEY_IDX = 0  # round-robin pointer into _KEYS
+_KEY_IDX = 0  # sequential-drain pointer into _KEYS: advances only when the current key is spent
 
 def MONTHLY_CAP():  # 480/key margin; shrinks when a 401/402 retires a key mid-process
     return 480 * len(_KEYS)
@@ -54,10 +54,10 @@ def _get_retry(url, timeout=30, tries=3):
 
 
 def _get(path, params, timeout=30):
-    """GET with automatic key rotation on 429 / quota-exhausted.
-
-    Rotates through all configured keys; raises BudgetExceeded only when every
-    key is spent, so the pipeline never stalls on a single dead key."""
+    """GET with sequential key drain: each configured key is used until it reports
+    remaining=0 (or 401/402/429), then the pointer advances — so 4 x 500-credit keys
+    last the whole month instead of round-robining and spreading the burn.
+    Raises BudgetExceeded only when every key is spent."""
     global _KEY_IDX
     keys = _KEYS or [ODDS_API_KEY]
     if not keys:
@@ -73,11 +73,11 @@ def _get(path, params, timeout=30):
         try:
             body, remaining = _get_retry(url, timeout=timeout)
             if remaining is not None and int(remaining) == 0:
-                # this key is spent; advance and try the next
+                # key spent AFTER this call: the body is still valid data — return it and
+                # advance the pointer so only the NEXT call moves to the next key
                 _KEY_IDX += 1
-                tried += 1
-                continue
-            _KEY_IDX = (_KEY_IDX + 1) % len(keys)  # advance round-robin on success
+                return body, remaining
+            # stay on this key — drain it to 0 before advancing (sequential, not round-robin)
             return body, remaining
         except Exception as e:
             code = getattr(e, "code", None)

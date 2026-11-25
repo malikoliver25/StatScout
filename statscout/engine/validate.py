@@ -16,11 +16,10 @@ KALSHI_SERIES = {
     "americanfootball_nfl": "KXNFLGAME",
     "americanfootball_ncaaf": "KXNCAAFGAME",
     "basketball_ncaab": "KXNCAAMBGAME",
+    "basketball_nba": "KXNBAGAME",   # verified 2026-11-24: open game-winner markets (e.g. KXNBAGAME-26NOV27GSWPOR-POR)
     "icehockey_nhl": "KXNHLGAME",
-    # NBA/WNBA/MLB intentionally absent: Kalshi has no game-winner series for them in-season —
-    # only spread/total ladders (KXNBASPREAD etc.) whose price is P(win by over X), NOT P(win),
-    # and KXNBA/KXMLB* are season futures. Ladder prices must never feed the h2h consensus vote.
-    # MLB/WNBA game series return in season; add keys then.
+    # WNBA/MLB: no in-season game-winner series — only spread/total ladders whose price is
+    # P(win by over X), NOT P(win); ladder prices must never feed the h2h consensus vote.
 }
 _KALSHI_CACHE = {}
 
@@ -29,8 +28,14 @@ def kalshi_implied(sport: str, team_names: list[str]):
     """Kalshi market-implied win prob for the side matching one of team_names, from the
     league's game-winner series. Returns (team, implied_mid) or None. Implied = (yes_bid +
     yes_ask)/2 — the bid/ask MIDPOINT (the two sides' asks sum to >1, so a bare ask biases
-    against every side). Cached 10min in-process + fetch_cache."""
+    against every side). Cached 10min in-process + fetch_cache.
+    Only markets with real depth and a recent trade can vote: a thin early line (tiny
+    open interest, stale last_price) must not move consensus — boost-only +0.1 on a
+    illiquid artifact would steer the strongest league's picks."""
     import time as _t
+    MIN_VOLUME = 1000        # contracts traded — below this the midpoint is an artifact
+    MIN_DEPTH = 50           # open contracts on the yes side — book must be two-sided
+    MAX_PRICE_AGE_S = 3600   # last trade must be within the hour
     series = KALSHI_SERIES.get(sport)
     if not series or not team_names:
         return None
@@ -67,6 +72,27 @@ def kalshi_implied(sport: str, team_names: list[str]):
         ns = _nt(sub)
         # match on city/nickname words: "Tampa Bay" -> want contains "tampa bay buccaneers"
         if ns in want or any(ns in w or w in ns for w in want if len(ns) >= 4 and len(w) >= 4):
+            # liquidity/freshness gate: thin or stale markets return (team, None) so the
+            # caller treats them as no-vote, never as agreement. v2 payload keys are the
+            # *_fp fixed-point fields; a MISSING field is unknown -> no vote, not 0.
+            try:
+                vol_raw = m.get("volume_fp", m.get("volume_24h_fp"))
+                oi_raw = m.get("open_interest_fp")
+                if vol_raw is None or oi_raw is None:
+                    return sub, None  # unknown liquidity — can't certify the line, no vote
+                vol = float(vol_raw)
+                depth = float(oi_raw)
+                lp_ts = m.get("last_price_time") or m.get("updated_time") or ""
+                if not lp_ts:
+                    lp_age = 1e18
+                else:
+                    import datetime as _dt
+                    lp_dt = _dt.datetime.fromisoformat(lp_ts.replace("Z", "+00:00"))  # API timestamps are UTC
+                    lp_age = _t.time() - lp_dt.timestamp()
+            except Exception:
+                return sub, None
+            if vol < MIN_VOLUME or depth < MIN_DEPTH or lp_age > MAX_PRICE_AGE_S:
+                return sub, None
             try:
                 bid = float(m.get("yes_bid_dollars"))
                 ask = float(m.get("yes_ask_dollars"))
