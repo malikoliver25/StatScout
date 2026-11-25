@@ -627,11 +627,11 @@ def run(cfg, notify=True):
     # daily_credits + cost against it, so it must be a ceiling, not a netted allowance.
     # Per-run share still bounds this run: this run may add at most per_run_allowance.
     day_ceiling = max(budget, dbmod.daily_credits(db))  # paced ceiling, but never below what's already spent today
-    # per-run env is an allowance for this run, but still bounded by the even monthly pace
-    # (remaining // days_left) so 4x24/slot can't outrun the real pool before the 1st.
-    # Without the pace bound, the monthly guard in _over_budget never fires in time
-    # (local ledger under-counts server spend) and keys 401/402 out early.
-    pace_per_run = max(3 if (remaining or 0) > 0 else 0, (remaining or 0) // days_left // 4) if remaining is not None else None
+    # Per-run env is an allowance for this run, bounded by the even monthly pace so the keys
+    # last to the 1st. BUT: the floor must cover the minimum useful spend (one slate 3cr +
+    # one watchlist prop call 7cr = 10) — flooring at 3 let slates through while every prop
+    # call (7cr) hit _over_budget and returned None, which is why props never shipped.
+    pace_per_run = max(10 if (remaining or 0) > 0 else 0, (remaining or 0) // days_left // 4) if remaining is not None else None
     if per_run_allowance is not None and pace_per_run is not None:
         run_share = min(per_run_allowance, pace_per_run)
     elif per_run_allowance is not None:
