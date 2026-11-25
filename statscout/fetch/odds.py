@@ -14,8 +14,12 @@ BASE = "https://api.the-odds-api.com/v4"
 _KEYS = odds_api_keys()
 _KEY_IDX = 0  # sequential-drain pointer into _KEYS: advances only when the current key is spent
 
-def MONTHLY_CAP():  # 480/key margin; shrinks when a 401/402 retires a key mid-process
-    return 480 * len(_KEYS)
+def MONTHLY_CAP():  # true server-side pool: set from quota_remaining()'s per-key sum at run
+    # start; falls back to 480/key estimate only when no header has been seen yet. The old
+    # 480*len(_KEYS) silently dropped as keys got retired (keys.pop) and never matched reality.
+    return _REMAINING_POOL[0] if _REMAINING_POOL[0] is not None else 480 * len(_KEYS)
+
+_REMAINING_POOL = [None]  # mutable cell so MONTHLY_CAP sees quota_remaining()'s sum
 
 
 def _over_budget(db, cost, budget):
@@ -129,6 +133,8 @@ def quota_remaining():
                 total += int(remaining)
         except Exception:
             continue
+    if keys:
+        _REMAINING_POOL[0] = total
     return total if keys else None
 
 
