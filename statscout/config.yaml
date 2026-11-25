@@ -98,7 +98,9 @@ watchlist_events:
   sport: basketball_ncaab
 - event: ''
   label: MLB
-  markets: player_hits,player_total_bases,player_home_runs,player_runs_rbis,player_strikeouts
+  markets: batter_hits,batter_total_bases,batter_home_runs,batter_hits_runs_rbis,pitcher_strikeouts
+  # MLB props are batter_*/pitcher_* families, NOT player_* (player_hits etc. are INVALID_MARKET
+  # for baseball — would 422 the whole call when the season starts in March)
   sport: baseball_mlb
 weights:
   matchup: 0.3519554359011203
