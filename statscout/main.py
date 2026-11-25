@@ -628,11 +628,13 @@ def run(cfg, notify=True):
     # Per-run share still bounds this run: this run may add at most per_run_allowance.
     day_ceiling = max(budget, dbmod.daily_credits(db))  # paced ceiling, but never below what's already spent today
     # Per-run allowance = even monthly pace split across the day's slots (remaining//days_left//slots),
-    # floored at 3 (one slate call) so a thin pool still gets one league's lines. No bigger floor:
-    # a 15cr floor x 4 slots = 60/day outruns the pace at any pool below 360 and burns the keys
-    # before the 1st. Props draw from whatever headroom remains after the slate (wl_reserve below).
+    # floored at 3 (one slate call) ONLY when the pace can afford it (3*slots <= remaining//days_left) —
+    # at a thin pool the floor would outrun the pace (42cr/6d: floor 12/day vs pace 7/day -> keys dead
+    # ~Nov 28, days before the refresh). Below that threshold the floor drops to the raw per-slot pace
+    # (may be 0 -> cache/free-slate only) so the pool always lasts to the 1st.
     slots_per_day = 4  # launchd plist StartCalendarInterval entries; ponytail: hardcoded 4, matches the plist
-    pace_per_run = max(3 if (remaining or 0) > 0 else 0, (remaining or 0) // days_left // slots_per_day) if remaining is not None else None
+    raw_pace_per_run = (remaining or 0) // days_left // slots_per_day if remaining is not None else None
+    pace_per_run = (max(3, raw_pace_per_run) if 3 * slots_per_day <= (remaining or 0) // days_left else raw_pace_per_run) if remaining is not None else None
     if per_run_allowance is not None and pace_per_run is not None:
         run_share = min(per_run_allowance, pace_per_run)
     elif per_run_allowance is not None:

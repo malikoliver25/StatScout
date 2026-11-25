@@ -199,3 +199,21 @@ def test_fresh_month_pool_funds_props():
     # Dec-1 pool (1920): run_share=24, headroom 24 -> reserve = min(24,28,24-15)=9, slate keeps 15
     run_share, wl_reserve, slate_budget = _pace_formula(1920, days_left=6, daily=0)
     assert run_share == 24 and wl_reserve == 9 and slate_budget == 15
+
+
+def _pace_per_run(remaining, days_left, slots=4):
+    """Mirror of main.py's pace_per_run (floor applies only when affordable)."""
+    if remaining is None:
+        return None
+    raw = remaining // days_left // slots
+    return max(3, raw) if 3 * slots <= remaining // days_left else raw
+
+
+def test_pace_floor_never_outruns_month():
+    # the floor may only apply when 3*slots <= remaining//days_left; below that, raw pace (pool lasts to the 1st)
+    for rem, days in [(42, 6), (24, 6), (12, 6), (72, 6), (360, 6), (2000, 31)]:
+        p = _pace_per_run(rem, days)
+        assert p * 4 <= max(rem // days, 1) or p == rem // days // 4, f"rem={rem}: {p}*4={p*4} > pace {rem//days}"
+    assert _pace_per_run(42, 6) == 1      # floor suppressed at thin pool
+    assert _pace_per_run(72, 6) == 3      # floor applies at threshold
+    assert _pace_per_run(2000, 31) == 16  # healthy pool, Dec 1
