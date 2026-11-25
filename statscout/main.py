@@ -1080,10 +1080,14 @@ def run(cfg, notify=True):
             c["opponent"] = next((t for t in teams if t != c["side"]), "")
             c["event_label"] = c.get("_teams", "")
             try:
-                lag = dbmod.book_lag_minutes(db, c["event_id"], c.get("market", "h2h"), c["side"])
+                lag = dbmod.book_lag_minutes(db, c["event_id"], c.get("market", "h2h"), c["side"], books=cfg.get("my_books"))
                 if lag is not None:
                     c["ctx"]["steam_lag_min"] = lag   # book-to-book last_update spread (UTC-corrected)
                     if lag > cfg.get("steam_lag_min", 120):
+                        # Only OUR books' lag counts: the eu-region Pinnacle CLV reference writes
+                        # rows with last_update from a separate eu call minutes/hours apart, and
+                        # its staleness says nothing about the US line's tradability (run24/25:
+                        # lag 131min from pinnacle alone marked all 28 fresh cands stale).
                         c["stale_odds"] = True  # a >2h spread means the slowest book's price is days old — the line is not tradable
                         c["ctx"]["stale_odds_min"] = f"lag {lag:.0f}min"
             except Exception:

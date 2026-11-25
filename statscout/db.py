@@ -221,20 +221,22 @@ def opening_snapshot(db, event_id, market, outcome):
         (event_id, market, outcome),
     ).fetchone()
 
-def book_lag_minutes(db, event_id, market, outcome):
-    """Measured lag: minutes between fastest and slowest book's last_update on the same line."""
-    stamps = [
-        r[0]
-        for r in db.execute(
-            """
+def book_lag_minutes(db, event_id, market, outcome, books=None):
+    """Measured lag: minutes between fastest and slowest book's last_update on the same line.
+    books: restrict to these book keys — pass my_books so the eu-region Pinnacle CLV reference
+    (written by separate eu calls, often minutes stale) can't inflate the lag and mark a fresh
+    US line stale."""
+    q = """
             SELECT MAX(last_update)
             FROM odds_snapshots
             WHERE event_id=? AND market=? AND outcome=?
-            GROUP BY book
-            """,
-            (event_id, market, outcome),
-        )
-    ]
+            """
+    args = [event_id, market, outcome]
+    if books:
+        q += f" AND book IN ({','.join('?' for _ in books)})"
+        args += list(books)
+    q += " GROUP BY book"
+    stamps = [r[0] for r in db.execute(q, args)]
     if len(stamps) < 2:
         return None
     parsed = []
