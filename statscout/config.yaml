@@ -23,7 +23,7 @@ house_rules:
   nhl:
     exclude_shootout: true
 leagues:
-  slots_per_day: 1  # matches the live plist (19:30 ET only) through Nov 30; set to 3 on Dec 1 with plist intervals 10:30/14:00/19:30 ET
+  slots_per_day: 3  # matches the 3 permanent StartCalendarInterval entries (10:30/14:00/19:30 ET); unfunded slots cost 0 credits under day-level pacing
   daily_sports: 7
   rotation:
   - basketball_nba
