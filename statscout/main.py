@@ -1735,9 +1735,9 @@ def run(cfg, notify=True):
             "stake": kelly_stake_prop,
         })
     dbmod.commit(db)
-    # push warnings (pre-digest failures); retry any failure immediately so nothing is silently dropped.
-    # Cache-only slots (run_share==0, no paid data this run) stay silent: no warnings/digests pushed,
-    # so unfunded intervals through Nov 30 don't spam Telegram until the pool funds them.
+    # Cache-only slots (run_share==0) stay quiet on the NOISE only: no fetch-warnings, no "no picks",
+    # no self-test ping. Digests/parlays stay ungated — cached lines <=15min old can still legitimately
+    # produce picks, and digest()/dfs_digest() already no-op when empty.
     _funded = run_share > 0
     if failures and notify and _funded:
         ok = telegram.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
@@ -1745,14 +1745,14 @@ def run(cfg, notify=True):
             failures.append("Telegram warnings push failed (see telegram: log line above for HTTP status/body)")
     if notify and quota_out:
         telegram.push("StatScout: Odds API quota exhausted", "All keys at x-requests-remaining=0 — no picks sent today (no fallback lines by design). Resets the 1st of the month; add another ODDS_API_KEYS entry for more headroom.", priority=5, tags="warning")
-    if notify and _funded:
+    if notify:
         if not telegram.digest(final):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes):
             failures.append("Telegram props digest push failed (see telegram: log line above for HTTP status/body)")
         if parlays and not telegram.parlay_digest(parlays):
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
-        if not final and not dfs and not quota_out:
+        if not final and not dfs and not quota_out and _funded:
             telegram.push("StatScout: no picks today", "All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.", priority=2)
         # Yesterday's graded results + rolling CLV, so the ledger is visible in Telegram
         settled = db.execute("SELECT result, units, clv_delta, market, sport FROM picks WHERE result IS NOT NULL ORDER BY ts DESC LIMIT 30").fetchall()
@@ -1780,9 +1780,10 @@ def run(cfg, notify=True):
             if not telegram.push("StatScout results", "\n".join(lines), priority=3):
                 failures.append("Telegram results push failed (see telegram: log line above for HTTP status/body)")
     # deliver any failures that accumulated during digest delivery before the self-test
-    if failures and notify:
+    # deliver any failures that accumulated during digest delivery before the self-test (funded runs only)
+    if failures and notify and _funded:
         ok = telegram.push("StatScout push failures", "\n".join(failures), priority=4, tags="warning")
-    if notify:
+    if notify and _funded:
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
         if not ok:
             failures.append("Telegram self-test push failed (see telegram: log line above for HTTP status/body)")
