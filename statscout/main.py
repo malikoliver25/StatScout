@@ -1094,7 +1094,7 @@ def run(cfg, notify=True):
         cands.extend(sport_cands)
     # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
     # the whole upcoming slate (NFL midweek = days out); those prices are stale by game time.
-    _today = datetime.datetime.now(datetime.timezone.utc).date()  # UTC date — runner local time IS UTC; matches the UTC-day credit logic
+    _today = datetime.datetime.now(datetime.timezone.utc).date()  # UTC date — credit ledger (db.daily_credits) is UTC-keyed via gmtime, so the window must be UTC too; machine local time (EST) is irrelevant here
     def _in_window(c):
         ct = c.get("commence_time") or ""
         if not ct:
