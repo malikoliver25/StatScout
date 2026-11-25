@@ -639,6 +639,11 @@ def run(cfg, notify=True):
     else:
         run_share = max(0, day_ceiling - dbmod.daily_credits(db))
     run_cap = dbmod.daily_credits(db) + run_share  # ceiling for THIS run: today's spend + this run's allowance
+    # Reserve watchlist prop credits BEFORE the slate loop: the slate (3cr/league) runs first and
+    # would otherwise consume the whole per-run headroom, leaving event_odds (2-7cr) to return
+    # None via _over_budget — props never shipped because of this ordering (spy-confirmed).
+    wl_reserve = min(cfg.get("watchlist_credit_cap", 24), max(0, run_cap - dbmod.daily_credits(db)))
+    slate_budget = run_cap - wl_reserve  # slate calls get the cap minus the watchlist reservation
     budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
     bookmakers = cfg["bookmakers"]
     quota_out = remaining is not None and remaining <= 0
@@ -748,7 +753,7 @@ def run(cfg, notify=True):
             _mkts = ("h2h", "spreads", "totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
             # team_totals is event-level only: /sports/{sport}/odds/ rejects it with 422 INVALID_MARKET
             # and kills the whole slate call. Team totals are fetched per-event downstream if needed.
-            events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=budget, cache_ok=True)  # base 4cr/sport + 1cr per extra market key
+            events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=slate_budget, cache_ok=True)  # slate gets run cap minus wl_reserve so watchlist prop calls (event_odds) aren't starved to None
             if not events and not quota_out:
                 # budget-spent cache window (odds_cache_min) may be too tight for off-hours slots —
                 # fall back to the FREE /events schedule (no credits) so the slate is never "empty"
