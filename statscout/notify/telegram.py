@@ -149,7 +149,7 @@ def parlay_digest(parlays: list[dict]) -> bool:
     for p in parlays:
         tag = " [SGP haircut]" if p.get("same_game") else ""
         leg_txt = " + ".join(
-            f"{c['side']} {c.get('market','')}" + (f" {c['point']:+.1f}" if c.get("point") is not None else "")
+            f"{c['side']} {_mkt_label(c.get('market','h2h'))}" + (f" {c['point']:+.1f}" if c.get("point") is not None else "")
             + f" @{(c.get('best_price') or c['price']):+.0f}" + (f" [{c.get('event_label') or ''}]" if c.get("event_label") else "")
             for c in p["legs"]
         )
