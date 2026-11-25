@@ -217,3 +217,30 @@ def test_pace_floor_never_outruns_month():
     assert _pace_per_run(42, 6) == 1      # floor suppressed at thin pool
     assert _pace_per_run(72, 6) == 3      # floor applies at threshold
     assert _pace_per_run(2000, 31) == 16  # healthy pool, Dec 1
+
+
+def _day_level_run_share(remaining, days_left, daily, per_run=24):
+    """Mirror of main.py's run_share: day-level pace remainder capped by per-run env."""
+    day_remainder = max(0, remaining // days_left - daily)
+    return min(per_run, day_remainder)
+
+
+def test_day_level_remainder_funds_early_slots_thin_pool():
+    # 42cr/6d: slot1 gets 7 (funds 3cr slate), slot2 gets 4, slot3 1, slot4 0 — day total 7 = pace, pool lasts
+    daily, rem, days = 0, 42, 6
+    spent = []
+    for _ in range(4):
+        rs = _day_level_run_share(rem, days, daily)
+        s = min(rs, 3)
+        spent.append(s); daily += s
+    assert spent == [3, 3, 1, 0] and daily == 7 == rem // days
+
+
+def test_day_level_remainder_dec1_four_slots():
+    # 2000/31d: slots get 24, 24, 16, 0 -> day 64 = pace exactly, all first 3 fund slates
+    daily, rem, days = 0, 2000, 31
+    shares = []
+    for _ in range(4):
+        rs = _day_level_run_share(rem, days, daily)
+        shares.append(rs); daily += min(rs, 54)
+    assert shares == [24, 24, 16, 0] and daily == 64 == rem // days

@@ -626,22 +626,22 @@ def run(cfg, notify=True):
     # run_cap = the DAY ceiling this run may push total daily spend to. _over_budget sums
     # daily_credits + cost against it, so it must be a ceiling, not a netted allowance.
     # Per-run share still bounds this run: this run may add at most per_run_allowance.
-    day_ceiling = max(budget, dbmod.daily_credits(db))  # paced ceiling, but never below what's already spent today
-    # Per-run allowance = even monthly pace split across the day's slots (remaining//days_left//slots),
-    # floored at 3 (one slate call) ONLY when the pace can afford it (3*slots <= remaining//days_left) —
-    # at a thin pool the floor would outrun the pace (42cr/6d: floor 12/day vs pace 7/day -> keys dead
-    # ~Nov 28, days before the refresh). Below that threshold the floor drops to the raw per-slot pace
-    # (may be 0 -> cache/free-slate only) so the pool always lasts to the 1st.
-    slots_per_day = 2  # launchd plist StartCalendarInterval entries (12:45 + 20:45 EST); ponytail: hardcoded 2, matches the plist
-    raw_pace_per_run = (remaining or 0) // days_left // slots_per_day if remaining is not None else None
-    pace_per_run = (max(3, raw_pace_per_run) if 3 * slots_per_day <= (remaining or 0) // days_left else raw_pace_per_run) if remaining is not None else None
-    if per_run_allowance is not None and pace_per_run is not None:
-        run_share = min(per_run_allowance, pace_per_run)
+    day_ceiling = max(budget, dbmod.daily_credits(db))  # paced day ceiling, never below today's spend
+    # Per-run allowance = the DAY-LEVEL pace remainder (remaining//days_left - daily_credits), capped by
+    # the per-run env. Dividing the day pace by slots starved slates at thin pools (42cr/6d/4 slots = 1cr,
+    # below the 3cr slate cost -> cache-only). Day-level remainder lets early slots fund full slates and
+    # later slots fall to cache/free automatically once the day's pace is spent — keys always reach the 1st.
+    slots_per_day = cfg["leagues"].get("slots_per_day", 2)  # estimate only; not used to divide the pace
+    day_pace = (remaining // days_left) if remaining is not None else None
+    day_remainder = max(0, day_pace - dbmod.daily_credits(db)) if day_pace is not None else None
+    if per_run_allowance is not None and day_remainder is not None:
+        run_share = min(per_run_allowance, day_remainder)
     elif per_run_allowance is not None:
         run_share = per_run_allowance
     else:
         run_share = max(0, day_ceiling - dbmod.daily_credits(db))
     run_cap = dbmod.daily_credits(db) + run_share  # ceiling for THIS run: today's spend + this run's allowance
+    budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
     # Reserve watchlist prop credits only from headroom BEYOND the slate minimum, so the slate
     # (primary picks path) is never starved by the reservation itself. slate_min uses the
     # configured rotation slice (todays is computed below at line 738 and needs the network

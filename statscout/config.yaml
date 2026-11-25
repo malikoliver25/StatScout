@@ -23,6 +23,7 @@ house_rules:
   nhl:
     exclude_shootout: true
 leagues:
+  slots_per_day: 2  # launchd StartCalendarInterval count — keep in sync with com.statscout.daily.plist; bump to 4 on Dec 1 for year-round coverage
   daily_sports: 7
   rotation:
   - basketball_nba
@@ -100,7 +101,7 @@ watchlist_events:
   markets: player_hits,player_total_bases,player_home_runs,player_runs_rbis,player_strikeouts
   sport: baseball_mlb
 weights:
-  matchup: 0.33322491434721835
-  context: 0.22858090269896758
-  roster_news: 0.2157874055840509
-  market_clv: 0.22240677736976308
+  matchup: 0.3519554359011203
+  context: 0.22600810704939323
+  roster_news: 0.20745364646791564
+  market_clv: 0.21458281058157075
