@@ -320,6 +320,10 @@ def final_scores(sport, event_id):
     cached = _SCORES_CACHE.get(sport)
     if cached is None:
         body, _ = _get(f"/sports/{sport}/scores/", {})  # no daysFrom -> 1cr, recent+completed
+        try:
+            _spend(None, sport, "scores", 1)  # log the 1cr so the ledger stays exact; db may be None in probes
+        except Exception:
+            pass
         cached = json.loads(body)
         _SCORES_CACHE[sport] = cached
     for ev in cached:

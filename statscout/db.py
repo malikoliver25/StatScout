@@ -162,6 +162,8 @@ def log_snapshot(db, event_id, sport, book, market, outcome, price, point, last_
     )
 
 def log_credit(db, sport, market, credits, ts=None):
+    if db is None:
+        db = _shared_db()  # same memoized connection the cache helpers use
     db.execute("INSERT INTO credit_log VALUES(?,?,?,?)", (ts or time.time(), sport, market, credits))
 
 def log_model_prob(db, event_id, market, outcome, model_prob, ts=None):
