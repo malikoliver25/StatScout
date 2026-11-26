@@ -136,7 +136,58 @@ def bluesky_signals(league_key, limit=25):
     except Exception:
         pass
     kw_re = re.compile(r"\b(?:" + "|".join(re.escape(k) + r"\b" for k in BSKY_SIGNAL_KW) + r")", re.I)
+    # cross-sport relevance: espn.com posts all sports; keep only posts naming a team/player in
+    # THIS league (else WNBA/NFL noise passes the keyword gate and reads as signal in the ledger)
+    try:
+        from . import espn as _espn
+        _team_words = set()
+        for t in (_espn.teams(league_key) or [])[:40]:
+            _dn = t.get("team", {}).get("displayName", "")
+            _ab = t.get("team", {}).get("abbreviation", "")
+            # drop generic city words entirely (new/york/san/los/st) so common words don't match every post
+            _city_parts = [p for p in _dn.split()[:-1] if p.lower() not in ("new", "york", "san", "los", "st")]
+            for w in re.findall(r"[A-Za-z]{3,}", " ".join(_city_parts + [_dn.split()[-1]])):
+                _team_words.add(w.lower())
+            if _ab and _ab.lower() not in ("no", "ok", "la", "ny", "st"):
+                _team_words.add(_ab.lower())  # skip 2-letter abbreviations that are common words (NO = Pelicans)
+        # player last names too — beat posts name players ("LeBron ruled out"), not teams.
+        # Skip surnames shared with other sports' stars (e.g. "williams" hits Serena Williams tennis
+        # noise) — keep a player word only if it doesn't appear in other leagues' rosters either.
+        try:
+            import os as _os
+            sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(__file__))))
+            from statscout.main import _player_stats as _ps
+            _mine = set()
+            for _p in (_ps(league_key) or {}):
+                _parts = _p.split()
+                if _parts:
+                    _mine.add(_parts[-1].lower())
+            _others = set()
+            for _lk in BSKY_ACCOUNTS:
+                if _lk == league_key:
+                    continue
+                try:
+                    for _p in (_ps(_lk) or {}):
+                        _parts = _p.split()
+                        if _parts:
+                            _others.add(_parts[-1].lower())
+                except Exception:
+                    continue
+            for _w in _mine:
+                if _w not in _others:
+                    _team_words.add(_w)
+            # always keep first names too (rarely collide cross-sport): "lebron" beats generic "james"
+            for _p in (_ps(league_key) or {}):
+                _parts = _p.split()
+                if len(_parts) >= 2:
+                    _team_words.add(_parts[0].lower())
+        except Exception:
+            pass
+        team_re = re.compile(r"\b(" + "|".join(re.escape(w) for w in sorted(_team_words, key=len, reverse=True)) + r")\b", re.I) if _team_words else None
+    except Exception:
+        team_re = None
     out = []
+
     try:
         for handle in BSKY_ACCOUNTS.get(league_key, [])[:3]:  # cap at 3 accounts/league — each is one HTTP call
             if not handle or not handle.replace('.', '').replace('_', '').isalnum():
@@ -149,7 +200,7 @@ def bluesky_signals(league_key, limit=25):
                 for item in d.get("feed", []):
                     p = item.get("post", {})
                     txt = (p.get("record", {}).get("text") or "").strip()
-                    if txt and kw_re.search(txt) and len(out) < limit:
+                    if txt and kw_re.search(txt) and (team_re is None or team_re.search(txt)) and len(out) < limit:
                         out.append({
                             "author": p.get("author", {}).get("handle", handle),
                             "text": txt[:300],
