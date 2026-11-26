@@ -154,11 +154,9 @@ def bluesky_signals(league_key, limit=25):
         # Skip surnames shared with other sports' stars (e.g. "williams" hits Serena Williams tennis
         # noise) — keep a player word only if it doesn't appear in other leagues' rosters either.
         try:
-            import os as _os
-            sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(__file__))))
-            from statscout.main import _player_stats as _ps
+            # use espn.player_season_stats directly (sibling fetch module — avoids importing main)
             _mine = set()
-            for _p in (_ps(league_key) or {}):
+            for _p in (_espn.player_season_stats(league_key) or {}):
                 _parts = _p.split()
                 if _parts:
                     _mine.add(_parts[-1].lower())
@@ -167,7 +165,7 @@ def bluesky_signals(league_key, limit=25):
                 if _lk == league_key:
                     continue
                 try:
-                    for _p in (_ps(_lk) or {}):
+                    for _p in (_espn.player_season_stats(_lk) or {}):
                         _parts = _p.split()
                         if _parts:
                             _others.add(_parts[-1].lower())
@@ -177,7 +175,7 @@ def bluesky_signals(league_key, limit=25):
                 if _w not in _others:
                     _team_words.add(_w)
             # always keep first names too (rarely collide cross-sport): "lebron" beats generic "james"
-            for _p in (_ps(league_key) or {}):
+            for _p in (_espn.player_season_stats(league_key) or {}):
                 _parts = _p.split()
                 if len(_parts) >= 2:
                     _team_words.add(_parts[0].lower())

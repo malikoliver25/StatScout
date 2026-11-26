@@ -273,10 +273,17 @@ def _map_days(days, fetch):
 @lru_cache(maxsize=4096)  # one scoreboard scan per (sport, event, label, around) per run
 def _final_scores(sport, event_id, event_label="", around=None):
     """Return (home_score, away_score) as floats, or None if not found/final.
-    Sources: ESPN scoreboard (NBA/WNBA/NCAAB/NFL/NCAAF), NHL api-web, MLB statsapi.
-    ESPN/NHL/MLB event IDs differ from Odds-API hex IDs, so ESPN matches by team names.
-    `around` = the pick's commence_time: scan ±3 days around it FIRST (1-7 calls, almost
-    always hits), then fall back to the wide 30/60d scan only on a miss."""
+    Sources: Odds-API /scores/ first (authoritative, ~1cr/sport/day — near-free), then
+    ESPN scoreboard (NBA/WNBA/NCAAB/NFL/NCAAF), NHL api-web, MLB statsapi.
+    ESPN/NHL/MLB event IDs differ from Odds-API hex IDs, so those match by team names.
+    `around` = the pick's commence_time: scan ±3 days around it FIRST, then wide fallback."""
+    try:
+        from ..fetch import odds as _odds
+        got = _odds.final_scores(sport, event_id, days_back=3)
+        if got is not None:
+            return got
+    except Exception:
+        pass
     if around:
         try:
             ct = datetime.fromisoformat(str(around).replace("Z", "+00:00"))

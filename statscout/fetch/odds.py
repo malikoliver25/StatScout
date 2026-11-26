@@ -308,3 +308,21 @@ def alternate_lines(
                     "point": outcome.get("point"),
                 })
     return out
+
+
+def final_scores(sport, event_id, days_back=3):
+    """Authoritative final score for an event from /scores/ (costs 1 credit per day scanned,
+    so days_back=3 ≈ 3cr/sport/day — near-free). Returns (home, away, completed) or None.
+    Keyed by the same hex event_id as picks, so no name matching needed."""
+    import json
+    body, _ = _get(f"/sports/{sport}/scores/", {"daysFrom": min(days_back, 3)})  # API caps daysFrom at 3 without historical tier
+    for ev in json.loads(body):
+        if ev.get("id") == event_id and ev.get("completed"):
+            scores = {s["name"]: s.get("score") for s in ev.get("scores") or []}
+            home, away = ev.get("home_team"), ev.get("away_team")
+            hs = scores.get(home)
+            as_ = scores.get(away)
+            if hs is None or as_ is None:
+                return None
+            return float(hs), float(as_), True
+    return None

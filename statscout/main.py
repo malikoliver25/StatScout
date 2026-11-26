@@ -529,6 +529,20 @@ def _redact(s: str) -> str:
     return s
 
 
+def public_fade_ok(c, pb_map, threshold=0.80):
+    """True unless public betting % on OUR side of a two-way market >= threshold (line inflated)."""
+    ep = (pb_map or {}).get(c.get("event_id"))
+    if not ep:
+        return True
+    side = (c.get("side_team") or c.get("side") or "")
+    teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
+    if len(teams) == 2:
+        pct = ep.get("away") if side == teams[1] else ep.get("home")  # teams = "home vs away" (main.py:1074 joins home first)
+        if pct is not None and pct >= threshold:
+            return False
+    return True
+
+
 def run(cfg, notify=True):
     os.environ.setdefault("ODDS_CACHE_MIN", str(cfg.get("odds_cache_min", 15)))
     db = dbmod.connect()
@@ -1462,19 +1476,8 @@ def run(cfg, notify=True):
     # market, the line is inflated by the public — drop the pick (no value on a lopsided public side).
     try:
         _pb_map = ctx.get("public_betting_pct") or {}
-        def _public_ok(c):
-            ep = _pb_map.get(c.get("event_id"))
-            if not ep:
-                return True
-            side = (c.get("side_team") or c.get("side") or "")
-            teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
-            if len(teams) == 2:
-                pct = ep.get("away") if side == teams[1] else ep.get("home")  # teams = "home vs away" (main.py:1074 joins home first)
-                if pct is not None and pct >= 0.80:
-                    return False
-            return True
         n_pub = len(eligible)
-        eligible = [c for c in eligible if _public_ok(c)]
+        eligible = [c for c in eligible if public_fade_ok(c, _pb_map)]
         if n_pub != len(eligible):
             print(f"FILTER after public-fade>=80%: {len(eligible)} (dropped {n_pub - len(eligible)})")
     except Exception:
