@@ -23,6 +23,7 @@ def MONTHLY_CAP():  # cumulative monthly spend ceiling = total pool (500/key) mi
     return 480 * len(_KEYS)
 
 _REMAINING_POOL = [None]  # mutable cell: quota_remaining()'s summed remaining, set at run start
+_SCORES_CACHE = {}  # per-sport /scores/ response for the process — 1cr/sport/run max
 
 
 def _over_budget(db, cost, budget):
@@ -310,13 +311,18 @@ def alternate_lines(
     return out
 
 
-def final_scores(sport, event_id, days_back=3):
-    """Authoritative final score for an event from /scores/ (costs 1 credit per day scanned,
-    so days_back=3 ≈ 3cr/sport/day — near-free). Returns (home, away, completed) or None.
-    Keyed by the same hex event_id as picks, so no name matching needed."""
+def final_scores(sport, event_id):
+    """Authoritative final score for an event from /scores/ with NO daysFrom param.
+    Measured cost: 1cr without daysFrom, 2cr with daysFrom=1..3 — so we omit it (1cr/call).
+    Per-sport response cached for the process, so grading N picks in one sport costs 1cr total.
+    Returns (home, away, completed) or None. Keyed by the same hex event_id as picks."""
     import json
-    body, _ = _get(f"/sports/{sport}/scores/", {"daysFrom": min(days_back, 3)})  # API caps daysFrom at 3 without historical tier
-    for ev in json.loads(body):
+    cached = _SCORES_CACHE.get(sport)
+    if cached is None:
+        body, _ = _get(f"/sports/{sport}/scores/", {})  # no daysFrom -> 1cr, recent+completed
+        cached = json.loads(body)
+        _SCORES_CACHE[sport] = cached
+    for ev in cached:
         if ev.get("id") == event_id and ev.get("completed"):
             scores = {s["name"]: s.get("score") for s in ev.get("scores") or []}
             home, away = ev.get("home_team"), ev.get("away_team")

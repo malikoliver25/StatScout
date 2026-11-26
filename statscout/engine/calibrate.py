@@ -279,7 +279,7 @@ def _final_scores(sport, event_id, event_label="", around=None):
     `around` = the pick's commence_time: scan ±3 days around it FIRST, then wide fallback."""
     try:
         from ..fetch import odds as _odds
-        got = _odds.final_scores(sport, event_id, days_back=3)
+        got = _odds.final_scores(sport, event_id)
         if got is not None:
             return got
     except Exception:
