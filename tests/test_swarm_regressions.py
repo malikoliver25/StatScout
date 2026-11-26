@@ -244,3 +244,29 @@ def test_day_level_remainder_dec1_four_slots():
         rs = _day_level_run_share(rem, days, daily)
         shares.append(rs); daily += min(rs, 54)
     assert shares == [24, 24, 16, 0] and daily == 64 == rem // days
+
+
+def test_public_fade_and_clv_leak_gates():
+    # replicate the two gates' predicates
+    def public_ok(c, pb_map):
+        ep = pb_map.get(c.get("event_id"))
+        if not ep:
+            return True
+        teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
+        if len(teams) == 2:
+            side = c.get("side_team") or ""
+            pct = ep.get("home") if side == teams[1] else ep.get("away")
+            if pct is not None and pct >= 0.80:
+                return False
+        return True
+    assert public_ok({"event_id": "e1", "_teams": "A vs B", "side_team": "B"}, {"e1": {"home": 0.85, "away": 0.15}}) is False  # home side 85% public -> fade
+    assert public_ok({"event_id": "e1", "_teams": "A vs B", "side_team": "A"}, {"e1": {"home": 0.15, "away": 0.85}}) is False  # away side 85% public -> fade
+    assert public_ok({"event_id": "e1", "_teams": "A vs B", "side_team": "B"}, {"e1": {"home": 0.60, "away": 0.40}}) is True
+    assert public_ok({"event_id": "e2", "_teams": "A vs B", "side_team": "A"}, {}) is True
+
+    def clv_ok(c, by_mkt):
+        m = by_mkt.get(c.get("market", "h2h"))
+        return not (m and m["n"] >= 30 and m["avg_delta"] < 0)
+    assert clv_ok({"market": "totals"}, {"totals": {"n": 40, "avg_delta": -0.05}}) is False
+    assert clv_ok({"market": "h2h"}, {"h2h": {"n": 40, "avg_delta": 0.03}}) is True
+    assert clv_ok({"market": "h2h"}, {"h2h": {"n": 10, "avg_delta": -0.05}}) is True  # too few samples

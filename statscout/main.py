@@ -1445,6 +1445,40 @@ def run(cfg, notify=True):
         print(f"FILTER after min_price={min_price}: {len(eligible)}")
     n_stale = sum(1 for c in eligible if c.get("stale_odds"))
     n_final = sum(1 for c in eligible if c.get("final"))
+    # CLV-leak filter: drop candidates in a market where the ledger shows we consistently lose
+    # CLV (avg_delta < 0 with enough samples) — free signal from our own closing-line history.
+    try:
+        _clv_by_mkt = (clv_mod.rolling_clv(db).get("by_market") or {})
+        def _clv_ok(c):
+            m = _clv_by_mkt.get(c.get("market", "h2h"))
+            return not (m and m["n"] >= 30 and m["avg_delta"] < 0)
+        n_clv = len(eligible)
+        eligible = [c for c in eligible if _clv_ok(c)]
+        if n_clv != len(eligible):
+            print(f"FILTER after clv-leak: {len(eligible)} (dropped {n_clv - len(eligible)})")
+    except Exception:
+        pass
+    # Public-fade gate: when public_betting.json shows >=80% of bets on OUR side of a two-way
+    # market, the line is inflated by the public — drop the pick (no value on a lopsided public side).
+    try:
+        _pb_map = ctx.get("public_betting_pct") or {}
+        def _public_ok(c):
+            ep = _pb_map.get(c.get("event_id"))
+            if not ep:
+                return True
+            side = (c.get("side_team") or c.get("side") or "")
+            teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
+            if len(teams) == 2:
+                pct = ep.get("away") if side == teams[1] else ep.get("home")  # teams = "home vs away" (main.py:1074 joins home first)
+                if pct is not None and pct >= 0.80:
+                    return False
+            return True
+        n_pub = len(eligible)
+        eligible = [c for c in eligible if _public_ok(c)]
+        if n_pub != len(eligible):
+            print(f"FILTER after public-fade>=80%: {len(eligible)} (dropped {n_pub - len(eligible)})")
+    except Exception:
+        pass
     eligible = [c for c in eligible if not c.get("stale_odds")]  # stale market data (>5min) -> drop, don't score
     eligible = [c for c in eligible if not c.get("final")]      # final games (started >3h ago) are never picks — even with fresh in-play last_update
     print(f"FILTER after stale-drop: {len(eligible) + n_final} (dropped {n_stale} stale, {n_final} final)")
