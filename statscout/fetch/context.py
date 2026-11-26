@@ -155,30 +155,30 @@ def bluesky_signals(league_key, limit=25):
         # noise) — keep a player word only if it doesn't appear in other leagues' rosters either.
         try:
             # use espn.player_season_stats directly (sibling fetch module — avoids importing main)
+            _stopwords = {"smart", "coach", "house", "court", "point", "guard", "alert", "link", "news", "team", "game", "play", "out", "new"}
             _mine = set()
             for _p in (_espn.player_season_stats(league_key) or {}):
                 _parts = _p.split()
-                if _parts:
-                    _mine.add(_parts[-1].lower())
+                if _parts and len(_parts[-1]) >= 5 and _parts[-1].lower() not in _stopwords:
+                    _mine.add(_parts[-1].lower())  # >=5 chars + stoplist: drops common-word surnames (smart, ball, fox...)
             _others = set()
-            for _lk in BSKY_ACCOUNTS:
+            for _lk in [k for k in BSKY_ACCOUNTS if k not in (league_key, "basketball_ncaab")]:  # skip slow NCAAB roster walk (~160s cold); fast leagues suffice for collisions
                 if _lk == league_key:
                     continue
                 try:
                     for _p in (_espn.player_season_stats(_lk) or {}):
                         _parts = _p.split()
-                        if _parts:
+                        if _parts and len(_parts[-1]) >= 5:
                             _others.add(_parts[-1].lower())
                 except Exception:
                     continue
             for _w in _mine:
                 if _w not in _others:
                     _team_words.add(_w)
-            # always keep first names too (rarely collide cross-sport): "lebron" beats generic "james"
             for _p in (_espn.player_season_stats(league_key) or {}):
                 _parts = _p.split()
-                if len(_parts) >= 2:
-                    _team_words.add(_parts[0].lower())
+                if len(_parts) >= 2 and len(_parts[0]) >= 5 and _parts[0].lower() not in _stopwords:
+                    _team_words.add(_parts[0].lower())  # first names >=5 chars + stoplist
         except Exception:
             pass
         team_re = re.compile(r"\b(" + "|".join(re.escape(w) for w in sorted(_team_words, key=len, reverse=True)) + r")\b", re.I) if _team_words else None
