@@ -939,3 +939,199 @@ def nba_lineup_net_rating(season=2027):
         return {}
 
 
+_TORVIK_FF_CACHE = {}
+
+
+def torvik_four_factors(year=None):
+    """NCAAB four factors per team from BartTorvik's free {year}_fffinal.csv.
+    Returns {normalized_team: {efg, efg_def, ftr, ftr_def, orp, drp, to, to_def}} (percents).
+    Cached 12h. {} on failure."""
+    import time as _t, csv as _csv, io as _io
+    if year is None:
+        import datetime as _dt
+        year = _dt.datetime.now(_dt.timezone.utc).year
+    cached = _TORVIK_FF_CACHE.get(year)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"torvik_ff:{year}", 43200)
+        if pv:
+            _TORVIK_FF_CACHE[year] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        from ..engine.calibrate import _normalize_team as _nt
+        req = urllib.request.Request(f"https://barttorvik.com/{year}_fffinal.csv", headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            rows = list(_csv.DictReader(_io.StringIO(r.read().decode())))
+        out = {}
+        for x in rows:
+            t = x.get("TeamName")
+            if not t:
+                continue
+            def _f(k):
+                try:
+                    return float(x.get(k))
+                except (TypeError, ValueError):
+                    return None
+            out[_nt(t)] = {
+                "efg": _f("eFG%"), "efg_def": _f("eFG% Def"), "ftr": _f("FTR"), "ftr_def": _f("FTR Def"),
+                "orp": _f("OR%"), "drp": _f("DR%"), "to": _f("TO%"), "to_def": _f("TO% Def."),
+            }
+        _TORVIK_FF_CACHE[year] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"torvik_ff:{year}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+_MP_LINES_CACHE = {}
+
+
+def moneypuck_lines(season=2026):
+    """NHL 5v5 line-combination xG from MoneyPuck's free lines.csv (seasonSummary).
+    Returns {team_abbr: {"xg_pct": float, "icetime_share": float}} aggregated over the
+    team's top lines by icetime. Cached 12h. {} on failure."""
+    import time as _t, csv as _csv, io as _io
+    cached = _MP_LINES_CACHE.get(season)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"mp_lines:{season}", 43200)
+        if pv:
+            _MP_LINES_CACHE[season] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(
+            f"https://moneypuck.com/moneypuck/playerData/seasonSummary/{season}/regular/lines.csv",
+            headers={"User-Agent": "statscout/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:
+            rows = [x for x in _csv.DictReader(_io.StringIO(r.read().decode())) if x.get("situation") == "5on5"]
+        by_team = {}
+        for x in rows:
+            team = (x.get("team") or "").strip()
+            icetime = x.get("icetime")
+            xgp = x.get("xGoalsPercentage")
+            if not team or icetime is None or xgp is None:
+                continue
+            try:
+                ic, xp = float(icetime), float(xgp)
+            except ValueError:
+                continue
+            by_team.setdefault(team, []).append((ic, xp))
+        out = {}
+        for team, pairs in by_team.items():
+            pairs.sort(reverse=True)
+            top = pairs[:3]  # top-3 lines by icetime
+            tot = sum(p[0] for p in top)
+            if tot > 0:
+                out[team] = {"xg_pct": round(sum(p[0] * p[1] for p in top) / tot, 3), "icetime_share": round(tot, 0)}
+        _MP_LINES_CACHE[season] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"mp_lines:{season}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+_SAVANT_BATTER_CACHE = {}
+
+
+def savant_batter_quality(season=2026):
+    """MLB batter quality from Baseball Savant's free statcast + percentile leaderboards.
+    Returns {normalized 'first last': {xwoba, xba, hard_hit_pct, barrel_pct, whiff_pct}}.
+    Cached 12h. {} on failure."""
+    import time as _t, csv as _csv, io as _io
+    ck = season
+    cached = _SAVANT_BATTER_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"savant_batter:{season}", 43200)
+        if pv:
+            _SAVANT_BATTER_CACHE[ck] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        from ..engine.calibrate import _normalize_team as _nt
+        def _fetch(url):
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=25) as r:
+                return list(_csv.DictReader(_io.StringIO(r.read().decode().lstrip("\ufeff"))))
+        statcast = _fetch(f"https://baseballsavant.mlb.com/leaderboard/statcast?type=batter&year={season}&csv=true")
+        pct = _fetch(f"https://baseballsavant.mlb.com/leaderboard/percentile-rankings?type=batter&year={season}&csv=true")
+        # xwoba/xba live on the expected_statistics leaderboard (statcast leaderboard has barrels/ev only)
+        exp_stats = _fetch(f"https://baseballsavant.mlb.com/leaderboard/expected_statistics?type=batter&year={season}&csv=true")
+        exp_by_name = {}
+        for x in exp_stats:
+            nm = (x.get("last_name, first_name") or "").strip().strip('"')
+            if "," in nm:
+                ln2, fn2 = [p.strip() for p in nm.split(",", 1)]
+                exp_by_name[f"{fn2} {ln2}".lower()] = x
+        pct_by_name = {}
+        for x in pct:
+            nm = (x.get("player_name") or "").strip().strip('"')
+            if nm:
+                pct_by_name[nm.lower()] = x
+        out = {}
+        for x in statcast:
+            nm = (x.get("last_name, first_name") or "").strip().strip('"')
+            if "," in nm:
+                ln, fn = [p.strip() for p in nm.split(",", 1)]
+            else:
+                ln, fn = nm, ""
+            if not (ln and fn):
+                continue
+            key = _nt(f"{fn} {ln}")
+            def _f(k):
+                try:
+                    return float(x.get(k))
+                except (TypeError, ValueError):
+                    return None
+            entry = {"xwoba": None, "xba": None, "barrels": _f("barrels"), "brl_pct": _f("brl_percent"), "ev50": _f("ev50")}
+            ep = exp_by_name.get(f"{fn} {ln}".lower())
+            if ep:
+                def _pf2(k):
+                    try:
+                        return float(ep.get(k))
+                    except (TypeError, ValueError):
+                        return None
+                entry["xwoba"] = _pf2("est_woba")
+                entry["xba"] = _pf2("est_ba")
+            p = pct_by_name.get(f"{fn} {ln}".lower())
+            if p:
+                def _pf(k):
+                    try:
+                        return float(p.get(k))
+                    except (TypeError, ValueError):
+                        return None
+                entry["hard_hit_pct"] = _pf("hard_hit_percent")
+                entry["whiff_pct"] = _pf("whiff_percent")
+                entry["exit_velo"] = _pf("exit_velocity")
+            out[key] = entry
+        _SAVANT_BATTER_CACHE[ck] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"savant_batter:{season}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+

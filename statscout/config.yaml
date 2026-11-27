@@ -102,7 +102,7 @@ watchlist_events:
   # for baseball — would 422 the whole call when the season starts in March)
   sport: baseball_mlb
 weights:
-  matchup: 0.3763304852395615
-  context: 0.22221435998584074
-  roster_news: 0.1964783794583
-  market_clv: 0.2049767753162979
+  matchup: 0.37830949396212304
+  context: 0.22188732113759643
+  roster_news: 0.1955817443380629
+  market_clv: 0.20422144056221747

@@ -30,6 +30,9 @@ jobs = [
     ("nfl_team_epa", lambda: la.nfl_team_epa(int(nfl_season))),
     ("statcast_pitcher_xwoba", lambda: la.statcast_xwoba(int(year), "pitcher")),
     ("statcast_batter_xwoba", lambda: la.statcast_xwoba(int(year), "batter")),
+    ("torvik_four_factors", lambda: la.torvik_four_factors(int(torvik_year))),
+    ("moneypuck_lines", lambda: la.moneypuck_lines(int(nhl_season))),
+    ("savant_batter_quality", lambda: la.savant_batter_quality(int(year))),
 ]
 for name, fn in jobs:
     try:

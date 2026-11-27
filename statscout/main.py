@@ -890,6 +890,15 @@ def run(cfg, notify=True):
                             _avg = sum(_ext_def.values()) / len(_ext_def)
                             _ext_def = {t: round(v / max(1.0, _avg), 3) for t, v in _ext_def.items()}
                         _ext_src = "torvik"
+                        # four factors (efg/to/oreb/ftr offense+defense) attached per team
+                        try:
+                            _ff = _la_ext.torvik_four_factors(2026)
+                            for t in slate_teams:
+                                nt = _normalize_team(t)
+                                if nt in _ff and nt in raw_hist:
+                                    raw_hist[nt][1]["four_factors"] = _ff[nt]
+                        except Exception:
+                            pass
                     elif sport == "icehockey_nhl":
                         # MoneyPuck 5v5 xG differential, keyed by 3-letter code — map ESPN
                         # displayName -> abbr via espn.teams, then normalize for lookup
@@ -898,6 +907,18 @@ def run(cfg, notify=True):
                         mp = _la_ext.moneypuck_team_xg(2026)
                         _ext_def = {_normalize_team(t): mp[abbr_by_norm[_normalize_team(t)]] for t in slate_teams if _normalize_team(t) in abbr_by_norm and abbr_by_norm[_normalize_team(t)] in mp}
                         _ext_src = "moneypuck_xg"
+                        # secondary NHL signal: top line-combo xG% (moneypuck lines.csv) — attach
+                        # as team_strength-style context so score.py can read it per team
+                        try:
+                            _lines = _la_ext.moneypuck_lines(2026)
+                            if _lines:
+                                _ab = {v: k for k, v in abbr_by_norm.items()}
+                                for t in slate_teams:
+                                    ab = abbr_by_norm.get(_normalize_team(t), "")
+                                    if ab in _lines:
+                                        raw_hist.setdefault(_normalize_team(t), (t, {}))[1].setdefault("line_xg_pct", _lines[ab]["xg_pct"])
+                        except Exception:
+                            pass
                     elif sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
                         # nflverse EPA/play: epa_def > 0 = good defense. Convert to the
                         # def_rating ratio scale via z-score around the league mean.
@@ -1071,6 +1092,13 @@ def run(cfg, notify=True):
                         # overkill — attach the whole map and let score.py look up by name
                         for ev in events:
                             ev.setdefault("game", {})["pitcher_xwoba_map"] = xw
+                except Exception:
+                    pass
+                try:
+                    bq = _la.savant_batter_quality(2026)
+                    if bq:
+                        for ev in events:
+                            ev.setdefault("game", {})["batter_quality_map"] = bq
                 except Exception:
                     pass
             except Exception:
