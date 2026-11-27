@@ -336,3 +336,40 @@ def final_scores(sport, event_id):
                 return None
             return float(hs), float(as_), True
     return None
+
+
+def odds_history(db, sport, event_id, bookmakers, markets=("h2h", "spreads", "totals"), date=None, budget=15, credits=10):
+    """GET /v4/historical/sports/{sport}/events/{event_id}/odds — official v4 historical path
+    (per the-odds-api samples-python historical_event_odds.py). `date` pins the snapshot
+    (ISO timestamp, e.g. the event's open time) so the open line is reproducible.
+    NOTE: historical odds are a PAID-plan feature; on the free tier this 402s and the
+    caller's BudgetExceeded handler skips it — snapshots never land, CLV stays Pinnacle-based.
+    Budget-guarded; snapshots log as book="{book}:open" for opening_snapshot()/CLV."""
+    if _over_budget(db, credits, budget):
+        return None
+    params = {"bookmakers": ",".join(bookmakers), "markets": ",".join(markets), "regions": "us"}
+    if date:
+        params["date"] = date
+    # spend is logged AFTER a successful response: on the free tier this 402s and must NOT
+    # burn local ledger credits (the server never charged them)
+    body, _ = _get(f"/historical/sports/{sport}/events/{event_id}/odds", params)
+    _spend(db, sport, "hist:" + ",".join(markets), credits)
+    import json
+    data = json.loads(body)
+    for bm in data.get("bookmakers", []):
+        for market in bm.get("markets", []):
+            for out in market.get("outcomes", []):
+                dbmod.log_snapshot(
+                    db,
+                    event_id,
+                    sport,
+                    f"{bm['key']}:open",
+                    market["key"],
+                    out["name"],
+                    out.get("price"),
+                    out.get("point"),
+                    market.get("last_update"),
+                    data.get("commence_time"),
+                )
+    dbmod.commit(db)
+    return data

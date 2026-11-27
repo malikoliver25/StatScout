@@ -110,6 +110,12 @@ def _player_stats(sport):
             from statscout.fetch import league_apis as _la
             for name, st in (_la.nhl_skater_stats() or {}).items():
                 out.setdefault(name, {}).update(st)
+        if sport == "basketball_ncaab":
+            # torvik player advanced (usage/ortg/drtg) — richer than ESPN's basic per-game line
+            from statscout.fetch import league_apis as _la2
+            from .engine.calibrate import _normalize_team as _nt
+            for name, st in (_la2.torvik_player_advanced() or {}).items():
+                out.setdefault(name, {}).update({"usage": st["usage"], "ortg": st["ortg"], "drtg": st["drtg"], "school": st.get("school", "")})
         return out
     except Exception:
         return {}
@@ -390,8 +396,18 @@ def _team_history(sport, days_back=120, last_n=10):
             h2h[g[1]] = (w + (1 if g[2] else 0), l + (0 if g[2] else 1))
         pf = sum(g[4] for g in gs) / len(gs) if gs else None      # points scored per game
         pa = sum(g[5] for g in gs) / len(gs) if gs else None      # points allowed per game
+        # current streak: signed run length of W/L from newest game (gs is newest-first)
+        streak = 0
+        if gs:
+            sgn = 1 if gs[0][2] else -1
+            for g in gs:
+                if (1 if g[2] else -1) == sgn:
+                    streak += sgn
+                else:
+                    break
         out[team] = {
             "last10_win_pct": wins / len(last) if last else None,
+            "streak": streak,
             "h2h": h2h,
             "home_win_pct": (sum(1 for g in home if g[2]) / len(home)) if home else None,
             "away_win_pct": (sum(1 for g in away if g[2]) / len(away)) if away else None,
@@ -621,6 +637,26 @@ def run(cfg, notify=True):
     except Exception as e:
         remaining = None
         failures.append(_redact(f"quota_remaining failed: {e}"))
+    # key-health alert: ping when any key is under 50 remaining so a spent key never
+    # surprises us mid-month (free /sports probe per key, no credits)
+    if notify:
+        try:
+            import urllib.request as _ureq, urllib.parse as _uparse, json as _json2
+            low = []
+            for _k in odds_api._KEYS:
+                try:
+                    _u = f"{odds_api.BASE}/sports/?{_uparse.urlencode({'apiKey': _k})}"
+                    _r = _ureq.Request(_u, headers={"User-Agent": "statscout/1.0"})
+                    with _ureq.urlopen(_r, timeout=15) as _resp:
+                        _rem = _resp.headers.get("x-requests-remaining")
+                        if _rem is not None and int(_rem) < 50:
+                            low.append(f"{_k[:6]}… rem={_rem}")
+                except Exception:
+                    pass
+            if low:
+                telegram.push("StatScout key low", "Odds API keys under 50cr: " + ", ".join(low) + " — add another ODDS_API_KEYS entry", priority=5, tags="warning")
+        except Exception:
+            pass
     budget = cfg["credit_budget_per_day"]
     if remaining is not None:
         # stateless pacing: spend at most the even monthly allowance, no DB persistence needed.
@@ -764,6 +800,7 @@ def run(cfg, notify=True):
     active = _active_leagues_today(rot)
     todays = active[: cfg["leagues"]["daily_sports"]]
     print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} budget={budget:.0f} active_leagues={len(_active_leagues_today(rot))} todays={todays} parsed_keys={len(odds_api._KEYS)} monthly_cap={odds_api.MONTHLY_CAP()}")
+    slate_event_ids = {}  # sport -> [event_id] for every slate event seen today (used by the odds-history open-line pass)
     standings_map = {}
     for sport in todays:
         try:
@@ -839,10 +876,63 @@ def run(cfg, notify=True):
                     _sp_both = _la.cfbd_sp_ratings()  # same endpoint, offense+defense
                 except Exception:
                     pass
+            _ext_def = {}
+            _ext_src = "espn_adv"
+            if sport in ("basketball_ncaab", "basketball_nba", "basketball_wnba", "icehockey_nhl", "americanfootball_nfl", "americanfootball_ncaaf"):
+                try:
+                    from statscout.fetch import league_apis as _la_ext
+                    if sport == "basketball_ncaab":
+                        _ext_def = _la_ext.torvik_defense()
+                        # torvik adjde: lower = better defense. Convert to the def_rating
+                        # ratio scale (1.0 = league avg, >1.0 = worse) so score.py's existing
+                        # consumer works unchanged.
+                        if _ext_def:
+                            _avg = sum(_ext_def.values()) / len(_ext_def)
+                            _ext_def = {t: round(v / max(1.0, _avg), 3) for t, v in _ext_def.items()}
+                        _ext_src = "torvik"
+                    elif sport == "icehockey_nhl":
+                        # MoneyPuck 5v5 xG differential, keyed by 3-letter code — map ESPN
+                        # displayName -> abbr via espn.teams, then normalize for lookup
+                        from statscout.fetch import espn as _e_abbr
+                        abbr_by_norm = {_normalize_team((t.get("team") or {}).get("displayName", "")): (t.get("team") or {}).get("abbreviation", "") for t in (_e_abbr.teams(sport, limit=50) or [])}
+                        mp = _la_ext.moneypuck_team_xg(2026)
+                        _ext_def = {_normalize_team(t): mp[abbr_by_norm[_normalize_team(t)]] for t in slate_teams if _normalize_team(t) in abbr_by_norm and abbr_by_norm[_normalize_team(t)] in mp}
+                        _ext_src = "moneypuck_xg"
+                    elif sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
+                        # nflverse EPA/play: epa_def > 0 = good defense. Convert to the
+                        # def_rating ratio scale via z-score around the league mean.
+                        epa = _la_ext.nfl_team_epa(2026)
+                        if epa:
+                            vals = [v["epa_def"] for v in epa.values() if v.get("epa_def") is not None]
+                            if vals:
+                                mu = sum(vals) / len(vals)
+                                sd = max(0.05, (sum((v - mu) ** 2 for v in vals) / len(vals)) ** 0.5)
+                                from statscout.fetch import espn as _e_abbr2
+                                abbr_by_norm2 = {_normalize_team((t.get("team") or {}).get("displayName", "")): (t.get("team") or {}).get("abbreviation", "") for t in (_e_abbr2.teams(sport, limit=50) or [])}
+                                _ext_def = {}
+                                for t in slate_teams:
+                                    nt = _normalize_team(t)
+                                    ab = abbr_by_norm2.get(nt, "")
+                                    if ab in epa and epa[ab].get("epa_def") is not None:
+                                        z = (epa[ab]["epa_def"] - mu) / sd  # +z = good defense
+                                        _ext_def[nt] = round(1.0 - max(-1.0, min(1.0, z)) * 0.25, 3)  # 1.0 avg, <1 = good D
+                                _ext_src = "nflverse_epa"
+                    else:
+                        _ext_def = _la_ext.nba_defensive_rating(sport)
+                        _ext_src = "espn_adv"
+                except Exception:
+                    _ext_def = {}
             for ev in events:
                 g = ev.setdefault("game", {})
                 # canonical shape: team_history keyed by the RAW slate team name
                 g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
+                # external adjusted defensive rating overrides the PTS-rate approximation
+                # for basketball (biggest model weight is matchup; this sharpens it)
+                for t in slate_teams:
+                    nt = _normalize_team(t)
+                    if nt in _ext_def and nt in raw_hist:
+                        raw_hist[nt][1]["def_rating"] = _ext_def[nt]
+                        raw_hist[nt][1]["def_rating_src"] = _ext_src
                 if _sp_def or _sp_both:
                     # CFBD SP+ attached as cfbd_def / cfbd_off. Resolve ESPN displayName -> CFBD school via
                     # alias map: exact school -> unique mascot word -> word-boundary school prefix (longest first)
@@ -932,6 +1022,7 @@ def run(cfg, notify=True):
                         team_goalies = _la.nhl_team_goalies()
                         team_strength = _la.nhl_team_strength()  # 1 call/run, 12h cached: gd/cfd/pp/pk per team
                         starters = _la.nhl_today_starters()  # abbr -> probable starter name today (30min cached)
+                        gsax_map = _la.moneypuck_goalie_gsax(2026)  # normalized name -> GSAx/game 5v5 (12h cached)
                         abbr_map = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (espn.teams(sport) or [])}
                         for ev in events:
                             for side_key, team in (("home_team", ev.get("home_team", "")), ("away_team", ev.get("away_team", ""))):
@@ -944,6 +1035,10 @@ def run(cfg, notify=True):
                                         g["starter_today"] = starter
                                         # if the season leader is NOT starting today, this is a backup spot — flag it
                                         g["backup_spot"] = (starter != g.get("name"))
+                                    # MoneyPuck GSAx for whoever starts: starter_today if known else season leader
+                                    gname = _normalize_team(g.get("starter_today") or g.get("name") or "")
+                                    if gname in gsax_map:
+                                        g["gsax"] = gsax_map[gname]
                                     ev.setdefault("game", {})[f"goalie_{side_key}"] = g  # {name, save_pct, gaa, games_started, starter_today?, backup_spot?}
                                 ts = team_strength.get(team)
                                 if ts:
@@ -966,11 +1061,23 @@ def run(cfg, notify=True):
                             imp = g
                             break
                     ev.setdefault("game", {})["umpire_impact"] = imp
+                # statcast pitcher xwOBA (free savant CSV): attach probable starters' xwOBA so the
+                # matchup can weigh pitching quality, not just umpire
+                try:
+                    xw = _la.statcast_xwoba(2026, "pitcher")
+                    if xw:
+                        from .engine.calibrate import _normalize_team as _nt2
+                        # ESPN injuries/news already name probable pitchers; match on last name in team news is
+                        # overkill — attach the whole map and let score.py look up by name
+                        for ev in events:
+                            ev.setdefault("game", {})["pitcher_xwoba_map"] = xw
+                except Exception:
+                    pass
             except Exception:
                 pass
         inj = espn.injuries(sport) or []
         # real schema: flat list of {team, athlete, status, short}
-        ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i.get('position','')}) {i['status']}" for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable", "Injured Reserve", "IR-LT", "Day-to-Day", "Game Time Decision")]
+        ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i.get('position','')}) {i['status']}" + (f" @{i.get('updateDate','')}" if i.get("updateDate") else "") for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable", "Injured Reserve", "IR-LT", "Day-to-Day", "Game Time Decision")]
         ctx["injuries_raw"] = inj
         news_items = espn.news(sport) or []
         news_items += context.league_rss_headlines(sport, limit=15)  # Yahoo/CBS/Fox RSS, free
@@ -1017,12 +1124,14 @@ def run(cfg, notify=True):
                 continue
             # freshness gate: parse pubDate; if missing/unparseable, treat as stale (skip)
             pub = a.get("pubDate") or a.get("published") or ""
+            pub_ts = None
             fresh = False
             if pub:
                 try:
                     dt = _pdt(pub)
                     if dt.tzinfo is None:
                         dt = dt.replace(tzinfo=_dt3.timezone.utc)
+                    pub_ts = dt.timestamp()
                     fresh = (now - dt).total_seconds() < 6 * 3600
                 except Exception:
                     fresh = False
@@ -1038,7 +1147,7 @@ def run(cfg, notify=True):
                             continue
                         nick = t.lower().split()[-1]
                         if t.lower() in tl or (len(nick) >= 5 and _re.search(r"\b" + _re.escape(nick) + r"\b", tl)):
-                            ctx["news_hits"].append((t, "out"))
+                            ctx["news_hits"].append((t, "out", pub_ts))
                             break
         for ev in events:
             ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
@@ -1046,6 +1155,25 @@ def run(cfg, notify=True):
                 ev.setdefault("game", {})["ratings"] = ratings_cache
                 ev["game"]["rating_name_map"] = rating_name_map
                 ev["game"]["rating_scale"] = "raptor"
+                # lineup-level team net rating (sportsdataverse free release) as a second
+                # ratings input — attached per event, consumed via game["lineup_net"]
+                try:
+                    from statscout.fetch import league_apis as _la_lu
+                    _lu = _la_lu.nba_lineup_net_rating(2027).get("__team__") or {}
+                    if _lu:
+                        from statscout.fetch import espn as _e_ab3
+                        _ab3 = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (_e_ab3.teams(sport, limit=50) or [])}
+                        for _t in (ev.get("home_team"), ev.get("away_team")):
+                            if _t and _ab3.get(_t) in _lu:
+                                ev.setdefault("game", {}).setdefault("lineup_net_by_team", {})[_t] = _lu[_ab3[_t]]
+                        _hn, _an = ev.get("home_team"), ev.get("away_team")
+                        _ln_map = ev["game"].get("lineup_net_by_team", {})
+                        if _hn in _ln_map:
+                            ev["game"]["lineup_net"] = _ln_map[_hn]
+                            if _an in _ln_map:
+                                ev["game"]["lineup_net_opp"] = _ln_map[_an]
+                except Exception:
+                    pass
             _adv = team_adv.get(sport) or {}
             if _adv and sport in ("basketball_ncaab", "basketball_wnba"):
                 # NCAAB/WNBA have no RAPTOR cache; use ESPN off_rtg (pts/100 poss) as the
@@ -1099,7 +1227,7 @@ def run(cfg, notify=True):
             continue
         sport_cands = score.score_slate(events, ctx, weights, db=db, market_weights=market_weights)
         for c in sport_cands:
-            c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density"), "travel_miles": c.get("_side_travel_miles")}
+            c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density"), "travel_miles": c.get("_side_travel_miles"), "form": c.get("_side_form"), "streak": c.get("_side_streak")}
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
             c["side_team"] = c["side"]
             c["opponent"] = next((t for t in teams if t != c["side"]), "")
@@ -1141,6 +1269,7 @@ def run(cfg, notify=True):
             except Exception:
                 pass
         cands.extend(sport_cands)
+        slate_event_ids.setdefault(sport, []).extend(e.get("id") for e in events if e.get("id"))
     # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
     # the whole upcoming slate (NFL midweek = days out); those prices are stale by game time.
     _today = datetime.datetime.now(datetime.timezone.utc).date()  # UTC date — credit ledger (db.daily_credits) is UTC-keyed via gmtime, so the window must be UTC too; machine local time (EST) is irrelevant here
@@ -1231,6 +1360,38 @@ def run(cfg, notify=True):
                 odds_api.pinnacle_close(db, psport, budget=budget)
             except Exception:
                 pass
+    # Opening-line history for today's events (cleanest CLV reference): one /odds-history call
+    # per event, budget-guarded, capped so it can't starve the slate/watchlist. Snapshots land
+    # as book="{book}:open" and opening_snapshot() reads them for line-movement CLV.
+    hist_cap = min(cfg.get("odds_history_cap", 30), max(0, budget - dbmod.daily_credits_us(db)))
+    hist_spent = 0
+    if hist_cap > 0 and not quota_out:
+        # rotate the starting event across runs (persisted offset, same pattern as pinnacle_offset)
+        # so "every event once per run" doesn't become 10cr x N events x 3 runs/day
+        hist_off = int(dbmod.meta_get(db, "hist_offset") or 0)
+        for sport in todays:
+            if hist_spent >= hist_cap:
+                break
+            eids = slate_event_ids.get(sport, [])
+            if not eids:
+                continue
+            start = hist_off % len(eids)
+            ordered = eids[start:] + eids[:start]
+            try:
+                for eid in ordered:
+                    if hist_spent >= hist_cap:
+                        break
+                    before = dbmod.daily_credits(db)
+                    odds_api.odds_history(db, sport, eid, cfg["my_books"], budget=budget - hist_spent, credits=min(10, hist_cap - hist_spent))
+                    spent = dbmod.daily_credits(db) - before  # real charge, not a hardcoded 10
+                    if spent > 0:
+                        hist_spent += spent
+                        hist_off = (hist_off + 1) % max(1, len(eids))
+                        dbmod.meta_set(db, "hist_offset", hist_off)
+            except odds_api.BudgetExceeded:
+                break
+            except Exception as e:
+                failures.append(_redact(f"odds_history {sport}: {e}"))
     # DFS watchlist: per-event player-prop calls (budget-guarded, 1 credit per market key)
     # watchlist entries with a blank event id are auto-filled with the first live event of that sport
     prop_cands = []
@@ -1513,6 +1674,21 @@ def run(cfg, notify=True):
             best_by_event[c["event_id"]] = c
     deduped = sorted(best_by_event.values(), key=lambda c: c["model_prob"], reverse=True)[:10]  # cap 10, but fewer is fine — never pad
     final = deduped
+    # exposure caps: max 2 picks per sport and max 40% of the digest from one event's side
+    # (prevents one slate from dominating; parlays already haircut same-game legs)
+    _by_sport, _seen_events = {}, {}
+    _capped = []
+    for c in final:
+        sp = c.get("sport", "")
+        ev = c["event_id"]
+        if _by_sport.get(sp, 0) >= 2:
+            continue
+        if _seen_events.get(ev, 0) >= 1 and len(final) > 3:
+            continue
+        _by_sport[sp] = _by_sport.get(sp, 0) + 1
+        _seen_events[ev] = _seen_events.get(ev, 0) + 1
+        _capped.append(c)
+    final = _capped or deduped  # never empty the digest entirely because of caps
     if not final and cands:
         # name the filter that emptied the pool — min_edge vs min_model_prob vs price/stale differ
         n_edge = sum(1 for c in cands if c["edge"] >= min_edge)

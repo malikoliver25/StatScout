@@ -25,3 +25,15 @@ def load_public_pct() -> dict:
         return {}
 
 
+def load_public_pct_full() -> dict:
+    """Like load_public_pct but returns the raw map including per-market public %.
+    Schema: {event_id: {"home": p, "away": p, "spread": {"fav": p, "dog": p},
+    "total": {"over": p, "under": p}}} — any subset of keys is fine; missing keys
+    just leave that RLM check inert. p is 0.0-1.0."""
+    try:
+        with open(PUBLIC_FILE) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+

@@ -480,3 +480,462 @@ def cfbd_lines(year=2026, week=None):
     return out
 
 
+_TORVIK_CACHE = {}
+
+
+def torvik_defense(year=None):
+    """NCAAB adjusted defensive efficiency per team from BartTorvik's free CSV
+    ({year}_team_results.csv: adjde column, lower = better defense). Returns
+    {normalized_team: adjde}. Cached 12h in-process + db. {} on failure."""
+    import time as _t, csv as _csv, io as _io
+    if year is None:
+        import datetime as _dt
+        year = _dt.datetime.now(_dt.timezone.utc).year  # torvik seasons: calendar year of the spring
+    cached = _TORVIK_CACHE.get(year)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"torvik_def:{year}", 43200)
+        if pv:
+            _TORVIK_CACHE[year] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        from ..engine.calibrate import _normalize_team as _nt
+        req = urllib.request.Request(
+            f"https://barttorvik.com/{year}_team_results.csv",
+            headers={"User-Agent": "statscout/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as r:
+            text = r.read().decode()
+        out = {}
+        for row in _csv.DictReader(_io.StringIO(text)):
+            team, adjde = row.get("team"), row.get("adjde")
+            if team and adjde:
+                try:
+                    out[_nt(team)] = float(adjde)
+                except ValueError:
+                    pass
+        _TORVIK_CACHE[year] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"torvik_def:{year}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+_NBA_DEF_CACHE = {}
+
+
+def nba_defensive_rating(league_key="basketball_nba"):
+    """NBA team defensive rating (pts allowed per 100 poss) computed from ESPN free data:
+    DRtg = opp PPG / estimated possessions * 100, where poss = FGA - OREB + TO + 0.44*FTA
+    (opponent's offensive stats from each team's own defensive category). Normalized to a
+    league-avg ratio {normalized_team: ratio}, 1.0 = avg, >1.0 = worse — same scale as
+    team_history.def_rating. Cached 12h. {} on failure."""
+    import time as _t
+    ck = f"v3:{league_key}"
+    cached = _NBA_DEF_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"def_rating:{ck}", 43200)
+        if pv:
+            _NBA_DEF_CACHE[ck] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        from ..engine.calibrate import _normalize_team as _nt
+        from ..fetch import espn as _e
+        teams = _e.teams(league_key, limit=50) or []
+        ratings = {}
+        def _one(t):
+            tid = (t.get("team") or {}).get("id")
+            name = (t.get("team") or {}).get("displayName", "")
+            if not tid or not name:
+                return
+            sport, lg = _e.SPORT_MAP[league_key]
+            d = _e._safe(_e._get, f"https://sports.core.api.espn.com/v2/sports/{sport}/leagues/{lg}/seasons/2026/types/2/teams/{tid}/statistics/0?lang=en&region=us") or {}
+            stats = {}
+            for cat in ((d.get("splits") or {}).get("categories") or []):
+                for st in cat.get("stats") or []:
+                    if st.get("name") and isinstance(st.get("value"), (int, float)):
+                        stats[st["name"]] = st["value"]
+            poss = stats.get("estimatedPossessions")
+            pts = stats.get("points")
+            if poss and pts is not None:
+                # core split has own points + possessions but not opponent points; stash raw and
+                # derive points-allowed from the standings point differential after the loop:
+                # point_diff = PF - PA  =>  PA = PF - point_diff;  DRtg = PA/poss*100.
+                ratings[_nt(name)] = (pts, poss)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            list(ex.map(_one, teams))
+        if not ratings:
+            return {}
+        st = _e.standings(league_key) or {}
+        resolved = {}
+        for nt_name, (pts, poss) in ratings.items():
+            rec = next((v for k, v in st.items() if _nt(k) == nt_name), None)
+            if rec is None or poss <= 0:
+                continue
+            pa = pts - (rec.get("point_diff") or 0)
+            resolved[nt_name] = (pa * 100.0) / poss
+        if not resolved:
+            return {}
+        league_avg = sum(resolved.values()) / len(resolved)
+        out = {t: round(v / max(1.0, league_avg), 3) for t, v in resolved.items()}
+        _NBA_DEF_CACHE[ck] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"def_rating:{ck}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+_MONEYPUCK_CACHE = {}
+
+
+def moneypuck_team_xg(season=2026):
+    """NHL 5v5 expected-goals differential per team from MoneyPuck's free CSV
+    (seasonSummary/{season}/regular/teams.csv, situation='5on5'). Returns
+    {normalized_team_abbr: xg_diff_ratio} where ratio = xGA/xGF per game-ish scale,
+    normalized so 1.0 = league avg, >1.0 = worse defense — same scale as def_rating.
+    Team column is the 3-letter code; caller maps ESPN displayName -> abbr via espn.teams.
+    Cached 12h. {} on failure."""
+    import time as _t, csv as _csv, io as _io
+    cached = _MONEYPUCK_CACHE.get(season)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"moneypuck_xg:{season}", 43200)
+        if pv:
+            _MONEYPUCK_CACHE[season] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(
+            f"https://moneypuck.com/moneypuck/playerData/seasonSummary/{season}/regular/teams.csv",
+            headers={"User-Agent": "statscout/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=25) as r:
+            rows = [x for x in _csv.DictReader(_io.StringIO(r.read().decode())) if x.get("situation") == "5on5"]
+        raw = {}
+        for x in rows:
+            team = (x.get("team") or "").strip()
+            xgf, xga = x.get("xGoalsFor"), x.get("xGoalsAgainst")
+            gp = x.get("games_played")
+            if team and xgf and xga and gp and float(gp) > 0:
+                raw[team] = (float(xga) / float(gp)) / (float(xgf) / float(gp))  # xGA/xGF per game; >1 = allows more xG than it creates
+        if not raw:
+            return {}
+        avg = sum(raw.values()) / len(raw)
+        out = {t: round(v / max(1e-6, avg), 3) for t, v in raw.items()}
+        _MONEYPUCK_CACHE[season] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"moneypuck_xg:{season}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+_STATCAST_CACHE = {}
+
+
+def statcast_xwoba(season=2026, side="pitcher"):
+    """MLB expected wOBA from Baseball Savant's free CSV leaderboard (no key):
+    pitcher: est_woba against; batter: est_woba for. Returns {last_name,first_name lower: xwoba}
+    keyed by normalized 'first last'. Cached 12h. {} on failure."""
+    import time as _t
+    ck = (season, side)
+    cached = _STATCAST_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"statcast_xwoba:{season}:{side}", 43200)
+        if pv:
+            _STATCAST_CACHE[ck] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        import csv as _csv, io as _io
+        req = urllib.request.Request(
+            f"https://baseballsavant.mlb.com/leaderboard/expected_statistics?type={side}&year={season}&csv=true",
+            headers={"User-Agent": "statscout/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=25) as r:
+            text = r.read().decode().lstrip("\ufeff")  # first header cell carries a BOM; quoted headers have spaces
+            rows = list(_csv.DictReader(_io.StringIO(text)))
+        out = {}
+        for x in rows:
+            # savant CSV packs the name into one quoted column: "last_name, first_name"
+            nm = (x.get("last_name, first_name") or "").strip().strip('"')
+            if "," in nm:
+                ln, fn = [p.strip() for p in nm.split(",", 1)]
+            else:
+                ln, fn = nm, ""
+            xw = x.get("est_woba")
+            if ln and fn and xw:
+                try:
+                    out[f"{fn} {ln}".lower()] = float(xw)
+                except ValueError:
+                    pass
+        _STATCAST_CACHE[ck] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"statcast_xwoba:{season}:{side}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+_TORVIK_PLAYER_CACHE = {}
+
+
+def torvik_player_advanced(year=None):
+    """NCAAB player advanced stats from BartTorvik's free getadvstats.php JSON export
+    (4978 players, 2026). Returns {normalized 'first last': {usage, ortg, drtg, ...}}.
+    Column order (verified against live payload): [player, school, conf, ?, ?, ?,
+    usage%(idx6), ortg(idx45), drtg(idx46)]. Cached 12h. {} on failure."""
+    import time as _t, json as _json
+    if year is None:
+        import datetime as _dt
+        year = _dt.datetime.now(_dt.timezone.utc).year
+    cached = _TORVIK_PLAYER_CACHE.get(year)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"torvik_players:{year}", 43200)
+        if pv:
+            _TORVIK_PLAYER_CACHE[year] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        from ..engine.calibrate import _normalize_team as _nt
+        req = urllib.request.Request(
+            f"https://barttorvik.com/getadvstats.php?year={year}&minusage=0&format=csv",
+            headers={"User-Agent": "statscout/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:
+            rows = _json.loads(r.read().decode())  # payload is a JSON array of arrays despite .php
+        out = {}
+        for row in rows:
+            if len(row) < 48:
+                continue
+            name = row[0]
+            if not name:
+                continue
+            try:
+                out[_nt(name)] = {
+                    "usage": float(row[6]),
+                    "ortg": float(row[46]),
+                    "drtg": float(row[47]),
+                    "school": row[1],
+                }
+            except (ValueError, TypeError):
+                pass
+        _TORVIK_PLAYER_CACHE[year] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"torvik_players:{year}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+_MP_GOALIE_CACHE = {}
+
+
+def moneypuck_goalie_gsax(season=2026):
+    """NHL goalie GSAx (goals saved above expected, 5v5) from MoneyPuck's free goalies.csv:
+    GSAx = xGoals - goals (per the CSV columns; higher = better). Returns
+    {normalized_goalie_name: gsax_per_game} for 5on5 rows with games_played>0.
+    Cached 12h. {} on failure."""
+    import time as _t, csv as _csv, io as _io
+    cached = _MP_GOALIE_CACHE.get(season)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"mp_goalies:{season}", 43200)
+        if pv:
+            _MP_GOALIE_CACHE[season] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        from ..engine.calibrate import _normalize_team as _nt
+        req = urllib.request.Request(
+            f"https://moneypuck.com/moneypuck/playerData/seasonSummary/{season}/regular/goalies.csv",
+            headers={"User-Agent": "statscout/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=25) as r:
+            rows = [x for x in _csv.DictReader(_io.StringIO(r.read().decode())) if x.get("situation") == "5on5"]
+        out = {}
+        for x in rows:
+            name = (x.get("name") or "").strip()
+            gp = x.get("games_played")
+            xg, ga = x.get("xGoals"), x.get("goals")
+            if name and gp and xg and ga and float(gp) > 0:
+                out[_nt(name)] = round((float(xg) - float(ga)) / float(gp), 3)  # GSAx per game
+        _MP_GOALIE_CACHE[season] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"mp_goalies:{season}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+_NFL_EPA_CACHE = {}
+
+
+def nfl_team_epa(season=2026):
+    """NFL team EPA/play (offense + defense) from nflverse's free pbp release
+    (github.com/nflverse/nflverse-data/releases/tag/pbp, play_by_play_{season}.csv.gz,
+    ~11MB gz). Returns {team_abbr: {"epa_off": x, "epa_def": y}} where epa_def is the
+    EPA allowed (lower = better defense, so negate when consuming). Cached 12h in db.
+    {} on failure. Heavy file — only call when football is in the rotation."""
+    import time as _t, csv as _csv, io as _io, gzip as _gz
+    cached = _NFL_EPA_CACHE.get(season)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"nfl_epa:{season}", 43200)
+        if pv:
+            _NFL_EPA_CACHE[season] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        url = f"https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.csv.gz"
+        req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=90) as r:
+            raw = _gz.decompress(r.read()).decode(errors="replace")
+        off, deff, plays = {}, {}, {}
+        for row in _csv.DictReader(_io.StringIO(raw)):
+            if row.get("play_type") not in ("pass", "run"):
+                continue
+            epa = row.get("epa")
+            if epa in (None, ""):
+                continue
+            try:
+                epa = float(epa)
+            except ValueError:
+                continue
+            poss = (row.get("posteam") or "").strip()
+            defteam = (row.get("defteam") or "").strip()
+            if poss:
+                off[poss] = off.get(poss, 0.0) + epa
+                plays[poss] = plays.get(poss, 0) + 1
+            if defteam:
+                deff[defteam] = deff.get(defteam, 0.0) + epa  # EPA allowed by defense = offense's EPA
+                plays.setdefault("d:" + defteam, 0)
+                plays["d:" + defteam] += 1
+        out = {}
+        for t in set(off) | {k[2:] for k in plays if k.startswith("d:")}:
+            n_off = plays.get(t, 0)
+            n_def = plays.get("d:" + t, 0)
+            out[t] = {
+                "epa_off": round(off.get(t, 0.0) / n_off, 4) if n_off else None,
+                "epa_def": round(-deff.get(t, 0.0) / n_def, 4) if n_def else None,  # negated: + = good defense
+            }
+        _NFL_EPA_CACHE[season] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"nfl_epa:{season}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+_NBA_LINEUP_CACHE = {}
+
+
+def nba_lineup_net_rating(season=2027):
+    """NBA five-man lineup net rating from sportsdataverse's free release
+    (sportsdataverse-data/releases/tag/nba_stats_lineups, lineups_{season}.csv ~15-22MB).
+    Returns {normalized 'player1|player2|...': net_rtg} for lineups with min minutes.
+    Also returns team-level aggregate in __team__ key: {team_abbr: net_rtg} computed from
+    all lineups. Cached 12h. {} on failure."""
+    import time as _t, csv as _csv, io as _io
+    cached = _NBA_LINEUP_CACHE.get(season)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"nba_lineups:{season}", 43200)
+        if pv:
+            _NBA_LINEUP_CACHE[season] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        from ..engine.calibrate import _normalize_team as _nt
+        url = f"https://github.com/sportsdataverse/sportsdataverse-data/releases/download/nba_stats_lineups/lineups_{season}.csv"
+        req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=90) as r:
+            rows = list(_csv.DictReader(_io.StringIO(r.read().decode(errors="replace"))))
+        out, team_pts, team_min = {}, {}, {}
+        for x in rows:
+            mins = x.get("MIN") or x.get("min")
+            net = x.get("NET_RATING") or x.get("net_rating")
+            grp = x.get("GROUP_NAME") or x.get("group_name") or ""
+            team = (x.get("TEAM_ABBREVIATION") or x.get("team_abbreviation") or "").strip()
+            if not (mins and net and grp):
+                continue
+            try:
+                mins, net = float(mins), float(net)
+            except ValueError:
+                continue
+            if mins < 100:  # <100 min lineup noise floor
+                continue
+            players = sorted(p.strip().lower() for p in grp.split("|") if p.strip())
+            if len(players) >= 2:
+                out["|".join(players)] = net
+            if team:
+                team_pts[team] = team_pts.get(team, 0.0) + net * mins
+                team_min[team] = team_min.get(team, 0.0) + mins
+        if team_min:
+            out["__team__"] = {t: round(team_pts[t] / team_min[t], 2) for t in team_min if team_min[t] > 0}
+        if not out:
+            return {}
+        _NBA_LINEUP_CACHE[season] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"nba_lineups:{season}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+

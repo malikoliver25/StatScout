@@ -73,6 +73,7 @@ def injuries(league_key):
                 "status": inj.get("status", "") or (inj.get("details", {}) or {}).get("fantasyStatus", {}).get("description", ""),
                 "short": inj.get("shortComment", ""),
                 "position": pos.get("abbreviation", "") or pos.get("name", ""),
+                "updateDate": inj.get("updateDate") or "",  # ISO ts — feeds injury recency decay
             })
     return out
 
@@ -269,6 +270,20 @@ def player_season_stats(league_key):
                         "RBI": per.get("avgRunsBattedIn"),
                         "K": per.get("avgStrikeouts"),
                     }
+                    # combo props (PRA/PR/PA) = sums of components; compute so score.py's
+                    # prop baseline finds them instead of None
+                    def _f(x):
+                        try:
+                            return float(x)
+                        except (TypeError, ValueError):
+                            return None
+                    _p, _r, _a = _f(out[name].get("PTS")), _f(out[name].get("REB")), _f(out[name].get("AST"))
+                    if None not in (_p, _r, _a):
+                        out[name]["PRA"] = round(_p + _r + _a, 2)
+                    if None not in (_p, _r):
+                        out[name]["PR"] = round(_p + _r, 2)
+                    if None not in (_p, _a):
+                        out[name]["PA"] = round(_p + _a, 2)
     except Exception as e:
         print(f"player_season_stats {league_key} failed: {type(e).__name__}: {e}")  # visible in Actions log — empty result was indistinguishable from 'no stats'
     _PLAYER_STATS_CACHE[league_key] = (_t.time(), out)

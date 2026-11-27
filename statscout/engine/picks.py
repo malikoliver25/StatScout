@@ -20,6 +20,10 @@ def reason_for(cand: dict, ctx: dict) -> str:
     dens = cctx.get("density")
     if dens is not None and dens >= 3:
         parts.append(f"{dens}-in-4")
+    if cctx.get("form") is not None:
+        parts.append(f"L10 {cctx['form']:.0%}")
+    if cctx.get("streak"):
+        parts.append(f"{'W' if cctx['streak'] > 0 else 'L'}{abs(cctx['streak'])}")
     wx = cctx.get("weather") or {}
     if wx.get("wind_mph", 0) >= 15:
         parts.append(f"wind {wx['wind_mph']}mph")
@@ -33,8 +37,8 @@ def reason_for(cand: dict, ctx: dict) -> str:
     if cand.get("stale_odds"):
         stale = cand.get('ctx', {}).get('stale_odds_min', '?')
         parts.append(f"STALE odds ({stale} old)" if isinstance(stale, str) else f"STALE odds ({stale:.0f}min old)")
-    news_own = [t for t, d in ctx.get("news_hits", []) if d == "out" and t == st]
-    news_opp = [t for t, d in ctx.get("news_hits", []) if d == "out" and t == opp]
+    news_own = [e[0] for e in ctx.get("news_hits", []) if len(e) >= 2 and e[1] == "out" and e[0] == st]
+    news_opp = [e[0] for e in ctx.get("news_hits", []) if len(e) >= 2 and e[1] == "out" and e[0] == opp]
     if news_own:
         parts.append(f"news: {len(news_own)} out on us")
     if news_opp:
@@ -67,6 +71,19 @@ def event_summary(cand: dict, ctx: dict) -> str:
         sents.append(f"Taking {st} ML at {cand['price']:+.0f}: model win {cand['model_prob']:.0%} vs market {cand['implied']:.0%}, edge {cand['edge']:+.1%}.")
     if not sents:
         sents.append(f"{st} at {cand['price']:+.0f}: model {cand['model_prob']:.0%} vs market {cand['implied']:.0%} (edge {cand['edge']:+.1%}).")
+    # matchup context: opponent's external def rating and our streak, when available
+    _th = cand.get("team_history") or {}
+    _sth = _th.get(st) or {}
+    _bits = []
+    _opp_dr = (_th.get(opp) or {}).get("def_rating")
+    if _opp_dr is not None:
+        _src = (_th.get(opp) or {}).get("def_rating_src", "")
+        _bits.append(f"opp def {_opp_dr:.2f}" + (f" ({_src})" if _src else ""))
+    _sk = _sth.get("streak")
+    if _sk:
+        _bits.append(f"{'W' if _sk > 0 else 'L'}{abs(_sk)} streak")
+    if _bits:
+        sents.append("; ".join(_bits) + ".")
     return " ".join(sents[:3])
 
 

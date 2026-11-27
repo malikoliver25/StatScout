@@ -92,6 +92,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         sign = 1 if side == "over" else (-1 if side == "under" else 0)
         if avg is not None and pt is not None and side in ("over", "under", "o/u"):
             diff = avg - pt  # positive = player's average clears the line
+            # usage/minutes scaling: if we know the player's season minutes/game and the market
+            # implies a role, scale the expected stat by minutes ratio when we can infer it
+            # (prop models that ignore minutes overrate bench players). Conservative: only
+            # adjust when both avg and MIN exist and pt is a counting stat.
+            pmin = pstats.get("MIN")
+            if pmin and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS", "K"):
+                # if the line implies heavy minutes (high counting line) but player's MIN is low,
+                # the line is likely set for a starter — scale down expectation
+                league_typical_min = 30.0
+                if pmin < 20 and pt and pt >= 15 and stat_key == "PTS":
+                    diff *= max(0.3, pmin / league_typical_min)
             base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * sign
         # last-5-games form vs season average (heater/slump): blend 60% season + 40% last5
         last5 = (game.get("player_last5") or {}).get(game.get("prop_player", "").lower()) or {}
@@ -145,6 +156,13 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         diff = ratings[st_key] - ratings[opp_key]
         div = {"elo": 100.0, "off_rtg": 25.0}.get(game.get("rating_scale") or "", 3.0)  # default raptor
         base = 1 / (1 + math.exp(-diff / div))
+        # lineup-level net rating (sportsdataverse) as a second signal: blend 30% into the
+        # logistic when present — it captures five-man unit quality that season RAPTOR misses
+        ln = game.get("lineup_net")
+        if ln is not None and game.get("rating_scale") == "raptor":
+            ln_prob = 1 / (1 + math.exp(-(ln - (game.get("lineup_net_opp") or 0)) / 10.0)) if game.get("lineup_net_opp") is not None else None
+            if ln_prob is not None:
+                base = 0.7 * base + 0.3 * ln_prob
         _pre_stack = base  # the ratings logistic IS the base — the ±0.20 stack clamp below applies to the SOS/h2h/form adjustments only, not to it
     # opponent quality (SOS-lite): a team's record is only as good as its opponents.
     # Adjust our matchup score by how far the opponent's win% is above league average.
@@ -196,6 +214,13 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         base += 0.10 * ((h2h[0] - h2h[1]) / sum(h2h))  # H2H win-rate diff in [-1,1] -> up to ±0.10
     if st_h.get("last10_win_pct") is not None and (st_h.get("games_seen") or 0) >= 5:
         base += 0.06 * (st_h["last10_win_pct"] - 0.5) * 2  # last-10 form vs .500 -> ±0.06
+    # opponent's last-10 form (opp slumping = easier matchup, opp hot = harder)
+    opp_h = hist.get(opp) or {}
+    if opp_h.get("last10_win_pct") is not None and (opp_h.get("games_seen") or 0) >= 5:
+        base -= 0.05 * (opp_h["last10_win_pct"] - 0.5) * 2
+    # momentum: our current streak (signed W/L run) — small but real for matchup confidence
+    if st_h.get("streak"):
+        base += max(-0.04, min(0.04, st_h["streak"] * 0.008))  # ±5 streak = ±0.04 cap
     role = game.get("side_role", "")
     if role == "home" and st_h.get("home_win_pct") is not None:
         base += 0.04 * (st_h["home_win_pct"] - 0.5) * 2
@@ -295,8 +320,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     own = [f for f in all_flags if side_team and side_team in f]
     other = " vs ".join(t for t in ev_teams.split(" vs ") if t and t != side_team)
     opp = [f for f in all_flags if other and other in f]
-    # news_hits signed: "out" on our opponent helps us, on us hurts
-    news_hits = [(t, d) for t, d in ctx.get("news_hits", []) if t in ev_teams and d == "out"]
+    # news_hits signed: "out" on our opponent helps us, on us hurts. Entries may be
+    # (team, "out") or (team, "out", pub_ts) — recency decay weights fresh news more.
+    import time as _time
+    _now = _time.time()
+    def _news_w(entry):
+        # half-life 3h: a 6h-old scratch headline still counts at 25%
+        if len(entry) >= 3 and entry[2]:
+            age_h = max(0.0, (_now - entry[2]) / 3600.0)
+            return 0.5 ** (age_h / 3.0)
+        return 1.0  # legacy 2-tuple entries (injuries have no timestamp) keep full weight
+    news_hits = [(e[0], e[1], _news_w(e)) for e in ctx.get("news_hits", []) if len(e) >= 2 and e[0] in ev_teams and e[1] == "out"]
     # For props side_team is a player name, so match news against the EVENT's two teams, not the player.
     ev_team_list = [t.strip() for t in ev_teams.split(" vs ") if t]
     if ev_team_list:
@@ -304,11 +338,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         role = game.get("side_role", "")
         own_name = ev_team_list[0] if role == "home" else (ev_team_list[1] if role == "away" else side_team)
         opp_name = next((t for t in ev_team_list if t != own_name), "")  # never double-count own team as opponent
-        own_news = sum(1 for t, _ in news_hits if t == own_name)
-        opp_news = sum(1 for t, _ in news_hits if t == opp_name) if opp_name else 0
+        own_news = sum(w for t, _, w in news_hits if t == own_name)
+        opp_news = sum(w for t, _, w in news_hits if t == opp_name) if opp_name else 0
     else:
-        own_news = sum(1 for t, _ in news_hits if t == side_team)
-        opp_news = sum(1 for t, _ in news_hits if t != side_team)
+        own_news = sum(w for t, _, w in news_hits if t == side_team)
+        opp_news = sum(w for t, _, w in news_hits if t != side_team)
     # Flag format: "Team: Player (POS) STATUS"
     import re as _re
     def _injury_weight(flag: str) -> float:
@@ -325,8 +359,37 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             return 1.0  # exact position abbreviations: skaters, football skill, pitchers
         return 0.5
 
-    own_w = sum(_injury_weight(f) for f in own)
-    opp_w = sum(_injury_weight(f) for f in opp)
+    import time as _time2
+    from email.utils import parsedate_to_datetime as _pdt2
+    _now2 = _time2.time()
+    def _injury_recency(flag: str) -> float:
+        # flags may carry " @<ISO updateDate>" — decay with a 12h half-life so a 2-day-old
+        # "Questionable" doesn't weigh the same as a fresh "Out"
+        m = _re.search(r"@(\S+)\s*$", flag)
+        if not m:
+            return 1.0
+        dt = None
+        raw = m.group(1)
+        try:
+            dt = _pdt2(raw)  # RFC 2822 (RSS pubDate)
+        except Exception:
+            pass
+        if dt is None:
+            try:
+                import datetime as _dt10
+                dt = _dt10.datetime.fromisoformat(raw.replace("Z", "+00:00"))  # ESPN updateDate ISO 8601
+            except Exception:
+                dt = None
+        if dt is None:
+            return 1.0
+        if dt.tzinfo is None:
+            import datetime as _dt9
+            dt = dt.replace(tzinfo=_dt9.timezone.utc)
+        age_h = max(0.0, (_now2 - dt.timestamp()) / 3600.0)
+        return 0.5 ** (age_h / 12.0)
+
+    own_w = sum(_injury_weight(f) * _injury_recency(f) for f in own)
+    opp_w = sum(_injury_weight(f) * _injury_recency(f) for f in opp)
     own_pen = 0.35 * (1 - math.exp(-own_w / 3.0))      # sub-linear: distinguishes 5 vs 9 weighted injuries
     opp_bonus = 0.25 * (1 - math.exp(-opp_w / 3.0))    # opponent absences help us
     adj = own_pen - opp_bonus + 0.05 * (own_news - opp_news)  # s = 0.5 - adj, so own out lowers score, opp out raises it
@@ -345,6 +408,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             adj -= 0.10
         elif sv_diff <= -0.010:
             adj += 0.10
+        # MoneyPuck GSAx/game (5v5) diff — stronger signal than raw SV%: ~0.5 GSAx/game diff = meaningful edge
+        if g_own.get("gsax") is not None and g_opp.get("gsax") is not None:
+            gsax_diff = g_own["gsax"] - g_opp["gsax"]
+            adj -= max(-0.10, min(0.10, gsax_diff * 0.20))  # +0.5 diff -> -0.10 adj (helps our side)
         # backup spot: if the season leader isn't starting today, the effective goalie is a backup —
         # big swing. Penalize the side whose starter is resting.
         if g_own.get("backup_spot"):
@@ -455,6 +522,40 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             latest_implied = om.breakeven_pct(latest_price)
             implied_shift = open_implied - latest_implied
             score += implied_shift * 2.0
+    # steam velocity: rapid, uniform move across many books in a short window = sharp money.
+    # Measured from odds_snapshots: count distinct books whose last_update is within the last
+    # 30 min AND whose price moved toward our side since open. >=4 books moving together = steam.
+    if db is not None and game.get("event_id") and open_price is not None:
+        try:
+            import time as _t3, datetime as _dt11
+            rows = db.execute(
+                "SELECT book, price, last_update FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=?",
+                (game["event_id"], market, side_team),
+            ).fetchall()
+            now = _t3.time()
+            open_be = om.breakeven_pct(open_price)
+            recent = 0
+            for r in rows:
+                lu = r["last_update"]
+                if not lu or r["price"] is None:
+                    continue
+                try:
+                    lu_ts = _dt11.datetime.fromisoformat(str(lu).replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    continue
+                # recent update (last 30 min) AND price improved for our side vs open
+                # (American: closer to + = better for a favorite-side bet... for any side, "in our favor"
+                # = implied prob of our side DECREASED = price moved away from even toward longer odds)
+                if now - lu_ts <= 1800:
+                    try:
+                        if om.breakeven_pct(r["price"]) < open_be:
+                            recent += 1
+                    except Exception:
+                        pass
+            if recent >= 4:
+                score += 0.06  # steam: >=4 books moved in our favor within 30 min
+        except Exception:
+            pass
     # RLM detection: line moved against public % (sharp money on other side)
     public_pct_map = ctx.get("public_betting_pct") if ctx else None
     public_pct = None  # RLM inert unless public_betting.json is manually seeded per event
@@ -478,6 +579,26 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             score -= 0.10  # RLM against us (sharp money against popular side)
         elif public_pct > 0.70 and implied_shift > 0:
             score += 0.05  # public and sharp agree on our side (moderate boost)
+    # spread/total public ticket % RLM: fade the side >70% of public is on when the
+    # line has moved away from it (sharp money on the other side)
+    if public_pct_map:
+        ep = public_pct_map.get(game.get("event_id")) or {}
+        mkt = game.get("market", "h2h")
+        pp = None
+        if mkt in ("spreads", "team_totals") and isinstance(ep.get("spread"), dict):
+            pp = ep["spread"].get("dog" if (game.get("side_role") == "away" or "under" in str(game.get("side_team","")).lower()) else "fav")
+        elif "total" in mkt and isinstance(ep.get("total"), dict):
+            pp = ep["total"].get("over" if "over" in str(game.get("side_team","") or game.get("side","")).lower() else "under")
+        if pp is not None and open_point is not None and latest_point is not None:
+            move = latest_point - open_point  # spread: negative fav move = toward fav; total: up = toward over
+            if mkt in ("spreads", "team_totals"):
+                helps = -move if game.get("side_role") == "home" else move
+            else:
+                helps = move if "over" in str(game.get("side_team","") or game.get("side","")).lower() else -move
+            if pp > 0.70 and helps < -0.5:
+                score -= 0.08  # heavy public on our side but line moved away — fade
+            elif pp < 0.30 and helps > 0.5:
+                score += 0.08  # sharp money on the unpopular side we're on
 
     # sharp-book consensus (gap fix 6): if our entry price is better than Pinnacle close, +CLV
     steam_lag = ctx.get("steam_lag_min") if ctx else None
@@ -598,6 +719,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["rating_scale"] = game.get("rating_scale", "")
             side_game["slate_teams"] = game.get("slate_teams") or []
             side_game["team_history"] = game.get("team_history") or {}
+            side_game["lineup_net"] = game.get("lineup_net")
+            side_game["lineup_net_opp"] = game.get("lineup_net_opp")
             side_game["player_stats"] = game.get("player_stats") or {}
             side_game["player_last5"] = game.get("player_last5") or {}
             side_game["live_stats"] = game.get("live_stats") or {}
@@ -700,6 +823,6 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
                 "single_book_fallback": bool(ev.get("single_book_fallback")),
                 "category_scores": scores,
-                "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"),
+                "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"), "_side_form": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("last10_win_pct"), "_side_streak": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("streak"),
             })
     return out

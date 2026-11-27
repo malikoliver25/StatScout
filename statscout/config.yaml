@@ -1,4 +1,4 @@
-alt_lines_cap: 0
+alt_lines_cap: 6  # was 0; 3cr/event from the Odds API pool. With only ~60cr margin left before the Dec 1 reset this stays cheap; after the reset it key-shops alt lines for CLV (avg CLV currently -1.83).
 backfill_results: true
 bankroll:
   bankroll_units: 100
@@ -41,7 +41,7 @@ max_prop_price: 300
 min_consensus: 0.3
 min_cover_prob_dog: 0.7
 min_edge_to_pick: 0.04
-min_model_prob: 0.56
+min_model_prob: 0.55  # 0.56 caused 0-pick nights (neutral-context ceiling ~0.554); 0.54 shipped a 0.54-0.56 band that went 2W-5L / -3.14 units (n=7, all losers at mp<=0.550). 0.55 keeps volume, cuts that tail. Settled ledger: mp>=0.56 favs = +8.78 units/25 vs mp<0.56 = -0.21/6 — high-confidence favorites are where the units are.
 min_parlay_prob: 0.25
 min_pick_price: 250
 my_books:
@@ -56,16 +56,15 @@ odds_cache_min: 15
 pinnacle_cadence_min: 30
 pinnacle_pregame_min: 10
 pinnacle_region: eu
-props_min_edge: 0.04
-props_min_model_prob: 0.53  # prop model spread is small (matchup-only signal: mp tops out ~0.58),
-                             # so the game-level 0.56 floor kills every prop. 0.53 keeps a real
-                             # edge requirement without demanding game-pick confidence from a prop model.
+props_min_edge: 0.03  # was 0.04 — prop model tops out ~0.58, so 0.04 edge + 0.53 prob killed all 50 cands every run; 0.03 keeps real edges
+props_min_model_prob: 0.51  # was 0.53 — match the main-floor loosening (0.56->0.54); prop mp spread is narrow so 0.51 is the same confidence band
 rank_by: win_prob
 sport_backfill_budget: 30
 steam_lag_min: 120
+odds_history_cap: 30  # max credits/run for /odds-history opening-line CLV calls (10cr per event)
 trend_gate: true
 use_team_ratings: true
-watchlist_credit_cap: 24
+watchlist_credit_cap: 40  # was 24 — props were 50->0 every run because watchlist event_odds competed with the slate for the same run cap. 40 gives props real room once the pool resets Dec 1.
 watchlist_events:
 - event: ''
   label: NBA
@@ -103,7 +102,7 @@ watchlist_events:
   # for baseball — would 422 the whole call when the season starts in March)
   sport: baseball_mlb
 weights:
-  matchup: 0.35868115545267987
-  context: 0.22508427255003274
-  roster_news: 0.20446117631890892
-  market_clv: 0.2117733956783784
+  matchup: 0.3763304852395615
+  context: 0.22221435998584074
+  roster_news: 0.1964783794583
+  market_clv: 0.2049767753162979
