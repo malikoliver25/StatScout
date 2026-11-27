@@ -23,6 +23,7 @@ def MONTHLY_CAP():  # cumulative monthly spend ceiling = total pool (500/key) mi
     return 480 * len(_KEYS)
 
 _REMAINING_POOL = [None]  # mutable cell: quota_remaining()'s summed remaining, set at run start
+_USED_POOL = [None]       # mutable cell: quota_remaining()'s summed x-requests-used (server-side monthly spend)
 _SCORES_CACHE = {}  # per-sport /scores/ response for the process — 1cr/sport/run max
 
 
@@ -128,17 +129,29 @@ def quota_remaining():
     keys — the total spendable pool. (max would report one key's balance while the others
     sit at 0, overstating the pool for pacing.)"""
     total = 0
+    used_total = 0
     keys = _KEYS or [ODDS_API_KEY]
     for key in keys:
         try:
             p = {"apiKey": key}
-            body, remaining = _get_retry(f"{BASE}/sports/?{urllib.parse.urlencode(p)}", timeout=30)
+            url = f"{BASE}/sports/?{urllib.parse.urlencode(p)}"
+            body, remaining = _get_retry(url, timeout=30)
             if remaining is not None:
                 total += int(remaining)
+            # grab x-requests-used too (server-side monthly spend for MONTHLY_CAP)
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+                with urllib.request.urlopen(req, timeout=15) as _r:
+                    _u = _r.headers.get("x-requests-used")
+                    if _u is not None:
+                        used_total += int(_u)
+            except Exception:
+                pass
         except Exception:
             continue
     if keys:
         _REMAINING_POOL[0] = total
+        _USED_POOL[0] = used_total
     return total if keys else None
 
 
