@@ -1985,7 +1985,7 @@ def run(cfg, notify=True):
         if not ok:
             failures.append("Telegram warnings push failed (see telegram: log line above for HTTP status/body)")
     if notify and quota_out:
-        telegram.push("StatScout: Odds API quota exhausted", f"As of {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}: all {len(odds_api._KEYS)} keys at x-requests-remaining=0 — no picks this run (no fallback lines by design). Resets 1st of the month; add another ODDS_API_KEYS entry for headroom.", priority=5, tags="warning")
+        telegram.push("StatScout: Odds API quota exhausted", f"As of {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}: all {len(odds_api._KEYS)} keys at x-requests-remaining=0 (pool remaining={remaining}) — no picks this run (no fallback lines by design). Resets 1st of the month; add another ODDS_API_KEYS entry for headroom.", priority=5, tags="warning")
     if notify:
         if not telegram.digest(final):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
