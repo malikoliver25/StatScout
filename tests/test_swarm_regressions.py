@@ -45,8 +45,9 @@ def test_parlay_sgp_haircut():
     out = picks.build_parlays(pool, max_legs=2, top_n=10, min_prob=0.0)
     sgp = next(p for p in out if p["same_game"])
     cross = next(p for p in out if not p["same_game"])
-    assert abs(sgp["model_prob"] - 0.7 * 0.7 * 0.85) < 1e-9
-    assert abs(cross["model_prob"] - 0.7 * 0.7) < 1e-9
+    # same-game legs get SGP_HAIRCUT *and* the same-sport haircut (both legs are sport 'nba'): 0.85 * 0.97
+    assert abs(sgp["model_prob"] - 0.7 * 0.7 * 0.85 * 0.97) < 1e-9
+    assert abs(cross["model_prob"] - 0.7 * 0.7) < 1e-9  # nba+nhl: no same-sport pair, no haircut
 
 
 def test_floor_skips_win_gate_without_strength():
@@ -415,3 +416,37 @@ def test_public_pct_sanitize_drops_garbage():
     assert clean["good2"]["spread"] == {"fav": 0.70, "dog": 0.30}
     # scrape is opt-in: without the env flag it returns {} even with a URL
     assert pb.scrape_public_pct(set()) == {}
+
+
+def test_parlay_same_sport_haircut():
+    """Two same-sport legs get a 0.97 correlation haircut on combined prob (beyond SGP same-game)."""
+    from statscout.engine import picks
+    pool = [
+        {"event_id": "e1", "sport": "basketball_nba", "side": "A", "market": "h2h", "price": -110, "model_prob": 0.60, "event_label": "A vs B"},
+        {"event_id": "e2", "sport": "basketball_nba", "side": "C", "market": "h2h", "price": -110, "model_prob": 0.60, "event_label": "C vs D"},
+        {"event_id": "e3", "sport": "icehockey_nhl", "side": "E", "market": "h2h", "price": -110, "model_prob": 0.60, "event_label": "E vs F"},
+    ]
+    out = picks.build_parlays(pool, max_legs=2, top_n=10, min_prob=0.0)
+    by_key = {tuple(sorted(c["event_id"] for c in p["legs"])): p for p in out}
+    same_sport = by_key[("e1", "e2")]
+    cross_sport = by_key[("e1", "e3")]
+    assert abs(same_sport["model_prob"] - 0.60 * 0.60 * 0.97) < 1e-9
+    assert abs(cross_sport["model_prob"] - 0.60 * 0.60) < 1e-9  # no haircut across sports
+
+
+def test_wong_teaser_in_parlay_digest():
+    """parlay_digest appends the Wong teaser section when a teaser dict is passed."""
+    from statscout.notify import telegram as T
+    captured = []
+    orig = T.push
+    T.push = lambda title, msg, **k: (captured.append(msg), True)[1]
+    try:
+        legs = [{"side": "A", "market": "spreads", "point": -7.5, "price": -110, "event_label": "A vs B"},
+                {"side": "C", "market": "spreads", "point": -8.5, "price": -110, "event_label": "C vs D"}]
+        teaser = {"legs": legs, "lines": [-7.5, -8.5], "prices": [-110, -110], "payout": 2.64}
+        T.parlay_digest([], teaser=teaser)
+        assert captured and "Wong 6pt teaser" in captured[0] and "-13.5" in captured[0] and "-14.5" in captured[0]
+        captured.clear()
+        assert T.parlay_digest([], teaser=None) is True and not captured  # no-op when empty
+    finally:
+        T.push = orig

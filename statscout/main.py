@@ -1770,6 +1770,7 @@ def run(cfg, notify=True):
                 alts = picks_mod.key_number_alt_lines(final, alt, c["sport"])
                 if alts:
                     c["alt_lines"] = alts[:3]
+                    c["best_key_alt"] = alts[0]  # closest key-number alt, surfaced in the digest
                     alt_spent += 3
     max_prop_price = cfg.get("max_prop_price")
     prop_min_edge = cfg.get("props_min_edge", cfg["weights"].get("props_min_edge", 0.0))
@@ -1862,6 +1863,19 @@ def run(cfg, notify=True):
     # cross-league/cross-event by default, same-game legs allowed but SGP-haircut.
     # Live in-play legs are dropped inside build_parlays itself, so every caller is covered.
     parlays = picks_mod.build_parlays(list(final) + list(dfs), max_legs=cfg.get("max_parlay_legs", 3), min_prob=cfg.get("min_parlay_prob", 0.25)) if (final or dfs) else []
+    # Wong teaser: when >=4 same-football-sport spread picks exist and every leg's 6pt tease crosses 3 and 7 (wong_tease_ok), build one
+    _teaser = None
+    try:
+        from .engine import odds_math as _om
+        _sp = [c for c in final if c.get("market") in ("spreads",) and c.get("sport") in ("americanfootball_nfl", "americanfootball_ncaaf") and c.get("point") is not None and not c.get("live")]
+        if len(_sp) >= 4:
+            _legs = sorted(_sp, key=lambda c: -abs(c.get("edge") or 0))[:6]
+            _lines = [c["point"] for c in _legs]
+            if _om.wong_tease_ok(_lines, "americanfootball_nfl"):
+                _prices = [c.get("best_price") or c["price"] for c in _legs]
+                _teaser = {"legs": _legs, "lines": _lines, "prices": _prices, "payout": _om.parlay_odds([p + _om.WONG_TEASER_POINTS * (1 if p < 0 else -1) * 0 + p for p in _prices])}
+    except Exception:
+        _teaser = None
     # stop-loss enforcement: stateful circuit breaker. Losses are measured in *stake* units
     # (picks.stake from Kelly), not raw count, and the halt persists in the DB so the next
     # scheduled run doesn't reset it.
@@ -1937,6 +1951,7 @@ def run(cfg, notify=True):
         final = []
         dfs = []
         parlays = []  # halted run ships no parlays either
+        _teaser = None
     for p in dfs:
         if "summary" not in p:
             p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
@@ -1965,6 +1980,7 @@ def run(cfg, notify=True):
             _clv = clv_mod.rolling_clv(db)
             if _clv.get("clv_pct") is not None and _clv.get("n", 0) >= 30 and _clv["clv_pct"] > 0:
                 kelly_stake *= 1.25  # +25% size on markets we beat close — the ledger's edge signal
+                p["clv_tier"] = True  # surfaced as [CLV+] in the digest
         except Exception:
             pass
         kelly_stake = max(0.0, min(kelly_stake, kelly_max))
@@ -2035,7 +2051,7 @@ def run(cfg, notify=True):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes):
             failures.append("Telegram props digest push failed (see telegram: log line above for HTTP status/body)")
-        if parlays and not telegram.parlay_digest(parlays):
+        if (parlays or _teaser) and not telegram.parlay_digest(parlays, teaser=_teaser):
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
         if not final and not dfs and not quota_out and _funded:
             telegram.push("StatScout: no picks today", "All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.", priority=2)
@@ -2067,6 +2083,12 @@ def run(cfg, notify=True):
                 pp = sum(1 for s in prop_settled if s["result"] == "push")
                 punits = sum(s["units"] or 0 for s in prop_settled)
                 lines.append(f"props: {pw}W-{pl}L-{pp}P, units {punits:+.2f} (last 30)")
+            try:
+                _cmp = calibrate.compare_models(db)
+                if _cmp["b"]["n"] > 0 and _cmp["a"]["n"] > 0 and _cmp["delta"].get("win_rate") is not None:
+                    lines.append(f"model v2 vs v1: WR {_cmp['a']['win_rate']:.1%}->{_cmp['b']['win_rate']:.1%} (n={_cmp['a']['n']}/{_cmp['b']['n']}), CLV {_cmp['a'].get('avg_clv') or 0:+.3f}->{_cmp['b'].get('avg_clv') or 0:+.3f}")
+            except Exception:
+                pass
             if not telegram.push("StatScout results", "\n".join(lines), priority=3):
                 failures.append("Telegram results push failed (see telegram: log line above for HTTP status/body)")
     # deliver any failures that accumulated during digest delivery before the self-test

@@ -173,6 +173,12 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob:
                 p *= max(0.01, min(0.99, c.get("model_prob", 0.5)))
             if same_game:
                 p *= om.SGP_HAIRCUT
+            # same-sport legs are correlated too (league-wide pace/injury runs) — mild haircut per extra same-sport leg
+            from collections import Counter as _Counter
+            _sport_counts = _Counter(c.get("sport", "") for c in combo)
+            for _n in _sport_counts.values():
+                if _n > 1:
+                    p *= 0.97 ** (_n - 1)
             prices = [c.get("best_price") or c["price"] for c in combo]
             payout = om.parlay_odds(prices, same_game=same_game)
             out.append({

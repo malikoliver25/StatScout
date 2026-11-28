@@ -75,7 +75,7 @@ def fmt_pick(p: dict) -> str:
         line = f" {pt:+.1f}"  # signed: +10.5 vs -10.5 are different bets
     else:
         line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}"  # totals have no sign
-    why = (p.get("reason") or "model vs market").split(" | ")[0]  # reason_for appends the math; line already shows it
+    why = " | ".join((p.get("reason") or "model vs market").split(" | ")[:2])  # show up to 2 context reasons, not just the first
     ev = p.get("event_label") or p.get("_teams") or ""
     evtxt = f" [{ev}]" if ev else ""
     mktpct = f"{p['implied']:.0%} (devigged)" if not p.get("implied_raw") else f"{p['implied']:.0%} (raw, single-sided)"
@@ -103,8 +103,13 @@ def fmt_pick(p: dict) -> str:
         out += " [LIVE in-play]"
     if p.get("key_number"):
         out += " [KEY-NUMBER line]"
+    if p.get("clv_tier"):
+        out += " [CLV+]"
     if p.get("alt_lines"):
         out += " | alts: " + ", ".join(f"{a['book']} {a.get('point'):+.1f} @ {a['price']:+.0f}" for a in p["alt_lines"][:3])
+    if p.get("best_key_alt"):
+        _b = p["best_key_alt"]
+        out += f" | key alt: {_b.get('point'):+.1f} @ {_b.get('price'):+.0f} on {_b.get('book')} (key {_b.get('key_number')})"
     if p.get("single_book_fallback"):
         out += " [single-book fallback]"
     if p.get("summary"):
@@ -152,9 +157,10 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
     return push("StatScout Player Props", "\n".join(lines))
 
 
-def parlay_digest(parlays: list[dict]) -> bool:
-    """Parlays section: ranked by parlay win% (highest first). SGP legs flagged + haircut shown."""
-    if not parlays:
+def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
+    """Parlays section: ranked by parlay win% (highest first). SGP legs flagged + haircut shown.
+    Wong teaser (6pt, crosses 3 and 7 on every leg) appended when present."""
+    if not parlays and not teaser:
         return True
     lines = ["StatScout Parlays (ranked by win%, SGP legs haircut):"]
     for p in parlays:
@@ -165,6 +171,12 @@ def parlay_digest(parlays: list[dict]) -> bool:
             for c in p["legs"]
         )
         lines.append(f"win {p['model_prob']:.0%} | payout {p['payout_decimal']:.2f}x{tag}\n   {leg_txt}")
+        lines.append("")
+    if teaser:
+        lines.append(f"Wong 6pt teaser ({len(teaser['legs'])} legs, payout {teaser['payout']:.2f}x):")
+        for c, ln in zip(teaser["legs"], teaser["lines"]):
+            teased = ln + 6 if ln > 0 else ln - 6
+            lines.append(f"   {c['side']} {teased:+.1f} @{(c.get('best_price') or c['price']):+.0f} [{c.get('event_label') or ''}]")
         lines.append("")
     return push("StatScout Parlays", "\n".join(lines))
 
