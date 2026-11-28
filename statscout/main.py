@@ -1746,6 +1746,9 @@ def run(cfg, notify=True):
             failures.append(f"no pick survived price/stale filters ({n_mp} passed edge+prob) — nothing shipped")
     # Alternate lines for top FINAL picks (after selection/filtering)
     alt_cap = cfg.get("alt_lines_cap", 0)
+    # thin-pool guard: alt lines are CLV decoration — never let them compete with slate/watchlist when the day's pace remainder is under 30cr
+    if alt_cap > 0 and day_remainder is not None and day_remainder < 30:
+        alt_cap = 0
     alt_spent = 0
     if alt_cap > 0:
         for c in final[:alt_cap]:
@@ -1811,6 +1814,18 @@ def run(cfg, notify=True):
     # side-unknown props (ESPN fallback "O/U"): model stays 0.5, so edge = 0.5 - implied clears
     # the floor on any longshot price — artifact edge, not value. Drop them from pick contention.
     prop_cands = [p for p in prop_cands if (p.get("prop_side") or "").lower() not in ("o/u", "")]
+    # prop CLV-leak filter: same idea as the game-pick leak filter, but from prop_picks' own ledger — drop prop markets where we consistently lose CLV (n>=15, avg_delta<0)
+    try:
+        _prop_leak = {}
+        for r in db.execute("SELECT market, clv_delta FROM prop_picks WHERE clv_delta IS NOT NULL AND clv_excluded=0").fetchall():
+            _prop_leak.setdefault(r["market"], []).append(r["clv_delta"])
+        _prop_bad = {m for m, ds in _prop_leak.items() if len(ds) >= 15 and sum(ds) / len(ds) < 0}
+        if _prop_bad:
+            _n0 = len(prop_cands)
+            prop_cands = [p for p in prop_cands if p.get("market", "") not in _prop_bad]
+            print(f"FILTER after prop clv-leak: {len(prop_cands)} (dropped {_n0 - len(prop_cands)}, markets {sorted(_prop_bad)})")
+    except Exception:
+        pass
     if prop_min_edge > 0:
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     if max_prop_price is not None:

@@ -72,6 +72,7 @@ def main():
             "units": args.stake,
         })
         dbmod.commit(db)
+        telegram.push("StatScout manual entry logged", f"{args.side} @ {args.price:+.0f}" + (f" ({args.point:+.1f})" if args.point else "") + f" | {args.event} | {args.book} | stake {args.stake}u", priority=3)
     elif args.cmd == "selftest":
         # prove the chain end to end: config load -> Telegram push -> db write/read
         ok_push = telegram.push("StatScout self-test", "selftest ping — Telegram is wired", priority=5, tags="white_check_mark")

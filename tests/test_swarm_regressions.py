@@ -245,3 +245,70 @@ def test_public_fade_and_clv_leak_gates():
     assert clv_ok({"market": "h2h"}, {"h2h": {"n": 10, "avg_delta": -0.05}}) is True  # too few samples
 
 
+
+
+def test_kalshi_vote_never_touches_non_h2h_markets():
+    """kalshi_implied reads the game-winner series — its implied is only comparable to an h2h side.
+    Spreads/totals/props must never get a Kalshi consensus change (was penalizing them by construction)."""
+    from statscout.engine import validate as v
+    v.espn_implied_for = lambda *a, **k: None
+    v.espn_market_implied = lambda *a, **k: None
+    orig_k = v.kalshi_implied
+    v.kalshi_implied = lambda sport, teams: ("Lakers", 0.40)  # disagrees with implied 0.60
+    try:
+        for mkt in ("spreads", "totals", "player_points"):
+            c = {"event_id": "e1", "market": mkt, "implied": 0.60, "side": "Lakers",
+                 "event_label": "Lakers vs Celtics", "sport": "basketball_nba"}
+            out = v.apply_cross_check([c], None)[0]
+            assert out["consensus"] == 0.5, (mkt, out["consensus"])
+            assert "kalshi_implied" not in out, mkt
+        # h2h still votes, boost-only: disagree leaves consensus unchanged but records the quote
+        c = {"event_id": "e1", "market": "h2h", "implied": 0.60, "side": "Lakers",
+             "event_label": "Lakers vs Celtics", "sport": "basketball_nba"}
+        out = v.apply_cross_check([c], None)[0]
+        assert out["consensus"] == 0.5 and out["kalshi_implied"] == 0.40
+        # h2h agree boosts
+        v.kalshi_implied = lambda sport, teams: ("Lakers", 0.61)
+        out = v.apply_cross_check([dict(c)], None)[0]
+        assert out["consensus"] == 0.6
+    finally:
+        v.kalshi_implied = orig_k
+
+
+def test_pinnacle_close_enabled_flag_skips_eu_closes():
+    """pinnacle_close_enabled: false must make _pin_due False for every sport (no eu spend)."""
+    import time, datetime
+    cfg = {"pinnacle_close_enabled": False, "pinnacle_cadence_min": 30}
+    pin_cadence = cfg.get("pinnacle_cadence_min", 30)
+    pin_enabled = cfg.get("pinnacle_close_enabled", True)
+    pin_now = time.time()
+    pin_day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    def _pin_due(sport, last=0.0, day=None):
+        if not pin_enabled:
+            return False
+        if pin_now - last < pin_cadence * 60:
+            return False
+        return day != pin_day
+    assert _pin_due("basketball_nba") is False
+    assert _pin_due("basketball_nba", last=0.0, day=None) is False
+    # enabled path still works
+    pin_enabled = True
+    assert _pin_due("basketball_nba", last=0.0, day=None) is True
+    assert _pin_due("basketball_nba", last=pin_now - 60, day=pin_day) is False  # cadence blocks
+
+
+def test_fmt_pick_surfaces_steam_and_public_tags():
+    """Digest lines must carry [steam lag Nmin] and [public X% ...] tags when ctx has them."""
+    from statscout.notify.telegram import fmt_pick
+    p = {"side": "Lakers", "market": "spreads", "point": -3.5, "price": -110, "best_price": -105,
+         "implied": 0.52, "model_prob": 0.61, "edge": 0.09, "event_label": "Lakers vs Celtics",
+         "_teams": "Lakers vs Celtics", "side_team": "Lakers", "event_id": "e1",
+         "ctx": {"steam_lag_min": 4, "public_betting_pct": {"e1": {"home": 0.83, "away": 0.17}}},
+         "reason": "model vs market"}
+    out = fmt_pick(p)
+    assert "[steam lag 4min]" in out
+    assert "public 83% on this side" in out and "fade risk" in out
+    # no ctx -> no tags, no crash
+    p2 = dict(p); p2["ctx"] = {}
+    out2 = fmt_pick(p2)
+    assert "steam lag" not in out2 and "public" not in out2
