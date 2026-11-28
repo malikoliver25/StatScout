@@ -181,17 +181,17 @@ def apply_cross_check(cands: list[dict], db, agree_tol: float = 0.04) -> list[di
         c["cross_check"] = cc["cross_check"]
         c["consensus"] = cc["consensus"]
         c["espn_implied"] = cc["espn_implied"]
-        # boost-only Kalshi vote (h2h only — Kalshi game markets are winner/spread sides)
-        if c.get("market") == "h2h":
-            teams = [t for t in str(c.get("event_label") or c.get("_teams") or "").split(" vs ") if t]
-            k = kalshi_implied(c.get("sport", ""), teams + ([c.get("side")] if c.get("side") else []))
-            if k and k[1] is not None:
-                c["kalshi_implied"] = k[1]
-                if abs(c["implied"] - k[1]) <= agree_tol:
-                    c["consensus"] = min(1.0, c["consensus"] + 0.1)  # agree -> boost
-                # disagree -> no change (boost-only; ledger will measure Kalshi accuracy)
+        # Kalshi vote as a full third source (all markets, not just h2h): agree -> boost, disagree -> penalize slightly. Events with no Kalshi market are never penalized.
+        teams = [t for t in str(c.get("event_label") or c.get("_teams") or "").split(" vs ") if t]
+        k = kalshi_implied(c.get("sport", ""), teams + ([c.get("side")] if c.get("side") else []))
+        if k and k[1] is not None:
+            c["kalshi_implied"] = k[1]
+            if abs(c["implied"] - k[1]) <= agree_tol:
+                c["consensus"] = min(1.0, c["consensus"] + 0.1)  # agree -> boost
             else:
-                c["kalshi_implied"] = None
+                c["consensus"] = max(0.0, c["consensus"] - 0.1)  # disagree -> small penalty (third source now votes both ways)
+        else:
+            c["kalshi_implied"] = None
         out.append(c)
     return out
 

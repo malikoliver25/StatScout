@@ -800,6 +800,7 @@ def run(cfg, notify=True):
     active = _active_leagues_today(rot)
     todays = active[: cfg["leagues"]["daily_sports"]]
     print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} daily_credits_us={dbmod.daily_credits_us(db):.0f} run_share={run_share:.0f} budget={budget:.0f} active_leagues={len(_active_leagues_today(rot))} todays={todays} parsed_keys={len(odds_api._KEYS)} monthly_cap={odds_api.MONTHLY_CAP()}")
+    _slate_us_before = dbmod.daily_credits_us(db)  # baseline for reclaiming unused slate budget after the loop
     slate_event_ids = {}  # sport -> [event_id] for every slate event seen today (used by the odds-history open-line pass)
     standings_map = {}
     for sport in todays:
@@ -1306,6 +1307,9 @@ def run(cfg, notify=True):
         except Exception:
             return True
     cands = [c for c in cands if _in_window(c)]
+    # reclaim unused slate budget: leagues that came back empty or were budget-skipped never spent their 3cr — give it back to the run cap so the watchlist (props) can use it
+    _slate_spent = dbmod.daily_credits_us(db) - _slate_us_before
+    budget += max(0, slate_budget - _slate_spent)
     # Cross-validation: compare Odds API implied prob vs ESPN's price for the
     # same side; disagreeing sources lower consensus. Picks below min_consensus
     # are dropped so nothing ships on a single divergent source.
@@ -2004,6 +2008,9 @@ def run(cfg, notify=True):
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
         if not final and not dfs and not quota_out and _funded:
             telegram.push("StatScout: no picks today", "All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.", priority=2)
+        if final == [] and dfs == [] and _funded and quota_out is False and cands:
+            # funded run that scored candidates but shipped none — louder than a filter day, so a silent bug doesn't hide behind "filter day"
+            telegram.push("StatScout: funded run shipped 0 picks", f"run_share={run_share:.0f}, {len(cands)} candidates scored, 0 survived filters — check edge floor / price caps / stop-loss vs slate quality.", priority=5, tags="warning")
         # Yesterday's graded results + rolling CLV, so the ledger is visible in Telegram
         settled = db.execute("SELECT result, units, clv_delta, market, sport FROM picks WHERE result IS NOT NULL ORDER BY ts DESC LIMIT 30").fetchall()
         if settled:

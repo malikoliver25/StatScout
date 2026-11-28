@@ -33,7 +33,7 @@ leagues:
   - americanfootball_ncaaf
   - basketball_wnba
   - baseball_mlb
-live_odds_cap: 3
+live_odds_cap: 9  # was 3 — eu CLV leak fixed, so in-play refresh can cover 3 sports/run post-Dec-1 reset
 llm_summarize: true
 max_parlay_legs: 4
 max_pick_price: -500
@@ -53,7 +53,7 @@ my_books:
 - espnbet
 - hardrockbet
 odds_cache_min: 15
-pinnacle_cadence_min: 30
+pinnacle_cadence_min: 999999  # eu close disabled post-Dec-1: /odds-history opening lines (odds_history_cap) are the cheaper CLV reference and don't drain the US pool the same way; set back to 30 if eu closes are wanted again
 pinnacle_pregame_min: 10
 pinnacle_region: eu
 props_min_edge: 0.03  # was 0.04 — prop model tops out ~0.58, so 0.04 edge + 0.53 prob killed all 50 cands every run; 0.03 keeps real edges
@@ -61,7 +61,7 @@ props_min_model_prob: 0.51  # was 0.53 — match the main-floor loosening (0.56-
 rank_by: win_prob
 sport_backfill_budget: 30
 steam_lag_min: 120
-odds_history_cap: 30  # max credits/run for /odds-history opening-line CLV calls (10cr per event)
+odds_history_cap: 60  # was 30 — post-reset pool (2900/mo) can afford opening-line CLV on more events; 10cr per event
 trend_gate: true
 use_team_ratings: true
 watchlist_credit_cap: 40  # was 24 — props were 50->0 every run because watchlist event_odds competed with the slate for the same run cap. 40 gives props real room once the pool resets Dec 1.

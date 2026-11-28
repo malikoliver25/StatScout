@@ -88,6 +88,17 @@ def fmt_pick(p: dict) -> str:
     else:
         win_label = "cover" if "spread" in p.get("market", "") else "win"
     out = f"{p['side']} — {mkt}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%}{juice_txt}. {why}."
+    _ctx = p.get("ctx") or {}
+    _lag = _ctx.get("steam_lag_min")
+    if _lag is not None and _lag < 120:
+        out += f" [steam lag {_lag:.0f}min]"
+    _pp = (_ctx.get("public_betting_pct") or {}).get(p.get("event_id")) or {}
+    _side_team = p.get("side_team") or p.get("side") or ""
+    _teams = [t for t in (p.get("_teams") or p.get("event_label") or "").split(" vs ") if t]
+    if len(_teams) == 2 and _pp:
+        _pct = _pp.get("away") if _side_team == _teams[1] else _pp.get("home")
+        if _pct is not None:
+            out += f" [public {_pct:.0%} on this side{' — fade risk' if _pct >= 0.80 else ''}]"
     if p.get("live"):
         out += " [LIVE in-play]"
     if p.get("key_number"):
