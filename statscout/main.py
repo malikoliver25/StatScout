@@ -1596,17 +1596,22 @@ def run(cfg, notify=True):
            AND event_id NOT IN (SELECT DISTINCT event_id FROM odds_snapshots WHERE book='pinnacle')"""
     )
     # backfill CLV for prop_picks: Pinnacle close snapshot first; when eu closes are disabled (pinnacle_close_enabled: false), fall back to the "{book}:open" snapshots that odds_history writes. Open-line CLV is a different reference than close CLV, so those rows are flagged clv_excluded=1 and never blend into close-CLV metrics or the leak filter.
+    _prop_clv_n = _prop_clv_skip = 0
     for p in db.execute("SELECT id, event_id, market, side, price, point FROM prop_picks WHERE clv_delta IS NULL"):
         close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["side"])
         excluded = 0
         if close is None or close["book"] != clv_mod.REF_BOOK:
-            close = dbmod.opening_snapshot(db, p["event_id"], p["market"], p["side"])  # book="{book}:open" rows only (db.py filters LIKE '%:open')
+            close = dbmod.open_line_snapshot(db, p["event_id"], p["market"], p["side"])  # book="{book}:open" rows only — opening_snapshot() is the any-book steam/RLM reader and must not be book-filtered
             excluded = 1
         if close is None:
+            _prop_clv_skip += 1
             continue
+        _prop_clv_n += 1
         delta = clv_mod.clv_delta(p["price"], close["price"], p["market"], p["point"], close["point"])
         db.execute("UPDATE prop_picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=?, clv_excluded=? WHERE id=?",
                    (close["price"], time.time(), delta, excluded, p["id"]))
+    if _prop_clv_n or _prop_clv_skip:
+        print(f"prop CLV: {_prop_clv_n} backfilled, {_prop_clv_skip} skipped (no close/open reference)")
     dbmod.commit(db)
 
     # Grade unsettled picks using final scores from free league APIs (MLB statsapi, NHL api-web)

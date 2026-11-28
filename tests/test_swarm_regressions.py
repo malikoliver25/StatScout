@@ -314,23 +314,27 @@ def test_fmt_pick_surfaces_steam_and_public_tags():
     assert "steam lag" not in out2 and "public" not in out2
 
 
-def test_opening_snapshot_only_reads_open_rows():
-    """opening_snapshot must filter book LIKE '%:open' — otherwise a pick's own entry snapshot
-    (book=fanduel etc.) reads as the 'open' and clv_delta collapses to ~0, polluting the ledger."""
+def test_snapshot_split_open_line_vs_any_book():
+    """open_line_snapshot (CLV path) filters book LIKE '%:open' so a pick's own entry snapshot never
+    reads as the open line; opening_snapshot (score.py steam/RLM path) stays any-book earliest."""
     import sqlite3
     from statscout import db as dbmod
     con = sqlite3.connect(":memory:")
     con.row_factory = sqlite3.Row
     con.execute("""CREATE TABLE odds_snapshots (id INTEGER PRIMARY KEY, event_id TEXT, sport TEXT,
         book TEXT, market TEXT, outcome TEXT, price REAL, point REAL, last_update TEXT, ts REAL, commence_time TEXT)""")
-    # entry snapshot written by event_odds at pick time (fanduel), then the :open history row (earlier ts)
-    con.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, last_update, ts) VALUES ('e1','nba','fanduel','player_points','LeBron James Over',-110,25.5,'2026-11-28T01:00:00Z', 200.0)")
+    # :open history row at ts=100, entry snapshot (fanduel) at ts=200
     con.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, last_update, ts) VALUES ('e1','nba','fanduel:open','player_points','LeBron James Over',-105,25.5,'2026-11-27T20:00:00Z', 100.0)")
-    row = dbmod.opening_snapshot(con, "e1", "player_points", "LeBron James Over")
+    con.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, last_update, ts) VALUES ('e1','nba','fanduel','player_points','LeBron James Over',-110,25.5,'2026-11-28T01:00:00Z', 200.0)")
+    row = dbmod.open_line_snapshot(con, "e1", "player_points", "LeBron James Over")
     assert row is not None and row["book"] == "fanduel:open" and row["price"] == -105
-    # with no :open row, returns None (never the entry snapshot)
+    # any-book opening_snapshot still sees the earliest row regardless of book (steam/RLM path)
+    row2 = dbmod.opening_snapshot(con, "e1", "player_points", "LeBron James Over")
+    assert row2 is not None and row2["ts"] == 100.0
+    # with no :open row, the CLV reader returns None (never the entry snapshot)
     con.execute("DELETE FROM odds_snapshots WHERE book LIKE '%:open'")
-    assert dbmod.opening_snapshot(con, "e1", "player_points", "LeBron James Over") is None
+    assert dbmod.open_line_snapshot(con, "e1", "player_points", "LeBron James Over") is None
+    assert dbmod.opening_snapshot(con, "e1", "player_points", "LeBron James Over")["book"] == "fanduel"
 
 
 def test_prop_clv_open_fallback_is_excluded_from_close_metrics():

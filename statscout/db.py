@@ -212,8 +212,22 @@ def latest_snapshot(db, event_id, market, outcome):
     ).fetchone()
 
 def opening_snapshot(db, event_id, market, outcome):
+    """Earliest snapshot of ANY book — used by score.py for steam/RLM line-movement detection.
+    (Historically read the earliest row regardless of book; do not add a book filter here.)"""
+    return db.execute(
+        """
+        SELECT book, price, point, last_update, ts
+        FROM odds_snapshots
+        WHERE event_id=? AND market=? AND outcome=?
+        ORDER BY ts ASC LIMIT 1
+        """,
+        (event_id, market, outcome),
+    ).fetchone()
+
+def open_line_snapshot(db, event_id, market, outcome):
     """Earliest /odds-history open-line snapshot (book='{book}:open' rows only — never the
-    pick's own entry snapshot, which would make clv_delta ~0 and pollute the ledger)."""
+    pick's own entry snapshot, which would make clv_delta ~0 and pollute the ledger).
+    Used ONLY for CLV reference, not for steam/RLM scoring."""
     return db.execute(
         """
         SELECT book, price, point, last_update, ts
