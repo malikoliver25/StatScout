@@ -832,14 +832,9 @@ def run(cfg, notify=True):
                 body = e.read().decode()[:120]
             except Exception:
                 pass
-            failures.append(_redact(f"events {sport}: {type(e).__name__} code={code} (odds-api) body={body!r} — falling back to free schedule"))
+            failures.append(_redact(f"events {sport}: {type(e).__name__} code={code} (odds-api) body={body!r} — no fallback (full-slates-only)"))
             if not events:
-                sched = _free_schedule_today(sport)
-                if sched:
-                    events = sched
-                    failures.append(f"{sport}: {len(sched)} upcoming events from free schedule (paid call failed)")
-                else:
-                    continue
+                continue
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
                "public_betting_pct": {}, **{k: v for k, v in ctx.items() if k == "cfbd_line_moves"}}  # keep NCAAF line-movement moves across the reset
         # Load public betting % from local file for RLM detection
