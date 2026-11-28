@@ -1595,14 +1595,18 @@ def run(cfg, notify=True):
                             WHERE commence_time IS NOT NULL AND datetime(commence_time) < datetime('now'))
            AND event_id NOT IN (SELECT DISTINCT event_id FROM odds_snapshots WHERE book='pinnacle')"""
     )
-    # backfill CLV for prop_picks from latest Pinnacle close snapshot
+    # backfill CLV for prop_picks: Pinnacle close snapshot first; when eu closes are disabled (pinnacle_close_enabled: false), fall back to the "{book}:open" snapshots that odds_history writes. Open-line CLV is a different reference than close CLV, so those rows are flagged clv_excluded=1 and never blend into close-CLV metrics or the leak filter.
     for p in db.execute("SELECT id, event_id, market, side, price, point FROM prop_picks WHERE clv_delta IS NULL"):
         close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["side"])
+        excluded = 0
         if close is None or close["book"] != clv_mod.REF_BOOK:
+            close = dbmod.opening_snapshot(db, p["event_id"], p["market"], p["side"])  # book="{book}:open" rows only (db.py filters LIKE '%:open')
+            excluded = 1
+        if close is None:
             continue
         delta = clv_mod.clv_delta(p["price"], close["price"], p["market"], p["point"], close["point"])
-        db.execute("UPDATE prop_picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=? WHERE id=?",
-                   (close["price"], time.time(), delta, p["id"]))
+        db.execute("UPDATE prop_picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=?, clv_excluded=? WHERE id=?",
+                   (close["price"], time.time(), delta, excluded, p["id"]))
     dbmod.commit(db)
 
     # Grade unsettled picks using final scores from free league APIs (MLB statsapi, NHL api-web)
@@ -2065,6 +2069,16 @@ def run(cfg, notify=True):
     print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} parlays={len(parlays)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
     for f in failures[:15]:
         print("  failure:", f)
+    # zero-slot day alert: count consecutive funded slots that shipped nothing; ping once per UTC day at 3
+    _day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    _zk = f"zero_slots:{_day}"
+    if notify and _funded and not final and not dfs and not halted:
+        _n = int(float(dbmod.meta_get(db, _zk) or 0)) + 1
+        dbmod.meta_set(db, _zk, str(_n))
+        if _n == 3:
+            telegram.push("StatScout: 3 slots shipped nothing today", f"All 3 slots on {_day} UTC were funded but produced 0 picks/props — check quota, slate emptiness, or filter floors.", priority=5, tags="warning")
+    elif notify and (final or dfs):
+        dbmod.meta_set(db, _zk, "0")
 
 
 def main():

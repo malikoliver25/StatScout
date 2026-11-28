@@ -212,12 +212,13 @@ def latest_snapshot(db, event_id, market, outcome):
     ).fetchone()
 
 def opening_snapshot(db, event_id, market, outcome):
-    """Earliest snapshot for line movement / CLV calculation."""
+    """Earliest /odds-history open-line snapshot (book='{book}:open' rows only — never the
+    pick's own entry snapshot, which would make clv_delta ~0 and pollute the ledger)."""
     return db.execute(
         """
         SELECT book, price, point, last_update, ts
         FROM odds_snapshots
-        WHERE event_id=? AND market=? AND outcome=?
+        WHERE event_id=? AND market=? AND outcome=? AND book LIKE '%:open'
         ORDER BY ts ASC LIMIT 1
         """,
         (event_id, market, outcome),
@@ -402,7 +403,7 @@ def migrate(db):
             db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role", "commence_time") else f"ALTER TABLE picks ADD COLUMN {col} REAL")
             db.commit()
     cols = [r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
-    for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake", "result", "units"):
+    for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake", "result", "units", "clv_excluded"):
         if col not in cols:
             db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col in ("category_scores", "result") else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL")
             db.commit()
