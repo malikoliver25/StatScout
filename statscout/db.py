@@ -80,7 +80,8 @@ CREATE TABLE IF NOT EXISTS prop_picks (
     clv_delta REAL,
     stake REAL DEFAULT 0,
     result TEXT,
-    units REAL DEFAULT 0
+    units REAL DEFAULT 0,
+    clv_excluded INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS seen_news (
     h TEXT PRIMARY KEY,
@@ -414,13 +415,17 @@ def migrate(db):
     cols = [r["name"] for r in db.execute("PRAGMA table_info(picks)").fetchall()]
     for col in ("model_version", "category_scores", "sport", "units", "clv_delta", "result", "event_label", "side_role", "fallback_no_edge", "win_prob", "commence_time", "stake", "clv_excluded"):
         if col not in cols:
-            db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role", "commence_time") else f"ALTER TABLE picks ADD COLUMN {col} REAL")
+            db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role", "commence_time") else (f"ALTER TABLE picks ADD COLUMN {col} INTEGER DEFAULT 0" if col == "clv_excluded" else f"ALTER TABLE picks ADD COLUMN {col} REAL"))
             db.commit()
     cols = [r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
     for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake", "result", "units", "clv_excluded"):
         if col not in cols:
-            db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col in ("category_scores", "result") else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL")
+            db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col in ("category_scores", "result") else (f"ALTER TABLE prop_picks ADD COLUMN {col} INTEGER DEFAULT 0" if col == "clv_excluded" else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL"))
             db.commit()
+    # legacy rows predate clv_excluded — NULL fails the `=0` filters, so backfill to 0
+    for t in ("picks", "prop_picks"):
+        db.execute(f"UPDATE {t} SET clv_excluded=0 WHERE clv_excluded IS NULL")
+    db.commit()
 
 def backfill_mlb_results(db, days_back=30):
     from .engine.calibrate import _normalize_team  # lazy: calibrate's consumers import db, so top-level would cycle

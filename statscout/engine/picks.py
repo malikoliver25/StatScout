@@ -177,12 +177,11 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob:
             events = {c["event_id"] for c in combo}
             same_game = len(events) < len(combo)
             if same_game:
-                continue  # duplicate-event legs are SGP-correlated; only ship them via the SGP haircut path, never silently — skip here, SGP combos are built below
+                continue  # duplicate-event (SGP) legs are never shipped as parlays — correlation too high to price
             p = 1.0
             for c in combo:
                 p *= max(0.01, min(0.99, c.get("model_prob", 0.5)))
-            if same_game:
-                p *= om.SGP_HAIRCUT
+            # (same_game combos are skipped above, so no SGP haircut branch is reachable here)
             # same-sport legs are correlated too (league-wide pace/injury runs) — mild haircut per extra same-sport leg
             from collections import Counter as _Counter
             _sport_counts = _Counter(c.get("sport", "") for c in combo)

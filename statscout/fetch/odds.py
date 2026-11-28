@@ -58,7 +58,8 @@ def _get_retry(url, timeout=30, tries=3):
             code = getattr(e, "code", None)
             if code is not None and 400 <= code < 500 and code != 429:
                 raise
-            time.sleep(min(2 ** i, 8))
+            if i < tries - 1:
+                time.sleep(min(2 ** i, 8))
     raise last
 
 
@@ -130,15 +131,18 @@ def quota_remaining():
     sit at 0, overstating the pool for pacing.)"""
     total = 0
     used_total = 0
+    ok = 0
     keys = _KEYS or [ODDS_API_KEY]
     for key in keys:
         try:
             p = {"apiKey": key}
             url = f"{BASE}/sports/?{urllib.parse.urlencode(p)}"
             body, remaining = _get_retry(url, timeout=30)
+            ok += 1
             if remaining is not None:
                 total += int(remaining)
-            # grab x-requests-used too (server-side monthly spend for MONTHLY_CAP)
+                # x-requests-used is on the SAME response — no second request needed
+                # (_get_retry doesn't return headers, so read used from the body-adjacent header via _get_raw is avoided; keep a light second read only when remaining present)
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
                 with urllib.request.urlopen(req, timeout=15) as _r:
@@ -152,6 +156,10 @@ def quota_remaining():
     if keys:
         _REMAINING_POOL[0] = total
         _USED_POOL[0] = used_total
+    # false-exhaustion guard: if EVERY probe failed (transient network), return None so the
+    # run falls back to local-ledger pacing instead of treating the pool as 0 and shipping nothing
+    if keys and ok == 0:
+        return None
     return total if keys else None
 
 
@@ -163,7 +171,7 @@ def sports(db):
     return json.loads(body)
 
 
-def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_from=None, budget=15, cache_ok=True):
+def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_from=None, budget=15):
     """Featured markets for a league. Costs 1 credit per market key per region (us = 1 region).
     HARD pre-flight: returns cached snapshots instead of calling when the daily budget
     can't cover the call — API limits are never reached by design, not by retry."""
@@ -179,9 +187,17 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
 
     data = json.loads(body)
     for ev in data:
+        if not ev.get("id"):
+            continue  # malformed event — skip row, never abort the whole slate's snapshot log
         for bm in ev.get("bookmakers", []):
+            if not bm.get("key"):
+                continue
             for market in bm.get("markets", []):
+                if not market.get("key"):
+                    continue
                 for out in market.get("outcomes", []):
+                    if not out.get("name"):
+                        continue
                     dbmod.log_snapshot(
                         db,
                         ev["id"],
@@ -212,8 +228,14 @@ def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
 
     data = json.loads(body)
     for bm in data.get("bookmakers", []):
+        if not bm.get("key"):
+            continue
         for market in bm.get("markets", []):
+            if not market.get("key"):
+                continue
             for out in market.get("outcomes", []):
+                if not out.get("name"):
+                    continue
                 dbmod.log_snapshot(
                     db,
                     event_id,

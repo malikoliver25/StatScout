@@ -194,6 +194,9 @@ def _live_stats(sport, espn_event_ids):
     for eid in espn_event_ids:
         try:
             sb = _e.scoreboard(sport) or {}
+            if sb.get("_espn_error"):
+                failures.append(f"espn scoreboard fetch failed for {sport} — context degraded this run")
+                sb = {}
             ev = next((x for x in sb.get("events", []) if str(x.get("id")) == str(eid)), None)
             if not ev:
                 continue
@@ -821,7 +824,7 @@ def run(cfg, notify=True):
             _mkts = ("h2h", "spreads", "totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
             # team_totals is event-level only: /sports/{sport}/odds/ rejects it with 422 INVALID_MARKET
             # and kills the whole slate call. Team totals are fetched per-event downstream if needed.
-            events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=slate_budget, cache_ok=False)  # full-slates-only: cache_ok=False -> BudgetExceeded, never cached lines
+            events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=slate_budget)  # full-slates-only: budget pre-flight raises BudgetExceeded, never cached lines
             # free-schedule fallback removed: schedule-only events have no bookmaker prices -> zero sides -> zero picks anyway
         except odds_api.BudgetExceeded:
             failures.append(f"budget spent before {sport}: skipped (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap) — no picks from this league, Odds API exhausted")
@@ -1346,7 +1349,10 @@ def run(cfg, notify=True):
                         # live player props go to the props digest, not the main list
                         if lc.get("market", "").startswith("player_"):
                             lc["_live_prop"] = True
-                    cands.extend([c for c in live_cands if not c.get("_live_prop")])
+                    _live_nongame = [c for c in live_cands if not c.get("_live_prop")]
+                    if cfg.get("cross_check", {}).get("enabled", True):
+                        _live_nongame = validate.consensus_filter(validate.apply_cross_check(_live_nongame, db, agree_tol=cfg["cross_check"]["agree_tol"]), min_consensus=cfg.get("min_consensus", 0.3))
+                    cands.extend(_live_nongame)
                     live_props.extend([c for c in live_cands if c.get("_live_prop")])
                     live_spent += 3
             except Exception as e:
@@ -1588,7 +1594,7 @@ def run(cfg, notify=True):
         close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["outcome"])
         if close is None or close["book"] != clv_mod.REF_BOOK:
             continue
-        delta = clv_mod.clv_delta(p["entry_price"], close["price"], p["market"], p["entry_point"], close["point"])
+        delta = clv_mod.clv_delta(p["entry_price"], close["price"], p["market"], p["entry_point"], close["point"], side=p["outcome"])
         db.execute("UPDATE picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=? WHERE id=?",
                    (close["price"], time.time(), delta, p["id"]))
     # Mark clv_excluded=1 for open picks whose event already started but has no Pinnacle close —
@@ -1611,7 +1617,7 @@ def run(cfg, notify=True):
             _prop_clv_skip += 1
             continue
         _prop_clv_n += 1
-        delta = clv_mod.clv_delta(p["price"], close["price"], p["market"], p["point"], close["point"])
+        delta = clv_mod.clv_delta(p["price"], close["price"], p["market"], p["point"], close["point"], side=p["side"])
         db.execute("UPDATE prop_picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=?, clv_excluded=? WHERE id=?",
                    (close["price"], time.time(), delta, excluded, p["id"]))
     if _prop_clv_n or _prop_clv_skip:
@@ -1749,18 +1755,15 @@ def run(cfg, notify=True):
     final = deduped
     # exposure caps: max 2 picks per sport and max 40% of the digest from one event's side
     # (prevents one slate from dominating; parlays already haircut same-game legs)
-    _by_sport, _seen_events = {}, {}
+    _by_sport = {}
     _capped = []
     for c in final:
         sp = c.get("sport", "")
-        ev = c["event_id"]
         if _by_sport.get(sp, 0) >= 2:
-            continue
-        if _seen_events.get(ev, 0) >= 1 and len(final) > 3:
-            continue
+            continue  # max 2 picks per sport
         _by_sport[sp] = _by_sport.get(sp, 0) + 1
-        _seen_events[ev] = _seen_events.get(ev, 0) + 1
         _capped.append(c)
+    # note: one-pick-per-event is already guaranteed by best_by_event dedup above, so no per-event cap is needed here
     final = _capped or deduped  # never empty the digest entirely because of caps
     if not final and cands:
         # name the filter that emptied the pool — min_edge vs min_model_prob vs price/stale differ
@@ -1869,7 +1872,7 @@ def run(cfg, notify=True):
     # same prop were showing as 3-4 identical rows in the digest
     _best = {}
     for p in prop_cands:
-        k = (p.get("prop_player") or p.get("side"), p.get("market"), p.get("point"), p.get("prop_side") or p.get("side"))
+        k = (p.get("event_id"), p.get("prop_player") or p.get("side"), p.get("market"), p.get("point"), p.get("prop_side") or p.get("side"))  # include event_id — same player in a doubleheader is two different props
         if k not in _best or (p.get("best_price") or p["price"]) > (_best[k].get("best_price") or _best[k]["price"]):
             _best[k] = p
     prop_cands = list(_best.values())
@@ -1886,7 +1889,7 @@ def run(cfg, notify=True):
     for _pl in parlays:
         _b = _pl["payout_decimal"] - 1.0
         _p = _pl["model_prob"]
-        _pl["stake"] = round(min(max(0.0, _kf * (_p * _b - (1 - _p)) / _b), _kmax, _cap) * 20) / 20 if _b > 0 else 0.0
+        _pl["stake"] = round(min(max(0.0, _kf * (_p * _b - (1 - _p)) / _b), _kmax, _cap) * stake_multiplier * 20) / 20 if _b > 0 else 0.0  # drawdown halves parlay stakes like singles/props
     # Wong teaser: when >=4 same-football-sport spread picks exist and every leg's 6pt tease crosses 3 and 7 (wong_tease_ok), build one
     _teaser = None
     try:
@@ -1897,7 +1900,7 @@ def run(cfg, notify=True):
             _lines = [c["point"] for c in _legs]
             if _om.wong_tease_ok(_lines, "americanfootball_nfl"):
                 _prices = [c.get("best_price") or c["price"] for c in _legs]
-                _teaser = {"legs": _legs, "lines": _lines, "prices": _prices, "payout": _om.parlay_odds([p + _om.WONG_TEASER_POINTS * (1 if p < 0 else -1) * 0 + p for p in _prices])}
+                _teaser = {"legs": _legs, "lines": _lines, "prices": _prices, "payout": _om.parlay_odds(_prices)}  # teaser moves the POINT (displayed per-leg); payout from the legs' prices
     except Exception:
         _teaser = None
     # stop-loss enforcement: stateful circuit breaker. Losses are measured in *stake* units
@@ -1926,9 +1929,10 @@ def run(cfg, notify=True):
             if r["result"] != "loss":
                 continue
             lost = abs(r["units"] or 0.0)
-            # count stake-weighted when available: a 0.03u Kelly bet counts 0.03, not 1
-            w = r["stake"] if r["stake"] else lost
-            ts_date = _dt.date.fromtimestamp(r["ts"] or 0)
+            # stake is a FRACTION of bankroll (cap 0.03) — convert to units against bankroll_units; fall back to units
+            _br_units = bankroll_cfg.get("bankroll_units", 100)
+            w = (r["stake"] * _br_units) if r["stake"] else lost
+            ts_date = _dt.datetime.fromtimestamp(r["ts"] or 0, tz=_dt.timezone.utc).date()  # UTC bucket to match the UTC 'today' above
             if ts_date == today:
                 day_units_lost += w
             if ts_date >= week_start:

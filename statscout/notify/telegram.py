@@ -93,7 +93,7 @@ def fmt_pick(p: dict) -> str:
     _close = p.get("_close_price")
     if _close is not None and _entry:
         from ..engine.clv import clv_delta as _clv_delta
-        _d = _clv_delta(_entry, _close, p.get("market", "h2h"), p.get("point"), None)
+        _d = _clv_delta(_entry, _close, p.get("market", "h2h"), p.get("point"), None, side=p.get("side", ""))
         if _d is not None:
             out += f" [CLV {_d*100:+.1f}%]"
     _open = p.get("_open_price")

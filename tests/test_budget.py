@@ -27,13 +27,13 @@ def test_monthly_cap_raises_before_api_call():
             dbmod.log_credit(db, "nfl", "h2h", odds_api.MONTHLY_CAP(), ts=time.time() - 10 * 86400)  # this month
             dbmod.commit(db)
             try:
-                odds_api.events(db, "americanfootball_nfl", ["fanduel"], budget=18, cache_ok=False)
+                odds_api.events(db, "americanfootball_nfl", ["fanduel"], budget=18)
                 raise AssertionError("expected BudgetExceeded over monthly cap")
             except odds_api.BudgetExceeded:
                 pass
             # over monthly cap: same skip even with default markets (1cr) — the monthly branch must fire first
             try:
-                odds_api.events(db, "americanfootball_nfl", ["fanduel"], markets=("h2h",), budget=18, cache_ok=False)
+                odds_api.events(db, "americanfootball_nfl", ["fanduel"], markets=("h2h",), budget=18)
                 raise AssertionError("expected BudgetExceeded over monthly cap (1cr call)")
             except odds_api.BudgetExceeded:
                 pass

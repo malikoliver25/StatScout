@@ -187,6 +187,9 @@ def nhl_skater_stats(season_id=20262027):
             rows = page.get("data") or []
             if not rows:
                 break
+            first_id = rows[0].get("id") if rows else None
+            if first_id is not None and first_id == (d.get("data") or [{}])[0].get("id"):
+                break  # server repeated page 0 — don't loop total/100 times
             d.setdefault("data", []).extend(rows)
             start += len(rows)
         best_gp = {}
@@ -637,8 +640,11 @@ def moneypuck_team_xg(season=2026):
             team = (x.get("team") or "").strip()
             xgf, xga = x.get("xGoalsFor"), x.get("xGoalsAgainst")
             gp = x.get("games_played")
-            if team and xgf and xga and gp and float(gp) > 0:
-                raw[team] = (float(xga) / float(gp)) / (float(xgf) / float(gp))  # xGA/xGF per game; >1 = allows more xG than it creates
+            try:
+                if team and xgf and xga and gp and float(gp) > 0:
+                    raw[team] = (float(xga) / float(gp)) / (float(xgf) / float(gp))  # xGA/xGF per game; >1 = allows more xG than it creates
+            except (ValueError, TypeError, ZeroDivisionError):
+                continue  # one malformed CSV row must not discard the whole map
         if not raw:
             return {}
         avg = sum(raw.values()) / len(raw)

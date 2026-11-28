@@ -21,7 +21,7 @@ def load_public_pct() -> dict:
     try:
         with open(PUBLIC_FILE) as f:
             return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, ValueError):  # FileNotFound/Permission/IsADirectory + JSON errors
         return {}
 
 
@@ -33,7 +33,7 @@ def load_public_pct_full() -> dict:
     try:
         with open(PUBLIC_FILE) as f:
             return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, ValueError):  # FileNotFound/Permission/IsADirectory + JSON errors
         return {}
 
 
@@ -66,6 +66,11 @@ def _sanitize(map_raw: dict, slate_teams: set) -> dict:
             continue
         if not (0.9 <= h + a <= 1.1):
             continue
+        # slate-membership gate: row must mention at least one team in today's slate (when provided)
+        if slate_teams:
+            _blob = json.dumps(ep).lower()
+            if not any(str(t).lower() in _blob for t in slate_teams):
+                continue
         out[eid] = {"home": h, "away": a}
         for mkt in ("spread", "total"):
             sub = ep.get(mkt)

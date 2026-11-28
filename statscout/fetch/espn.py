@@ -47,7 +47,10 @@ def scoreboard(league_key, date=None):
     url = f"{SITE}/{sport}/{lg}/scoreboard"
     if date:
         url += "?" + urllib.parse.urlencode({"dates": date})
-    return _safe(_get, url)
+    d = _safe(_get, url)
+    if d is None:
+        return {"_espn_error": True}  # fetch failed — distinguishable from a genuine empty slate ([] events)
+    return d
 
 def news(league_key):
     sport, lg = SPORT_MAP[league_key]
@@ -129,7 +132,7 @@ def teams(league_key, limit=None):
     d = _safe(_get, f"{SITE}/{sport}/{lg}/teams{q}")
     if not d:
         return []
-    return d.get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", [])
+    return ((d.get("sports") or [{}])[0].get("leagues") or [{}])[0].get("teams") or []
 
 
 _TEAM_ADV_CACHE = {}
@@ -179,9 +182,19 @@ def team_season_advanced(league_key, season=2026):
                 "ts": stats.get("trueShootingPct"),
             }
         with ThreadPoolExecutor(max_workers=8) as ex:
-            for name, adv in ex.map(_one, tlist):
+            # overall deadline: bulk walk must not hang a cron run even if upstream stalls (per-call timeout bounds each, this bounds the aggregate)
+            import concurrent.futures as _cf
+            futs = {ex.submit(_one, t): t for t in tlist}
+            for fut in _cf.as_completed(futs, timeout=120):
+                try:
+                    name, adv = fut.result()
+                except Exception:
+                    continue
                 if adv:
                     out[name] = adv
+            for fut in futs:  # cancel any stragglers past the deadline
+                if not fut.done():
+                    fut.cancel()
     except Exception:
         pass
     _TEAM_ADV_CACHE[ck] = (_t.time(), out)
@@ -405,7 +418,7 @@ def team_cities(league_key):
     out = {}
     try:
         lst = _safe(_get, f"{WEB}/{sport}/{lg}/teams")
-        for entry in (lst.get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", []) if lst else []):
+        for entry in (((lst.get("sports") or [{}])[0].get("leagues") or [{}])[0].get("teams") or [] if lst else []):
             t = entry.get("team", {})
             name = t.get("displayName", "")
             loc = t.get("location", "")

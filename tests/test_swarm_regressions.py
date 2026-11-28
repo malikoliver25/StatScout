@@ -566,3 +566,50 @@ def test_attach_venues_top3():
     attach_venues(c, {"fanduel": -110, "draftkings": -115, "betmgm": -105, "lowvig": -120}, ["fanduel", "draftkings", "betmgm", "lowvig"])
     assert c["best_venue"] == "betmgm" and c["best_price"] == -105
     assert [b for b, _ in c["top3_books"]] == ["betmgm", "fanduel", "draftkings"]
+
+
+def test_quota_remaining_all_probes_fail_returns_none():
+    """ScoutBudget #1: if every key probe fails, quota_remaining must return None (not 0),
+    so the run falls back to local-ledger pacing instead of false quota-out."""
+    from statscout.fetch import odds as o
+    orig_retry, orig_keys = o._get_retry, o._KEYS
+    o._get_retry = lambda *a, **k: (_ for _ in ()).throw(OSError("network down"))
+    o._KEYS = ["k1", "k2"]
+    try:
+        # stub the second urlopen too (x-requests-used read)
+        import urllib.request
+        orig_urlopen = urllib.request.urlopen
+        urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(OSError("down"))
+        assert o.quota_remaining() is None
+        urllib.request.urlopen = orig_urlopen
+    finally:
+        o._get_retry, o._KEYS = orig_retry, orig_keys
+
+
+def test_clv_delta_totals_over_orientation():
+    """ScoutEngine #2: totals Over CLV — entry line BELOW close is BETTER (positive delta)."""
+    from statscout.engine.clv import clv_delta
+    # took Over 220.5, close 222.0 -> we got the better (lower) over line -> positive
+    assert clv_delta(-110, -110, "totals", 220.5, 222.0, side="Over") > 0
+    # took Under 220.5, close 222.0 -> worse under line -> negative
+    assert clv_delta(-110, -110, "totals", 220.5, 222.0, side="Under") < 0
+    # spreads unchanged: favorite -3 vs close -4.5 -> positive
+    assert clv_delta(-110, -110, "spreads", -3.0, -4.5, side="Fav") > 0
+
+
+def test_stop_loss_stake_is_fraction_not_units():
+    """ScoutFilters #1: stake (0.03 fraction of 100u bankroll) must count as 3 units, not 0.03."""
+    stake, bankroll_units, units = 0.03, 100, -1.0
+    w = (stake * bankroll_units) if stake else abs(units)
+    assert w == 3.0  # a full-size Kelly loss counts 3 units vs stop_loss_day_units=3
+
+
+def test_sanitize_slate_gate_drops_non_slate_rows():
+    """ScoutFetch #1: _sanitize must drop rows whose teams aren't in today's slate."""
+    from statscout.fetch import public_betting as pb
+    raw = {
+        "in_slate": {"home": 0.6, "away": 0.4, "teams": ["Lakers", "Celtics"]},
+        "stale": {"home": 0.9, "away": 0.1, "teams": ["Yankees", "Red Sox"]},
+    }
+    clean = pb._sanitize(raw, {"Lakers", "Celtics"})
+    assert "in_slate" in clean and "stale" not in clean

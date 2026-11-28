@@ -8,10 +8,13 @@ REF_BOOK = "pinnacle"
 
 
 def clv_delta(entry_price: float, close_price: float, market: str,
-              entry_point: float | None = None, close_point: float | None = None) -> float:
+              entry_point: float | None = None, close_point: float | None = None, side: str = "") -> float:
     """Positive = beat the close. Spreads/totals: points (half-points) when points are
-    present on both sides; falls back to price-cents for ML. ML: price cents."""
+    present on both sides; falls back to price-cents for ML. ML: price cents.
+    Totals orientation: for an Over, a LOWER entry line than close is better (closer to even on the over side), so delta = close_point - entry_point; for Under it's entry - close. Spreads: entry - close (more negative = better for favorite)."""
     if market in ("spreads", "totals") and entry_point is not None and close_point is not None:
+        if market == "totals" and str(side).lower() == "over":
+            return float(close_point) - float(entry_point)
         return float(entry_point) - float(close_point)
     return float(entry_price) - float(close_price)
 
