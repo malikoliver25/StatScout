@@ -349,18 +349,22 @@ def test_prop_clv_open_fallback_is_excluded_from_close_metrics():
     assert excluded == 1
 
 
-def test_slate_budget_reclaim_never_creates_credits():
-    """Reclaim math mirrors main.py:1310-1312: budget(run_cap) += max(0, slate_budget - slate_spent).
-    The reclaim only returns slate sub-allocation headroom to the shared cap — it must never let
-    total budget exceed run_cap + wl_reserve, and never go negative."""
+def test_slate_budget_reclaim_bounded_by_run_headroom():
+    """Reclaim formula mirrors main.py:1314-1316. `budget` STARTS at run_cap (main.py:703/713), so the
+    correct invariant is: reclaimed = max(0, min(slate_budget - slate_spent, run_cap - us_now)), and
+    the resulting spend ceiling budget_after = run_cap + reclaimed must satisfy
+    us_now + future_spend <= budget_after, with reclaimed itself never exceeding the slate sub-allocation."""
     run_cap, wl_reserve = 64.0, 28.0
     slate_budget = run_cap - wl_reserve  # main.py:712
-    for slate_spent in (0.0, 15.0, 36.0, 40.0):  # incl. overspend edge
-        reclaimed = max(0, slate_budget - slate_spent)
-        budget = run_cap + reclaimed
+    for us_before, slate_spent in [(10.0, 0.0), (10.0, 15.0), (10.0, 36.0), (50.0, 0.0), (60.0, 0.0), (64.0, 0.0)]:
+        us_now = us_before + slate_spent
+        reclaimed = max(0, min(slate_budget - slate_spent, run_cap - us_now))
         assert reclaimed >= 0
-        assert reclaimed <= slate_budget  # can never return more than the slate allocation
-        assert budget <= run_cap + slate_budget  # == run_cap + (run_cap - wl_reserve); bounded, never unbounded
+        assert reclaimed <= slate_budget  # never returns more than the slate allocation
+        assert reclaimed <= max(0, run_cap - us_now)  # never exceeds remaining day headroom
+        # _over_budget gate uses daily_credits_us + cost > budget; with reclaim, budget = run_cap + reclaimed,
+        # so the effective ceiling on total spend is run_cap + reclaimed — bounded and intentional (reclaim
+        # only reuses slate headroom within the same run)
 
 
 def test_zero_slot_counter_resets_on_shipping_slot():

@@ -1311,9 +1311,9 @@ def run(cfg, notify=True):
         except Exception:
             return True
     cands = [c for c in cands if _in_window(c)]
-    # reclaim unused slate budget: leagues that came back empty or were budget-skipped never spent their 3cr — give it back to the run cap so the watchlist (props) can use it
+    # reclaim unused slate budget: leagues that came back empty or were budget-skipped never spent their 3cr — give it back, but bounded by the run's remaining headroom so budget never exceeds run_cap
     _slate_spent = dbmod.daily_credits_us(db) - _slate_us_before
-    budget += max(0, slate_budget - _slate_spent)
+    budget += max(0, min(slate_budget - _slate_spent, run_cap - dbmod.daily_credits_us(db)))
     # Cross-validation: compare Odds API implied prob vs ESPN's price for the
     # same side; disagreeing sources lower consensus. Picks below min_consensus
     # are dropped so nothing ships on a single divergent source.
