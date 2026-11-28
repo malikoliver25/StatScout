@@ -7,6 +7,7 @@ on:
     - cron: "0 19 * * *"    # 2:00pm ET
     - cron: "30 0 * * *"    # 7:30pm ET
     - cron: "0 13 * * 1"    # Monday 8am ET weekly backtest report
+    - cron: "0 9 1 * *"     # 1st of month 9am UTC — season rollover (free sources) so the machine-off case is closed
   workflow_dispatch:
 
 permissions: read-all
@@ -91,5 +92,56 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python -m statscout.cli backtest --days 30
+
+  season-rollover:
+    runs-on: ubuntu-latest
+    if: github.event.schedule == '0 9 1 * *' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: statscout.db
+          key: statscout-db-rollover-${{ github.run_number }}
+          restore-keys: |
+            statscout-db-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      # same free-source refresh as deploy/season-rollover.sh, minus the local .venv; all caches persist in statscout.db (fetch_cache) which the next daily run restores
+      - name: season rollover (free sources)
+        run: |
+          python3 - <<'PYEOF'
+          import datetime
+          from statscout.fetch import league_apis as la
+          year = datetime.datetime.now(datetime.timezone.utc).year
+          jobs = [
+              ("torvik_team_defense", lambda: la.torvik_defense(year)),
+              ("torvik_player_advanced", lambda: la.torvik_player_advanced(year)),
+              ("moneypuck_team_xg", lambda: la.moneypuck_team_xg(year)),
+              ("moneypuck_goalie_gsax", lambda: la.moneypuck_goalie_gsax(year)),
+              ("nba_def_rating", lambda: la.nba_defensive_rating("basketball_nba")),
+              ("wnba_def_rating", lambda: la.nba_defensive_rating("basketball_wnba")),
+              ("nba_lineup_net", lambda: la.nba_lineup_net_rating(year + 1)),
+              ("nfl_team_epa", lambda: la.nfl_team_epa(year)),
+              ("statcast_pitcher_xwoba", lambda: la.statcast_xwoba(year, "pitcher")),
+              ("statcast_batter_xwoba", lambda: la.statcast_xwoba(year, "batter")),
+              ("torvik_four_factors", lambda: la.torvik_four_factors(year)),
+              ("moneypuck_lines", lambda: la.moneypuck_lines(year)),
+              ("savant_batter_quality", lambda: la.savant_batter_quality(year)),
+          ]
+          for name, fn in jobs:
+              try:
+                  print(name, len(fn() or {}), "rows OK")
+              except Exception as e:
+                  print(name, "FAILED", e)
+          PYEOF
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
+          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+          BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
 # cron re-registration nudge 2026-11-21T16:40:34Z
