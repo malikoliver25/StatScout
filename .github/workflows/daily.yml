@@ -145,3 +145,5 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
 # cron re-registration nudge 2026-11-21T16:40:34Z
+
+# schedule re-arm nudge 2026-11-28T17:52:15Z
