@@ -63,16 +63,24 @@ jobs:
           name: statscout-db-backup-${{ github.run_id }}
           path: statscout-backup-*.db
           retention-days: 90
-      - name: Liveness check — fail if no DB write in 26h (just over one ~8h cron cycle, 3 runs/day)
+      - name: Liveness check — fail + Telegram alert if no DB write in 26h (schedule may be disabled, e.g. 60d inactivity)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python3 -c "
-          import sqlite3, time
+          import sqlite3, time, os
           db = sqlite3.connect('statscout.db')
           row = db.execute('SELECT MAX(ts) FROM (SELECT ts FROM picks UNION ALL SELECT ts FROM credit_log UNION ALL SELECT ts FROM odds_snapshots)').fetchone()
           newest = row[0] or 0
           age_h = (time.time() - newest) / 3600
           print(f'newest ledger row: {age_h:.1f}h old')
           if age_h > 26:
+              try:
+                  from statscout.notify import telegram
+                  telegram.push('StatScout: no run in 26h', f'Ledger stale {age_h:.1f}h — scheduled workflow may be disabled or failing. Check Actions tab.', priority=5, tags='warning')
+              except Exception as e:
+                  print('telegram alert failed:', e)
               raise SystemExit(f'LEDGER STALE: newest row {age_h:.1f}h > 26h — scheduled workflow may be disabled (60d inactivity) or failing silently')
           "
 
