@@ -100,6 +100,24 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python -m statscout.cli backtest --days 30
+      - name: Push weekly backtest summary to Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 -c "
+          import json
+          from statscout import db as dbmod
+          from statscout.engine import calibrate
+          db = dbmod.connect(); dbmod.migrate(db)
+          res = calibrate.backtest(db, days_back=30)
+          lines = [f'backtest 30d: n={res.get(\"n\",0)}']
+          for k, v in res.items():
+              if isinstance(v, dict):
+                  lines.append(k + ': ' + ', '.join(f'{kk}={vv:.3f}' if isinstance(vv,(int,float)) else f'{kk}={vv}' for kk,vv in v.items()))
+          from statscout.notify import telegram
+          telegram.push('StatScout weekly backtest', '\n'.join(lines[:8]), priority=3)
+          "
 
   season-rollover:
     runs-on: ubuntu-latest

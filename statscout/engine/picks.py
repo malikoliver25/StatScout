@@ -9,6 +9,9 @@ def reason_for(cand: dict, ctx: dict) -> str:
     st = cand.get("side_team") or ""
     opp = cand.get("opponent") or ""
     ev_flags = [f for f in ctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f)]
+    opp_flags = [f for f in ctx.get("injury_flags", []) if opp and opp in f and not (st and st in f)]
+    if opp_flags:
+        parts.append("opp hit: " + "; ".join(f.split(": ", 1)[-1] for f in opp_flags[:2]))
     if ev_flags:
         parts.append("injuries: " + "; ".join(f.split(": ", 1)[-1] for f in ev_flags[:3]))
     cctx = cand.get("ctx") if isinstance(cand.get("ctx"), dict) else {}
@@ -29,6 +32,10 @@ def reason_for(cand: dict, ctx: dict) -> str:
         parts.append(f"wind {wx['wind_mph']}mph")
     if cctx.get("altitude_ft", 0) >= 4000 and cand.get("side_role") == "away":
         parts.append(f"altitude {cctx['altitude_ft']}ft")
+    if "total" in str(cand.get("market", "")) and cand.get("sport") == "baseball_mlb":
+        _ui = (cand.get("ctx") or {}).get("umpire_impact") or cand.get("umpire_impact")
+        if _ui and abs(_ui.get("run_impact") or 0) >= 1.5:
+            parts.append(f"ump run impact {_ui['run_impact']:+.1f}")
     lag = ctx.get("steam_lag_min")
     if lag is not None and lag > 0.5:
         parts.append(f"steam lag {lag:.0f}min")  # data-quality note only — the stale-drop gate uses steam_lag_min (config), not this threshold
@@ -187,9 +194,10 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob:
                 "same_game": same_game,
                 "model_prob": p,
                 "payout_decimal": payout,
+                "ev": p * payout - 1.0,  # expected value per unit — ranking key
                 "label": " + ".join(f"{c['side']} ({c.get('market','')})" for c in combo),
                 "sports": sorted({c.get("sport", "") for c in combo}),
             })
-    out.sort(key=lambda x: x["model_prob"], reverse=True)
     out = [p for p in out if p["model_prob"] >= min_prob]  # combined-prob floor; short/empty list is fine — never padded
+    out.sort(key=lambda x: (x["ev"], x["model_prob"]), reverse=True)  # rank by EV, tie-break win prob
     return out[:top_n]

@@ -1623,6 +1623,12 @@ def run(cfg, notify=True):
     grading = calibrate.grade_unsettled_picks(db, cfg)
     if grading["errors"]:
         failures.append(f"pick grading errors: {grading['errors']}")
+    # morning-after CLV: push each newly settled pick's close + CLV delta so entry-vs-close is visible per pick
+    if notify and grading.get("graded"):
+        _rows = db.execute("SELECT outcome, market, entry_price, entry_point, result, clv_delta, event_label FROM picks WHERE result IS NOT NULL AND pinnacle_close_ts IS NOT NULL ORDER BY ts DESC LIMIT ?", (grading["graded"],)).fetchall()
+        _cl = [f"{r['outcome']} {r['market']} @ {r['entry_price']:+.0f}: {r['result']}" + (f" CLV {r['clv_delta']*100:+.1f}%" if r['clv_delta'] is not None else "") + (f" [{r['event_label']}]" if r['event_label'] else "") for r in _rows]
+        if _cl:
+            telegram.push("StatScout settled CLV", "\n".join(_cl[:12]), priority=3)
     prop_grading = calibrate.grade_prop_picks(db)
     if prop_grading["graded"]:
         failures.append(f"prop grading: {prop_grading['graded']} graded, {prop_grading['skipped']} skipped, {prop_grading['errors']} errors")
@@ -1635,6 +1641,16 @@ def run(cfg, notify=True):
         for r in db.execute("SELECT book, price, point FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)", (c["event_id"], c["market"], c["side"])):
             prices[r["book"]] = r["price"]
         picks_mod.attach_venues(c, prices, cfg["my_books"])
+        # per-pick CLV + line-move context for the digest: Pinnacle close (if any) and earliest open snapshot
+        try:
+            _close = dbmod.latest_snapshot(db, c["event_id"], c.get("market", "h2h"), c["side"])
+            if _close and str(_close["book"]).lower() == "pinnacle":
+                c["_close_price"] = _close["price"]
+            _open = dbmod.opening_snapshot(db, c["event_id"], c.get("market", "h2h"), c["side"])
+            if _open:
+                c["_open_price"] = _open["price"]
+        except Exception:
+            pass
         picks_mod.attach_reason(c, c.get("ctx", {}))
 
     min_edge = cfg.get("min_edge_to_pick", 0.0)
@@ -1764,7 +1780,7 @@ def run(cfg, notify=True):
         alt_cap = 0
     alt_spent = 0
     if alt_cap > 0:
-        for c in final[:alt_cap]:
+        for c in [c for c in final[:alt_cap] if c.get("market") in ("spreads", "totals")]:
             alt = odds_api.alternate_lines(db, c["sport"], c["event_id"], cfg["my_books"], budget=budget - alt_spent, credits=min(3, alt_cap - alt_spent))
             if alt:
                 alts = picks_mod.key_number_alt_lines(final, alt, c["sport"])

@@ -87,7 +87,18 @@ def fmt_pick(p: dict) -> str:
         win_label = "under" if str(p.get("side", "")).lower() == "under" else "over"
     else:
         win_label = "cover" if "spread" in p.get("market", "") else "win"
-    out = f"{p['side']} — {mkt}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%}{juice_txt}. {why}."
+    _entry = p.get("best_price") or p["price"]
+    out = f"{p['side']} — {mkt}{line}{evtxt} @ {_entry:+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%}{juice_txt}. {why}."
+    # per-pick CLV vs Pinnacle close (when a close snapshot exists) and line movement since open
+    _close = p.get("_close_price")
+    if _close is not None and _entry:
+        from ..engine.clv import clv_delta as _clv_delta
+        _d = _clv_delta(_entry, _close, p.get("market", "h2h"), p.get("point"), None)
+        if _d is not None:
+            out += f" [CLV {_d*100:+.1f}%]"
+    _open = p.get("_open_price")
+    if _open is not None and _entry and _open != _entry:
+        out += f" [line {_open:+.0f}->{_entry:+.0f}]"
     _ctx = p.get("ctx") or {}
     _lag = _ctx.get("steam_lag_min")
     if _lag is not None and _lag < 120:
@@ -132,8 +143,20 @@ def _mkt_label(mkt: str) -> str:
 def digest(picks: list[dict]) -> bool:
     if not picks:
         return True   # nothing to send: not a failure
-    body = "StatScout picks (ranked by win%):\n\n" + "\n\n".join(fmt_pick(p) for p in picks)
-    return push("StatScout picks", body)
+    # group by sport with headers so a multi-league slate is scannable; within a sport, keep win% order
+    _order = []
+    _by_sport = {}
+    for p in picks:
+        s = (p.get("sport") or "other").replace("_", " ").upper()
+        if s not in _by_sport:
+            _by_sport[s] = []
+            _order.append(s)
+        _by_sport[s].append(p)
+    parts = ["StatScout picks (ranked by win%):"]
+    for s in _order:
+        parts.append(f"\n== {s} ==")
+        parts.extend(fmt_pick(p) for p in _by_sport[s])
+    return push("StatScout picks", "\n\n".join(parts))
 
 
 def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
@@ -170,7 +193,7 @@ def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
             + f" @{(c.get('best_price') or c['price']):+.0f}" + (f" [{c.get('event_label') or ''}]" if c.get("event_label") else "")
             for c in p["legs"]
         )
-        lines.append(f"win {p['model_prob']:.0%} | payout {p['payout_decimal']:.2f}x{tag}\n   {leg_txt}")
+        lines.append(f"win {p['model_prob']:.0%} | EV {p.get('ev', 0)*100:+.1f}% | payout {p['payout_decimal']:.2f}x{tag}\n   {leg_txt}")
         lines.append("")
     if teaser:
         lines.append(f"Wong 6pt teaser ({len(teaser['legs'])} legs, payout {teaser['payout']:.2f}x):")

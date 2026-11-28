@@ -1,4 +1,4 @@
-alt_lines_cap: 6  # was 0; 3cr/event from the Odds API pool. With only ~60cr margin left before the Dec 1 reset this stays cheap; after the reset it key-shops alt lines for CLV (avg CLV currently -1.83).
+alt_lines_cap: 12  # 3cr/event from the Odds API pool; post-Dec-1 pool (2900/mo) key-shops alt lines for CLV on spreads AND totals (avg CLV currently -1.83)
 backfill_results: true
 bankroll:
   bankroll_units: 100

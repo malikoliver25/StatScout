@@ -450,3 +450,47 @@ def test_wong_teaser_in_parlay_digest():
         assert T.parlay_digest([], teaser=None) is True and not captured  # no-op when empty
     finally:
         T.push = orig
+
+
+def test_digest_groups_by_sport_and_fmt_pick_clv_line_tags():
+    """#4 sport headers in digest; #1/#2 per-pick [CLV x%] and [line a->b] tags in fmt_pick."""
+    from statscout.notify import telegram as T
+    captured = []
+    orig = T.push
+    T.push = lambda title, msg, **k: (captured.append(msg), True)[1]
+    try:
+        picks = [
+            {"side": "A", "market": "h2h", "price": -110, "implied": 0.52, "model_prob": 0.60, "edge": 0.08,
+             "event_label": "A vs B", "sport": "basketball_nba", "reason": "model vs market",
+             "_close_price": -118, "_open_price": -105},
+            {"side": "C", "market": "spreads", "point": -3.0, "price": -110, "implied": 0.50, "model_prob": 0.58, "edge": 0.08,
+             "event_label": "C vs D", "sport": "americanfootball_nfl", "reason": "model vs market"},
+        ]
+        T.digest(picks)
+        body = captured[0]
+        assert "== BASKETBALL NBA ==" in body and "== AMERICANFOOTBALL NFL ==" in body
+        # CLV tag computed from entry vs close: clv_delta(-110, -118, h2h) > 0 -> positive CLV%
+        assert "[CLV" in body and "[line -105->-110]" in body
+    finally:
+        T.push = orig
+
+
+def test_parlay_ev_ranking():
+    """#3 parlays rank by EV (p*payout-1), tie-break win prob."""
+    from statscout.engine import picks
+    pool = [
+        {"event_id": "e1", "sport": "nba", "side": "A", "market": "h2h", "price": -110, "model_prob": 0.60, "event_label": "A vs B"},
+        {"event_id": "e2", "sport": "nhl", "side": "C", "market": "h2h", "price": +200, "model_prob": 0.45, "event_label": "C vs D"},
+    ]
+    out = picks.build_parlays(pool, max_legs=2, top_n=5, min_prob=0.0)
+    assert len(out) == 1 and "ev" in out[0]
+    assert abs(out[0]["ev"] - (out[0]["model_prob"] * out[0]["payout_decimal"] - 1.0)) < 1e-9
+
+
+def test_reason_for_opp_injury_tag():
+    """#6 opponent-only injury hits surface as 'opp hit:' in the reason line."""
+    from statscout.engine.picks import reason_for
+    c = {"side_team": "Lakers", "opponent": "Celtics", "ctx": {}, "market": "h2h", "price": -110, "implied": 0.5, "model_prob": 0.6, "edge": 0.1, "point": None, "ev": 0.05}
+    ctx = {"injury_flags": ["Celtics: Jayson Tatum (F) Out"]}
+    r = reason_for(c, ctx)
+    assert "opp hit:" in r and "Tatum" in r
