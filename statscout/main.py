@@ -708,7 +708,7 @@ def run(cfg, notify=True):
     wl_cost_total = sum(len(w.get("markets", "").split(",")) for w in cfg.get("watchlist_events", []) if w.get("markets"))
     headroom = max(0, run_cap - dbmod.daily_credits(db))
     slate_min = 3 * len(_active_leagues_today(cfg["leagues"]["rotation"])[: cfg["leagues"]["daily_sports"]])  # 3cr/league x the leagues actually slated today (offseason filtered); the /sports probe is free (no credits) and 1h-cached, shared with the slate loop at line 739
-    wl_reserve = min(min(cfg.get("watchlist_credit_cap", 24), wl_cost_total), max(0, headroom - slate_min))
+    wl_reserve = min(min(cfg.get("watchlist_credit_cap", 40), wl_cost_total), max(0, headroom - slate_min))  # was hardcoded 24, ignoring the config's 40
     slate_budget = run_cap - wl_reserve  # slate calls get the cap minus the watchlist reservation
     budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
     bookmakers = cfg["bookmakers"]
