@@ -820,15 +820,8 @@ def run(cfg, notify=True):
             _mkts = ("h2h", "spreads", "totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
             # team_totals is event-level only: /sports/{sport}/odds/ rejects it with 422 INVALID_MARKET
             # and kills the whole slate call. Team totals are fetched per-event downstream if needed.
-            events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=slate_budget, cache_ok=True)  # slate gets run cap minus wl_reserve so watchlist prop calls (event_odds) aren't starved to None
-            if not events and not quota_out:
-                # budget-spent cache window (odds_cache_min) may be too tight for off-hours slots —
-                # fall back to the FREE /events schedule (no credits) so the slate is never "empty"
-                # just because paid lines went stale; ESPN propBets / cross-check still work off it.
-                sched = _free_schedule_today(sport)
-                if sched:
-                    events = sched
-                    failures.append(f"{sport}: {len(sched)} upcoming events from free schedule (paid slate/cache empty)")
+            events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=slate_budget, cache_ok=False)  # full-slates-only: cache_ok=False -> BudgetExceeded, never cached lines
+            # free-schedule fallback removed: schedule-only events have no bookmaker prices -> zero sides -> zero picks anyway
         except odds_api.BudgetExceeded:
             failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget}) — no picks from this league, Odds API exhausted")
             continue  # exhausted budget ships nothing — the failure message is the notification

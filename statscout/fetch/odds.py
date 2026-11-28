@@ -169,10 +169,7 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
     can't cover the call — API limits are never reached by design, not by retry."""
     cost = 1 * len(markets)  # 1 credit per market key per region; the old hardcoded 3 assumed exactly h2h,spreads,totals
     if _over_budget(db, cost, budget):
-        if cache_ok:
-            import os as _os
-            return dbmod.cached_events(db, sport, max_age_min=int(_os.environ.get("ODDS_CACHE_MIN", "15")))  # budget-exhausted fallback: only fresh snapshots, never day-old lines
-        raise BudgetExceeded(f"budget: {dbmod.daily_credits(db)}+{cost} > {budget}")
+        raise BudgetExceeded(f"budget: {dbmod.daily_credits(db)}+{cost} > {budget}")  # full-slates-only policy: never serve cached lines
     params = {"bookmakers": bookmakers, "markets": ",".join(markets)}
     if date_from:
         params["dateFormat"] = "iso"
