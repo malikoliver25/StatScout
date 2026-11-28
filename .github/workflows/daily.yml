@@ -13,8 +13,8 @@ permissions: read-all
 
 jobs:
   run:
-    # three schedulers (GitHub cron + cron-job.org + Cloudflare Worker) can dispatch this workflow
-    # concurrently — serialize so two runs never double-spend credits or double-push the digest
+    # schedule + workflow_dispatch can overlap — serialize so two runs never double-spend credits or double-push the digest
+    # (the old cron-job.org / Cloudflare Worker dispatchers were removed in 864f4bc)
     concurrency:
       group: daily-run
       cancel-in-progress: false
