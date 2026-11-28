@@ -1,14 +1,12 @@
 name: daily
 on:
   schedule:
-    # All cron times are UTC (GitHub has no DST). Indianapolis = America/Indiana/Indianapolis = ET.
-    # Winter (EST, UTC-5): 9am/1pm/5pm/9pm local = 14:00/18:00/22:00/02:00 UTC. Summer (EDT, UTC-4) these
-    # fire 1h early local (8a/12p/4p/8p) — shift to 13/17/21/01 UTC in March if exact local times matter then.
-    - cron: "45 13 * * *"   # 8:45am ET (EST) -> digest lands 9am (measured max run lag 12min)
-    - cron: "45 17 * * *"   # 12:45pm ET -> lands 1pm
-    - cron: "45 21 * * *"   # 4:45pm ET -> lands 5pm
-    - cron: "45 1 * * *"    # 8:45pm ET -> lands 9pm
-    - cron: "0 13 * * 1"   # Monday 8am ET weekly backtest report
+    # All cron times are UTC. Local launchd used to own 10:30/14:00/19:30 ET; those slots moved here
+    # so delivery runs on GitHub Actions (machine can be off) — 15:30/19:00/00:30 UTC = 10:30/14:00/19:30 EST.
+    - cron: "30 15 * * *"   # 10:30am ET
+    - cron: "0 19 * * *"    # 2:00pm ET
+    - cron: "30 0 * * *"    # 7:30pm ET
+    - cron: "0 13 * * 1"    # Monday 8am ET weekly backtest report
   workflow_dispatch:
 
 permissions: read-all
@@ -39,7 +37,7 @@ jobs:
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
       - run: python -m statscout.main
         env:
-          STATSCOUT_BUDGET_PER_RUN: "12"   # 4 runs/day x 12 = 48, bounded by credit_budget_per_day=45; monthly pacing still applies on top
+          STATSCOUT_BUDGET_PER_RUN: "64"   # 3 slots/day; day-level pace (day_remainder) still caps each run — 64 covers slate(15)+watchlist(28)+live(9)+pinnacle(<=15)
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
