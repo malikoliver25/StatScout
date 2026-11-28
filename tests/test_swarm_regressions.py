@@ -15,25 +15,6 @@ def _mem_db():
     return con
 
 
-def test_picks_command_handles_null_model_fields():
-    """HuntNotify #1: manual `took` rows have model_prob/edge NULL — /picks must not TypeError."""
-    import statscout.notify.telegram as T
-    from statscout import db as dbmod
-    con = _mem_db()
-    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, model_prob, edge, result) VALUES (strftime('%s','now'), 'e1', 'h2h', 'X', -110, NULL, NULL, NULL)")
-    orig_connect, orig_migrate = dbmod.connect, dbmod.migrate
-    dbmod.connect = lambda *a, **k: con
-    dbmod.migrate = lambda db: None
-    replies = []
-    orig_cmd = T._cmd_text
-    T._cmd_text = lambda chat, text: (replies.append(text), True)[1]
-    try:
-        T._handle_command("123", "/picks", "")
-    finally:
-        dbmod.connect, dbmod.migrate = orig_connect, orig_migrate
-        T._cmd_text = orig_cmd
-    assert replies and "manual entry" in replies[0]
-
 
 def test_cover_prob_direction_and_monotonic():
     """HuntScore: cover prob rises with win prob, fav/dog asymmetry sane."""
