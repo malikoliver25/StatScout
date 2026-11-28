@@ -31,11 +31,12 @@ def test_monthly_cap_raises_before_api_call():
                 raise AssertionError("expected BudgetExceeded over monthly cap")
             except odds_api.BudgetExceeded:
                 pass
-            # cache_ok path: still skips the API and returns whatever cached snapshots exist
-            dbmod.log_snapshot(db, "e1", "americanfootball_nfl", "fanduel", "h2h", "Lakers", -150, None, "2026-11-16T00:00:00Z")
-            dbmod.commit(db)
-            events = odds_api.events(db, "americanfootball_nfl", ["fanduel"], budget=18)
-            assert events[0]["id"] == "e1" and events[0]["cached"] is True
+            # over monthly cap: same skip even with default markets (1cr) — the monthly branch must fire first
+            try:
+                odds_api.events(db, "americanfootball_nfl", ["fanduel"], markets=("h2h",), budget=18, cache_ok=False)
+                raise AssertionError("expected BudgetExceeded over monthly cap (1cr call)")
+            except odds_api.BudgetExceeded:
+                pass
         finally:
             odds_api._get_retry = orig_retry
         assert not called

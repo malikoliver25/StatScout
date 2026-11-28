@@ -714,7 +714,7 @@ def run(cfg, notify=True):
     bookmakers = cfg["bookmakers"]
     quota_out = remaining is not None and remaining <= 0
     if run_share <= 0 and not quota_out:
-        failures.append(f"daily odds-api budget spent (credits today {dbmod.daily_credits(db):.0f}, quota remaining {remaining}) — no fresh lines this run, leagues skipped")
+        failures.append(f"daily odds-api budget spent (credits today US {dbmod.daily_credits_us(db):.0f}, quota remaining {remaining}) — no fresh lines this run, leagues skipped")
     # sport backfill runs AFTER budget is computed, with the remaining allowance — it used to run
     # first with its own 30cr and silently ate the whole per-run budget before the events loop
     try:
@@ -799,7 +799,7 @@ def run(cfg, notify=True):
     rot = cfg["leagues"]["rotation"]
     active = _active_leagues_today(rot)
     todays = active[: cfg["leagues"]["daily_sports"]]
-    print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} budget={budget:.0f} active_leagues={len(_active_leagues_today(rot))} todays={todays} parsed_keys={len(odds_api._KEYS)} monthly_cap={odds_api.MONTHLY_CAP()}")
+    print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} daily_credits_us={dbmod.daily_credits_us(db):.0f} run_share={run_share:.0f} budget={budget:.0f} active_leagues={len(_active_leagues_today(rot))} todays={todays} parsed_keys={len(odds_api._KEYS)} monthly_cap={odds_api.MONTHLY_CAP()}")
     slate_event_ids = {}  # sport -> [event_id] for every slate event seen today (used by the odds-history open-line pass)
     standings_map = {}
     for sport in todays:
@@ -823,7 +823,7 @@ def run(cfg, notify=True):
             events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=slate_budget, cache_ok=False)  # full-slates-only: cache_ok=False -> BudgetExceeded, never cached lines
             # free-schedule fallback removed: schedule-only events have no bookmaker prices -> zero sides -> zero picks anyway
         except odds_api.BudgetExceeded:
-            failures.append(f"budget spent before {sport}: skipped (credits today {dbmod.daily_credits(db):.0f}/{budget}) — no picks from this league, Odds API exhausted")
+            failures.append(f"budget spent before {sport}: skipped (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap) — no picks from this league, Odds API exhausted")
             continue  # exhausted budget ships nothing — the failure message is the notification
         except Exception as e:
             code = getattr(e, "code", None)
@@ -1358,13 +1358,25 @@ def run(cfg, notify=True):
     # closing all 7 (21cr) or only 1 — every league still gets periodic closes for CLV%.
     pin_off = int(dbmod.meta_get(db, "pinnacle_offset") or 0)
     pin_order = todays[pin_off % len(todays):] + todays[:pin_off % len(todays)] if todays else []
+    pin_cadence = cfg.get("pinnacle_cadence_min", 30)
+    pin_now = time.time()
+    pin_day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")  # one eu close per sport per UTC day — slots are 3-5h apart, so the 30-min cadence alone never skips a scheduled run
+    def _pin_due(sport):
+        _last = float(dbmod.meta_get(db, f"pin_last:{sport}") or 0)
+        if pin_now - _last < pin_cadence * 60:
+            return False
+        return dbmod.meta_get(db, f"pin_day:{sport}") != pin_day
     for sport in pin_order:
         try:
+            if not _pin_due(sport):
+                continue  # ponytail: cadence + per-day cap — eu closes cost 3cr each and burned 105cr/day across runs x sports
             before = dbmod.daily_credits(db)
             odds_api.pinnacle_close(db, sport, budget=budget)
             if dbmod.daily_credits(db) > before:
                 pin_off = (pin_off + 1) % len(todays)
                 dbmod.meta_set(db, "pinnacle_offset", pin_off)
+                dbmod.meta_set(db, f"pin_last:{sport}", str(pin_now))
+                dbmod.meta_set(db, f"pin_day:{sport}", pin_day)
         except Exception as e:
             if notify:
                 telegram.push("StatScout fetch error", _redact(f"pinnacle_close {sport}: {e}"), priority=4, tags="warning")
@@ -1373,7 +1385,13 @@ def run(cfg, notify=True):
         psport = w.get("sport")
         if psport and psport not in todays:
             try:
+                if not _pin_due(psport):
+                    continue
+                before = dbmod.daily_credits(db)
                 odds_api.pinnacle_close(db, psport, budget=budget)
+                if dbmod.daily_credits(db) > before:
+                    dbmod.meta_set(db, f"pin_last:{psport}", str(pin_now))
+                    dbmod.meta_set(db, f"pin_day:{psport}", pin_day)
             except Exception:
                 pass
     # Opening-line history for today's events (cleanest CLV reference): one /odds-history call
@@ -1476,7 +1494,10 @@ def run(cfg, notify=True):
                 failures.append(f"watchlist {w.get('label')}: skipped, watchlist cap {wl_cap}")
                 continue
             else:
+                _before = dbmod.daily_credits_us(db)
                 data = odds_api.event_odds(db, w["sport"], w["event"], cfg["bookmakers"], w["markets"].split(","), budget=budget, credits=cost)
+                if data is None and dbmod.daily_credits_us(db) == _before:
+                    failures.append(f"watchlist {w.get('label')}: budget-skip (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap, cost {cost}) — no paid prop call made")
                 wl_credits += cost
         except odds_api.BudgetExceeded:
             # all keys exhausted — fall through to ESPN propBets fallback below

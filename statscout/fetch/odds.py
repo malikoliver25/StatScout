@@ -238,11 +238,11 @@ def pinnacle_close(
     a Pinnacle close get clv_excluded."""
     if _over_budget(db, credits, budget):
         return None
-    _spend(db, sport, "eu:" + ",".join(markets), credits)   # log BEFORE the request: failed calls still count
     body, _ = _get(
         f"/sports/{sport}/odds/",
         {"bookmakers": bookmakers, "markets": ",".join(markets), "regions": "eu"},
     )
+    _spend(db, sport, "eu:" + ",".join(markets), credits)   # log AFTER the response: a 422/429 no longer burns credits
     import json
 
     data = json.loads(body)
