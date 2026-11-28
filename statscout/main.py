@@ -1363,9 +1363,12 @@ def run(cfg, notify=True):
     pin_off = int(dbmod.meta_get(db, "pinnacle_offset") or 0)
     pin_order = todays[pin_off % len(todays):] + todays[:pin_off % len(todays)] if todays else []
     pin_cadence = cfg.get("pinnacle_cadence_min", 30)
+    pin_enabled = cfg.get("pinnacle_close_enabled", True)
     pin_now = time.time()
     pin_day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")  # one eu close per sport per UTC day — slots are 3-5h apart, so the 30-min cadence alone never skips a scheduled run
     def _pin_due(sport):
+        if not pin_enabled:
+            return False
         _last = float(dbmod.meta_get(db, f"pin_last:{sport}") or 0)
         if pin_now - _last < pin_cadence * 60:
             return False
