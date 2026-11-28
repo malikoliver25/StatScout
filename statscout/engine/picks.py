@@ -149,6 +149,7 @@ def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     cand["venues"] = venues
     cand["best_venue"] = best
     cand["best_price"] = venues.get(best) if best else None
+    cand["top3_books"] = sorted(venues.items(), key=lambda kv: kv[1], reverse=True)[:3]  # best 3 books inline
     return cand
 
 
@@ -175,6 +176,8 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob:
         for combo in itertools.combinations(legs, k):
             events = {c["event_id"] for c in combo}
             same_game = len(events) < len(combo)
+            if same_game:
+                continue  # duplicate-event legs are SGP-correlated; only ship them via the SGP haircut path, never silently — skip here, SGP combos are built below
             p = 1.0
             for c in combo:
                 p *= max(0.01, min(0.99, c.get("model_prob", 0.5)))

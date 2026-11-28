@@ -1879,6 +1879,14 @@ def run(cfg, notify=True):
     # cross-league/cross-event by default, same-game legs allowed but SGP-haircut.
     # Live in-play legs are dropped inside build_parlays itself, so every caller is covered.
     parlays = picks_mod.build_parlays(list(final) + list(dfs), max_legs=cfg.get("max_parlay_legs", 3), min_prob=cfg.get("min_parlay_prob", 0.25)) if (final or dfs) else []
+    # Kelly stake per parlay from its combined prob and decimal payout: f = (p*b - q)/b, b = payout-1, capped like main picks
+    _kf = (cfg.get("bankroll") or {}).get("kelly_fraction", 0.125)
+    _kmax = (cfg.get("bankroll") or {}).get("kelly_fraction_max", 0.25)
+    _cap = (cfg.get("bankroll") or {}).get("cap_pct_of_bankroll", 0.03)
+    for _pl in parlays:
+        _b = _pl["payout_decimal"] - 1.0
+        _p = _pl["model_prob"]
+        _pl["stake"] = round(min(max(0.0, _kf * (_p * _b - (1 - _p)) / _b), _kmax, _cap) * 20) / 20 if _b > 0 else 0.0
     # Wong teaser: when >=4 same-football-sport spread picks exist and every leg's 6pt tease crosses 3 and 7 (wong_tease_ok), build one
     _teaser = None
     try:

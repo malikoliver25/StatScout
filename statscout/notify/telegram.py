@@ -118,6 +118,8 @@ def fmt_pick(p: dict) -> str:
         out += " [CLV+]"
     if p.get("alt_lines"):
         out += " | alts: " + ", ".join(f"{a['book']} {a.get('point'):+.1f} @ {a['price']:+.0f}" for a in p["alt_lines"][:3])
+    if p.get("top3_books"):
+        out += " | books: " + ", ".join(f"{b} {v:+.0f}" for b, v in p["top3_books"])
     if p.get("best_key_alt"):
         _b = p["best_key_alt"]
         out += f" | key alt: {_b.get('point'):+.1f} @ {_b.get('price'):+.0f} on {_b.get('book')} (key {_b.get('key_number')})"
@@ -193,7 +195,7 @@ def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
             + f" @{(c.get('best_price') or c['price']):+.0f}" + (f" [{c.get('event_label') or ''}]" if c.get("event_label") else "")
             for c in p["legs"]
         )
-        lines.append(f"win {p['model_prob']:.0%} | EV {p.get('ev', 0)*100:+.1f}% | payout {p['payout_decimal']:.2f}x{tag}\n   {leg_txt}")
+        lines.append(f"win {p['model_prob']:.0%} | EV {p.get('ev', 0)*100:+.1f}% | payout {p['payout_decimal']:.2f}x | stake {p.get('stake', 0):.2f}u{tag}\n   {leg_txt}")
         lines.append("")
     if teaser:
         lines.append(f"Wong 6pt teaser ({len(teaser['legs'])} legs, payout {teaser['payout']:.2f}x):")

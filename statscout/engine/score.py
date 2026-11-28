@@ -349,15 +349,24 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         m = _re.search(r"\(([A-Za-z]{1,3})\)", flag)
         pos = m.group(1).upper() if m else ""
         flag_l = flag.lower()
+        # status severity: Out/IR full, Doubtful heavy, Questionable/DTD light — multiplies the position weight
+        if "out" in flag_l and "questionable" not in flag_l and "doubtful" not in flag_l:
+            sev = 1.0
+        elif "doubtful" in flag_l:
+            sev = 0.7
+        elif "questionable" in flag_l or "day-to-day" in flag_l or "game time" in flag_l:
+            sev = 0.4
+        else:
+            sev = 0.8  # unspecified status
         if pos == "G" or "goalie" in flag_l:
-            return 1.5  # starting goalie out is the single biggest NHL swing
+            return 1.5 * sev  # starting goalie out is the single biggest NHL swing
         if "injured reserve" in flag_l or "ir-lt" in flag_l or "ltir" in flag_l:
-            return 1.0  # long-term IR, full weight (Barkov/Marchand class)
+            return 1.0 * sev  # long-term IR, full weight (Barkov/Marchand class)
         if any(k in flag_l for k in ("bench", "practice", "ps", "dnp")):
-            return 0.25
+            return 0.25 * sev
         if pos in ("C", "LW", "RW", "D", "QB", "RB", "WR", "TE", "CB", "S", "EDGE", "DT", "LB", "SP", "RP", "CL"):
-            return 1.0  # exact position abbreviations: skaters, football skill, pitchers
-        return 0.5
+            return 1.0 * sev  # exact position abbreviations: skaters, football skill, pitchers
+        return 0.5 * sev
 
     import time as _time2
     from email.utils import parsedate_to_datetime as _pdt2
@@ -642,6 +651,16 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                         score -= max(-0.10, min(0.10, diff * 3.0))
             except Exception:
                 pass
+    # sharp-close veto: if the Pinnacle close already moved against our side by >2% implied, this
+    # price is worse than sharp — zero the whole market_clv category (stronger than the ±0.10 term above)
+    if pinnacle_close_price is not None and latest_price is not None:
+        try:
+            _entry_be = om.breakeven_pct(latest_price)
+            _close_be = om.breakeven_pct(pinnacle_close_price)
+            if _entry_be - _close_be > 0.02:  # market over-rates our side vs sharp by >2%
+                score = 0.0
+        except Exception:
+            pass
 
     return max(0.0, min(1.0, score))
 
