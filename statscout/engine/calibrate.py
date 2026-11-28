@@ -909,7 +909,7 @@ def grade_prop_picks(db) -> dict:
     for r in rows:
         try:
             sport = r["sport"]
-            if sport not in ("basketball_nba", "basketball_ncaab", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl"):
+            if sport not in ("basketball_nba", "basketball_wnba", "basketball_ncaab", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl"):
                 skipped += 1
                 continue
             # find ESPN event id by matching the odds event to ESPN scoreboard via match in main is complex;

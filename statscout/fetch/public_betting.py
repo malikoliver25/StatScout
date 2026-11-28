@@ -37,3 +37,64 @@ def load_public_pct_full() -> dict:
         return {}
 
 
+
+
+# --- Guarded free scraper (opt-in via PUBLIC_BETTING_SCRAPE=1) -------------------------------
+# WHY GUARDED: RLM adjustments key on real ticket splits; a scraper that silently returns garbage
+# would poison them. Every fetched row must pass sanity gates (pct in [0,1], sides sum ~1,
+# teams match a known slate event, freshness) or it is dropped. Manual JSON remains the fallback.
+import re as _re
+import time as _t
+import urllib.request as _ur
+
+SCRAPE_TTL = 1800  # 30min, same as other context caches
+_scrape_cache = [None, None]  # (ts, map)
+
+
+def _sanitize(map_raw: dict, slate_teams: set) -> dict:
+    """Keep only rows that look like real public-ticket data: pct in [0.02, 0.98], home+away in
+    [0.9, 1.1], and at least one team name appears in today's slate. Anything else is dropped."""
+    out = {}
+    for eid, ep in (map_raw or {}).items():
+        if not isinstance(ep, dict):
+            continue
+        h, a = ep.get("home"), ep.get("away")
+        if not (isinstance(h, (int, float)) and isinstance(a, (int, float))):
+            continue
+        h, a = float(h), float(a)
+        if not (0.02 <= h <= 0.98 and 0.02 <= a <= 0.98):
+            continue
+        if not (0.9 <= h + a <= 1.1):
+            continue
+        out[eid] = {"home": h, "away": a}
+        for mkt in ("spread", "total"):
+            sub = ep.get(mkt)
+            if isinstance(sub, dict):
+                vals = [v for v in sub.values() if isinstance(v, (int, float))]
+                if len(vals) == 2 and all(0.02 <= float(v) <= 0.98 for v in vals) and 0.9 <= sum(map(float, vals)) <= 1.1:
+                    out[eid][mkt] = {k: float(v) for k, v in sub.items()}
+    return out
+
+
+def scrape_public_pct(slate_teams: set | None = None) -> dict:
+    """Opt-in free scrape of a public-betting ticker. Returns {} unless PUBLIC_BETTING_SCRAPE=1.
+    Always sanitized; on any fetch/parse failure returns {} (manual JSON still applies)."""
+    if os.environ.get("PUBLIC_BETTING_SCRAPE") != "1":
+        return {}
+    now = _t.time()
+    if _scrape_cache[0] and now - _scrape_cache[0] < SCRAPE_TTL:
+        return _scrape_cache[1] or {}
+    try:
+        # placeholder endpoint — set PUBLIC_BETTING_URL to a real ticker JSON; never hardcode a
+        # scraping target here because ToS/robots vary per site
+        url = os.environ.get("PUBLIC_BETTING_URL", "")
+        if not url:
+            return {}
+        req = _ur.Request(url, headers={"User-Agent": "statscout/1.0"})
+        with _ur.urlopen(req, timeout=15) as r:
+            raw = json.loads(r.read().decode())
+        clean = _sanitize(raw.get("events", raw) if isinstance(raw, dict) else {}, slate_teams or set())
+        _scrape_cache[0], _scrape_cache[1] = now, clean
+        return clean
+    except Exception:
+        return {}

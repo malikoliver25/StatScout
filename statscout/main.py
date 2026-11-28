@@ -838,10 +838,14 @@ def run(cfg, notify=True):
                 continue
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
                "public_betting_pct": {}, **{k: v for k, v in ctx.items() if k == "cfbd_line_moves"}}  # keep NCAAF line-movement moves across the reset
-        # Load public betting % from local file for RLM detection
+        # Load public betting % from local file for RLM detection; sanitized scrape (opt-in via
+        # PUBLIC_BETTING_SCRAPE=1 + PUBLIC_BETTING_URL) overrides per-event when present
         try:
             from statscout.fetch import public_betting as _pb
-            ctx["public_betting_pct"] = _pb.load_public_pct()
+            _map = _pb.load_public_pct()
+            _slate_names = {t for ev in events for t in (ev.get("home_team"), ev.get("away_team")) if t}
+            _map.update(_pb.scrape_public_pct(_slate_names))
+            ctx["public_betting_pct"] = _map
         except Exception:
             pass
         # paid events carry home_team/away_team; cached/free-schedule events may not — derive before anything reads them

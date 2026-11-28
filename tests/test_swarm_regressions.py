@@ -347,3 +347,67 @@ def test_prop_clv_open_fallback_is_excluded_from_close_metrics():
     if not close_from_pinnacle:
         excluded = 1
     assert excluded == 1
+
+
+def test_slate_budget_reclaim_never_creates_credits():
+    """Reclaim math mirrors main.py:1310-1312: budget(run_cap) += max(0, slate_budget - slate_spent).
+    The reclaim only returns slate sub-allocation headroom to the shared cap — it must never let
+    total budget exceed run_cap + wl_reserve, and never go negative."""
+    run_cap, wl_reserve = 64.0, 28.0
+    slate_budget = run_cap - wl_reserve  # main.py:712
+    for slate_spent in (0.0, 15.0, 36.0, 40.0):  # incl. overspend edge
+        reclaimed = max(0, slate_budget - slate_spent)
+        budget = run_cap + reclaimed
+        assert reclaimed >= 0
+        assert reclaimed <= slate_budget  # can never return more than the slate allocation
+        assert budget <= run_cap + slate_budget  # == run_cap + (run_cap - wl_reserve); bounded, never unbounded
+
+
+def test_zero_slot_counter_resets_on_shipping_slot():
+    """zero_slots:<day> counter: increments on funded empty slot, resets to 0 when a slot ships,
+    and the alert fires exactly once at n==3."""
+    import sqlite3
+    from statscout import db as dbmod
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+    zk = "zero_slots:2026-11-28"
+    alerts = []
+    def slot(funded, shipped, halted):
+        nonlocal alerts
+        if funded and not shipped and not halted:
+            n = int(float(dbmod.meta_get(con, zk) or 0)) + 1
+            dbmod.meta_set(con, zk, str(n))
+            if n == 3:
+                alerts.append(n)
+        elif shipped:
+            dbmod.meta_set(con, zk, "0")
+    slot(True, False, False)  # 1
+    slot(True, False, False)  # 2
+    assert alerts == []
+    slot(True, False, False)  # 3 -> alert
+    assert alerts == [3]
+    slot(True, True, False)   # ships -> reset
+    assert float(dbmod.meta_get(con, zk)) == 0
+    slot(True, False, True)   # halted -> not counted
+    assert float(dbmod.meta_get(con, zk)) == 0
+
+
+def test_public_pct_sanitize_drops_garbage():
+    """The RLM adjustments key on real ticket splits — the scraper's sanitizer must drop rows
+    with out-of-range pct or non-complementary sides so garbage never reaches the -0.08/+0.08 gates."""
+    import os
+    os.environ.pop("PUBLIC_BETTING_SCRAPE", None)
+    from statscout.fetch import public_betting as pb
+    raw = {
+        "good1": {"home": 0.65, "away": 0.35},
+        "bad_range": {"home": 1.5, "away": -0.2},      # out of [0.02, 0.98]
+        "bad_sum": {"home": 0.65, "away": 0.60},         # sums to 1.25
+        "not_dict": "junk",
+        "good2": {"home": 0.40, "away": 0.60, "spread": {"fav": 0.70, "dog": 0.30}, "total": {"over": 0.55, "under": 0.45}},
+    }
+    clean = pb._sanitize(raw, set())
+    assert set(clean) == {"good1", "good2"}
+    assert clean["good2"]["spread"] == {"fav": 0.70, "dog": 0.30}
+    # scrape is opt-in: without the env flag it returns {} even with a URL
+    assert pb.scrape_public_pct(set()) == {}

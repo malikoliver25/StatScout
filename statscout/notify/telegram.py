@@ -104,7 +104,7 @@ def fmt_pick(p: dict) -> str:
     if p.get("key_number"):
         out += " [KEY-NUMBER line]"
     if p.get("alt_lines"):
-        out += " | alts: " + ", ".join(f"{a['book']} {a.get('point'):+.1f} @ {a['price']:+.0f}" for a in p["alt_lines"][:2])
+        out += " | alts: " + ", ".join(f"{a['book']} {a.get('point'):+.1f} @ {a['price']:+.0f}" for a in p["alt_lines"][:3])
     if p.get("single_book_fallback"):
         out += " [single-book fallback]"
     if p.get("summary"):
