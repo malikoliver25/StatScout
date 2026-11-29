@@ -109,24 +109,55 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python -m statscout.cli backtest --days 30
-      - name: Push weekly backtest summary to Telegram
+      - name: Push weekly record card to Telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          python3 -c "
-          import json
+          python3 - <<'PYEOF'
           from statscout import db as dbmod
-          from statscout.engine import calibrate
+          from statscout.engine import clv as clv_mod, calibrate
           db = dbmod.connect(); dbmod.migrate(db)
+          # last 7 days settled (UTC)
+          rows = db.execute("SELECT result, units, sport, market, clv_delta, date(ts,'unixepoch') d FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days') ORDER BY ts").fetchall()
+          w = sum(1 for r in rows if r["result"] == "win"); l = sum(1 for r in rows if r["result"] == "loss"); p = sum(1 for r in rows if r["result"] == "push")
+          units = sum(r["units"] or 0 for r in rows)
+          clv = clv_mod.rolling_clv(db)
+          lines = ["📋 StatScout weekly record card (last 7 days)", f"record: {w}W-{l}L-{p}P | units {units:+.2f} | CLV% {clv['clv_pct']:.0%} (n={clv['n']})" if clv.get('clv_pct') is not None else f"record: {w}W-{l}L-{p}P | units {units:+.2f}"]
+          # per-league mini table
+          from collections import defaultdict
+          by = defaultdict(lambda: [0, 0, 0, 0.0])
+          for r in rows:
+              s = (r["sport"] or "other").replace("_", " ").upper()
+              by[s][0] += r["result"] == "win"; by[s][1] += r["result"] == "loss"; by[s][2] += r["result"] == "push"; by[s][3] += r["units"] or 0
+          if by:
+              lines.append(""); lines.append("by league:")
+              for s, (ww, ll, pp, u) in sorted(by.items(), key=lambda kv: -kv[1][3]):
+                  lines.append(f"  {s}: {ww}W-{ll}L-{pp}P {u:+.2f}u")
+          # best / worst league by units
+          if by:
+              best = max(by.items(), key=lambda kv: kv[1][3]); worst = min(by.items(), key=lambda kv: kv[1][3])
+              lines.append(""); lines.append(f"best: {best[0]} ({best[1][3]:+.2f}u) | worst: {worst[0]} ({worst[1][3]:+.2f}u)")
+          # 7-day bars
+          daily = db.execute("SELECT date(ts,'unixepoch') d, COALESCE(SUM(units),0) u FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days') GROUP BY d ORDER BY d").fetchall()
+          if daily:
+              mx = max(1e-9, max(abs(r["u"]) for r in daily))
+              lines.append(""); lines.append("daily:")
+              for r in daily:
+                  n = int(round(abs(r["u"]) / mx * 10))
+                  bar = ("█" * n) if r["u"] >= 0 else ("░" * n)
+                  lines.append(f"  {r['d'][5:]}: {bar} {r['u']:+.2f}")
+          # CLV leaks (teams we consistently lose on)
+          leaks = clv_mod.per_team_clv(db, min_n=5)
+          worst_t = [(t, s) for t, s in leaks.items() if s["avg_delta"] < 0][:3]
+          if worst_t:
+              lines.append(""); lines.append("CLV leaks: " + "; ".join(f"{t} {s['avg_delta']:+.2f}" for t, s in worst_t))
+          # 30d backtest line
           res = calibrate.backtest(db, days_back=30)
-          lines = [f'backtest 30d: n={res.get(\"n\",0)}']
-          for k, v in res.items():
-              if isinstance(v, dict):
-                  lines.append(k + ': ' + ', '.join(f'{kk}={vv:.3f}' if isinstance(vv,(int,float)) else f'{kk}={vv}' for kk,vv in v.items()))
+          lines.append(""); lines.append(f"30d backtest: n={res.get('n', 0)}")
           from statscout.notify import telegram
-          telegram.push('StatScout weekly backtest', '\n'.join(lines[:8]), priority=3)
-          "
+          telegram.push("StatScout weekly record card", "\n".join(lines), priority=3)
+          PYEOF
 
   season-rollover:
     runs-on: ubuntu-latest
