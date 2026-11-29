@@ -1832,8 +1832,8 @@ def run(cfg, notify=True):
 
     # Player Props section = watchlist player props, ranked by win% like the main picks
     for p in final:
-        if "summary" not in p:
-            p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
+        if "summary" not in p or not p["summary"]:
+            p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))  # always attach the 2-3 sentence rationale; LLM prose overrides it when llm_summarize runs above
     prop_cands.extend(live_props)  # in-play props join the props digest
     prop_cands_before_filter = len(prop_cands)
     # venue line-shop for props too: best price across my_books per prop (outcome keys are now 'Player Over')

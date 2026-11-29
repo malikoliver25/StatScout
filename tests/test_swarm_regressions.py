@@ -666,3 +666,16 @@ def test_dfs_digest_repeated_headers_and_parlay_league_tag():
         assert "[BASKETBALL NBA+AMERICANFOOTBALL NCAAF]" in captured[0]
     finally:
         T.push = orig
+
+
+def test_event_summary_is_2_to_3_sentences_from_strongest_facts():
+    """event_summary builds a 2-3 sentence rationale from this event's own facts (injuries/news,
+    line value, matchup) and never exceeds 3 sentences."""
+    from statscout.engine.picks import event_summary
+    cand = {"side_team": "Lakers", "opponent": "Celtics", "side": "Lakers", "market": "spreads",
+            "point": -3.5, "price": -110, "implied": 0.52, "model_prob": 0.63, "edge": 0.11,
+            "ctx": {"injury_flags": ["Celtics: Jayson Tatum (F) Out"]}, "team_history": {}}
+    s = event_summary(cand, cand["ctx"])
+    n = s.count(". ") + (1 if s.endswith(".") else 0)
+    assert 2 <= n <= 3, (n, s)
+    assert "Tatum" in s and "edge" in s
