@@ -1694,6 +1694,11 @@ def run(cfg, notify=True):
             return c.get("model_prob", 0.0) >= min_mp
         eligible = [c for c in eligible if _floor_ok(c)]
         print(f"FILTER after min_model_prob={min_mp}: {len(eligible)} (dropped {n_before - len(eligible)})")
+    max_mp = cfg.get("max_model_prob")
+    if max_mp is not None:
+        n_before = len(eligible)
+        eligible = [c for c in eligible if c.get("model_prob", 0.0) <= max_mp]  # overconfident live-boosted tail (mp>=0.95 went 0W-6L in the ledger)
+        print(f"FILTER after max_model_prob={max_mp}: {len(eligible)} (dropped {n_before - len(eligible)})")
     if max_price is not None:
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) >= max_price]
         print(f"FILTER after max_price={max_price}: {len(eligible)}")

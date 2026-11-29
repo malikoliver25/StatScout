@@ -806,3 +806,17 @@ def test_totals_floor_blocks_yale_keeps_uconn():
     assert t == 0.72
     assert not (0.709 >= t) and (0.752 >= t)
     assert t < 0.80  # 80% unreachable — model ceiling ~0.75
+
+
+def test_floors_match_ledger_grid_search_and_cap_is_wired():
+    """Floors must match the ledger grid search (mp[0.5,0.9] edge>=0.05 = best volume-adjusted profit),
+    and max_model_prob must have a reader in main.py (not a silent no-op config key)."""
+    import yaml, pathlib
+    cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
+    assert cfg["min_edge_to_pick"] == 0.05
+    assert cfg["min_model_prob"] == 0.50
+    assert cfg["max_model_prob"] == 0.90
+    assert cfg["min_model_prob_totals"] == 0.72
+    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.51  # reverted: 0 graded props
+    src = pathlib.Path("statscout/main.py").read_text()
+    assert 'cfg.get("max_model_prob")' in src  # the cap is actually read

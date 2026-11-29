@@ -40,8 +40,9 @@ max_pick_price: -500
 max_prop_price: 300
 min_consensus: 0.3
 min_cover_prob_dog: 0.7
-min_edge_to_pick: 0.04
-min_model_prob: 0.55  # 0.56 caused 0-pick nights (neutral-context ceiling ~0.554); 0.54 shipped a 0.54-0.56 band that went 2W-5L / -3.14 units (n=7, all losers at mp<=0.550). 0.55 keeps volume, cuts that tail. Settled ledger: mp>=0.56 favs = +8.78 units/25 vs mp<0.56 = -0.21/6 — high-confidence favorites are where the units are.
+min_edge_to_pick: 0.05  # grid search over the ledger: mp[0.5,0.9]+edge>=0.05 = best volume-adjusted profit (n=43, +11.1u, +0.26u/pick); edge>=0.10 alone cuts volume without improving per-pick profit
+min_model_prob: 0.50  # floor side: ledger win% by band is flat until the cap; 0.50 keeps volume, the cap below removes the losing tail
+max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) — live-boosted overconfident tail (frac_left*0.20 boost); drop picks above this
 min_model_prob_totals: 0.72  # totals floor: blocks the 0.709 Yale-class pick, passes 0.752 UConn-class. Pregame totals model caps at ~0.69 (max logged 0.6935), so this effectively ships only live-boosted or extreme-edge totals. (80% is unreachable — model ceiling ~0.75 even at absurd rating gaps.) CLV-leak filter still applies on top.
 min_parlay_prob: 0.25
 min_pick_price: 250
@@ -58,8 +59,8 @@ pinnacle_close_enabled: false  # eu Pinnacle CLV closes OFF post-Dec-1: /odds-hi
 pinnacle_cadence_min: 30
 pinnacle_pregame_min: 10
 pinnacle_region: eu
-props_min_edge: 0.03  # was 0.04 — prop model tops out ~0.58, so 0.04 edge + 0.53 prob killed all 50 cands every run; 0.03 keeps real edges
-props_min_model_prob: 0.51  # was 0.53 — match the main-floor loosening (0.56->0.54); prop mp spread is narrow so 0.51 is the same confidence band
+props_min_edge: 0.03  # reverted: 0 graded prop picks exist, so raising this was untested; prop model caps ~0.58. Revisit after Dec 1 when props actually ship and grade.
+props_min_model_prob: 0.51  # same — untested with 0 graded props; revisit post-reset with real prop ledger data
 rank_by: win_prob
 sport_backfill_budget: 30
 steam_lag_min: 120
