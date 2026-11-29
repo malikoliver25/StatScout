@@ -763,15 +763,17 @@ def test_stop_loss_weight_is_units_not_stake_scaled():
     assert buggy > correct and correct == 1.0
 
 
-def test_totals_gated_by_clv_leak_not_mp_floor():
-    """Totals are gated by the CLV-leak filter (avg_delta<0 with n>=5), NOT a higher mp floor —
-    ledger n=12 shows wins at mp 0.60-0.67 and losses at 0.57-0.69, so no mp threshold separates them
-    (the Yale loss was mp 0.709, which a 0.70 floor would still pass)."""
+def test_totals_gated_by_clv_leak_and_mp_floor():
+    """Totals are gated two ways: CLV-leak filter (unit-aware, n>=5) AND min_model_prob_totals=0.72
+    (blocks 0.709 Yale-class, passes 0.752 UConn-class; pregame model caps at ~0.69 so only
+    live-boosted/extreme totals ship). 80% is unreachable."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
-    assert cfg["min_model_prob_totals"] == cfg["min_model_prob"]  # no special totals mp floor
+    assert cfg["min_model_prob_totals"] == 0.72
     src = pathlib.Path("statscout/main.py").read_text()
-    assert '_CLV_LEAK_MIN_N = 5' in src  # CLV-leak filter sample threshold
+    assert "_CLV_LEAK_MIN_N = 5" in src
+    assert '"total" in c.get("market"' in src
+
 
 
 def test_clv_leak_thresholds_are_per_market_and_unit_aware():
@@ -793,3 +795,14 @@ def test_clv_leak_thresholds_are_per_market_and_unit_aware():
     assert bad("spreads", 27, -0.056, vol=1.436) is False  # spreads noise does NOT trip
     assert bad("h2h", 2, -87.0) is False           # too few samples
     assert bad("h2h", 10, -1.5) is True
+
+
+def test_totals_floor_blocks_yale_keeps_uconn():
+    """min_model_prob_totals=0.72: Yale-class totals pick (mp 0.709) is blocked, UConn-class (0.752)
+    passes. Pregame totals cap at ~0.69 so this ships only live-boosted/extreme totals. 80% is unreachable."""
+    import yaml, pathlib
+    cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
+    t = cfg["min_model_prob_totals"]
+    assert t == 0.72
+    assert not (0.709 >= t) and (0.752 >= t)
+    assert t < 0.80  # 80% unreachable — model ceiling ~0.75
