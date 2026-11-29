@@ -51,6 +51,7 @@ jobs:
           BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}   # LLM prose summaries (llm_summarize: true); template fallback if unset
       - run: python -m statscout.cli ledger
       - run: python -c "from statscout import db as dbmod; db=dbmod.connect(); rows=db.execute('SELECT ts, sport, event_label, market, outcome, entry_price, entry_point, result, units, clv_delta FROM picks ORDER BY ts DESC LIMIT 60').fetchall(); [print(dict(r)) for r in rows]; print('SUMMARY', dict(db.execute(\"SELECT COUNT(*) total, SUM(result='win') w, SUM(result='loss') l, SUM(result='push') p, SUM(result IS NULL) ungraded, COALESCE(SUM(units),0) units FROM picks\").fetchone()))"
       - name: Durable DB backup (VACUUM INTO, committed as artifact)
