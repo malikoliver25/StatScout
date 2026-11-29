@@ -565,7 +565,7 @@ def test_attach_venues_top3():
     c = {}
     attach_venues(c, {"fanduel": -110, "draftkings": -115, "betmgm": -105, "lowvig": -120}, ["fanduel", "draftkings", "betmgm", "lowvig"])
     assert c["best_venue"] == "betmgm" and c["best_price"] == -105
-    assert [b for b, _ in c["top3_books"]] == ["betmgm", "fanduel", "draftkings"]
+    assert [b for b, _ in c["top3_books"]] == ["betmgm", "fanduel", "draftkings", "lowvig"]  # all my_books now, best first
 
 
 def test_quota_remaining_all_probes_fail_returns_none():
@@ -736,3 +736,14 @@ def test_reason_includes_full_injury_names():
     ctx = {"injury_flags": ["Celtics: Jayson Tatum (F) Out", "Celtics: Sam Hauser (G) Questionable"]}
     r = reason_for(c, ctx)
     assert "Jayson Tatum (F) Out" in r and "Sam Hauser (G) Questionable" in r and "opp out:" in r
+
+
+def test_no_truncated_context_in_pick_line():
+    """Pick line must show ALL fired reasons and ALL books/alts — no [:2]/[:3] truncation of user-facing fields."""
+    import pathlib
+    tg = pathlib.Path("statscout/notify/telegram.py").read_text()
+    assert 'split(" | ")[:2]' not in tg  # reasons no longer capped
+    assert 'alt_lines"][:3]' not in tg  # alts no longer capped
+    pk = pathlib.Path("statscout/engine/picks.py").read_text()
+    assert 'kv[1], reverse=True)[:3]' not in pk  # books no longer capped at 3
+    # injury lines keep full names (already pinned by test_reason_includes_full_injury_names)

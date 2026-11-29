@@ -149,7 +149,7 @@ def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     cand["venues"] = venues
     cand["best_venue"] = best
     cand["best_price"] = venues.get(best) if best else None
-    cand["top3_books"] = sorted(venues.items(), key=lambda kv: kv[1], reverse=True)[:3]  # best 3 books inline
+    cand["top3_books"] = sorted(venues.items(), key=lambda kv: kv[1], reverse=True)  # all my_books, best first (only ~7 books, stays one line)
     return cand
 
 

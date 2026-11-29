@@ -75,7 +75,7 @@ def fmt_pick(p: dict) -> str:
         line = f" {pt:+.1f}"  # signed: +10.5 vs -10.5 are different bets
     else:
         line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}"  # totals have no sign
-    why = " | ".join((p.get("reason") or "model vs market").split(" | ")[:2])  # show up to 2 context reasons, not just the first
+    why = p.get("reason") or "model vs market"  # show ALL fired context reasons, not a truncated subset
     ev = p.get("event_label") or p.get("_teams") or ""
     evtxt = f" [{ev}]" if ev else ""
     mktpct = f"{p['implied']:.0%} (devigged)" if not p.get("implied_raw") else f"{p['implied']:.0%} (raw, single-sided)"
@@ -119,7 +119,7 @@ def fmt_pick(p: dict) -> str:
     if p.get("clv_tier"):
         out += " [CLV+]"
     if p.get("alt_lines"):
-        out += " | alts: " + ", ".join(f"{a['book']} {a.get('point'):+.1f} @ {a['price']:+.0f}" for a in p["alt_lines"][:3])
+        out += " | alts: " + ", ".join(f"{a['book']} {a.get('point'):+.1f} @ {a['price']:+.0f}" for a in p["alt_lines"])
     if p.get("top3_books"):
         out += " | books: " + ", ".join(f"{b} {v:+.0f}" for b, v in p["top3_books"])
     if p.get("best_key_alt"):
