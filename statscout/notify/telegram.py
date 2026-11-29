@@ -145,19 +145,16 @@ def _mkt_label(mkt: str) -> str:
 def digest(picks: list[dict]) -> bool:
     if not picks:
         return True   # nothing to send: not a failure
-    # group by sport with headers so a multi-league slate is scannable; within a sport, keep win% order
-    _order = []
-    _by_sport = {}
+    # repeated league headers IN RANK ORDER: a header prints every time the league changes, so
+    # top-to-bottom reading is strictly by win% and each pick shows its league inline
+    parts = ["StatScout picks (ranked by win%):"]
+    _last_sport = None
     for p in picks:
         s = (p.get("sport") or "other").replace("_", " ").upper()
-        if s not in _by_sport:
-            _by_sport[s] = []
-            _order.append(s)
-        _by_sport[s].append(p)
-    parts = ["StatScout picks (ranked by win%):"]
-    for s in _order:
-        parts.append(f"\n== {s} ==")
-        parts.extend(fmt_pick(p) for p in _by_sport[s])
+        if s != _last_sport:
+            parts.append(f"\n== {s} ==")
+            _last_sport = s
+        parts.append(fmt_pick(p))
     return push("StatScout picks", "\n\n".join(parts))
 
 
@@ -166,7 +163,12 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
     if not props:
         return True   # nothing to send: not a failure
     lines = ["StatScout Player Props (ranked by edge):"]
+    _last_sport = None
     for p in props:
+        s = (p.get("sport") or "other").replace("_", " ").upper()
+        if s != _last_sport:
+            lines.append(f"\n== {s} ==")
+            _last_sport = s
         pt = p.get("point")
         line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}" if pt is not None else ""
         label = _mkt_label(p.get("market", ""))
@@ -190,6 +192,9 @@ def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
     lines = ["StatScout Parlays (ranked by win%, SGP legs haircut):"]
     for p in parlays:
         tag = " [SGP haircut]" if p.get("same_game") else ""
+        _leagues = "+".join(s.replace("_", " ").upper() for s in p.get("sports") or [])
+        if _leagues:
+            tag += f" [{_leagues}]"
         leg_txt = " + ".join(
             f"{c['side']} {_mkt_label(c.get('market','h2h'))}" + (f" {c['point']:+.1f}" if c.get("point") is not None else "")
             + f" @{(c.get('best_price') or c['price']):+.0f}" + (f" [{c.get('event_label') or ''}]" if c.get("event_label") else "")

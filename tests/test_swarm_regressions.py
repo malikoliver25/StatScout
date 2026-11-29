@@ -624,3 +624,45 @@ def test_stake_multiplier_defined_before_parlay_loop():
     first_use = src.index('_pl["stake"]')
     first_def = src.index('stake_multiplier = 1.0')
     assert first_def < first_use, "stake_multiplier must be defined before the parlay stake loop"
+
+
+def test_digest_repeated_headers_in_rank_order():
+    """Digest headers repeat whenever the league changes, in rank order — NBA, NCAAF, NBA renders
+    as NBA header, NCAAF header, NBA header again (not grouped)."""
+    from statscout.notify import telegram as T
+    captured = []
+    orig = T.push
+    T.push = lambda title, msg, **k: (captured.append(msg), True)[1]
+    try:
+        def mk(sport, mp):
+            return {"side": "X", "market": "h2h", "price": -110, "implied": 0.5, "model_prob": mp,
+                    "edge": mp - 0.5, "event_label": "A vs B", "sport": sport, "reason": "model"}
+        picks = [mk("basketball_nba", 0.70), mk("americanfootball_ncaaf", 0.65), mk("basketball_nba", 0.60), mk("americanfootball_nfl", 0.55)]
+        T.digest(picks)
+        body = captured[0]
+        headers = [l for l in body.splitlines() if l.startswith("== ")]
+        assert headers == ["== BASKETBALL NBA ==", "== AMERICANFOOTBALL NCAAF ==", "== BASKETBALL NBA ==", "== AMERICANFOOTBALL NFL =="], headers
+    finally:
+        T.push = orig
+
+
+def test_dfs_digest_repeated_headers_and_parlay_league_tag():
+    """Props digest repeats league headers in rank order; parlay lines carry a [NBA+NCAAF] league tag."""
+    from statscout.notify import telegram as T
+    captured = []
+    orig = T.push
+    T.push = lambda title, msg, **k: (captured.append(msg), True)[1]
+    try:
+        props = [{"side": "Player A PTS 25.5", "market": "player_points", "point": 25.5, "price": -110,
+                  "implied": 0.5, "model_prob": 0.6, "event_id": "e1", "sport": "basketball_nba"},
+                 {"side": "Player B REC 5.5", "market": "player_receptions", "point": 5.5, "price": -110,
+                  "implied": 0.5, "model_prob": 0.58, "event_id": "e2", "sport": "americanfootball_nfl"}]
+        T.dfs_digest(props)
+        assert "== BASKETBALL NBA ==" in captured[0] and "== AMERICANFOOTBALL NFL ==" in captured[0]
+        captured.clear()
+        parlay = {"legs": [], "model_prob": 0.5, "ev": 0.1, "payout_decimal": 3.0, "stake": 0.1,
+                  "same_game": False, "sports": ["basketball_nba", "americanfootball_ncaaf"]}
+        T.parlay_digest([parlay])
+        assert "[BASKETBALL NBA+AMERICANFOOTBALL NCAAF]" in captured[0]
+    finally:
+        T.push = orig
