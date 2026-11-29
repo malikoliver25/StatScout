@@ -679,3 +679,13 @@ def test_event_summary_is_2_to_3_sentences_from_strongest_facts():
     n = s.count(". ") + (1 if s.endswith(".") else 0)
     assert 2 <= n <= 3, (n, s)
     assert "Tatum" in s and "edge" in s
+
+
+def test_juice_display_handles_both_scales():
+    """_overround_pct is stored as percent (e.g. 7.0 = 7%); a raw fraction (0.07) must also print as 7.0%."""
+    from statscout.notify.telegram import fmt_pick
+    base = {"side": "A", "market": "h2h", "price": -110, "implied": 0.52, "model_prob": 0.6,
+            "edge": 0.08, "event_label": "A vs B", "sport": "basketball_nba", "reason": "model"}
+    a = fmt_pick(dict(base, _overround_pct=7.0))
+    b = fmt_pick(dict(base, _overround_pct=0.07))
+    assert "juice 7.0%" in a and "juice 7.0%" in b, (a, b)

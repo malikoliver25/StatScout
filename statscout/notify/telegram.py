@@ -80,8 +80,8 @@ def fmt_pick(p: dict) -> str:
     evtxt = f" [{ev}]" if ev else ""
     mktpct = f"{p['implied']:.0%} (devigged)" if not p.get("implied_raw") else f"{p['implied']:.0%} (raw, single-sided)"
     from ..engine.odds_math import breakeven_pct as _be
-    juice = p.get("_overround_pct")  # real two-way overround stored at scoring time (None for single-sided markets)
-    juice_txt = f" | juice {juice:.1f}%" if juice is not None else ""
+    juice = p.get("_overround_pct")  # stored as percent (score.py:714 multiplies by 100); guard against a raw fraction leaking in
+    juice_txt = f" | juice {juice * 100:.1f}%" if (juice is not None and juice <= 1.0) else (f" | juice {juice:.1f}%" if juice is not None else "")
     # spreads: model_prob is P(cover); totals: P(over) for Over sides, P(under)=1-P(over) for Under; else P(win)
     if "total" in p.get("market", ""):
         win_label = "under" if str(p.get("side", "")).lower() == "under" else "over"
