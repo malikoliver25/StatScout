@@ -1824,6 +1824,40 @@ def run(cfg, notify=True):
             facts += [f for f in pctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f) or (ev_teams and any(t in f for t in ev_teams))][:4]
             facts += [n.get("title", "") for n in (pctx.get("event_news") or [])[:3]]
             facts += [n.get("headline") or n.get("title", "") for n in (pctx.get("news_items") or []) if any(t in (n.get("headline") or n.get("title") or "") for t in ev_teams)][:3]
+            # all other scored context as facts, so the LLM summary reflects everything the model used
+            for _k, _f in (("rest_days", lambda v: f"{st} on {v}d rest" if v is not None else None),
+                           ("density", lambda v: f"{v}-games-in-4-days schedule density" if v else None),
+                           ("form", lambda v: f"{st} L10 form {v:.0%}" if v is not None else None),
+                           ("streak", lambda v: f"{st} on a {'W' if v > 0 else 'L'}{abs(v)} streak" if v else None),
+                           ("travel_miles", lambda v: f"{v:.0f}mi travel since last game" if v else None)):
+                _v = pctx.get(_k)
+                if _v is not None:
+                    _s = _f(_v)
+                    if _s:
+                        facts.append(_s)
+            _wx = pctx.get("weather") or {}
+            if _wx.get("wind_mph"):
+                facts.append(f"wind {_wx['wind_mph']}mph at venue")
+            if pctx.get("altitude_ft"):
+                facts.append(f"venue altitude {pctx['altitude_ft']:.0f}ft")
+            _pp = (pctx.get("public_betting_pct") or {}).get(p.get("event_id")) or {}
+            if _pp:
+                _side_pct = _pp.get("away") if st == (p.get("_teams") or "").split(" vs ")[-1] else _pp.get("home")
+                if _side_pct is not None:
+                    facts.append(f"public betting {_side_pct:.0%} on {st} side")
+            if p.get("_open_price") and p.get("best_price") or p.get("price"):
+                _o, _e = p.get("_open_price"), p.get("best_price") or p.get("price")
+                if _o is not None and _e is not None and _o != _e:
+                    facts.append(f"line moved {_o:+.0f} -> {_e:+.0f} since open")
+            if p.get("_close_price"):
+                facts.append(f"sharp (Pinnacle) close at {p['_close_price']:+.0f}")
+            _th = p.get("team_history") or {}
+            _opp_dr = (_th.get(opp) or {}).get("def_rating")
+            if _opp_dr is not None:
+                facts.append(f"{opp} defensive rating {_opp_dr:.2f} ({(_th.get(opp) or {}).get('def_rating_src', '')})")
+            _cfbd = (pctx.get("cfbd_line_moves") or {})
+            if _cfbd:
+                facts.append(f"CFBD open->close moves available for {len(_cfbd)} games")
             fb = p.get("summary") or ""
             txt = _llm.summarize_facts(p.get("event_label", ""), facts, fb)
             db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))

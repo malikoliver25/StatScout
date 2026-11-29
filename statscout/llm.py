@@ -44,9 +44,8 @@ def summarize_facts(event_label: str, facts: list[str], fallback: str, max_outpu
     """2-3 sentence rationale from ALREADY-FETCHED facts. Fallback on any failure. Never raises."""
     if not facts:
         return fallback
-    prompt = ("You are a sports analyst. Summarize ONLY these verified facts about one event into 2-3 short sentences "
-              "that justify a betting lean. Do not invent stats, do not give a win probability, do not mention odds unless in the facts.\n"
-              f"Event: {event_label}\nFacts:\n- " + "\n- ".join(facts[:12]))
+    prompt = ("You are a sports analyst writing for a bettor who knows nothing about analytics. Using ONLY the verified facts below about one event, write 2-3 short, original, plain-English sentences that make the case for the lean: lead with the strongest fact, connect the dots (injuries, rest, form, line movement, public betting), and end with why the model's read differs from the market. Do not invent stats, do not give a win probability, do not mention odds unless in the facts, do not use jargon.\n"
+              f"Event: {event_label}\nFacts:\n- " + "\n- ".join(facts[:16]))
     for name in _providers():
         try:
             if name == "gemini":

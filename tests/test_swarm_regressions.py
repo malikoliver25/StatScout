@@ -706,3 +706,23 @@ def test_visual_polish_edge_bar_and_week_bars():
     mx = max(1e-9, max(abs(u) for _, u in daily))
     bars = [("█" * int(round(abs(u) / mx * 10))) if u >= 0 else ("░" * int(round(abs(u) / mx * 10))) for _, u in daily]
     assert bars[0] == "█" * 10 and bars[1] == "░" * 7 and bars[2] == ""
+
+
+def test_llm_prompt_sells_the_pick_with_all_facts():
+    """The summarize prompt must (a) instruct 2-3 original plain-English sentences selling the lean,
+    (b) allow up to 16 facts (all scraped context, not just injuries+news)."""
+    import inspect
+    from statscout import llm
+    src = inspect.getsource(llm.summarize_facts)
+    assert "2-3 short, original, plain-English sentences" in src
+    assert "make the case for the lean" in src
+    assert "facts[:16]" in src
+
+
+def test_llm_facts_include_all_scored_context():
+    """main.py's LLM facts list must include rest/form/streak/travel/weather/public/line-move/CLV/def rating."""
+    import pathlib
+    src = pathlib.Path("statscout/main.py").read_text()
+    block = src[src.index("# all other scored context as facts"):src.index("fb = p.get(\"summary\")")]
+    for key in ("rest_days", "density", "form", "streak", "travel_miles", "wind_mph", "altitude_ft", "public_betting_pct", "_open_price", "_close_price", "def_rating"):
+        assert key in block, key
