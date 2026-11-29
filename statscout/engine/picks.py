@@ -11,9 +11,9 @@ def reason_for(cand: dict, ctx: dict) -> str:
     ev_flags = [f for f in ctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f)]
     opp_flags = [f for f in ctx.get("injury_flags", []) if opp and opp in f and not (st and st in f)]
     if opp_flags:
-        parts.append("opp hit: " + "; ".join(f.split(": ", 1)[-1] for f in opp_flags[:2]))
+        parts.append("opp out: " + "; ".join(opp_flags[:3]))  # full "Team: Player (POS) Status"
     if ev_flags:
-        parts.append("injuries: " + "; ".join(f.split(": ", 1)[-1] for f in ev_flags[:3]))
+        parts.append("injuries: " + "; ".join(ev_flags[:4]))
     cctx = cand.get("ctx") if isinstance(cand.get("ctx"), dict) else {}
     rd = cctx.get("rest_days")
     if rd == 0:

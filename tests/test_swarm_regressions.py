@@ -491,7 +491,7 @@ def test_reason_for_opp_injury_tag():
     c = {"side_team": "Lakers", "opponent": "Celtics", "ctx": {}, "market": "h2h", "price": -110, "implied": 0.5, "model_prob": 0.6, "edge": 0.1, "point": None, "ev": 0.05}
     ctx = {"injury_flags": ["Celtics: Jayson Tatum (F) Out"]}
     r = reason_for(c, ctx)
-    assert "opp hit:" in r and "Tatum" in r
+    assert "opp out:" in r and "Tatum" in r
 
 
 def test_sharp_close_veto_zeroes_market_clv():
@@ -726,3 +726,13 @@ def test_llm_facts_include_all_scored_context():
     block = src[src.index("# all other scored context as facts"):src.index("fb = p.get(\"summary\")")]
     for key in ("rest_days", "density", "form", "streak", "travel_miles", "wind_mph", "altitude_ft", "public_betting_pct", "_open_price", "_close_price", "def_rating"):
         assert key in block, key
+
+
+def test_reason_includes_full_injury_names():
+    """Injury tags in the pick line must show full 'Team: Player (POS) Status', not truncated."""
+    from statscout.engine.picks import reason_for
+    c = {"side_team": "Lakers", "opponent": "Celtics", "ctx": {}, "market": "h2h", "price": -110,
+         "implied": 0.5, "model_prob": 0.6, "edge": 0.1, "point": None, "ev": 0.05}
+    ctx = {"injury_flags": ["Celtics: Jayson Tatum (F) Out", "Celtics: Sam Hauser (G) Questionable"]}
+    r = reason_for(c, ctx)
+    assert "Jayson Tatum (F) Out" in r and "Sam Hauser (G) Questionable" in r and "opp out:" in r
