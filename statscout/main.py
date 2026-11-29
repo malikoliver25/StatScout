@@ -1964,9 +1964,9 @@ def run(cfg, notify=True):
             if r["result"] != "loss":
                 continue
             lost = abs(r["units"] or 0.0)
-            # stake is a FRACTION of bankroll (cap 0.03) — convert to units against bankroll_units; fall back to units
-            _br_units = bankroll_cfg.get("bankroll_units", 100)
-            w = (r["stake"] * _br_units) if r["stake"] else lost
+            # units column is 1-unit-referenced (compute_units: loss = -1.0) — stop-loss thresholds are in those
+            # same units, so weight = abs(units). stake is a bankroll fraction, NOT units; scaling it overcounts ~5x.
+            w = lost
             ts_date = _dt.datetime.fromtimestamp(r["ts"] or 0, tz=_dt.timezone.utc).date()  # UTC bucket to match the UTC 'today' above
             if ts_date == today:
                 day_units_lost += w

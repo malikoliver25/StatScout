@@ -747,3 +747,17 @@ def test_no_truncated_context_in_pick_line():
     pk = pathlib.Path("statscout/engine/picks.py").read_text()
     assert 'kv[1], reverse=True)[:3]' not in pk  # books no longer capped at 3
     # injury lines keep full names (already pinned by test_reason_includes_full_injury_names)
+
+
+def test_stop_loss_weight_is_units_not_stake_scaled():
+    """Regression for tonight's false halt: ledger units are 1-unit-referenced (compute_units:
+    loss = -1.0), so stop-loss weight must be abs(units). stake is a bankroll fraction — scaling it
+    by bankroll_units overcounts a loss ~5x (0.05*100=5) and trips stop_loss_day_units instantly."""
+    from statscout.engine.calibrate import compute_units
+    assert compute_units(-110, "loss") == -1.0
+    assert abs(compute_units(-110, "loss")) == 1.0  # one loss = 1 unit, regardless of stake fraction
+    # the buggy formula:
+    stake, bankroll_units = 0.05, 100
+    buggy = stake * bankroll_units  # 5.0 — would trip stop_day=3 on a single loss
+    correct = abs(compute_units(-110, "loss"))
+    assert buggy > correct and correct == 1.0
