@@ -88,7 +88,9 @@ def fmt_pick(p: dict) -> str:
     else:
         win_label = "cover" if "spread" in p.get("market", "") else "win"
     _entry = p.get("best_price") or p["price"]
-    out = f"{p['side']} — {mkt}{line}{evtxt} @ {_entry:+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%}{juice_txt}. {why}."
+    _edge = max(0.0, min(1.0, p['edge']))
+    _ebar = "🟩" * int(round(_edge * 10))
+    out = f"{p['side']} — {mkt}{line}{evtxt} @ {_entry:+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%} {_ebar}{juice_txt}. {why}."
     # per-pick CLV vs Pinnacle close (when a close snapshot exists) and line movement since open
     _close = p.get("_close_price")
     if _close is not None and _entry:

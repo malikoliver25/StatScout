@@ -689,3 +689,20 @@ def test_juice_display_handles_both_scales():
     a = fmt_pick(dict(base, _overround_pct=7.0))
     b = fmt_pick(dict(base, _overround_pct=0.07))
     assert "juice 7.0%" in a and "juice 7.0%" in b, (a, b)
+
+
+def test_visual_polish_edge_bar_and_week_bars():
+    """Pick lines carry a green edge bar scaled to edge size; the 7-day P&L block renders unicode bars."""
+    from statscout.notify.telegram import fmt_pick
+    base = {"side": "A", "market": "h2h", "price": -110, "implied": 0.52, "model_prob": 0.6,
+            "edge": 0.30, "event_label": "A vs B", "sport": "basketball_nba", "reason": "model"}
+    big = fmt_pick(base)
+    small = fmt_pick(dict(base, edge=0.05))
+    assert big.count("🟩") == 3  # edge 0.30 -> 3 blocks
+    assert small.count("🟩") < big.count("🟩")  # smaller edge -> strictly fewer blocks
+
+    # week bar rendering logic (mirrors main.py results block)
+    daily = [("11-23", 1.2), ("11-24", -0.8), ("11-25", 0.0)]
+    mx = max(1e-9, max(abs(u) for _, u in daily))
+    bars = [("█" * int(round(abs(u) / mx * 10))) if u >= 0 else ("░" * int(round(abs(u) / mx * 10))) for _, u in daily]
+    assert bars[0] == "█" * 10 and bars[1] == "░" * 7 and bars[2] == ""

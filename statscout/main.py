@@ -2098,6 +2098,15 @@ def run(cfg, notify=True):
             _br = (cfg.get("bankroll") or {}).get("bankroll_units", 0)
             _week_pnl = db.execute("SELECT COALESCE(SUM(units),0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days')").fetchone()["s"]
             lines = [f"bankroll {_br:.0f}u | week P&L {_week_pnl:+.2f}u | settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}, CLV% {clv['clv_pct']:.0%} (n={clv['n']}, excluded={clv.get('n_excluded',0)})" if clv['clv_pct'] is not None else f"bankroll {_br:.0f}u | week P&L {_week_pnl:+.2f}u | settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}"]
+            # 7-day P&L bar chart (unicode blocks — renders in any Telegram client, no parse_mode needed)
+            _daily = db.execute("SELECT date(ts,'unixepoch') d, COALESCE(SUM(units),0) u FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days') GROUP BY d ORDER BY d").fetchall()
+            if _daily:
+                _max = max(1e-9, max(abs(r["u"]) for r in _daily))
+                lines.append("last 7 days (units):")
+                for r in _daily:
+                    _n = int(round(abs(r["u"]) / _max * 10))
+                    _bar = ("█" * _n) if r["u"] >= 0 else ("░" * _n)
+                    lines.append(f"  {r['d'][5:]}: {_bar} {r['u']:+.2f}")
             for m, st in (clv.get("by_market") or {}).items():
                 lines.append(f"  CLV {m}: avg {st['avg_delta']:+.2f} vol {st['vol']:.2f} (n={st['n']})")
             # standing leak report: teams where we lose CLV consistently (n>=5) — always-fade candidates
