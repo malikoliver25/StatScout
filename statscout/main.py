@@ -1883,6 +1883,7 @@ def run(cfg, notify=True):
     # Live in-play legs are dropped inside build_parlays itself, so every caller is covered.
     parlays = picks_mod.build_parlays(list(final) + list(dfs), max_legs=cfg.get("max_parlay_legs", 3), min_prob=cfg.get("min_parlay_prob", 0.25)) if (final or dfs) else []
     # Kelly stake per parlay from its combined prob and decimal payout: f = (p*b - q)/b, b = payout-1, capped like main picks
+    stake_multiplier = 1.0  # defined here (before first use); the drawdown block below may halve it
     _kf = (cfg.get("bankroll") or {}).get("kelly_fraction", 0.125)
     _kmax = (cfg.get("bankroll") or {}).get("kelly_fraction_max", 0.25)
     _cap = (cfg.get("bankroll") or {}).get("cap_pct_of_bankroll", 0.03)
@@ -1954,7 +1955,7 @@ def run(cfg, notify=True):
     # Weekly drawdown rule: bankroll = starting_bankroll + settled weekly P&L (units are $ here via stake).
     # If down >= drawdown_pct_week, halve stakes for the next 50 LOGGED PICKS (counter decrements per pick, not per run).
     dd_pct = bankroll_cfg.get("drawdown_pct_week")
-    stake_multiplier = 1.0
+    stake_multiplier = stake_multiplier  # already defined above the parlay loop; drawdown block below may halve it
     if dd_pct is not None:
         import datetime as _dt2
         start_br = bankroll_cfg.get("bankroll_units", bankroll_cfg.get("starting_bankroll", 0))

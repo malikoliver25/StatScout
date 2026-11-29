@@ -613,3 +613,14 @@ def test_sanitize_slate_gate_drops_non_slate_rows():
     }
     clean = pb._sanitize(raw, {"Lakers", "Celtics"})
     assert "in_slate" in clean and "stale" not in clean
+
+
+def test_stake_multiplier_defined_before_parlay_loop():
+    """Regression: the parlay stake loop (main.py ~1889) reads stake_multiplier, which used to be
+    defined only ~70 lines later at the drawdown block -> UnboundLocalError killed the whole run
+    after FILTER (the 2026-11-29 00:10Z schedule run failed exactly this way). Source-order check."""
+    import pathlib
+    src = pathlib.Path("statscout/main.py").read_text()
+    first_use = src.index('_pl["stake"]')
+    first_def = src.index('stake_multiplier = 1.0')
+    assert first_def < first_use, "stake_multiplier must be defined before the parlay stake loop"
