@@ -42,6 +42,7 @@ min_consensus: 0.3
 min_cover_prob_dog: 0.7
 min_edge_to_pick: 0.04
 min_model_prob: 0.55  # 0.56 caused 0-pick nights (neutral-context ceiling ~0.554); 0.54 shipped a 0.54-0.56 band that went 2W-5L / -3.14 units (n=7, all losers at mp<=0.550). 0.55 keeps volume, cuts that tail. Settled ledger: mp>=0.56 favs = +8.78 units/25 vs mp<0.56 = -0.21/6 — high-confidence favorites are where the units are.
+min_model_prob_totals: 0.55  # totals reverted to the general floor — ledger n=12 shows no mp threshold separates totals W/L (wins 0.60-0.67, losses 0.57-0.69); totals are instead gated by the CLV-leak filter (avg_delta<0, n>=5)
 min_parlay_prob: 0.25
 min_pick_price: 250
 my_books:

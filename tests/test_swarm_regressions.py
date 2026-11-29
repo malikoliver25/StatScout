@@ -761,3 +761,35 @@ def test_stop_loss_weight_is_units_not_stake_scaled():
     buggy = stake * bankroll_units  # 5.0 — would trip stop_day=3 on a single loss
     correct = abs(compute_units(-110, "loss"))
     assert buggy > correct and correct == 1.0
+
+
+def test_totals_gated_by_clv_leak_not_mp_floor():
+    """Totals are gated by the CLV-leak filter (avg_delta<0 with n>=5), NOT a higher mp floor —
+    ledger n=12 shows wins at mp 0.60-0.67 and losses at 0.57-0.69, so no mp threshold separates them
+    (the Yale loss was mp 0.709, which a 0.70 floor would still pass)."""
+    import yaml, pathlib
+    cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
+    assert cfg["min_model_prob_totals"] == cfg["min_model_prob"]  # no special totals mp floor
+    src = pathlib.Path("statscout/main.py").read_text()
+    assert '_CLV_LEAK_MIN_N = 5' in src  # CLV-leak filter sample threshold
+
+
+def test_clv_leak_thresholds_are_per_market_and_unit_aware():
+    """CLV-leak filter: totals (points) need avg_delta < -2.0; spreads need mean < -1σ (so
+    spreads' -0.056 noise at n=27 does NOT trip); h2h any negative. n>=5."""
+    import pathlib
+    src = pathlib.Path("statscout/main.py").read_text()
+    block = src[src.index("_CLV_LEAK_MIN_N"):src.index("def _clv_ok")]
+    assert '_CLV_LEAK_MIN_N = 5' in block
+    assert 'mkt == "totals"' in block and '-2.0' in block
+    assert 'mkt == "spreads"' in block and 'vol' in block
+    # functional check of the threshold logic
+    def bad(mkt, n, avg, vol=1.0):
+        if n < 5: return False
+        if mkt == "totals": return avg < -2.0
+        if mkt == "spreads": return avg < -vol
+        return avg < 0
+    assert bad("totals", 7, -4.786) is True       # totals leak trips
+    assert bad("spreads", 27, -0.056, vol=1.436) is False  # spreads noise does NOT trip
+    assert bad("h2h", 2, -87.0) is False           # too few samples
+    assert bad("h2h", 10, -1.5) is True

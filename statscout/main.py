@@ -1680,6 +1680,7 @@ def run(cfg, notify=True):
         # cover floor naturally. win_prob is the user's 0.56-threshold quantity; converted mp is a
         # secondary check only. Cache-path events have no strength input (_rdiff None -> cover
         # neutralized), so there the win_prob gate is skipped and only the converted mp gate applies.
+        _totals_mp_floor = cfg.get("min_model_prob_totals", min_mp)  # totals have been a losing market in the ledger — higher floor unless configured
         def _floor_ok(c):
             if "spread" in c.get("market", ""):
                 has_strength = c.get("_has_rdiff", False)
@@ -1688,6 +1689,8 @@ def run(cfg, notify=True):
                 dog_floor = cfg.get("min_cover_prob_dog")
                 mp_floor = dog_floor if (dog_floor is not None and (c.get("point") or 0) > 0) else min_mp
                 return wp_ok and c.get("model_prob", 0.0) >= mp_floor
+            if "total" in c.get("market", ""):
+                return c.get("model_prob", 0.0) >= _totals_mp_floor
             return c.get("model_prob", 0.0) >= min_mp
         eligible = [c for c in eligible if _floor_ok(c)]
         print(f"FILTER after min_model_prob={min_mp}: {len(eligible)} (dropped {n_before - len(eligible)})")
@@ -1703,9 +1706,19 @@ def run(cfg, notify=True):
     # CLV (avg_delta < 0 with enough samples) — free signal from our own closing-line history.
     try:
         _clv_by_mkt = (clv_mod.rolling_clv(db).get("by_market") or {})
+        # per-market CLV leak thresholds in each market's own units: spreads/h2h are cents/points near 0
+        # (spreads: -0.056 mean is noise — require mean - 1σ), totals are points (require < -2.0)
+        _CLV_LEAK_MIN_N = 5
+        def _clv_leak_bad(mkt, st):
+            if not st or st["n"] < _CLV_LEAK_MIN_N:
+                return False
+            if mkt == "totals":
+                return st["avg_delta"] < -2.0
+            if mkt == "spreads":
+                return st["avg_delta"] < -(st.get("vol") or 1.0)  # worse than mean minus 1σ = real leak, not noise
+            return st["avg_delta"] < 0  # h2h cents
         def _clv_ok(c):
-            m = _clv_by_mkt.get(c.get("market", "h2h"))
-            return not (m and m["n"] >= 30 and m["avg_delta"] < 0)
+            return not _clv_leak_bad(c.get("market", "h2h"), _clv_by_mkt.get(c.get("market", "h2h")))
         n_clv = len(eligible)
         eligible = [c for c in eligible if _clv_ok(c)]
         if n_clv != len(eligible):
