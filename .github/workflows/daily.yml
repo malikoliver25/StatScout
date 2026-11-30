@@ -161,6 +161,33 @@ jobs:
           telegram.push("StatScout weekly record card", "\n".join(lines), priority=3)
           PYEOF
 
+  clear-halt:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.job == 'clear-halt'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            statscout.db
+            statscout.db-wal
+            statscout.db-shm
+          key: statscout-db-clearhalt-${{ github.run_number }}
+          restore-keys: |
+            statscout-db-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Clear persisted stop-loss halt in the cloud DB
+        run: |
+          python3 -c "
+          from statscout import db as dbmod
+          db = dbmod.connect(); dbmod.migrate(db)
+          dbmod.meta_set(db, 'halted_until', '0')
+          dbmod.commit(db)
+          print('halted_until cleared to 0')
+          "
   season-rollover:
     runs-on: ubuntu-latest
     if: github.event.schedule == '0 9 1 * *' || (github.event_name == 'workflow_dispatch' && github.event.inputs.job == 'rollover')
