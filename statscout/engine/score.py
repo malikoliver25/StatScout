@@ -712,6 +712,16 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 ev["_devigged"][(mkt, full0)] = d1
                 ev["_devigged"][(mkt, full1)] = d2
                 ev.setdefault("_overround", {})[mkt_key] = (p1 + p2 - 1.0) * 100  # juice % on this market
+            elif len(outcomes) >= 3:
+                # 3-way markets (soccer h2h: home/draw/away) — proportional n-way devig over ALL outcomes,
+                # otherwise the draw outcome is silently dropped and implied probs are inflated
+                names = list(outcomes.keys())
+                ps = [om.breakeven_pct(outcomes[n]) for n in names]
+                s = sum(ps)
+                for n, p in zip(names, ps):
+                    full = f"{team} {n}" if team else n
+                    ev["_devigged"][(mkt, full)] = p / s
+                ev.setdefault("_overround", {})[mkt_key] = (s - 1.0) * 100
             elif len(outcomes) == 1:
                 nm = list(outcomes.keys())[0]
                 full = f"{team} {nm}" if team else nm

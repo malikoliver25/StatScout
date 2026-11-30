@@ -19,6 +19,14 @@ SPORT_MAP = {
     "icehockey_nhl": ("hockey", "nhl"),
     "mma_mixed_martial_arts": ("mma", "ufc"),
     "boxing_boxing": ("boxing", "boxing"),
+    # soccer -> ESPN site slug (verified live 2026-11-30: scoreboard/news work; injuries endpoint exists)
+    "soccer_epl": ("soccer", "eng.1"),
+    "soccer_spain_la_liga": ("soccer", "esp.1"),
+    "soccer_germany_bundesliga": ("soccer", "ger.1"),
+    "soccer_italy_serie_a": ("soccer", "ita.1"),
+    "soccer_france_ligue_one": ("soccer", "fra.1"),
+    "soccer_usa_mls": ("soccer", "usa.1"),
+    "soccer_uefa_champs_league": ("soccer", "uefa.champions"),
 }
 
 

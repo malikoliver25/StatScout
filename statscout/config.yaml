@@ -24,7 +24,7 @@ house_rules:
     exclude_shootout: true
 leagues:
   slots_per_day: 3  # matches the 3 permanent StartCalendarInterval entries (10:30/14:00/19:30 ET); unfunded slots cost 0 credits under day-level pacing
-  daily_sports: 7
+  daily_sports: 16  # was 7 — rotation now has 16 leagues (7 existing + 7 soccer + mma + boxing); each costs ~3cr/slate/run
   rotation:
   - basketball_nba
   - americanfootball_nfl
@@ -33,6 +33,16 @@ leagues:
   - americanfootball_ncaaf
   - basketball_wnba
   - baseball_mlb
+  # new 2026-11-30: soccer (game picks; no player props on the Odds API) + combat sports (game picks only)
+  - soccer_epl
+  - soccer_spain_la_liga
+  - soccer_germany_bundesliga
+  - soccer_italy_serie_a
+  - soccer_france_ligue_one
+  - soccer_usa_mls
+  - soccer_uefa_champs_league
+  - mma_mixed_martial_arts
+  - boxing_boxing
 live_odds_cap: 9  # was 3 — eu CLV leak fixed, so in-play refresh can cover 3 sports/run post-Dec-1 reset
 llm_summarize: true
 max_parlay_legs: 4

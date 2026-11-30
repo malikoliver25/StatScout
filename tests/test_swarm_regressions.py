@@ -937,3 +937,40 @@ def test_parlay_grading_matches_exact_legs_not_just_events():
     cal.grade_unsettled_picks(con, {})
     row = con.execute("SELECT result FROM picks WHERE market='parlay'").fetchone()
     assert row["result"] == "win"  # leg e1's h2h side won; the spreads loss on the same event must NOT fail the parlay
+
+
+def test_three_way_soccer_h2h_devigs_all_outcomes():
+    """Soccer h2h has 3 outcomes (home/draw/away). The devig must cover ALL 3 proportionally and sum
+    to 1 — previously len==3 matched neither the 2-way nor 1-way branch, leaving no implied for soccer."""
+    from statscout.engine import score as s
+    ev = {"id": "soc1", "sport": "soccer_epl", "home_team": "Arsenal", "away_team": "Chelsea",
+          "sides": [{"name": "Arsenal", "market": "h2h", "price": -150},
+                    {"name": "Draw", "market": "h2h", "price": 300},
+                    {"name": "Chelsea", "market": "h2h", "price": 400}],
+          "game": {"teams": "Arsenal vs Chelsea"}}
+    s.score_slate([ev], {}, {"matchup": 0.25, "context": 0.25, "roster_news": 0.25, "market_clv": 0.25})
+    dev = {k: v for k, v in ev["_devigged"].items() if k[0] == "h2h"}
+    assert len(dev) == 3 and abs(sum(dev.values()) - 1.0) < 1e-9
+    assert dev[("h2h", "Draw")] > 0  # the draw outcome is priced, not dropped
+
+
+def test_soccer_draw_grades_as_push():
+    """A drawn soccer h2h match must grade as push (0 units), not a loss."""
+    import sqlite3, re, pathlib, time
+    from statscout import db as dbmod
+    from statscout.engine import calibrate as cal
+    con = sqlite3.connect(":memory:"); con.row_factory = sqlite3.Row
+    ddl = pathlib.Path("statscout/db.py").read_text()
+    for m in re.finditer(r"CREATE TABLE IF NOT EXISTS \w+.*?\);", ddl, re.S):
+        con.execute(m.group(0).rstrip(";"))
+    dbmod.migrate(con)
+    dbmod.log_pick(con, {"ts": time.time(), "event_id": "soc1", "event_label": "Arsenal vs Chelsea", "side_role": "home",
+                         "market": "h2h", "outcome": "Arsenal", "book": "fanduel", "entry_price": -150, "entry_point": None,
+                         "model_prob": 0.7, "implied_prob": 0.6, "edge": 0.1, "ev_per_unit": 0.1, "venues": "{}", "confidence": "A",
+                         "kelly_frac": 0.125, "stake": 0.03, "pinnacle_close_price": None, "pinnacle_close_ts": None,
+                         "clv_delta": None, "result": None, "clv_excluded": 0, "model_version": "v2", "sport": "soccer_epl", "category_scores": "{}"})
+    dbmod.commit(con)
+    cal._final_scores = lambda *a, **k: (2, 2, False, 2, 2, False)  # 2-2 draw
+    cal.grade_unsettled_picks(con, {})
+    row = con.execute("SELECT result, units FROM picks WHERE event_id='soc1'").fetchone()
+    assert row["result"] == "push" and row["units"] == 0.0
