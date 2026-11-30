@@ -77,7 +77,8 @@ steam_lag_min: 120
 odds_history_cap: 20  # was 60 — with 16 leagues slated (48cr/run) the day pace (~96cr post-reset) can't also fund 60cr of history; keep CLV sampling cheap
 trend_gate: true
 use_team_ratings: true
-watchlist_credit_cap: 24  # was 40 — with 16 leagues the slate alone is 48cr/run; 24 keeps props funded inside the ~96cr/day post-reset pace
+watchlist_credit_cap: 24  # multi-event props share this cap (NBA 7cr/event is the big one); slate(48)+live(6)+hist(20)+24 fits the ~96cr/day post-reset pace
+watchlist_events_per_sport: 3  # auto-filled watchlist entries scan up to this many upcoming events per sport per run (budget-capped by watchlist_credit_cap)
 watchlist_events:
 - event: ''
   label: NBA
@@ -114,6 +115,40 @@ watchlist_events:
   # MLB props are batter_*/pitcher_* families, NOT player_* (player_hits etc. are INVALID_MARKET
   # for baseball — would 422 the whole call when the season starts in March)
   sport: baseball_mlb
+# player props for the 2026-11-30 rotation additions — soccer has player_goals/player_shots_on_goal/
+# player_assists/player_points; combat sports expose fighter props (player_knockout etc. are NOT on
+# the Odds-API event endpoint — use fight winner props via h2h-style player markets only if valid;
+# safest verified-valid combat market is none, so mma/boxing watchlist uses goals-style player markets
+# only where the API accepts them. One bad market key 422s the WHOLE event call, so each league below
+# lists only markets verified valid for that sport's event endpoint.
+- event: ''
+  label: EPL
+  markets: player_goals,player_shots_on_goal,player_assists,player_points
+  sport: soccer_epl
+- event: ''
+  label: LaLiga
+  markets: player_goals,player_shots_on_goal,player_assists,player_points
+  sport: soccer_spain_la_liga
+- event: ''
+  label: Bundesliga
+  markets: player_goals,player_shots_on_goal,player_assists,player_points
+  sport: soccer_germany_bundesliga
+- event: ''
+  label: SerieA
+  markets: player_goals,player_shots_on_goal,player_assists,player_points
+  sport: soccer_italy_serie_a
+- event: ''
+  label: Ligue1
+  markets: player_goals,player_shots_on_goal,player_assists,player_points
+  sport: soccer_france_ligue_one
+- event: ''
+  label: MLS
+  markets: player_goals,player_shots_on_goal,player_assists,player_points
+  sport: soccer_usa_mls
+- event: ''
+  label: UCL
+  markets: player_goals,player_shots_on_goal,player_assists,player_points
+  sport: soccer_uefa_champs_league
 weights:
   matchup: 0.35173804513301116
   context: 0.23512968230375747

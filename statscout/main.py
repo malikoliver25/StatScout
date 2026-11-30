@@ -1460,16 +1460,22 @@ def run(cfg, notify=True):
     prop_cands = []
     wl_credits = 0
     wl_cap = cfg.get("watchlist_credit_cap", 6)
-    sport_events = {}
+    sport_events = {}  # sport -> [event_id, ...] up to watchlist_events_per_sport, upcoming first then live
+    _ev_per_sport = cfg.get("watchlist_events_per_sport", 3)
     for c in cands:
         # auto-fill preference order: upcoming (not started) > live in-progress > nothing.
         # A FINAL game (started >3h ago, c['final']) is never eligible for props.
         if c.get("final"):
             continue
+        lst = sport_events.setdefault(c["sport"], [])
         if not c.get("live"):
-            sport_events[c["sport"]] = c["event_id"]  # upcoming wins outright
-        elif c.get("sport") not in sport_events:
-            sport_events[c["sport"]] = c["event_id"]  # live only as fallback
+            if c["event_id"] not in lst:
+                lst.insert(0, c["event_id"])  # upcoming wins outright, at the head
+            if len(lst) > _ev_per_sport:
+                # drop the extra live fallback entries beyond the cap, keep upcoming ones
+                del lst[_ev_per_sport:]
+        elif c.get("sport") and len(lst) < _ev_per_sport and c["event_id"] not in lst:
+            lst.append(c["event_id"])  # live only as fallback, within the cap
     # live in-game player stats for the watchlist events that already started (props on live games)
     # live in-game player stats for the watchlist events that already started (props on live games).
     # Track by ESPN event id (the space _live_stats is keyed in) so the watchlist match at the ev
@@ -1489,117 +1495,119 @@ def run(cfg, notify=True):
     _wl_off = int(dbmod.meta_get(db, "watchlist_offset") or 0) % len(_wl_entries) if _wl_entries else 0
     _wl_order = _wl_entries[_wl_off:] + _wl_entries[:_wl_off] if _wl_entries else []
     dbmod.meta_set(db, "watchlist_offset", (_wl_off + 1) % len(_wl_entries) if _wl_entries else 0)
-    for w in _wl_order:
-        _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)  # hoisted: matched cand carries real "A vs B" teams
-        if not w.get("event") and w.get("sport") in sport_events:
-            w = dict(w, event=sport_events[w["sport"]])
-            _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)  # re-match after auto-fill
-        if not w.get("event"):
-            # paid slate was budget-skipped and cache stale -> free /events schedule (no credits)
-            w = dict(w, event=_free_event_today(w.get("sport")))
-            _cev = next((c for c in cands if c.get("event_id") == w.get("event")), None)
-        if not w.get("event"):
-            failures.append(f"watchlist {w.get('label')}: no live event id for {w.get('sport')} today")
+    for w0 in _wl_order:
+        # expand a blank watchlist entry into up to watchlist_events_per_sport events for its sport,
+        # stopped early by the watchlist credit cap so one league can't eat the whole prop budget
+        _events = [w0["event"]] if w0.get("event") else list(sport_events.get(w0.get("sport"), []))
+        if not _events and not w0.get("event"):
+            _fe = _free_event_today(w0.get("sport"))  # paid slate was budget-skipped and cache stale -> free /events schedule (no credits)
+            if _fe:
+                _events = [_fe]
+        if not _events:
+            failures.append(f"watchlist {w0.get('label')}: no live event id for {w0.get('sport')} today")
             continue
-        # never prop a game that already started or finished — check the event's commence_time
-        try:
-            if _cev and _cev.get("final"):
-                failures.append(f"watchlist {w.get('label')}: event final — skipped")
-                continue
-            _ct = (_cev or {}).get("commence_time") or ""
-            if _ct:
-                import datetime as _dtw
-                if _dtw.datetime.fromisoformat(_ct.replace("Z", "+00:00")) < _dtw.datetime.now(_dtw.timezone.utc):
-                    failures.append(f"watchlist {w.get('label')}: event already started/final — skipped")
+        for _eid in _events:
+            w = dict(w0, event=_eid)
+            _cev = next((c for c in cands if c.get("event_id") == _eid), None)  # hoisted: matched cand carries real "A vs B" teams
+            # never prop a game that already started or finished — check the event's commence_time
+            try:
+                if _cev and _cev.get("final"):
+                    failures.append(f"watchlist {w.get('label')}: event final — skipped")
                     continue
-        except Exception:
-            pass
-        try:
-            cost = len(w["markets"].split(",")) if w.get("markets") else 0
-            if cost == 0:
-                # no Odds-API prop keys configured — fall straight through to ESPN propBets
+                _ct = (_cev or {}).get("commence_time") or ""
+                if _ct:
+                    import datetime as _dtw
+                    if _dtw.datetime.fromisoformat(_ct.replace("Z", "+00:00")) < _dtw.datetime.now(_dtw.timezone.utc):
+                        failures.append(f"watchlist {w.get('label')}: event already started/final — skipped")
+                        continue
+            except Exception:
+                pass
+            try:
+                cost = len(w["markets"].split(",")) if w.get("markets") else 0
+                if cost == 0:
+                    # no Odds-API prop keys configured — fall straight through to ESPN propBets
+                    data = None
+                elif wl_credits + cost > wl_cap:
+                    failures.append(f"watchlist {w.get('label')}: skipped, watchlist cap {wl_cap}")
+                    continue
+                else:
+                    _before = dbmod.daily_credits_us(db)
+                    data = odds_api.event_odds(db, w["sport"], w["event"], cfg["bookmakers"], w["markets"].split(","), budget=budget, credits=cost)
+                    if data is None and dbmod.daily_credits_us(db) == _before:
+                        failures.append(f"watchlist {w.get('label')}: budget-skip (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap, cost {cost}) — no paid prop call made")
+                    wl_credits += cost
+            except odds_api.BudgetExceeded:
+                # all keys exhausted — fall through to ESPN propBets fallback below
                 data = None
-            elif wl_credits + cost > wl_cap:
-                failures.append(f"watchlist {w.get('label')}: skipped, watchlist cap {wl_cap}")
+            except Exception as e:
+                failures.append(_redact(f"watchlist {w.get('label')}: {e}"))
                 continue
-            else:
-                _before = dbmod.daily_credits_us(db)
-                data = odds_api.event_odds(db, w["sport"], w["event"], cfg["bookmakers"], w["markets"].split(","), budget=budget, credits=cost)
-                if data is None and dbmod.daily_credits_us(db) == _before:
-                    failures.append(f"watchlist {w.get('label')}: budget-skip (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap, cost {cost}) — no paid prop call made")
-                wl_credits += cost
-        except odds_api.BudgetExceeded:
-            # all keys exhausted — fall through to ESPN propBets fallback below
-            data = None
-        except Exception as e:
-            failures.append(_redact(f"watchlist {w.get('label')}: {e}"))
-            continue
-        if not data:
-            failures.append(f"watchlist {w.get('label')}: no paid prop data (budget-skip or empty books) — ESPN propBets fallback")
-            # quota exhausted / no paid odds — ESPN free propBets for this event instead
-            pb = []
-            if w.get("event"):
-                try:
-                    from statscout.fetch import espn as _e
-                    eid_espn, cid = match_espn_event(w["sport"], w["event"])
-                    if cid or eid_espn:
-                        pb = _e.prop_bets(w["sport"], eid_espn, cid or eid_espn)
-                except Exception:
-                    pass
-            if not pb:
+            if not data:
+                failures.append(f"watchlist {w.get('label')}: no paid prop data (budget-skip or empty books) — ESPN propBets fallback")
+                # quota exhausted / no paid odds — ESPN free propBets for this event instead
+                pb = []
+                if w.get("event"):
+                    try:
+                        from statscout.fetch import espn as _e
+                        eid_espn, cid = match_espn_event(w["sport"], w["event"])
+                        if cid or eid_espn:
+                            pb = _e.prop_bets(w["sport"], eid_espn, cid or eid_espn)
+                    except Exception:
+                        pass
+                if not pb:
+                    continue
+                ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""),
+                      "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True,
+                               "player_stats": _stats_by_sport.get(w["sport"], {}),
+                               "player_last5": _last5_by_sport.get(w["sport"], {})},
+                      "sides": []}
+                for p in pb:
+                    # ESPN core propBets carry NO over/under discriminator (verified against raw
+                    # JSON: items only have type/odds/current/open; the side is not encoded), so
+                    # label the side "O/U" rather than guessing from the price sign — a wrong
+                    # Over/Under flips the pick. The line itself (point) is unambiguous.
+                    ev["sides"].append({
+                        "name": f"{p['player']} {p['market']} O/U",
+                        "price": p["price"], "market": p["market"], "point": p["point"],
+                        "prop_player": p["player"], "prop_side": "O/U",
+                        "side_team": p["player"],
+                        "opponent": w.get("label", ""),
+                        "_espn_prob": p.get("model_prob"),
+                    })
+                sc = score.score_slate([ev], ctx, prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
+                for c in sc:
+                    c["side_team"] = c.get("prop_player", "")
+                    c["opponent"] = w.get("label", "")
+                    c["ctx"] = ctx
+                    c["source"] = "espn"
+                prop_cands.extend(sc)
                 continue
-            ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""),
-                  "game": {"roster": 0.5, "teams": w.get("label", ""), "watchlist": True,
-                           "player_stats": _stats_by_sport.get(w["sport"], {}),
-                           "player_last5": _last5_by_sport.get(w["sport"], {})},
-                  "sides": []}
-            for p in pb:
-                # ESPN core propBets carry NO over/under discriminator (verified against raw
-                # JSON: items only have type/odds/current/open; the side is not encoded), so
-                # label the side "O/U" rather than guessing from the price sign — a wrong
-                # Over/Under flips the pick. The line itself (point) is unambiguous.
-                ev["sides"].append({
-                    "name": f"{p['player']} {p['market']} O/U",
-                    "price": p["price"], "market": p["market"], "point": p["point"],
-                    "prop_player": p["player"], "prop_side": "O/U",
-                    "side_team": p["player"],
-                    "opponent": w.get("label", ""),
-                    "_espn_prob": p.get("model_prob"),
-                })
+            ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {})}, "sides": []}
+            w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)
+            if w_espn_id and w_espn_id in _live_espn_by_sport.get(w["sport"], []):
+                ev["game"]["live_stats"] = _live_stats_by_sport.get(w["sport"], {})
+                ev["live"] = True  # in-play event — its props are live prices, labeled [LIVE in-play]
+            for bm in data.get("bookmakers", []):
+                if bm["key"] not in cfg["my_books"] + ["prizepicks", "underdog"]:
+                    continue
+                for m in bm.get("markets", []):
+                    if not m["key"].startswith("player_"):
+                        continue
+                    for out in m.get("outcomes", []):
+                        ev["sides"].append({
+                            "name": f"{out.get('description', '?')} {out['name']}",   # "LeBron James Over"
+                            "price": out["price"], "market": m["key"], "point": out.get("point"),
+                            "prop_player": out.get("description", ""), "prop_side": out["name"],
+                            "side_team": out.get("description", ""),   # player name, used to scope injuries/news
+                            "opponent": (next((t for t in str((_cev or {}).get("event_label") or "").split(" vs ") if t and t != (ev.get("game", {}).get("teams") or "").split(" vs ")[0]), None) or w.get("label", "")),
+                        })
             sc = score.score_slate([ev], ctx, prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
             for c in sc:
                 c["side_team"] = c.get("prop_player", "")
-                c["opponent"] = w.get("label", "")
+                _teams_ev = str((_cev or {}).get("event_label") or ev.get("game", {}).get("teams") or "")
+                c["opponent"] = next((t for t in _teams_ev.split(" vs ") if t and t != c["side_team"]), w.get("label", ""))
                 c["ctx"] = ctx
-                c["source"] = "espn"
             prop_cands.extend(sc)
-            continue
-        ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {})}, "sides": []}
-        w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)
-        if w_espn_id and w_espn_id in _live_espn_by_sport.get(w["sport"], []):
-            ev["game"]["live_stats"] = _live_stats_by_sport.get(w["sport"], {})
-            ev["live"] = True  # in-play event — its props are live prices, labeled [LIVE in-play]
-        for bm in data.get("bookmakers", []):
-            if bm["key"] not in cfg["my_books"] + ["prizepicks", "underdog"]:
-                continue
-            for m in bm.get("markets", []):
-                if not m["key"].startswith("player_"):
-                    continue
-                for out in m.get("outcomes", []):
-                    ev["sides"].append({
-                        "name": f"{out.get('description', '?')} {out['name']}",   # "LeBron James Over"
-                        "price": out["price"], "market": m["key"], "point": out.get("point"),
-                        "prop_player": out.get("description", ""), "prop_side": out["name"],
-                        "side_team": out.get("description", ""),   # player name, used to scope injuries/news
-                        "opponent": (next((t for t in str((_cev or {}).get("event_label") or "").split(" vs ") if t and t != (ev.get("game", {}).get("teams") or "").split(" vs ")[0]), None) or w.get("label", "")),
-                    })
-        sc = score.score_slate([ev], ctx, prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
-        for c in sc:
-            c["side_team"] = c.get("prop_player", "")
-            _teams_ev = str((_cev or {}).get("event_label") or ev.get("game", {}).get("teams") or "")
-            c["opponent"] = next((t for t in _teams_ev.split(" vs ") if t and t != c["side_team"]), w.get("label", ""))
-            c["ctx"] = ctx
-        prop_cands.extend(sc)
 
     # backfill CLV for open picks (incl. manual 'took' entries) from the latest Pinnacle close snapshot
     for p in db.execute("SELECT id, event_id, market, outcome, entry_price, entry_point, clv_delta FROM picks WHERE clv_delta IS NULL AND result IS NULL"):

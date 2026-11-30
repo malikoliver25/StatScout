@@ -695,6 +695,14 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 team = name.rsplit(" ", 1)[0]  # "Miami Heat Over" -> "Miami Heat"
                 side = name.rsplit(" ", 1)[1]
                 by_mkt.setdefault((mkt, team), {})[side] = group[0]["price"]
+            elif mkt.startswith("player_"):
+                # player props: "LeBron James Over" and "LeBron James Under" are the two sides of ONE
+                # line, but different players share the "Over"/"Under" name — group by (market, player)
+                # so a 2-outcome group is exactly one player's O/U pair and devigs correctly;
+                # a 1-outcome group (single-sided feed) stays raw
+                player = name.rsplit(" ", 1)[0]
+                side = name.rsplit(" ", 1)[1]
+                by_mkt.setdefault((mkt, player), {})[side] = group[0]["price"]
             else:
                 by_mkt.setdefault(mkt, {})[name] = group[0]["price"]  # first book's price per outcome
         for mkt_key, outcomes in by_mkt.items():
