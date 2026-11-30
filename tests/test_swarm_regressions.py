@@ -890,3 +890,27 @@ def test_parlay_grading_conjunction_and_units():
     cal.grade_unsettled_picks(con, {})
     row = con.execute("SELECT result, units FROM picks WHERE market='parlay'").fetchone()
     assert row["result"] == "loss" and row["units"] == -1.0
+
+
+def test_parlay_grading_counts_distinct_legs_not_rows():
+    """A leg event with two pick rows (e.g. pick + duplicate) must not satisfy the leg count while
+    the distinct leg is unsettled — use DISTINCT event_id, not row count."""
+    import sqlite3, re, pathlib
+    from statscout.engine import calibrate as cal
+    src = pathlib.Path("statscout/engine/calibrate.py").read_text()
+    assert "SELECT DISTINCT event_id, result FROM picks" in src
+    assert "len(set(leg_ids))" in src
+    # functional: leg e1 has TWO unsettled rows, leg e2 settled win -> parlay must stay unsettled
+    con = sqlite3.connect(":memory:"); con.row_factory = sqlite3.Row
+    con.execute("""CREATE TABLE picks (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, event_id TEXT, event_label TEXT,
+        side_role TEXT, market TEXT, outcome TEXT, book TEXT, entry_price REAL, entry_point REAL, model_prob REAL,
+        implied_prob REAL, edge REAL, ev_per_unit REAL, venues TEXT, confidence TEXT, kelly_frac REAL, stake REAL,
+        units REAL, pinnacle_close_price REAL, pinnacle_close_ts REAL, model_version TEXT, category_scores TEXT,
+        sport TEXT, clv_delta REAL, result TEXT, clv_excluded INTEGER, fallback_no_edge REAL, win_prob REAL, commence_time TEXT)""")
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, result, clv_excluded) VALUES (1,'e1','h2h','A',-110,NULL,0)")
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, result, clv_excluded) VALUES (1,'e1','spreads','A',-110,NULL,0)")
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, result, clv_excluded) VALUES (1,'e2','h2h','B',-110,'win',0)")
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, model_prob, result, clv_excluded) VALUES (1,'parlay:e1+e2','parlay','A+B',200.0,0.5,NULL,0)")
+    con.commit()
+    cal.grade_unsettled_picks(con, {})
+    assert con.execute("SELECT result FROM picks WHERE market='parlay'").fetchone()["result"] is None  # not graded early

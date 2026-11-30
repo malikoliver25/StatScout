@@ -129,11 +129,11 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                 # parlay event_id = 'parlay:e1+e2+...' — grade on the conjunction of its legs' settled results (no sport lookup needed)
                 leg_ids = [x for x in event_id.split(":", 1)[1].split("+") if x]
                 leg_rows = db.execute(
-                    f"SELECT result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
+                    f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
                     leg_ids,
                 ).fetchall() if leg_ids else []
-                if not leg_ids or len(leg_rows) < len(leg_ids):
-                    skipped += 1  # legs not all settled yet
+                if not leg_ids or len(leg_rows) < len(set(leg_ids)):
+                    skipped += 1  # not every distinct leg settled yet
                     continue
                 _results = [x["result"] for x in leg_rows]
                 if any(x == "loss" for x in _results):
