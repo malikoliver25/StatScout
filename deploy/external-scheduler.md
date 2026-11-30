@@ -44,3 +44,11 @@ triggers are exactly the three slots (`30 15 * * *`, `0 19 * * *`, `30 0 * * *`)
 (free tier, 100k req/day). This is the sleep-proof option: the Mac can be asleep, GitHub runs the
 pipeline. The local launchd job (`com.statscout.slot.plist`) remains as the awake-Mac path; the
 workflow's concurrency group dedupes if both fire.
+
+## Option B is now code — Cloudflare Worker in this repo
+`deploy/worker/` contains a ready-to-deploy Worker (`worker.js` + `wrangler.toml`) whose cron
+triggers are exactly the three slots (`30 15 * * *`, `0 19 * * *`, `30 0 * * *`). Deploy:
+`cd deploy/worker && npx wrangler login && npx wrangler secret put GITHUB_PAT && npx wrangler deploy`
+(free tier, 100k req/day). Sleep-proof: the Mac can be asleep, GitHub runs the pipeline.
+The local launchd job (`com.statscout.slot.plist`) stays as the awake-Mac path; the workflow's
+concurrency group dedupes if both fire.
