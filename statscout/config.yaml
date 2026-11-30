@@ -41,7 +41,7 @@ max_prop_price: 300
 min_consensus: 0.3
 min_cover_prob_dog: 0.7
 min_edge_to_pick: 0.05  # grid search over the ledger: mp[0.5,0.9]+edge>=0.05 = best volume-adjusted profit (n=43, +11.1u, +0.26u/pick); edge>=0.10 alone cuts volume without improving per-pick profit
-min_model_prob: 0.50  # floor side: ledger win% by band is flat until the cap; 0.50 keeps volume, the cap below removes the losing tail
+min_model_prob: 0.55  # user-set: ledger sim — mp>=0.55 (with cap 0.90, edge>=0.05) gives 62% winrate at n=26, +5.87u vs current 56% at n=43, +11.11u. Trades volume for hit rate.
 max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) — live-boosted overconfident tail (frac_left*0.20 boost); drop picks above this
 min_model_prob_totals: 0.72  # totals floor: blocks the 0.709 Yale-class pick, passes 0.752 UConn-class. Pregame totals model caps at ~0.69 (max logged 0.6935), so this effectively ships only live-boosted or extreme-edge totals. (80% is unreachable — model ceiling ~0.75 even at absurd rating gaps.) CLV-leak filter still applies on top.
 min_parlay_prob: 0.25

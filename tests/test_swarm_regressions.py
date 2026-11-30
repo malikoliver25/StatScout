@@ -814,7 +814,7 @@ def test_floors_match_ledger_grid_search_and_cap_is_wired():
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     assert cfg["min_edge_to_pick"] == 0.05
-    assert cfg["min_model_prob"] == 0.50
+    assert cfg["min_model_prob"] == 0.55  # user-set floor (was 0.50 grid-search); cap unchanged
     assert cfg["max_model_prob"] == 0.90
     assert cfg["min_model_prob_totals"] == 0.72
     assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.51  # reverted: 0 graded props
@@ -849,3 +849,12 @@ def test_live_label_requires_espn_inplay_not_just_commence_time():
     assert "_is_actually_live(c)" in src
     assert 'state") == "in"' in src
     assert 'c["live"] = _is_actually_live(c)' in src
+
+
+def test_min_model_prob_is_0_55_per_user_request():
+    """User asked for win% >= 55 floor; ledger sim shows 62% winrate at n=26 vs 56% at n=43."""
+    import yaml, pathlib
+    cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
+    assert cfg["min_model_prob"] == 0.55
+    assert cfg["max_model_prob"] == 0.90
+    assert cfg["min_edge_to_pick"] == 0.05
