@@ -2113,7 +2113,7 @@ def run(cfg, notify=True):
             "clv_delta": None, "result": None, "clv_excluded": 0,
             "model_version": dbmod.MODEL_VERSION,
             "sport": "+".join(_pl.get("sports") or []),
-            "category_scores": "{}",
+            "category_scores": json.dumps({"legs": [{"event_id": c.get("event_id"), "market": c.get("market"), "side": c.get("side")} for c in _pl["legs"]]}),  # leg identities for exact parlay grading
         })
     # Persist props (dfs) to prop_picks so on-demand /picks can serve them without re-running the pipeline
     for p in dfs:

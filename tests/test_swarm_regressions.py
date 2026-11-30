@@ -914,3 +914,26 @@ def test_parlay_grading_counts_distinct_legs_not_rows():
     con.commit()
     cal.grade_unsettled_picks(con, {})
     assert con.execute("SELECT result FROM picks WHERE market='parlay'").fetchone()["result"] is None  # not graded early
+
+
+def test_parlay_grading_matches_exact_legs_not_just_events():
+    """A parlay leg is (event_id, market, side). A multi-pick event (h2h win + spreads loss) must grade
+    the parlay on the LEG's own row, not any row for the event. category_scores carries leg identities."""
+    import sqlite3, json
+    from statscout.engine import calibrate as cal
+    con = sqlite3.connect(":memory:"); con.row_factory = sqlite3.Row
+    con.execute("""CREATE TABLE picks (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, event_id TEXT, event_label TEXT,
+        side_role TEXT, market TEXT, outcome TEXT, book TEXT, entry_price REAL, entry_point REAL, model_prob REAL,
+        implied_prob REAL, edge REAL, ev_per_unit REAL, venues TEXT, confidence TEXT, kelly_frac REAL, stake REAL,
+        units REAL, pinnacle_close_price REAL, pinnacle_close_ts REAL, model_version TEXT, category_scores TEXT,
+        sport TEXT, clv_delta REAL, result TEXT, clv_excluded INTEGER, fallback_no_edge REAL, win_prob REAL, commence_time TEXT)""")
+    # event e1 has TWO settled rows: h2h win, spreads LOSS. Parlay leg is the h2h side -> parlay should WIN.
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, result, clv_excluded) VALUES (1,'e1','h2h','A',-110,'win',0)")
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, result, clv_excluded) VALUES (1,'e1','spreads','A',-110,'loss',0)")
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, result, clv_excluded) VALUES (1,'e2','h2h','B',-110,'win',0)")
+    legs = [{"event_id": "e1", "market": "h2h", "side": "A"}, {"event_id": "e2", "market": "h2h", "side": "B"}]
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, model_prob, result, clv_excluded, category_scores) VALUES (1,'parlay:e1+e2','parlay','A+B',200.0,0.5,NULL,0,?)", (json.dumps({"legs": legs}),))
+    con.commit()
+    cal.grade_unsettled_picks(con, {})
+    row = con.execute("SELECT result FROM picks WHERE market='parlay'").fetchone()
+    assert row["result"] == "win"  # leg e1's h2h side won; the spreads loss on the same event must NOT fail the parlay

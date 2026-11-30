@@ -113,7 +113,7 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
     skipped = 0
     errors = 0
     rows = db.execute(
-        "SELECT id, event_id, market, outcome, entry_price, entry_point, event_label, side_role, commence_time FROM picks WHERE result IS NULL"
+        "SELECT id, event_id, market, outcome, entry_price, entry_point, event_label, side_role, commence_time, category_scores FROM picks WHERE result IS NULL"
     ).fetchall()
     for r in rows:
         pid = r["id"]
@@ -126,12 +126,31 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
         side_role = (r["side_role"] or "").strip().lower() if "side_role" in r.keys() else ""
         try:
             if market == "parlay":
-                # parlay event_id = 'parlay:e1+e2+...' — grade on the conjunction of its legs' settled results (no sport lookup needed)
+                # parlay event_id = 'parlay:e1+e2+...' — grade on the conjunction of its legs' settled results (no sport lookup needed).
+                # Legs are matched exactly by (event_id, market, side) from the recorded leg identities when available;
+                # fall back to event_id-only for rows logged before leg identities were recorded.
                 leg_ids = [x for x in event_id.split(":", 1)[1].split("+") if x]
-                leg_rows = db.execute(
-                    f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
-                    leg_ids,
-                ).fetchall() if leg_ids else []
+                _leg_meta = {}
+                try:
+                    _cs = json.loads(r["category_scores"]) if "category_scores" in r.keys() and r["category_scores"] else {}
+                    _leg_meta = {l["event_id"]: l for l in _cs.get("legs", []) if isinstance(l, dict) and l.get("event_id")}
+                except Exception:
+                    pass
+                if _leg_meta and set(_leg_meta) == set(leg_ids):
+                    _conds, _params = [], []
+                    for _eid in leg_ids:
+                        _l = _leg_meta[_eid]
+                        _conds.append("(event_id=? AND market=? AND outcome=?)")
+                        _params += [_eid, _l.get("market") or "h2h", _l.get("side") or ""]
+                    leg_rows = db.execute(
+                        f"SELECT DISTINCT event_id, result FROM picks WHERE market != 'parlay' AND result IS NOT NULL AND ({' OR '.join(_conds)})",
+                        _params,
+                    ).fetchall()
+                else:
+                    leg_rows = db.execute(
+                        f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
+                        leg_ids,
+                    ).fetchall() if leg_ids else []
                 if not leg_ids or len(leg_rows) < len(set(leg_ids)):
                     skipped += 1  # not every distinct leg settled yet
                     continue
