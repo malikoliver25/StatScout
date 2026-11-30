@@ -7,8 +7,8 @@ bankroll:
   kelly_fraction: 0.125
   kelly_fraction_max: 0.25
   props_kelly_fraction: 0.125
-  stop_loss_day_units: 3
-  stop_loss_week_units: 10
+  stop_loss_day_units: null  # user-disabled 2026-11-30: stop shipping nothing on a red day; drawdown stake-halving below still applies
+  stop_loss_week_units: null
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
 # kalshi removed 2026-11-24: not an Odds-API book — HTTP 422 on the whole /odds/ slate call
 # (logs/launchd.err.log:82). Kalshi prices still feed the pipeline via validate.KALSHI_SERIES.
