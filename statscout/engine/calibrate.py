@@ -125,6 +125,27 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
         event_label = r["event_label"] or ""
         side_role = (r["side_role"] or "").strip().lower() if "side_role" in r.keys() else ""
         try:
+            if market == "parlay":
+                # parlay event_id = 'parlay:e1+e2+...' — grade on the conjunction of its legs' settled results (no sport lookup needed)
+                leg_ids = [x for x in event_id.split(":", 1)[1].split("+") if x]
+                leg_rows = db.execute(
+                    f"SELECT result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
+                    leg_ids,
+                ).fetchall() if leg_ids else []
+                if not leg_ids or len(leg_rows) < len(leg_ids):
+                    skipped += 1  # legs not all settled yet
+                    continue
+                _results = [x["result"] for x in leg_rows]
+                if any(x == "loss" for x in _results):
+                    result = "loss"
+                elif all(x == "win" for x in _results):
+                    result = "win"
+                else:
+                    result = "push"  # any push leg voids the parlay
+                units = compute_units(entry_price, result) if result != "push" else 0.0
+                db.execute("UPDATE picks SET result=?, units=? WHERE id=?", (result, units, pid))
+                graded += 1
+                continue
             sport = _sport_for_event(db, event_id)
             if sport is None:
                 skipped += 1
@@ -205,9 +226,6 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     result = "push"
                 else:
                     result = "loss" if role == "over" else "win"
-            else:
-                skipped += 1
-                continue
             units = compute_units(entry_price, result) if result != "push" else 0.0
             db.execute(
                 "UPDATE picks SET result=?, units=? WHERE id=?",

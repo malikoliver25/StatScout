@@ -2102,6 +2102,19 @@ def run(cfg, notify=True):
             "sport": p.get("sport", ""),
             "category_scores": json.dumps(p.get("category_scores", {})),
         })
+    # Persist parlays as picks rows (market='parlay') so they grade like picks and build a real parlay ledger
+    for _pl in parlays:
+        dbmod.log_pick(db, {
+            "ts": time.time(), "event_id": "parlay:" + "+".join(sorted({c["event_id"] for c in _pl["legs"]})), "event_label": _pl.get("label", ""), "side_role": "parlay", "market": "parlay", "outcome": _pl.get("label", ""), "book": "", "entry_price": round((_pl["payout_decimal"] - 1.0) * 100.0, 2) if _pl.get("payout_decimal") else -110.0, "entry_point": None, "commence_time": "",  # payout-1 as +american so compute_units prices the win correctly
+            "model_prob": _pl["model_prob"], "win_prob": None, "implied_prob": 1.0 / _pl["payout_decimal"] if _pl.get("payout_decimal") else None, "fallback_no_edge": 0,
+            "edge": _pl["model_prob"] - (1.0 / _pl["payout_decimal"] if _pl.get("payout_decimal") else 0.0), "ev_per_unit": _pl.get("ev"), "venues": "",
+            "confidence": "A", "kelly_frac": cfg["bankroll"]["kelly_fraction"],
+            "stake": _pl.get("stake", 0.0), "pinnacle_close_price": None, "pinnacle_close_ts": None,
+            "clv_delta": None, "result": None, "clv_excluded": 0,
+            "model_version": dbmod.MODEL_VERSION,
+            "sport": "+".join(_pl.get("sports") or []),
+            "category_scores": "{}",
+        })
     # Persist props (dfs) to prop_picks so on-demand /picks can serve them without re-running the pipeline
     for p in dfs:
         existing = db.execute(

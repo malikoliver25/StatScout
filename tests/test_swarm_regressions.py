@@ -858,3 +858,35 @@ def test_min_model_prob_is_0_55_per_user_request():
     assert cfg["min_model_prob"] == 0.55
     assert cfg["max_model_prob"] == 0.90
     assert cfg["min_edge_to_pick"] == 0.05
+
+
+def test_parlay_grading_conjunction_and_units():
+    """Parlay rows (market='parlay', event_id='parlay:e1+e2') grade on leg conjunction: any leg loss
+    -> loss, all win -> win, any push -> push; units come from entry_price = (payout-1)*100 (american),
+    never 0.0 (would divide-by-zero in compute_units)."""
+    import sqlite3
+    from statscout import db as dbmod
+    from statscout.engine import calibrate as cal
+    con = sqlite3.connect(":memory:"); con.row_factory = sqlite3.Row
+    con.execute("""CREATE TABLE picks (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, event_id TEXT, event_label TEXT,
+        side_role TEXT, market TEXT, outcome TEXT, book TEXT, entry_price REAL, entry_point REAL, model_prob REAL,
+        implied_prob REAL, edge REAL, ev_per_unit REAL, venues TEXT, confidence TEXT, kelly_frac REAL, stake REAL,
+        units REAL, pinnacle_close_price REAL, pinnacle_close_ts REAL, model_version TEXT, category_scores TEXT,
+        sport TEXT, clv_delta REAL, result TEXT, clv_excluded INTEGER, fallback_no_edge REAL, win_prob REAL, commence_time TEXT)""")
+    # two legs, both settled win
+    for eid in ("e1", "e2"):
+        con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, result, clv_excluded) VALUES (1, ?, 'h2h', 'A', -110, 'win', 0)", (eid,))
+    # parlay row: payout 3.0 -> entry_price = +200
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, model_prob, result, clv_excluded) VALUES (1, 'parlay:e1+e2', 'parlay', 'A + B', 200.0, 0.5, NULL, 0)")
+    con.commit()
+    res = cal.grade_unsettled_picks(con, {})
+    row = con.execute("SELECT result, units FROM picks WHERE market='parlay'").fetchone()
+    assert row["result"] == "win" and abs(row["units"] - 2.0) < 1e-9  # +200 pays 2.0u per unit
+    assert res["graded"] >= 1
+    # now flip one leg to loss -> parlay must grade loss with units -1.0
+    con.execute("UPDATE picks SET result='loss' WHERE event_id='e1'")
+    con.execute("UPDATE picks SET result=NULL WHERE market='parlay'")
+    con.commit()
+    cal.grade_unsettled_picks(con, {})
+    row = con.execute("SELECT result, units FROM picks WHERE market='parlay'").fetchone()
+    assert row["result"] == "loss" and row["units"] == -1.0
