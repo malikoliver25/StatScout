@@ -33,7 +33,7 @@ jobs:
             statscout.db-wal
             statscout.db-shm
           # ponytail: stable primary key = newest run saves under the SAME key, so the next run always restores the latest ledger (per-run_id keys never save back and the restore-keys prefix could hand back a stale DB)
-          key: statscout-db-${{ github.run_number }}
+          key: statscout-db-${{ github.run_number }}   # shared primary key — every job saves here so the next run always restores the latest DB (clear-halt included)
           restore-keys: |
             statscout-db-
       - uses: actions/setup-python@v5
@@ -103,7 +103,7 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-weekly-backtest-${{ github.run_id }}
+          key: statscout-db-${{ github.run_number }}   # shared primary key with the run job
           restore-keys: |
             statscout-db
       - uses: actions/setup-python@v5
@@ -172,7 +172,7 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-clearhalt-${{ github.run_number }}
+          key: statscout-db-${{ github.run_number }}   # shared primary key with the run job
           restore-keys: |
             statscout-db-
       - uses: actions/setup-python@v5
@@ -199,7 +199,7 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-rollover-${{ github.run_number }}
+          key: statscout-db-${{ github.run_number }}   # shared primary key with the run job
           restore-keys: |
             statscout-db-
       - uses: actions/setup-python@v5
