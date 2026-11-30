@@ -94,7 +94,7 @@ jobs:
 
   weekly-backtest:
     runs-on: ubuntu-latest
-    if: github.event.schedule == '0 13 * * 1' || (github.event_name == 'workflow_dispatch' && inputs.job == 'backtest')
+    if: github.event.schedule == '0 13 * * 1' || (github.event_name == 'workflow_dispatch' && github.event.inputs.job == 'backtest')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -163,7 +163,7 @@ jobs:
 
   season-rollover:
     runs-on: ubuntu-latest
-    if: github.event.schedule == '0 9 1 * *' || (github.event_name == 'workflow_dispatch' && inputs.job == 'rollover')
+    if: github.event.schedule == '0 9 1 * *' || (github.event_name == 'workflow_dispatch' && github.event.inputs.job == 'rollover')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
