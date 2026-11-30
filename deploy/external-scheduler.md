@@ -32,3 +32,7 @@ Create at github.com → Settings → Developer settings → Personal access tok
 ## Verification (zero cost)
 After setup: `gh api repos/malikoliver25/StatScout/actions/runs?created=>2026-11-30T15:00:00Z`
 — a `workflow_dispatch` run at ~15:30Z means it's live.
+
+## Auxiliary jobs (optional)
+The picks run fires on every dispatch. To also run the Monday record card or monthly rollover,
+add a second cron job with body `{"ref":"main","inputs":{"job":"backtest"}}` (or `"rollover"`).

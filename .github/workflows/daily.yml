@@ -6,6 +6,11 @@ on:
   # The weekly-backtest and season-rollover jobs gate on github.event.schedule, so they only run when
   # the external scheduler sends them as workflow_dispatch too — keep their `if:` allowing dispatch.
   workflow_dispatch:
+    inputs:
+      job:
+        description: "Which job to run (empty = picks run only; 'backtest' or 'rollover' for the auxiliary jobs)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -89,7 +94,7 @@ jobs:
 
   weekly-backtest:
     runs-on: ubuntu-latest
-    if: github.event.schedule == '0 13 * * 1' || github.event_name == 'workflow_dispatch'
+    if: github.event.schedule == '0 13 * * 1' || (github.event_name == 'workflow_dispatch' && inputs.job == 'backtest')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -158,7 +163,7 @@ jobs:
 
   season-rollover:
     runs-on: ubuntu-latest
-    if: github.event.schedule == '0 9 1 * *' || github.event_name == 'workflow_dispatch'
+    if: github.event.schedule == '0 9 1 * *' || (github.event_name == 'workflow_dispatch' && inputs.job == 'rollover')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
