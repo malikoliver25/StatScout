@@ -22,14 +22,8 @@ CREATE TABLE IF NOT EXISTS credit_log (
     ts REAL NOT NULL,
     sport TEXT NOT NULL,
     market TEXT NOT NULL,
-    credits REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS model_probs (
-    event_id TEXT NOT NULL,
-    market TEXT NOT NULL,
-    outcome TEXT NOT NULL,
-    prob REAL NOT NULL,
-    ts REAL NOT NULL
+    credits REAL NOT NULL,
+    day TEXT  -- UTC calendar day of ts; written at insert so daily_credits* can index-scan instead of date(ts) full scans
 );
 CREATE TABLE IF NOT EXISTS picks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,58 +94,67 @@ CREATE TABLE IF NOT EXISTS fetch_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_snap_event_ts ON odds_snapshots(event_id, ts);
 CREATE INDEX IF NOT EXISTS idx_snap_sport_ts ON odds_snapshots(sport, ts);
+CREATE INDEX IF NOT EXISTS idx_snap_ev_mkt_out ON odds_snapshots(event_id, market, outcome, ts);
 CREATE INDEX IF NOT EXISTS idx_picks_result ON picks(result);
 CREATE INDEX IF NOT EXISTS idx_picks_version ON picks(model_version);
+CREATE INDEX IF NOT EXISTS idx_picks_dedup ON picks(event_id, market, outcome, ts);
 CREATE INDEX IF NOT EXISTS idx_credit_ts ON credit_log(ts);
+CREATE INDEX IF NOT EXISTS idx_credit_day ON credit_log(day);
 """
 
 
 def prune(db, days=7):
     """Delete snapshots older than `days` — the Actions cache restores the db across runs, so
     odds_snapshots grows unbounded without this. picks/credit_log are the ledger: never pruned.
-    Skips quietly if another process holds the write lock (prune is hygiene, not correctness)."""
+    Runs at most once per UTC day (meta timestamp); skips quietly on lock contention."""
     import time as _t
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    if meta_get(db, "pruned_day") == today:
+        return
     cutoff = _t.time() - days * 86400
     try:
         db.execute("DELETE FROM odds_snapshots WHERE ts < ?", (cutoff,))
         db.execute("DELETE FROM seen_news WHERE ts < ?", (cutoff,))
         db.execute("DELETE FROM fetch_cache WHERE ts < ?", (cutoff,))  # persisted fetch caches ride the same 7-day prune
+        meta_set(db, "pruned_day", today)
         db.commit()
     except sqlite3.OperationalError:
         pass
 
-class _ROGuard:
-    """Wraps a sqlite connection; on OperationalError (readonly/disk I/O from killed writers),
-    falls back to read-only URI so queries still work."""
 
-    def __init__(self, db, path):
-        self._db = db
-        self._path = path
-
-    def __getattr__(self, name):
-        return getattr(self._db, name)
-
-
-def connect(path="statscout.db"):
+def connect(path=None):
     """create-then-open: sqlite's default connect() creates the file, but on some overlay mounts
     the created file inherits a read-only mode; touch it explicitly first, chmod it writable,
-    then open normally"""
+    then open normally. Default path is anchored to the repo root so cli works from any cwd."""
+    if path is None:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "statscout.db")
     if not os.path.exists(path):
         open(path, "a").close()
     os.chmod(path, 0o644)  # cache-restored files can arrive read-only; we need to write
     db = sqlite3.connect(path, timeout=30)  # busy timeout: concurrent cron + manual cli must not lock each other out
     try:
         db.execute("PRAGMA journal_mode=WAL")  # needs exclusive access briefly; skip if another process holds the db
+        db.execute("PRAGMA wal_autocheckpoint=1000")  # bound WAL growth between manual checkpoints
     except sqlite3.OperationalError:
         pass
     db.row_factory = sqlite3.Row
     init_schema(db)
-    return _ROGuard(db, path)
+    return db
 
 
 def init_schema(db):
-    """Create all tables if DB is fresh (first Actions run)."""
-    db.executescript(SCHEMA)
+    """Create all tables if DB is fresh (first Actions run). Also adds the credit_log.day
+    column on pre-existing DBs BEFORE the idx_credit_day index is created — CREATE TABLE /
+    CREATE INDEX IF NOT EXISTS never add columns, so an old 4-column credit_log would crash
+    executescript here on every connect()."""
+    db.executescript(SCHEMA.replace(
+        "CREATE INDEX IF NOT EXISTS idx_credit_day ON credit_log(day);", ""
+    ))
+    ccols = [r["name"] for r in db.execute("PRAGMA table_info(credit_log)").fetchall()]
+    if "day" not in ccols:
+        db.execute("ALTER TABLE credit_log ADD COLUMN day TEXT")
+        db.execute("UPDATE credit_log SET day = strftime('%Y-%m-%d', ts, 'unixepoch') WHERE day IS NULL")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_credit_day ON credit_log(day)")
     db.commit()
     prune(db)
 
@@ -165,13 +168,26 @@ def log_snapshot(db, event_id, sport, book, market, outcome, price, point, last_
 def log_credit(db, sport, market, credits, ts=None):
     if db is None:
         db = _shared_db()  # same memoized connection the cache helpers use
-    db.execute("INSERT INTO credit_log VALUES(?,?,?,?)", (ts or time.time(), sport, market, credits))
+    _ts = ts or time.time()
+    _day = time.strftime("%Y-%m-%d", time.gmtime(_ts))
+    db.execute("INSERT INTO credit_log VALUES(?,?,?,?,?)", (_ts, sport, market, credits, _day))
 
-def log_model_prob(db, event_id, market, outcome, model_prob, ts=None):
+
+
+
+def log_snapshot(db, event_id, sport, book, market, outcome, price, point, last_update, commence_time=None, ts=None):
     db.execute(
-        "INSERT OR IGNORE INTO model_probs VALUES(?,?,?,?,?)",
-        (event_id, market, outcome, model_prob, ts or time.time()),
+        "INSERT INTO odds_snapshots VALUES(NULL,?,?,?,?,?,?,?,?,?,?)",
+        (event_id, sport, book, market, outcome, price, point, last_update, commence_time, ts or time.time()),
     )
+
+def log_credit(db, sport, market, credits, ts=None):
+    if db is None:
+        db = _shared_db()  # same memoized connection the cache helpers use
+    _ts = ts or time.time()
+    _day = time.strftime("%Y-%m-%d", time.gmtime(_ts))
+    db.execute("INSERT INTO credit_log VALUES(?,?,?,?,?)", (_ts, sport, market, credits, _day))
+    _CREDIT_MEMO.clear()  # invalidate the sum memos on write
 
 def log_pick(db, p: dict):
     valid = {r["name"] for r in db.execute("PRAGMA table_info(picks)").fetchall()}
@@ -268,88 +284,41 @@ def book_lag_minutes(db, event_id, market, outcome, books=None):
         return None
     return (max(parsed) - min(parsed)) / 60.0
 
-def cached_events(db, sport, max_age_min=15):
-    """Rebuild full event structure from the latest snapshot batch (budget fallback).
-    Only events whose commence_time falls within ±1 day of today are returned,
-    so yesterday's games never bleed into today's picks."""
-    import time as _t
-    import datetime as _dt
 
-    cutoff = _t.time() - max_age_min * 60
-    q = (
-        "SELECT event_id, book, market, outcome, price, point, MAX(ts) AS ts, MAX(commence_time) AS commence_time "
-        "FROM odds_snapshots WHERE sport = ? AND ts > ? "
-        "AND event_id IN ("
-        "  SELECT DISTINCT event_id FROM odds_snapshots "
-        "  WHERE sport = ? AND ("
-        "    commence_time IS NULL "
-        "    OR date(substr(commence_time,1,10)) BETWEEN date('now','-1 day') AND date('now','+1 day')"
-        "  )"
-        ") "
-        "GROUP BY event_id, book, market, outcome ORDER BY event_id"
-    )
-    rows = db.execute(q, (sport, cutoff, sport)).fetchall()
-    by_id = {}
-    for r in rows:
-        ev = by_id.setdefault(
-            r["event_id"],
-            {"id": r["event_id"], "cached": True, "game": {}, "sides": [], "bookmakers": []},
-        )
-        if r["commence_time"]:
-            ev["commence_time"] = r["commence_time"]
-        bm = next((b for b in ev["bookmakers"] if b["key"] == r["book"]), None)
-        if bm is None:
-            bm = {"key": r["book"], "markets": []}
-            ev["bookmakers"].append(bm)
-        mk = next((m for m in bm["markets"] if m["key"] == r["market"]), None)
-        if mk is None:
-            mk = {"key": r["market"], "outcomes": []}
-            bm["markets"].append(mk)
-        mk["outcomes"].append({"name": r["outcome"], "price": r["price"], "point": r["point"]})
-    for ev in by_id.values():
-        if not ev["sides"]:
-            h2h_outs = next(
-                (m["outcomes"] for b in ev["bookmakers"] for m in b["markets"] if m["key"] == "h2h"),
-                [],
-            )
-            for o in h2h_outs:
-                ev["sides"].append({
-                    "name": o["name"], "price": o.get("price"), "market": "h2h", "point": o.get("point"),
-                })
-    for ev in by_id.values():
-        outs = next(
-            (m["outcomes"] for b in ev["bookmakers"] for m in b["markets"] if m["key"] == "h2h"),
-            [],
-        )
-        if len(outs) >= 2 and not ev.get("home_team"):
-            ev["home_team"], ev["away_team"] = outs[0]["name"], outs[1]["name"]
-            ev["game"]["teams"] = " vs ".join(n for n in (ev["home_team"], ev["away_team"]) if n)
-    return list(by_id.values())
+_CREDIT_MEMO = {}  # (kind, day) -> sum; credit_log only grows within a run, so memo is safe per process
+
 
 def daily_credits(db, day=None):
     day = day or time.strftime("%Y-%m-%d", time.gmtime())
-    row = db.execute(
-        "SELECT SUM(credits) AS c FROM credit_log WHERE date(ts,'unixepoch')=?", (day,)
-    ).fetchone()
-    return row["c"] or 0.0
+    k = ("all", day)
+    if k not in _CREDIT_MEMO:
+        row = db.execute("SELECT SUM(credits) AS c FROM credit_log WHERE day=?", (day,)).fetchone()
+        _CREDIT_MEMO[k] = row["c"] or 0.0
+    return _CREDIT_MEMO[k]
 
 def daily_credits_us(db, day=None):
     """US-region credits only (excludes eu:/live: rows) — closest local proxy for the server-side
     x-requests-remaining drain, which the pace math (remaining//days_left) is denominated in."""
     day = day or time.strftime("%Y-%m-%d", time.gmtime())
-    row = db.execute(
-        "SELECT SUM(credits) AS c FROM credit_log WHERE date(ts,'unixepoch')=? AND market NOT LIKE 'eu:%' AND market NOT LIKE 'live:%'",
-        (day,),
-    ).fetchone()
-    return row["c"] or 0.0
+    k = ("us", day)
+    if k not in _CREDIT_MEMO:
+        row = db.execute(
+            "SELECT SUM(credits) AS c FROM credit_log WHERE day=? AND market NOT LIKE 'eu:%' AND market NOT LIKE 'live:%'",
+            (day,),
+        ).fetchone()
+        _CREDIT_MEMO[k] = row["c"] or 0.0
+    return _CREDIT_MEMO[k]
 
 def monthly_credits(db, month=None):
     month = month or time.strftime("%Y-%m", time.gmtime())
-    row = db.execute(
-        "SELECT SUM(credits) AS c FROM credit_log WHERE strftime('%Y-%m',ts,'unixepoch')=?",
-        (month,),
-    ).fetchone()
-    return row["c"] or 0.0
+    k = ("month", month)
+    if k not in _CREDIT_MEMO:
+        row = db.execute(
+            "SELECT SUM(credits) AS c FROM credit_log WHERE substr(day,1,7)=?",
+            (month,),
+        ).fetchone()
+        _CREDIT_MEMO[k] = row["c"] or 0.0
+    return _CREDIT_MEMO[k]
 
 def commit(db):
     db.commit()
@@ -425,6 +394,17 @@ def migrate(db):
     # legacy rows predate clv_excluded — NULL fails the `=0` filters, so backfill to 0
     for t in ("picks", "prop_picks"):
         db.execute(f"UPDATE {t} SET clv_excluded=0 WHERE clv_excluded IS NULL")
+    # credit_log.day (UTC day column for index-scans): add on old DBs + backfill from ts
+    ccols = [r["name"] for r in db.execute("PRAGMA table_info(credit_log)").fetchall()]
+    if "day" not in ccols:
+        db.execute("ALTER TABLE credit_log ADD COLUMN day TEXT")
+    db.execute("UPDATE credit_log SET day = strftime('%Y-%m-%d', ts, 'unixepoch') WHERE day IS NULL")
+    # odds_snapshots schema drift: add commence_time on old DBs (CREATE IF NOT EXISTS never adds columns)
+    ocols = [r["name"] for r in db.execute("PRAGMA table_info(odds_snapshots)").fetchall()]
+    if "commence_time" not in ocols:
+        db.execute("ALTER TABLE odds_snapshots ADD COLUMN commence_time TEXT")
+    # model_probs was a write-only sink (zero readers) — drop it on existing DBs
+    db.execute("DROP TABLE IF EXISTS model_probs")
     db.commit()
 
 def backfill_mlb_results(db, days_back=30):
@@ -438,7 +418,7 @@ def backfill_mlb_results(db, days_back=30):
     graded = 0
     skipped = 0
     errors = 0
-    today = datetime.date.today()
+    today = datetime.datetime.now(datetime.timezone.utc).date()
     for r in rows:
         pid = r["id"]
         event_id = r["event_id"]
@@ -492,7 +472,7 @@ def backfill_nhl_results(db, days_back=30):
     graded = 0
     skipped = 0
     errors = 0
-    today = datetime.date.today()
+    today = datetime.datetime.now(datetime.timezone.utc).date()
     for r in rows:
         pid = r["id"]
         event_id = r["event_id"]

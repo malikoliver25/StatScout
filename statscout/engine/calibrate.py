@@ -38,7 +38,7 @@ def calibrate(db, model_prob: float) -> float:
         # bin on model_prob against each market's own graded outcome: spreads grade on COVER and
         # since c015856 model_prob on spreads IS P(cover) — self-consistent; h2h grades on win and
         # model_prob is P(win). win_prob column is analysis-only, never binned here.
-        "SELECT model_prob, result FROM picks WHERE result IS NOT NULL"
+        "SELECT model_prob, result FROM picks WHERE result IS NOT NULL AND model_prob IS NOT NULL"  # manual 'took' rows have NULL model_prob; _bin_index(None) raises
     ).fetchall()
     if not rows:
         return model_prob
@@ -169,7 +169,7 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
             if sport is None:
                 skipped += 1
                 continue
-            scores = _final_scores(sport, event_id, event_label, around=(r["commence_time"] if "commence_time" in r.keys() else None))
+            scores = _final_scores(sport, event_id, event_label, around=(r["commence_time"] if "commence_time" in r.keys() else None), db=db, budget=max(0, (cfg or {}).get("credit_budget_per_day", 150)))
             if scores is None:
                 skipped += 1
                 continue
@@ -308,15 +308,16 @@ def _map_days(days, fetch):
 
 
 @lru_cache(maxsize=4096)  # one scoreboard scan per (sport, event, label, around) per run
-def _final_scores(sport, event_id, event_label="", around=None):
+def _final_scores(sport, event_id, event_label="", around=None, db=None, budget=None):
     """Return (home_score, away_score) as floats, or None if not found/final.
-    Sources: Odds-API /scores/ first (authoritative, ~1cr/sport/day — near-free), then
-    ESPN scoreboard (NBA/WNBA/NCAAB/NFL/NCAAF), NHL api-web, MLB statsapi.
+    Sources: Odds-API /scores/ first (authoritative, 1-2cr/sport/run, daysFrom=3 for backlog),
+    then ESPN scoreboard (basketball/football + soccer/mma/boxing), NHL api-web, MLB statsapi.
     ESPN/NHL/MLB event IDs differ from Odds-API hex IDs, so those match by team names.
-    `around` = the pick's commence_time: scan ±3 days around it FIRST, then wide fallback."""
+    `around` = the pick's commence_time: scan ±3 days around it FIRST, then wide fallback.
+    db/budget make the /scores/ call budget-guarded and log its credit on the caller's handle."""
     try:
         from ..fetch import odds as _odds
-        got = _odds.final_scores(sport, event_id)
+        got = _odds.final_scores(sport, event_id, db=db, budget=budget)
         if got is not None:
             return got
     except Exception:
@@ -421,7 +422,10 @@ def _final_scores_scan(sport, event_id, event_label, days):
                             if a is None or h is None:
                                 return None
                             return float(h), float(a), False, float(h), float(a)
-        elif sport in ("basketball_nba", "basketball_ncaab", "basketball_wnba", "americanfootball_nfl", "americanfootball_ncaaf") and event_label:
+        elif (sport in ("basketball_nba", "basketball_ncaab", "basketball_wnba", "americanfootball_nfl", "americanfootball_ncaaf")
+              or sport.startswith("soccer") or sport in ("mma_mixed_martial_arts", "boxing_boxing")) and event_label:
+            # ESPN scoreboard branch — espn.py SPORT_MAP covers all basketball/football leagues plus soccer/mma/boxing;
+            # match on normalized team names since Odds-API hex ids never equal ESPN event ids
             teams = [t.strip() for t in event_label.split(" vs ")]
             if len(teams) != 2:
                 return None
@@ -526,12 +530,13 @@ def tune_weights(db, current_weights, lr=0.05):
     get their weight nudged up; categories scoring higher on losses get nudged down.
 
     Returns new weights dict (clamped to 0.05-0.50, normalized to sum ~1.0).
-    Not enough data (<20 settled picks with category_scores) returns current.
+    Not enough data (<500 settled picks with category_scores) returns current — 73-row
+    ledgers made the old n>=20 gate fire daily on noise.
     """
     rows = db.execute(
         "SELECT result, category_scores FROM picks WHERE result IS NOT NULL AND category_scores IS NOT NULL"
     ).fetchall()
-    if len(rows) < 20:
+    if len(rows) < 500:
         return dict(current_weights)  # not enough data to tune
 
     cat_win_sum = {c: 0.0 for c in CATEGORIES}
@@ -923,16 +928,6 @@ def backfill_side_role(db) -> int:
     return n
 
 
-_PROP_STAT_MAP = {  # odds-api player market key -> ESPN boxscore stat key
-    "player_points": "PTS",
-    "player_rebounds": "REB",
-    "player_assists": "AST",
-    "player_points_rebounds": None,  # combined — sum PTS+REB
-    "player_points_assists": None,
-    "player_points_rebounds_assists": None,
-    "player_receptions": None,  # NFL
-    "player_anytime_td": None,
-}
 
 
 def grade_prop_picks(db) -> dict:

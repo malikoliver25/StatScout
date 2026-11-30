@@ -46,7 +46,8 @@ def noaa_forecast(lat, lon):
     NOAA_CACHE[key] = (_t.time(), period)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, dbkey, period)
+        if period:  # never persist an empty result from a caught exception (would be served for the full TTL)
+            _dbmod.cache_set(None, dbkey, period)
     except Exception:
         pass
     return period
@@ -232,7 +233,8 @@ def bluesky_signals(league_key, limit=25):
     _BSKY_CACHE[league_key] = (time.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, f"bsky:{league_key}", out)
+        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+            _dbmod.cache_set(None, f"bsky:{league_key}", out)
     except Exception:
         pass
     return out

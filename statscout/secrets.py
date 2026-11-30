@@ -8,7 +8,6 @@ import os
 # Never hardcode keys here.
 ODDS_API_KEY = os.environ.get("ODDS_API_KEY", "").strip()
 CFBD_API_KEY = os.environ.get("CFBD_API_KEY", "").strip()
-BALLDONTLIE_API_KEY = os.environ.get("BALLDONTLIE_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").split("#")[0].strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").split("#")[0].strip()
 def odds_api_keys() -> list[str]:

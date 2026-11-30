@@ -64,8 +64,8 @@ my_books:
 - lowvig
 - espnbet
 - hardrockbet
-odds_cache_min: 15
-pinnacle_close_enabled: false  # eu Pinnacle CLV closes OFF post-Dec-1: /odds-history opening lines (odds_history_cap) are the cheaper CLV reference. Set true to re-enable.
+pinnacle_close_enabled: true  # eu Pinnacle closes re-enabled: /historical/ open lines 402 on the free tier (paid-plan only), so they can never be the CLV reference — Pinnacle close is the only working one
+kalshi_consensus: false  # Kalshi was removed from bookmakers 2026-11-24 (422); the boost-only third vote no longer steers picks
 pinnacle_cadence_min: 30
 pinnacle_pregame_min: 10
 pinnacle_region: eu

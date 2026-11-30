@@ -18,7 +18,10 @@ from .engine import odds_math as om
 from .notify import telegram
 from . import llm
 
-def load_config(path="statscout/config.yaml"):
+def load_config(path=None):
+    if path is None:
+        import os as _os
+        path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "config.yaml")
     with open(path) as f:
         return yaml.safe_load(f)
 def _active_leagues_today(rotation):
@@ -33,7 +36,9 @@ def _active_leagues_today(rotation):
     try:
         sports_list = odds_api.sports(None)
     except Exception:
-        return rotation[:]
+        # network error: serve the last good active list (or full rotation only if never probed) —
+        # never silently expand to all 16 leagues x 3cr on a transient failure
+        return getattr(_active_leagues_today, "_cache", (0, rotation[:]))[1]
     active_keys = {s.get("key") for s in sports_list if s.get("active")}
     active = [s for s in rotation if s in active_keys]
     _active_leagues_today._cache = (now, active)
@@ -65,38 +70,6 @@ def _free_event_today(sport):
     return None
 
 
-def _free_schedule_today(sport):
-    """All upcoming (not started) events for a sport from the FREE Odds-API /events endpoint
-    (schedule only — no odds, no credits). Returns event dicts shaped like odds_api.events()
-    output but with empty bookmakers, so _build_sides produces no sides and score_slate skips
-    them for picks; they still count for slate detection and watchlist auto-fill. Cached 30min."""
-    import json as _json
-    import time as _t
-    import urllib.request as _ur, urllib.parse as _up
-    from statscout.secrets import odds_api_keys as _keys
-    from statscout.fetch import odds as _odds
-    cache = getattr(_free_schedule_today, "_cache", {})
-    if sport in cache and _t.time() - cache[sport][0] < 1800:
-        return cache[sport][1]
-    keys = _keys() or [_odds.ODDS_API_KEY]
-    now = datetime.datetime.now(datetime.timezone.utc)
-    out = []
-    for key in keys:
-        try:
-            url = f"{_odds.BASE}/sports/{sport}/events?" + _up.urlencode({"apiKey": key, "regions": "us"})
-            with _ur.urlopen(_ur.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
-                sched = _json.loads(r.read().decode())
-            upcoming = [e for e in sched if e.get("commence_time") and
-                        datetime.datetime.fromisoformat(e["commence_time"].replace("Z", "+00:00")) > now]
-            if upcoming:
-                out = sorted(upcoming, key=lambda e: e["commence_time"])
-                break
-        except Exception:
-            continue
-    if not hasattr(_free_schedule_today, "_cache"):
-        _free_schedule_today._cache = {}
-    _free_schedule_today._cache[sport] = (_t.time(), out)
-    return out
 
 
 def _player_stats(sport):
@@ -194,9 +167,6 @@ def _live_stats(sport, espn_event_ids):
     for eid in espn_event_ids:
         try:
             sb = _e.scoreboard(sport) or {}
-            if sb.get("_espn_error"):
-                failures.append(f"espn scoreboard fetch failed for {sport} — context degraded this run")
-                sb = {}
             ev = next((x for x in sb.get("events", []) if str(x.get("id")) == str(eid)), None)
             if not ev:
                 continue
@@ -330,9 +300,9 @@ def _rest_days(sport, days_back=4):
     return result
 
 
-def _team_history(sport, days_back=120, last_n=10):
-    """Walk ESPN scoreboards back `days_back` days (parallel, 8 workers — 45 days ≈ 6 rounds,
-    measured 120 days in ~5s) and build per-team history:
+def _team_history(sport, days_back=60, last_n=10):
+    """Walk ESPN scoreboards back `days_back` days (parallel, 8 workers — 60 days ≈ 8 rounds,
+    measured ~5s at 120 days) and build per-team history:
     {team: {"last10_win_pct", "h2h": {opp: (w,l)}, "home_win_pct", "away_win_pct"}}.
     Cached 6h in-process. Only final events (scores present) count."""
     import time as _t
@@ -563,7 +533,6 @@ def public_fade_ok(c, pb_map, threshold=0.80):
 
 
 def run(cfg, notify=True):
-    os.environ.setdefault("ODDS_CACHE_MIN", str(cfg.get("odds_cache_min", 15)))
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
     backfill = cfg.get("backfill_results", True)
@@ -641,21 +610,11 @@ def run(cfg, notify=True):
         remaining = None
         failures.append(_redact(f"quota_remaining failed: {e}"))
     # key-health alert: ping when any key is under 50 remaining so a spent key never
-    # surprises us mid-month (free /sports probe per key, no credits)
+    # surprises us mid-month — reuses the quota_remaining() probe (1 request/key already
+    # made); reports key INDEX, never a key prefix
     if notify:
         try:
-            import urllib.request as _ureq, urllib.parse as _uparse, json as _json2
-            low = []
-            for _k in odds_api._KEYS:
-                try:
-                    _u = f"{odds_api.BASE}/sports/?{_uparse.urlencode({'apiKey': _k})}"
-                    _r = _ureq.Request(_u, headers={"User-Agent": "statscout/1.0"})
-                    with _ureq.urlopen(_r, timeout=15) as _resp:
-                        _rem = _resp.headers.get("x-requests-remaining")
-                        if _rem is not None and int(_rem) < 50:
-                            low.append(f"{_k[:6]}… rem={_rem}")
-                except Exception:
-                    pass
+            low = [f"key#{i} rem={r}" for i, r in enumerate(odds_api.per_key_remaining()) if r is not None and r < 50]
             if low:
                 telegram.push("StatScout key low", "Odds API keys under 50cr: " + ", ".join(low) + " — add another ODDS_API_KEYS entry", priority=5, tags="warning")
         except Exception:
@@ -732,31 +691,39 @@ def run(cfg, notify=True):
         if tuned != weights:
             weights = tuned
             failures.append(f"weights tuned: {', '.join(f'{k}={v:.2f}' for k,v in weights.items())}")
-            # persist tuned weights to config.yaml — rewrite ONLY the weights: block in place so
-            # authored comments and key order elsewhere in the file survive (yaml.dump of the whole
-            # cfg used to alphabetize keys and strip every comment)
-            try:
-                cfg["weights"] = weights
-                path = "statscout/config.yaml"
-                src = open(path).read()
-                i = src.find("weights:")
-                if i >= 0:
-                    # end of block = first following line that is not indented and not blank
-                    k = i
-                    while True:
-                        k = src.find("\n", k) + 1
-                        if k == 0 or k >= len(src):
-                            k = len(src); break
-                        line = src[k:src.find("\n", k) if src.find("\n", k) != -1 else len(src)]
-                        if line.strip() and not line.startswith((" ", "\t")):
-                            break
-                    block = "weights:\n" + "".join(f"  {kk}: {vv}\n" for kk, vv in weights.items())
-                    open(path, "w").write(src[:i] + block + src[k:])
-                else:
-                    with open(path, "a") as f:
-                        f.write("\nweights:\n" + "".join(f"  {kk}: {vv}\n" for kk, vv in weights.items()))
-            except Exception as e:
-                failures.append(_redact(f"weight persist error: {e}"))
+            # persist tuned weights to config.yaml at most once per UTC week (meta gate) —
+            # rewriting the weights: block every run clobbers manual edits within a day.
+            # Rewrite ONLY the weights: block in place so authored comments and key order
+            # elsewhere in the file survive (yaml.dump of the whole cfg used to alphabetize
+            # keys and strip every comment)
+            _wk = datetime.datetime.now(datetime.timezone.utc).strftime("%G-W%V")
+            if dbmod.meta_get(db, "weights_persisted_week") == _wk:
+                failures.append("weights tuned (not persisted — already persisted this week)")
+                tuned = weights  # keep in-memory for this run only
+            else:
+                try:
+                    cfg["weights"] = weights
+                    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.yaml")  # repo-root config, not cwd-relative
+                    src = open(path).read()
+                    i = src.find("weights:")
+                    if i >= 0:
+                        # end of block = first following line that is not indented and not blank
+                        k = i
+                        while True:
+                            k = src.find("\n", k) + 1
+                            if k == 0 or k >= len(src):
+                                k = len(src); break
+                            line = src[k:src.find("\n", k) if src.find("\n", k) != -1 else len(src)]
+                            if line.strip() and not line.startswith((" ", "\t")):
+                                break
+                        block = "weights:\n" + "".join(f"  {kk}: {vv}\n" for kk, vv in weights.items())
+                        open(path, "w").write(src[:i] + block + src[k:])
+                    else:
+                        with open(path, "a") as f:
+                            f.write("\nweights:\n" + "".join(f"  {kk}: {vv}\n" for kk, vv in weights.items()))
+                    dbmod.meta_set(db, "weights_persisted_week", _wk)
+                except Exception as e:
+                    failures.append(_redact(f"weight persist error: {e}"))
     except Exception as e:
         failures.append(_redact(f"weight tuning error: {e}"))
     # per-league auto weight tuning (gap fix 3)
@@ -841,9 +808,19 @@ def run(cfg, notify=True):
                 body = e.read().decode()[:120]
             except Exception:
                 pass
-            failures.append(_redact(f"events {sport}: {type(e).__name__} code={code} (odds-api) body={body!r} — no fallback (full-slates-only)"))
-            if not events:
-                continue
+            # combat sports have no spreads/totals markets — one bad key 422s the whole slate call;
+            # retry h2h alone so mma/boxing can still ship moneyline picks
+            if code == 422 and sport in ("mma_mixed_martial_arts", "boxing_boxing") and not events:
+                try:
+                    events = odds_api.events(db, sport, bookmakers, markets=("h2h",), budget=slate_budget)
+                    failures.append(f"events {sport}: 3-market slate 422 — fell back to h2h only")
+                except Exception as e2:
+                    failures.append(_redact(f"events {sport}: {type(e).__name__} code={code} (odds-api) body={body!r} — h2h fallback also failed: {e2}"))
+                    continue
+            else:
+                failures.append(_redact(f"events {sport}: {type(e).__name__} code={code} (odds-api) body={body!r} — no fallback (full-slates-only)"))
+                if not events:
+                    continue
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
                "public_betting_pct": {}, **{k: v for k, v in ctx.items() if k == "cfbd_line_moves"}}  # keep NCAAF line-movement moves across the reset
         # Load public betting % from local file for RLM detection; sanitized scrape (opt-in via
@@ -1347,7 +1324,7 @@ def run(cfg, notify=True):
     # same side; disagreeing sources lower consensus. Picks below min_consensus
     # are dropped so nothing ships on a single divergent source.
     if cfg.get("cross_check", {}).get("enabled", True):
-        cands = validate.apply_cross_check(cands, db, agree_tol=cfg["cross_check"]["agree_tol"])
+        cands = validate.apply_cross_check(cands, db, agree_tol=cfg["cross_check"]["agree_tol"], kalshi_enabled=cfg.get("kalshi_consensus", False))
         cands = validate.consensus_filter(cands, min_consensus=cfg.get("min_consensus", 0.3))
     # Live odds during game windows: refresh lines for each sport
     live_cap = cfg.get("live_odds_cap", 0)
@@ -1377,7 +1354,7 @@ def run(cfg, notify=True):
                             lc["_live_prop"] = True
                     _live_nongame = [c for c in live_cands if not c.get("_live_prop")]
                     if cfg.get("cross_check", {}).get("enabled", True):
-                        _live_nongame = validate.consensus_filter(validate.apply_cross_check(_live_nongame, db, agree_tol=cfg["cross_check"]["agree_tol"]), min_consensus=cfg.get("min_consensus", 0.3))
+                        _live_nongame = validate.consensus_filter(validate.apply_cross_check(_live_nongame, db, agree_tol=cfg["cross_check"]["agree_tol"], kalshi_enabled=cfg.get("kalshi_consensus", False)), min_consensus=cfg.get("min_consensus", 0.3))
                     cands.extend(_live_nongame)
                     live_props.extend([c for c in live_cands if c.get("_live_prop")])
                     live_spent += 3
@@ -1389,10 +1366,11 @@ def run(cfg, notify=True):
         c["key_number"] = True
     # Win-rate calibration
     # displayed win% matches historical reality, not just the model's opinion.
-    cands = [dict(c, model_prob=calibrate.calibrate(db, c["model_prob"]),
-                    edge=calibrate.calibrate(db, c["model_prob"]) - c["implied"],
-                    ev=om.ev_per_unit(calibrate.calibrate(db, c["model_prob"]), c["price"]))
-             for c in cands]
+    _calibrated = []
+    for c in cands:
+        _cal = calibrate.calibrate(db, c["model_prob"])  # one ledger scan per candidate, not three
+        _calibrated.append(dict(c, model_prob=_cal, edge=_cal - c["implied"], ev=om.ev_per_unit(_cal, c["price"])))
+    cands = _calibrated
     # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded. ROTATE which leagues get a close
     # per run (persisted offset) so CLV coverage spreads across the 4 runs/day instead of one run
     # closing all 7 (21cr) or only 1 — every league still gets periodic closes for CLV%.
@@ -1787,14 +1765,22 @@ def run(cfg, notify=True):
         final = sorted(eligible, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
 
     # one pick per event (best market per event) so the digest isn't 10 copies of one game
-    # one side per event, winner-take-all by model_prob — never ship both sides of a game.
-    # This also means the digest can never contain a same-game parlay (two legs of one event),
-    # which is where the SGP correlation haircut would matter.
+    # one side per event, winner-take-all by model_prob — key on (event, side) so a live
+    # candidate and a pregame candidate on OPPOSITE sides of the same game can't both ship
+    # (ledger showed 3 same-day both-sides spread pairs, each a guaranteed -1u).
     best_by_event = {}
     for c in final:
-        cur = best_by_event.get(c["event_id"])
+        _k = (c["event_id"], c.get("side") or c.get("outcome") or "")
+        cur = best_by_event.get(_k)
         if cur is None or c["model_prob"] > cur["model_prob"]:
-            best_by_event[c["event_id"]] = c
+            best_by_event[_k] = c
+    # then collapse to one side per event: keep the higher-prob side across all sides of the event
+    _by_ev = {}
+    for c in best_by_event.values():
+        cur = _by_ev.get(c["event_id"])
+        if cur is None or c["model_prob"] > cur["model_prob"]:
+            _by_ev[c["event_id"]] = c
+    best_by_event = _by_ev
     deduped = sorted(best_by_event.values(), key=lambda c: c["model_prob"], reverse=True)[:10]  # cap 10, but fewer is fine — never pad
     final = deduped
     # exposure caps: max 2 picks per sport and max 40% of the digest from one event's side
@@ -1828,7 +1814,11 @@ def run(cfg, notify=True):
     alt_spent = 0
     if alt_cap > 0:
         for c in [c for c in final[:alt_cap] if c.get("market") in ("spreads", "totals")]:
-            alt = odds_api.alternate_lines(db, c["sport"], c["event_id"], cfg["my_books"], budget=budget - alt_spent, credits=min(3, alt_cap - alt_spent))
+            try:
+                alt = odds_api.alternate_lines(db, c["sport"], c["event_id"], cfg["my_books"], budget=budget - alt_spent, credits=min(3, alt_cap - alt_spent))
+            except Exception as e:
+                failures.append(_redact(f"alternate_lines {c.get('event_id')}: {e}"))
+                continue  # one bad event must not kill the run after picks are selected
             if alt:
                 alts = picks_mod.key_number_alt_lines(final, alt, c["sport"])
                 if alts:
@@ -2003,7 +1993,8 @@ def run(cfg, notify=True):
         day_units_lost = 0.0
         week_units_lost = 0.0
         for r in db.execute(
-            "SELECT units, stake, result, ts FROM picks WHERE result IS NOT NULL"
+            "SELECT units, stake, result, ts FROM picks WHERE result IS NOT NULL AND ts >= ?",
+            ((datetime.datetime.now(datetime.timezone.utc) - _dt.timedelta(days=7)).timestamp(),),
         ).fetchall():
             if r["result"] != "loss":
                 continue
@@ -2033,7 +2024,6 @@ def run(cfg, notify=True):
     # Weekly drawdown rule: bankroll = starting_bankroll + settled weekly P&L (units are $ here via stake).
     # If down >= drawdown_pct_week, halve stakes for the next 50 LOGGED PICKS (counter decrements per pick, not per run).
     dd_pct = bankroll_cfg.get("drawdown_pct_week")
-    stake_multiplier = stake_multiplier  # already defined above the parlay loop; drawdown block below may halve it
     if dd_pct is not None:
         import datetime as _dt2
         start_br = bankroll_cfg.get("bankroll_units", bankroll_cfg.get("starting_bankroll", 0))
@@ -2066,8 +2056,8 @@ def run(cfg, notify=True):
     for p in final:
         # dedup: skip if this pick (event/market/outcome) was already logged today
         existing = db.execute(
-            "SELECT 1 FROM picks WHERE event_id=? AND market=? AND outcome=? AND date(ts,'unixepoch')=date('now') LIMIT 1",
-            (p["event_id"], p.get("market", "h2h"), p["side"]),
+            "SELECT 1 FROM picks WHERE event_id=? AND market=? AND outcome=? AND ts >= ? LIMIT 1",
+            (p["event_id"], p.get("market", "h2h"), p["side"], datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()),
         ).fetchone()
         if existing:
             continue
@@ -2252,7 +2242,7 @@ def run(cfg, notify=True):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="statscout/config.yaml")
+    ap.add_argument("--config", default=None)  # None -> load_config anchors to the repo-root config.yaml
     args = ap.parse_args()
     cfg = load_config(args.config)
     run(cfg)

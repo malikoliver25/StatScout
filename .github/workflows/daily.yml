@@ -32,8 +32,10 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          # ponytail: stable primary key = newest run saves under the SAME key, so the next run always restores the latest ledger (per-run_id keys never save back and the restore-keys prefix could hand back a stale DB)
-          key: statscout-db-${{ github.run_number }}   # shared primary key — every job saves here so the next run always restores the latest DB (clear-halt included)
+          # key is per-run (github.run_number) but restore-keys prefix-matches the NEWEST save, so the
+          # next run always restores the latest ledger; saves accumulate ~60MB each until Actions'
+          # 10GB/7-day eviction — a fixed key (statscout-db-latest) would make this intentional and bounded
+          key: statscout-db-${{ github.run_number }}
           restore-keys: |
             statscout-db-
       - uses: actions/setup-python@v5

@@ -91,7 +91,7 @@ def test_key_rotation_drains_sequentially():
     calls = []
     def fake_get_retry(url, timeout=30):
         calls.append(url)
-        return "[]", "100"  # remaining=100: key NOT spent
+        return "[]", "100", "400"  # remaining=100: key NOT spent (3-tuple: body, remaining, used)
     orig_retry, orig_keys, orig_idx = odds_mod._get_retry, odds_mod._KEYS, odds_mod._KEY_IDX
     odds_mod._get_retry = fake_get_retry
     odds_mod._KEYS = ["k1", "k2", "k3", "k4"]

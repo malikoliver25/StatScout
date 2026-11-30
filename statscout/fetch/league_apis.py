@@ -1,4 +1,4 @@
-"""League-specific free APIs: MLB statsapi, NHL api-web, balldontlie (NBA stats only, 5 req/min)."""
+"""League-specific free APIs: MLB statsapi, NHL api-web, CFBD, nflverse, moneypuck, torvik, savant, statcast."""
 import json
 import urllib.request
 
@@ -60,6 +60,22 @@ _GOALIE_CACHE = {}
 _TODAY_STARTERS_CACHE = {}
 
 
+def _nhl_season_id():
+    """Current NHL season id (e.g. 20262027 for the 2026-27 season) from UTC date.
+    NHL seasons start in October: Nov 2026 -> 20262027; the id is <startYear><endYear>."""
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+    y = now.year
+    return y * 10000 + (y + 1) if now.month >= 7 else (y - 1) * 10000 + y
+
+
+def _nba_season_year():
+    """Current NBA season end-year label used by sportsdataverse (e.g. 2027 for 2026-27)."""
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+    return now.year + 1 if now.month >= 10 else now.year
+
+
 def nhl_today_starters(date=None):
     """Map team abbrev -> starting goalie name for today's NHL slate. For pre-game (FUT) games the
     gamecenter landing's matchup.goalieComparison.<side>Team.leaders[0] (most gamesPlayed = season
@@ -115,7 +131,8 @@ def nhl_today_starters(date=None):
         _TODAY_STARTERS_CACHE[d] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"nhl_starters:{d}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"nhl_starters:{d}", out)
         except Exception:
             pass
         return out
@@ -123,7 +140,8 @@ def nhl_today_starters(date=None):
         return {}
 
 
-def nhl_team_goalies(season_id=20262027):
+def nhl_team_goalies(season_id=None):
+    season_id = season_id or _nhl_season_id()
     """Map team abbreviation -> leading goalie {name, save_pct, gaa, games_started} from the free
     NHL stats REST API (top by gamesStarted per team). Cached 12h. Drives the NHL goalie-matchup
     signal: elite starter vs backup is worth ~25-40 cents of ML."""
@@ -158,7 +176,8 @@ def nhl_team_goalies(season_id=20262027):
 _SKATER_CACHE = {}
 
 
-def nhl_skater_stats(season_id=20262027):
+def nhl_skater_stats(season_id=None):
+    season_id = season_id or _nhl_season_id()
     """Map skater full name (lower) -> per-game {PTS, GOALS, AST, SHOTS} from the free NHL
     stats REST skater summary. 1 call, 12h cached. Drives NHL player-prop baselines
     (shots on goal / goals / points props)."""
@@ -212,7 +231,8 @@ def nhl_skater_stats(season_id=20262027):
     _SKATER_CACHE[season_id] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, f"nhl_skater:v3:{season_id}", out)  # v3 = 'start'-paged full roster, max-GP dedup, Python GP filter (v2 was the 100-row capped fetch)
+        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+            _dbmod.cache_set(None, f"nhl_skater:v3:{season_id}", out)  # v3 = 'start'-paged full roster, max-GP dedup, Python GP filter (v2 was the 100-row capped fetch)
     except Exception:
         pass
     return out
@@ -221,7 +241,8 @@ def nhl_skater_stats(season_id=20262027):
 _NHL_TEAM_CACHE = {}
 
 
-def nhl_team_strength(season_id=20262027):
+def nhl_team_strength(season_id=None):
+    season_id = season_id or _nhl_season_id()
     """Map teamFullName -> {gf60, ga60, sf60, sa60, cfd (shot diff/60), pp, pk} from the free
     NHL stats REST team summary. Cached 12h. Drives the NHL team-strength matchup signal
     (goal differential + shot differential + special teams), complementing the goalie signal."""
@@ -257,7 +278,8 @@ def nhl_team_strength(season_id=20262027):
     _NHL_TEAM_CACHE[season_id] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, f"nhl_team_strength:{season_id}", out)
+        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+            _dbmod.cache_set(None, f"nhl_team_strength:{season_id}", out)
     except Exception:
         pass
     return out
@@ -292,7 +314,8 @@ def cfbd_sp_defense(year=2026):
             _CFBD_SP_CACHE[year] = (_t.time(), out)
             try:
                 from .. import db as _dbmod
-                _dbmod.cache_set(None, f"cfbd_sp:{year}", out)
+                if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                    _dbmod.cache_set(None, f"cfbd_sp:{year}", out)
             except Exception:
                 pass
         return out
@@ -331,8 +354,10 @@ def cfbd_sp_ratings(year=2026):
         _CFBD_SP_CACHE[("both", year)] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"cfbd_sp_both:{year}", out)
-            _dbmod.cache_set(None, f"cfbd_sp:{year}", _CFBD_SP_CACHE[year][1])
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"cfbd_sp_both:{year}", out)
+            if _CFBD_SP_CACHE.get(year) and _CFBD_SP_CACHE[year][1]:  # re-cache only a real payload, never an empty one
+                _dbmod.cache_set(None, f"cfbd_sp:{year}", _CFBD_SP_CACHE[year][1])
         except Exception:
             pass
         return out
@@ -374,7 +399,8 @@ def cfbd_elo_ratings(year=2026):
         _CFBD_ELO_CACHE[year] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"cfbd_elo:{year}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"cfbd_elo:{year}", out)
         except Exception:
             pass
         return out
@@ -422,7 +448,8 @@ def cfbd_team_aliases():
         _CFBD_ALIAS_CACHE["v1"] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, "cfbd_aliases", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, "cfbd_aliases", out)
         except Exception:
             pass
         return out
@@ -477,7 +504,8 @@ def cfbd_lines(year=2026, week=None):
     _CFBD_LINES_CACHE[ck] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, f"cfbd_lines:{year}:{week}", out)
+        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+            _dbmod.cache_set(None, f"cfbd_lines:{year}:{week}", out)
     except Exception:
         pass
     return out
@@ -524,7 +552,8 @@ def torvik_defense(year=None):
         _TORVIK_CACHE[year] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"torvik_def:{year}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"torvik_def:{year}", out)
         except Exception:
             pass
         return out
@@ -598,7 +627,8 @@ def nba_defensive_rating(league_key="basketball_nba"):
         _NBA_DEF_CACHE[ck] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"def_rating:{ck}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"def_rating:{ck}", out)
         except Exception:
             pass
         return out
@@ -652,7 +682,8 @@ def moneypuck_team_xg(season=2026):
         _MONEYPUCK_CACHE[season] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"moneypuck_xg:{season}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"moneypuck_xg:{season}", out)
         except Exception:
             pass
         return out
@@ -706,7 +737,8 @@ def statcast_xwoba(season=2026, side="pitcher"):
         _STATCAST_CACHE[ck] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"statcast_xwoba:{season}:{side}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"statcast_xwoba:{season}:{side}", out)
         except Exception:
             pass
         return out
@@ -764,7 +796,8 @@ def torvik_player_advanced(year=None):
         _TORVIK_PLAYER_CACHE[year] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"torvik_players:{year}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"torvik_players:{year}", out)
         except Exception:
             pass
         return out
@@ -810,7 +843,8 @@ def moneypuck_goalie_gsax(season=2026):
         _MP_GOALIE_CACHE[season] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"mp_goalies:{season}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"mp_goalies:{season}", out)
         except Exception:
             pass
         return out
@@ -875,7 +909,8 @@ def nfl_team_epa(season=2026):
         _NFL_EPA_CACHE[season] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"nfl_epa:{season}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"nfl_epa:{season}", out)
         except Exception:
             pass
         return out
@@ -886,7 +921,8 @@ def nfl_team_epa(season=2026):
 _NBA_LINEUP_CACHE = {}
 
 
-def nba_lineup_net_rating(season=2027):
+def nba_lineup_net_rating(season=None):
+    season = season or _nba_season_year()
     """NBA five-man lineup net rating from sportsdataverse's free release
     (sportsdataverse-data/releases/tag/nba_stats_lineups, lineups_{season}.csv ~15-22MB).
     Returns {normalized 'player1|player2|...': net_rtg} for lineups with min minutes.
@@ -937,7 +973,8 @@ def nba_lineup_net_rating(season=2027):
         _NBA_LINEUP_CACHE[season] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"nba_lineups:{season}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"nba_lineups:{season}", out)
         except Exception:
             pass
         return out
@@ -989,7 +1026,8 @@ def torvik_four_factors(year=None):
         _TORVIK_FF_CACHE[year] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"torvik_ff:{year}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"torvik_ff:{year}", out)
         except Exception:
             pass
         return out
@@ -1045,7 +1083,8 @@ def moneypuck_lines(season=2026):
         _MP_LINES_CACHE[season] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"mp_lines:{season}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"mp_lines:{season}", out)
         except Exception:
             pass
         return out
@@ -1133,7 +1172,8 @@ def savant_batter_quality(season=2026):
         _SAVANT_BATTER_CACHE[ck] = (_t.time(), out)
         try:
             from .. import db as _dbmod
-            _dbmod.cache_set(None, f"savant_batter:{season}", out)
+            if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+                _dbmod.cache_set(None, f"savant_batter:{season}", out)
         except Exception:
             pass
         return out

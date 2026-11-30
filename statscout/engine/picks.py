@@ -127,7 +127,7 @@ def key_number_alt_lines(cands: list[dict], alt_lines: list[dict], sport: str) -
             continue
         # find closest key number
         for kn in keys:
-            dist = abs(pt - kn)
+            dist = abs(abs(pt) - kn)  # point is signed (-3.0); keys are positive margins
             if dist <= 1.0:  # within 1 point of a key number
                 matches.append({**alt, "key_number": kn, "dist": dist})
                 break

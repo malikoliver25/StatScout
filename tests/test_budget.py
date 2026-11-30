@@ -17,15 +17,16 @@ def test_monthly_vs_daily_credits():
 
 
 def test_monthly_cap_raises_before_api_call():
-    """Spend the monthly pool to the cap; further calls must skip without touching the API."""
+    """Server-side monthly pool spent to the cap (x-requests-used = pool); further calls must
+    skip without touching the API. MONTHLY_CAP is now server-used, so set _USED_POOL directly."""
     with tempfile.TemporaryDirectory() as d:
         db = dbmod.connect(os.path.join(d, "t.db"))
         called = []
         orig_retry = odds_api._get_retry
+        orig_used = odds_api._USED_POOL[0]
         odds_api._get_retry = lambda *a, **k: called.append(True) or (_ for _ in ()).throw(AssertionError("API called over monthly cap"))
+        odds_api._USED_POOL[0] = 500 * len(odds_api._KEYS)  # server says the whole pool is used
         try:
-            dbmod.log_credit(db, "nfl", "h2h", odds_api.MONTHLY_CAP(), ts=time.time() - 10 * 86400)  # this month
-            dbmod.commit(db)
             try:
                 odds_api.events(db, "americanfootball_nfl", ["fanduel"], budget=18)
                 raise AssertionError("expected BudgetExceeded over monthly cap")
@@ -39,7 +40,20 @@ def test_monthly_cap_raises_before_api_call():
                 pass
         finally:
             odds_api._get_retry = orig_retry
+            odds_api._USED_POOL[0] = orig_used
         assert not called
+
+
+def test_monthly_cap_never_negative():
+    """MONTHLY_CAP floors at 0 and the monthly branch stays out of the way pre-probe (used unknown)."""
+    orig_used = odds_api._USED_POOL[0]
+    try:
+        odds_api._USED_POOL[0] = -500  # server quirk: used exceeds pool
+        assert odds_api.MONTHLY_CAP() == 0
+        odds_api._USED_POOL[0] = None   # pre-probe
+        assert odds_api.MONTHLY_CAP() == 0
+    finally:
+        odds_api._USED_POOL[0] = orig_used
 
 
 def test_event_odds_and_pinnacle_return_none_over_cap():
@@ -47,14 +61,15 @@ def test_event_odds_and_pinnacle_return_none_over_cap():
         db = dbmod.connect(os.path.join(d, "t.db"))
         called = []
         orig_retry = odds_api._get_retry
+        orig_used = odds_api._USED_POOL[0]
         odds_api._get_retry = lambda *a, **k: called.append(True) or (_ for _ in ()).throw(AssertionError("API called over monthly cap"))
+        odds_api._USED_POOL[0] = 500 * len(odds_api._KEYS)  # server pool exhausted
         try:
-            dbmod.log_credit(db, "nfl", "h2h", odds_api.MONTHLY_CAP())
-            dbmod.commit(db)
             assert odds_api.event_odds(db, "americanfootball_nfl", "e1", ["fanduel"], ["player_points"], credits=1) is None
             assert odds_api.pinnacle_close(db, "americanfootball_nfl", credits=3) is None
         finally:
             odds_api._get_retry = orig_retry
+            odds_api._USED_POOL[0] = orig_used
         assert not called
 
 
@@ -70,6 +85,7 @@ def test_under_cap_allows_call_structurally():
 if __name__ == "__main__":
     test_monthly_vs_daily_credits()
     test_monthly_cap_raises_before_api_call()
+    test_monthly_cap_never_negative()
     test_event_odds_and_pinnacle_return_none_over_cap()
     test_under_cap_allows_call_structurally()
     print("budget: all self-checks passed")

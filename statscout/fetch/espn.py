@@ -208,7 +208,8 @@ def team_season_advanced(league_key, season=2026):
     _TEAM_ADV_CACHE[ck] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, f"team_adv:v2:{league_key}:{season}", out)
+        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+            _dbmod.cache_set(None, f"team_adv:v2:{league_key}:{season}", out)
     except Exception:
         pass
     return out
@@ -240,7 +241,7 @@ def player_season_stats(league_key):
         from concurrent.futures import ThreadPoolExecutor
         # collect rosters (parallel per team), then athlete stats (parallel per player) —
         # ~500 calls sequential would take minutes; parallel(8) is ~30s, cached 24h
-        tlist = teams(league_key, limit=100) or []
+        tlist = teams(league_key, limit=1000) or []  # NCAAB has 365 teams; limit=100 silently dropped most rosters
         with ThreadPoolExecutor(max_workers=8) as ex:
             rosters = list(ex.map(lambda t: _safe(_get, f"{SITE}/{sport}/{lg}/teams/{(t.get('team') or {}).get('id')}/roster?limit=50") or {}, tlist))
         players, seen = [], set()
@@ -306,11 +307,12 @@ def player_season_stats(league_key):
                     if None not in (_p, _a):
                         out[name]["PA"] = round(_p + _a, 2)
     except Exception as e:
-        print(f"player_season_stats {league_key} failed: {type(e).__name__}: {e}")  # visible in Actions log — empty result was indistinguishable from 'no stats'
+        print(f"player_season_stats {league_key} failed: {type(e).__name__}")  # no raw exception text (keeps logs uniform with _redact)
     _PLAYER_STATS_CACHE[league_key] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, f"player_stats:{league_key}", out)
+        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+            _dbmod.cache_set(None, f"player_stats:{league_key}", out)
     except Exception:
         pass
     return out
@@ -366,7 +368,8 @@ def standings(league_key):
     standings._cache[league_key] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, f"standings:{league_key}", out)
+        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+            _dbmod.cache_set(None, f"standings:{league_key}", out)
     except Exception:
         pass
     return out
@@ -438,7 +441,8 @@ def team_cities(league_key):
     team_cities._cache[league_key] = (_t.time(), out)
     try:
         from .. import db as _dbmod
-        _dbmod.cache_set(None, f"team_cities:{league_key}", out)
+        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+            _dbmod.cache_set(None, f"team_cities:{league_key}", out)
     except Exception:
         pass
     return out

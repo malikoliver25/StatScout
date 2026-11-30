@@ -5,6 +5,8 @@ import math
 def american_to_decimal(price: float) -> float:
     if price > 0:
         return 1 + price / 100
+    if price == 0:
+        return 2.0  # pick'em = even money
     return 1 + 100 / abs(price)
 
 def decimal_to_implied(decimal: float) -> float:
@@ -23,8 +25,11 @@ def devig_two_way(p1: float, p2: float) -> tuple[float, float]:
 
 def ev_per_unit(model_prob: float, price: float) -> float:
     """EV per $1 staked: model_prob * profit - (1-model_prob)*1."""
-    d = american_to_decimal(price)
-    profit = d - 1 if price > 0 else 100 / abs(price)
+    if price == 0:
+        profit = 1.0  # pick'em
+    else:
+        d = american_to_decimal(price)
+        profit = d - 1 if price > 0 else 100 / abs(price)
     return model_prob * profit - (1 - model_prob)
 
 def edge(model_prob: float, price: float) -> float:
@@ -54,35 +59,28 @@ MARGIN_SIGMA = {
     "basketball_wnba": 10.5,
     "icehockey_nhl": 1.45,
     "baseball_mlb": 4.5,
+    # goals sport: margin sigma is in GOALS, not points (~1.3 per game)
+    "soccer_epl": 1.3, "soccer_spain_la_liga": 1.3, "soccer_germany_bundesliga": 1.3,
+    "soccer_italy_serie_a": 1.3, "soccer_france_ligue_one": 1.3, "soccer_usa_mls": 1.4,
+    "soccer_uefa_champs_league": 1.4,
+    "mma_mixed_martial_arts": 2.5, "boxing_boxing": 2.5,
 }
 
 
-def cover_prob(win_prob: float, point: float, sport: str, rating_diff: float | None = None, rating_scale: str = "") -> float:
-    """P(cover) for the side priced at `point` (negative = favorite) given P(win) and an
-    optional strength differential. The rating shift happens in WIN-PROB space (logit),
-    scaled per rating system, THEN converted to a margin via mu = sigma * logit(p) — so the
-    shift is always sigma-relative and can't saturate. P(cover) = P(margin > -point)."""
+def cover_prob(win_prob: float, point: float, sport: str) -> float:
+    """P(cover) for the side priced at `point` (negative = favorite) given P(win).
+    mu = sigma * logit(p) converts win-prob to a margin mean; P(cover) = P(M > -point).
+    NOTE: win_prob must ALREADY contain the strength edge (score.py's ratings logistic) —
+    do NOT add a rating_diff here, that double-counts the gap and inflates big-favorite
+    cover probs to 0.97+ (the 0W-9L NCAAF spread pattern)."""
     import math
     sigma = MARGIN_SIGMA.get(sport, 12.0)
     p = max(0.01, min(0.99, win_prob))
     logit = math.log(p / (1.0 - p))
-    if rating_diff:
-        k = {"elo": 0.004, "off_rtg": 0.06, "raptor": 0.12}.get(rating_scale, 0.1)
-        logit += rating_diff * k
     mu = sigma * logit
     return 1.0 / (1.0 + math.exp(-1.702 * (mu + point) / sigma))  # logistic approx of normal CDF: P(M > -point), M~N(mu,sigma)
 
 
-# league mean total points per game (approximate, for the totals model)
-LEAGUE_MEAN_TOTAL = {
-    "americanfootball_nfl": 45.0,
-    "americanfootball_ncaaf": 55.0,
-    "basketball_nba": 228.0,
-    "basketball_ncaab": 145.0,
-    "basketball_wnba": 160.0,
-    "icehockey_nhl": 6.4,
-    "baseball_mlb": 9.0,
-}
 
 
 def total_prob(rating_diff: float | None, rating_scale: str, sport: str, line: float) -> float:

@@ -14,16 +14,16 @@ BASE = "https://api.the-odds-api.com/v4"
 _KEYS = odds_api_keys()
 _KEY_IDX = 0  # sequential-drain pointer into _KEYS: advances only when the current key is spent
 
-def MONTHLY_CAP():  # cumulative monthly spend ceiling = total pool (500/key) minus what the
-    # server says remains. _REMAINING_POOL holds quota_remaining()'s per-key SUM of remaining;
-    # used = POOL_PER_KEY*len(keys) - remaining. Falls back to 480/key margin pre-probe.
-    pool = 500 * len(_KEYS)
-    if _REMAINING_POOL[0] is not None:
-        return pool - _REMAINING_POOL[0]
-    return 480 * len(_KEYS)
+def MONTHLY_CAP():  # server-side monthly USED credits (x-requests-used summed over keys), floored at 0.
+    # _USED_POOL holds quota_remaining()'s per-key SUM of x-requests-used; pre-probe fallback = 0
+    # (unknown, so the monthly branch stays out of the way until the probe lands).
+    if _USED_POOL[0] is not None:
+        return max(0, _USED_POOL[0])
+    return 0
 
 _REMAINING_POOL = [None]  # mutable cell: quota_remaining()'s summed remaining, set at run start
 _USED_POOL = [None]       # mutable cell: quota_remaining()'s summed x-requests-used (server-side monthly spend)
+_PER_KEY_REMAINING = []   # per-key x-requests-remaining from the last probe; None = probe failed
 _SCORES_CACHE = {}  # per-sport /scores/ response for the process — 1cr/sport/run max
 
 
@@ -31,8 +31,11 @@ def _over_budget(db, cost, budget):
     """True when the daily cap or monthly pool can't cover the call. `budget` is a RUN CAP:
     run() passes a ceiling, so today's spend must be summed here. The DAILY branch uses
     daily_credits_us (server-pool terms — eu:/live: rows don't drain x-requests-remaining);
-    the monthly branch uses the true server-side ceiling MONTHLY_CAP."""
-    return dbmod.daily_credits_us(db) + cost > budget or dbmod.monthly_credits(db) + cost > MONTHLY_CAP()
+    the monthly branch compares SERVER-used (MONTHLY_CAP) to the server-side pool, never to
+    the local ledger (which also counts eu:/live:/hist: rows and made the cap go negative)."""
+    pool = 500 * len(_KEYS)
+    monthly_used = MONTHLY_CAP()
+    return dbmod.daily_credits_us(db) + cost > budget or (monthly_used > 0 and monthly_used + cost > pool)
 
 
 class BudgetExceeded(Exception):
@@ -40,15 +43,15 @@ class BudgetExceeded(Exception):
 
 
 def _get_raw(url, timeout=30):
+    """One GET; returns (body, remaining, used) — both quota headers from the SAME response."""
     req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode(), r.headers.get("x-requests-remaining")
+        return r.read().decode(), r.headers.get("x-requests-remaining"), r.headers.get("x-requests-used")
 
 
 def _get_retry(url, timeout=30, tries=3):
-    """GET with backoff retry on 5xx/429/timeouts; client 4xx (bad key/params) raises immediately."""
-    import time
-
+    """GET with backoff retry on 5xx/429/timeouts; client 4xx (bad key/params) raises immediately.
+    Returns (body, remaining, used)."""
     last = None
     for i in range(tries):
         try:
@@ -63,13 +66,16 @@ def _get_retry(url, timeout=30, tries=3):
     raise last
 
 
+
+
 def _get(path, params, timeout=30):
     """GET with sequential key drain: each configured key is used until it reports
-    remaining=0 (or 401/402/429), then the pointer advances — so 4 x 500-credit keys
+    remaining=0 (or 401/402/429), then the pointer advances — so N x 500-credit keys
     last the whole month instead of round-robining and spreading the burn.
-    Raises BudgetExceeded only when every key is spent."""
+    Operates on a COPY of the key list: a paid-endpoint 402 must never shrink the
+    module-level pool. Raises BudgetExceeded only when every key is spent."""
     global _KEY_IDX
-    keys = _KEYS or [ODDS_API_KEY]
+    keys = list(_KEYS) or [ODDS_API_KEY]
     if not keys:
         raise BudgetExceeded("no Odds API keys configured")
     last_exc = None
@@ -81,7 +87,7 @@ def _get(path, params, timeout=30):
         p["oddsFormat"] = "american"   # engine expects American odds end to end; store as-is
         url = f"{BASE}{path}?{urllib.parse.urlencode(p)}"
         try:
-            body, remaining = _get_retry(url, timeout=timeout)
+            body, remaining, _used = _get_retry(url, timeout=timeout)
             if remaining is not None and int(remaining) == 0:
                 # key spent AFTER this call: the body is still valid data — return it and
                 # advance the pointer so only the NEXT call moves to the next key
@@ -103,13 +109,14 @@ def _get(path, params, timeout=30):
                     tried += 1
                     last_exc = e
                     continue  # spent key — try the next one
-                # revoked/invalid key: retire it permanently, don't round-robin retry it every Nth call
+                # revoked/invalid key: retire it from the LOCAL copy only; _KEYS stays intact
                 keys.pop(_KEY_IDX % len(keys))
                 if not keys:
                     raise BudgetExceeded("all Odds API keys rejected (401/402)") from e
                 last_exc = e
                 continue  # _KEY_IDX now points at the next surviving key
-            if code == 429:
+            if code == 429 or isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+                # 429 = rate-limited; URLError/timeout/connection = transient network error — try the next key
                 _KEY_IDX += 1
                 tried += 1
                 last_exc = e
@@ -119,48 +126,51 @@ def _get(path, params, timeout=30):
 
 
 def _spend(db, sport, market, credits):
-    today = dbmod.daily_credits(db)
-    # budget read from config at call site; here we just log
+    if db is None:
+        return  # probe context — callers with a real db log the spend themselves
     dbmod.log_credit(db, sport, market, credits)
     dbmod.commit(db)
 
 
+
+
 def quota_remaining():
-    """Quota-free pre-flight: GET /sports once per key, return the SUM of remaining across
-    keys — the total spendable pool. (max would report one key's balance while the others
-    sit at 0, overstating the pool for pacing.)"""
+    """Quota-free pre-flight: GET /sports ONCE per key — both quota headers (x-requests-remaining,
+    x-requests-used) come from the same response. Returns the SUM of remaining across keys (the
+    total spendable pool) and records per-key remaining for the low-key alert. Also records the
+    summed used for MONTHLY_CAP. If EVERY probe failed (transient network), returns None so the
+    run falls back to local-ledger pacing instead of treating the pool as 0."""
     total = 0
     used_total = 0
     ok = 0
     keys = _KEYS or [ODDS_API_KEY]
+    per_key = []
     for key in keys:
         try:
             p = {"apiKey": key}
             url = f"{BASE}/sports/?{urllib.parse.urlencode(p)}"
-            body, remaining = _get_retry(url, timeout=30)
+            _body, remaining, used = _get_retry(url, timeout=30)
             ok += 1
+            per_key.append(int(remaining) if remaining is not None else None)
             if remaining is not None:
                 total += int(remaining)
-                # x-requests-used is on the SAME response — no second request needed
-                # (_get_retry doesn't return headers, so read used from the body-adjacent header via _get_raw is avoided; keep a light second read only when remaining present)
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
-                with urllib.request.urlopen(req, timeout=15) as _r:
-                    _u = _r.headers.get("x-requests-used")
-                    if _u is not None:
-                        used_total += int(_u)
-            except Exception:
-                pass
+            if used is not None:
+                used_total += int(used)
         except Exception:
+            per_key.append(None)
             continue
     if keys:
         _REMAINING_POOL[0] = total
         _USED_POOL[0] = used_total
-    # false-exhaustion guard: if EVERY probe failed (transient network), return None so the
-    # run falls back to local-ledger pacing instead of treating the pool as 0 and shipping nothing
+        _PER_KEY_REMAINING[:] = per_key
     if keys and ok == 0:
         return None
     return total if keys else None
+
+
+def per_key_remaining():
+    """Last probed per-key x-requests-remaining (index-aligned with _KEYS); None = probe failed."""
+    return list(_PER_KEY_REMAINING)
 
 
 def sports(db):
@@ -343,19 +353,23 @@ def alternate_lines(
     return out
 
 
-def final_scores(sport, event_id):
-    """Authoritative final score for an event from /scores/ with NO daysFrom param.
-    Measured cost: 1cr without daysFrom, 2cr with daysFrom=1..3 — so we omit it (1cr/call).
-    Per-sport response cached for the process, so grading N picks in one sport costs 1cr total.
-    Returns (home, away, completed) or None. Keyed by the same hex event_id as picks."""
+def final_scores(sport, event_id, db=None, budget=None, days_from=3):
+    """Authoritative final score for an event from /scores/. 1cr without daysFrom, 2cr with
+    daysFrom=1..3 — days_from=3 covers the grading backlog before the 7-day snapshot prune
+    erases the event. Per-sport response cached for the process (grading N picks in one
+    sport costs 1 call). Budget-guarded when db+budget are passed; spend logged on the
+    caller's db handle (db=None probes skip logging). Returns (home, away, completed) or
+    None. Keyed by the same hex event_id as picks."""
     import json
     cached = _SCORES_CACHE.get(sport)
     if cached is None:
-        body, _ = _get(f"/sports/{sport}/scores/", {})  # no daysFrom -> 1cr, recent+completed
-        try:
-            _spend(None, sport, "scores", 1)  # log the 1cr so the ledger stays exact; db may be None in probes
-        except Exception:
-            pass
+        cost = 2 if days_from else 1
+        if db is not None and budget is not None and _over_budget(db, cost, budget):
+            return None
+        params = {"daysFrom": str(days_from)} if days_from else {}
+        body, _ = _get(f"/sports/{sport}/scores/", params)
+        if db is not None:
+            _spend(db, sport, "scores", cost)  # log so the local ledger matches the server charge
         cached = json.loads(body)
         _SCORES_CACHE[sport] = cached
     for ev in cached:

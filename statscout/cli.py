@@ -11,7 +11,7 @@ from .notify import telegram
 def main():
     ap = argparse.ArgumentParser(prog="statscout")
     ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "backtest", "compare-models", "tune-weights", "backfill-model-version", "backfill-sport"])
-    ap.add_argument("--config", default="statscout/config.yaml")
+    ap.add_argument("--config", default=None)  # None -> load_config anchors to the repo-root config.yaml
     ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
     ap.add_argument("--k", type=int, default=2)
     ap.add_argument("--event", default="")
@@ -55,6 +55,8 @@ def main():
         clv = clv_mod.rolling_clv(db)
         print("rolling CLV:", {k: (round(v, 4) if isinstance(v, float) else v) for k, v in clv.items()})
     elif args.cmd == "took":
+        if not args.event or not args.side:
+            ap.error("took requires --event <id> and --side <team>")
         # manual "I took it" entry: CLV measures REAL bets, not hypothetical picks (competitor-matrix section 7)
         import time
         db = dbmod.connect()

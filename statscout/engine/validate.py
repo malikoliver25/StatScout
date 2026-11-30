@@ -165,7 +165,7 @@ def cross_check(db, cand: dict, agree_tol: float = 0.04) -> dict:
     return {"consensus": consensus, "cross_check": check, "espn_implied": espn_imp}
 
 
-def apply_cross_check(cands: list[dict], db, agree_tol: float = 0.04) -> list[dict]:
+def apply_cross_check(cands: list[dict], db, agree_tol: float = 0.04, kalshi_enabled: bool = True) -> list[dict]:
     """Attach cross_check + consensus to every candidate. Disagreeing picks get
     consensus lowered; callers can filter on consensus < threshold if desired.
 
@@ -182,7 +182,7 @@ def apply_cross_check(cands: list[dict], db, agree_tol: float = 0.04) -> list[di
         c["consensus"] = cc["consensus"]
         c["espn_implied"] = cc["espn_implied"]
         # Kalshi third vote, h2h ONLY: kalshi_implied reads the game-winner series, so its implied is only comparable to a h2h side — on spreads/totals/props it would disagree by construction and shave consensus off good picks. Boost-only on disagree per the kalshi_implied docstring; no market without a Kalshi quote is penalized.
-        if c.get("market") == "h2h":
+        if kalshi_enabled and c.get("market") == "h2h":
             teams = [t for t in str(c.get("event_label") or c.get("_teams") or "").split(" vs ") if t]
             k = kalshi_implied(c.get("sport", ""), teams + ([c.get("side")] if c.get("side") else []))
             if k and k[1] is not None:

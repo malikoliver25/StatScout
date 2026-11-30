@@ -3,7 +3,6 @@
 model_prob per side = weighted sum of category scores (0-1), each backed by its data fetch.
 Edge = model_prob - devigged implied_prob. CLV-first category 4.
 Trend gate: 8-point checklist; >=6 of 8 pass and the first two (sample size, repeatability) must pass, else the trend scores zero.
-Anti-anchoring: engine calls db.log_model_prob BEFORE reading any market price.
 """
 import math
 
@@ -245,7 +244,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
 
     # category 2 context: rest/travel/weather/venue + trend gate
     ctx_score = game.get("context", 0.5)
-    if not trend_gate_ok(ctx.get("trend_checks", [True] * 8)):
+    if not trend_gate_ok(ctx.get("trend_checks") or [True] * 8):
         ctx_score = min(ctx_score, 0.5)  # unverified trend contributes nothing
 
     # rest penalty: back-to-back / short rest for this side's team
@@ -784,8 +783,6 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             _w = (market_weights or {}).get(_mk) or (market_weights or {}).get("h2h") or weights  # exact market -> h2h fallback -> global; never None
             scores = category_scores(side_game, ctx, _w, db=db)
             mp = model_prob(scores, _w)
-            if db is not None:
-                dbmod.log_model_prob(db, ev["id"], side.get("market", "h2h"), side["name"], mp)  # anti-anchoring: before prices; real market
             price = side["price"]
             market = side.get("market", "h2h")
             point = side.get("point")
@@ -818,7 +815,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 if 0.40 <= _win_prob <= 0.60 or _rdiff is None:
                     mp = 0.5  # neutral: edge ~0, floor blocks it
                 else:
-                    mp = om.cover_prob(mp, float(point), side_game.get("sport", ""), _rdiff, side_game.get("rating_scale", ""))
+                    mp = om.cover_prob(mp, float(point), side_game.get("sport", ""))  # win_prob already contains the rating edge — no rdiff here (double-count)
             elif market == "team_totals" and point is not None:
                 # team total = P(team_score > line). Market-anchored: the line IS the market's
                 # implied team total; strength only adjusts around it. sigma_team = margin_sigma/sqrt(2).
