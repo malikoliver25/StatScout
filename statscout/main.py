@@ -1297,6 +1297,27 @@ def run(cfg, notify=True):
     # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
     # the whole upcoming slate (NFL midweek = days out); those prices are stale by game time.
     _today = datetime.datetime.now(datetime.timezone.utc).date()  # UTC date — credit ledger (db.daily_credits) is UTC-keyed via gmtime, so the window must be UTC too; machine local time (EST) is irrelevant here
+    # ESPN in-play set per sport (free scoreboard status.state == 'in') — the truth source for "actually live"
+    _inplay_espn = {}
+    try:
+        for _sp in todays:
+            _sb = espn.scoreboard(_sp) or {}
+            if _sb.get("_espn_error"):
+                continue
+            _ids = set()
+            for _ev in _sb.get("events") or []:
+                _st = ((_ev.get("competitions") or [{}])[0].get("status") or {}).get("type") or {}
+                if _st.get("state") == "in":
+                    _ids.add(_ev.get("id"))
+            if _ids:
+                _inplay_espn[_sp] = _ids
+    except Exception:
+        pass
+    def _is_actually_live(c):
+        # commence_time in the past is necessary but NOT sufficient (postponed games keep stale commence_time) —
+        # require ESPN to say the event is in progress before labeling [LIVE in-play]
+        e_eid, _ = match_espn_event(c.get("sport", ""), c.get("event_id", ""))
+        return bool(e_eid and e_eid in _inplay_espn.get(c.get("sport", ""), ()))
     def _in_window(c):
         ct = c.get("commence_time") or ""
         if not ct:
@@ -1305,7 +1326,7 @@ def run(cfg, notify=True):
             ct_dt = datetime.datetime.fromisoformat(ct.replace("Z", "+00:00"))
             now = datetime.datetime.now(datetime.timezone.utc)
             if ct_dt < now:
-                c["live"] = True  # already started — allowed for live betting, labeled as such
+                c["live"] = _is_actually_live(c)  # [LIVE in-play] only when ESPN confirms in-progress
                 if now - ct_dt > datetime.timedelta(hours=3):
                     c["final"] = True  # started >3h ago: game is over for betting purposes — never pick or prop it
                 return True

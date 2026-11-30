@@ -838,3 +838,14 @@ def test_halt_warning_passes_even_when_unfunded():
     src = pathlib.Path("statscout/main.py").read_text()
     assert '_halt_note = next((f for f in failures if "stop-loss" in f or "halted" in f), None)' in src
     assert "(_funded or _halt_note)" in src
+
+
+def test_live_label_requires_espn_inplay_not_just_commence_time():
+    """[LIVE in-play] must require ESPN status.state == 'in' — a past commence_time alone is not
+    proof (postponed games keep stale commence_time and were falsely labeled live)."""
+    import pathlib
+    src = pathlib.Path("statscout/main.py").read_text()
+    assert '_inplay_espn' in src
+    assert "_is_actually_live(c)" in src
+    assert 'state") == "in"' in src
+    assert 'c["live"] = _is_actually_live(c)' in src
