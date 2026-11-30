@@ -3,7 +3,7 @@
 # Self-contained for a bare env: HOME + PATH set here, token from gh config.
 # Verifies a run was actually created (guards against silent 204-no-run).
 # Usage: fire-slot.sh [uncap]   — "uncap" passes the one-shot pace override
-# for a manual full-slate run (env var is per-run, never persisted).
+# for a manual full-slate run (input is per-run, never persisted).
 LOG="$(cd "$(dirname "$0")/.." && pwd)/logs/slot-fire.log"
 TS=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
 export HOME="${HOME:-/Users/malikoliver}"
@@ -19,13 +19,15 @@ if [ "$1" = "uncap" ]; then
   BODY='{"ref":"main","inputs":{"pace_override":"1"}}'
 fi
 BEFORE=$(gh api "repos/malikoliver25/StatScout/actions/runs?per_page=1" --jq '.workflow_runs[0].id' 2>/dev/null)
-if ! curl -sS -o /dev/null -w "%{http_code}" -X POST \
+HTTP=$(curl -sS -o /dev/null -w "%{http_code}" -X POST \
      -H "Authorization: Bearer $GH_TOKEN" \
      -H "Accept: application/vnd.github+json" \
      -H "X-GitHub-Api-Version: 2026-03-10" \
      -d "$BODY" \
-     "https://api.github.com/repos/malikoliver25/StatScout/actions/workflows/418967163/dispatches" | grep -q 204; then
-  echo "$TS DISPATCH FAILED" >>"$LOG"; exit 1
+     "https://api.github.com/repos/malikoliver25/StatScout/actions/workflows/418967163/dispatches")
+echo "$TS dispatch http=$HTTP body=$BODY" >>"$LOG"
+if [ "$HTTP" != "204" ] && [ "$HTTP" != "200" ]; then
+  echo "$TS DISPATCH FAILED http=$HTTP" >>"$LOG"; exit 1
 fi
 sleep 5
 AFTER=$(gh api "repos/malikoliver25/StatScout/actions/runs?per_page=1" --jq '.workflow_runs[0].id' 2>/dev/null)
