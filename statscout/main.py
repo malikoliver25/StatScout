@@ -645,6 +645,10 @@ def run(cfg, notify=True):
     # later slots fall to cache/free automatically once the day's pace is spent — keys always reach the 1st.
     slots_per_day = cfg["leagues"].get("slots_per_day", 2)  # estimate only; not used to divide the pace
     day_pace = (remaining // days_left) if remaining is not None else None
+    _pace_override = os.getenv("STATSCOUT_PACE_OVERRIDE")  # manual full-slate run: ignore the day pace, still bounded by remaining and the monthly pool
+    if _pace_override is not None and remaining is not None:
+        day_pace = remaining
+        day_remainder = remaining
     # Server-side daily spend, derived from the remaining header: store remaining at the first
     # run of each UTC day; spent_today = stored - remaining_now. The local ledger can't be used
     # (it counts eu:/live: calls and historical spend, and dwarfs the pace at thin pools).

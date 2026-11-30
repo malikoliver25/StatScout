@@ -2,6 +2,8 @@
 # Fire one StatScout workflow_dispatch run. Used by the launchd calendar slots.
 # Self-contained for a bare env: HOME + PATH set here, token from gh config.
 # Verifies a run was actually created (guards against silent 204-no-run).
+# Usage: fire-slot.sh [uncap]   — "uncap" passes the one-shot pace override
+# for a manual full-slate run (env var is per-run, never persisted).
 LOG="$(cd "$(dirname "$0")/.." && pwd)/logs/slot-fire.log"
 TS=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
 export HOME="${HOME:-/Users/malikoliver}"
@@ -12,12 +14,23 @@ fi
 if [ -z "$GH_TOKEN" ]; then
   echo "$TS NO TOKEN" >>"$LOG"; exit 4
 fi
+BODY='{"ref":"main"}'
+if [ "$1" = "uncap" ]; then
+  BODY='{"ref":"main","inputs":{"pace_override":"1"}}'
+fi
 BEFORE=$(gh api "repos/malikoliver25/StatScout/actions/runs?per_page=1" --jq '.workflow_runs[0].id' 2>/dev/null)
-gh workflow run 418967163 --repo malikoliver25/StatScout >>"$LOG" 2>&1 || { echo "$TS DISPATCH FAILED (exit $?)" >>"$LOG"; exit 1; }
+if ! curl -sS -o /dev/null -w "%{http_code}" -X POST \
+     -H "Authorization: Bearer $GH_TOKEN" \
+     -H "Accept: application/vnd.github+json" \
+     -H "X-GitHub-Api-Version: 2026-03-10" \
+     -d "$BODY" \
+     "https://api.github.com/repos/malikoliver25/StatScout/actions/workflows/418967163/dispatches" | grep -q 204; then
+  echo "$TS DISPATCH FAILED" >>"$LOG"; exit 1
+fi
 sleep 5
 AFTER=$(gh api "repos/malikoliver25/StatScout/actions/runs?per_page=1" --jq '.workflow_runs[0].id' 2>/dev/null)
 if [ -n "$AFTER" ] && [ "$AFTER" != "$BEFORE" ]; then
-  echo "$TS dispatched OK run=$AFTER" >>"$LOG"
+  echo "$TS dispatched OK run=$AFTER${1:+ mode=$1}" >>"$LOG"
 else
   echo "$TS DISPATCHED BUT NO NEW RUN (before=$BEFORE after=$AFTER)" >>"$LOG"; exit 2
 fi

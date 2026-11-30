@@ -11,6 +11,10 @@ on:
         description: "Which job to run (empty = picks run only; 'backtest' or 'rollover' for the auxiliary jobs)"
         required: false
         default: ""
+      pace_override:
+        description: "'1' = one-shot manual full-slate run: ignore the day-pace cap (still bounded by server remaining + monthly pool). Never set by the scheduled slots."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -49,6 +53,7 @@ jobs:
       - run: python -m statscout.main
         env:
           STATSCOUT_BUDGET_PER_RUN: "64"   # 3 slots/day; day-level pace (day_remainder) still caps each run — 64 covers slate(15)+watchlist(28)+live(9)+pinnacle(<=15)
+          STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}  # empty for scheduled slots; '1' only from a manual uncap dispatch
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
