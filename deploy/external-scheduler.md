@@ -36,3 +36,11 @@ After setup: `gh api repos/malikoliver25/StatScout/actions/runs?created=>2026-11
 ## Auxiliary jobs (optional)
 The picks run fires on every dispatch. To also run the Monday record card or monthly rollover,
 add a second cron job with body `{"ref":"main","inputs":{"job":"backtest"}}` (or `"rollover"`).
+
+## Option B is now code — Cloudflare Worker in this repo
+`deploy/worker/` contains a ready-to-deploy Worker (`worker.js` + `wrangler.toml`) whose cron
+triggers are exactly the three slots (`30 15 * * *`, `0 19 * * *`, `30 0 * * *`). Deploy:
+`cd deploy/worker && npx wrangler login && npx wrangler secret put GITHUB_PAT && npx wrangler deploy`
+(free tier, 100k req/day). This is the sleep-proof option: the Mac can be asleep, GitHub runs the
+pipeline. The local launchd job (`com.statscout.slot.plist`) remains as the awake-Mac path; the
+workflow's concurrency group dedupes if both fire.

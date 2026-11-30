@@ -1,0 +1,12 @@
+name = "statscout-slots"
+main = "worker.js"
+compatibility_date = "2026-11-30"
+
+# 15:30Z = 10:30 ET, 19:00Z = 14:00 ET, 00:30Z = 19:30 ET (winter, UTC-5)
+[triggers]
+crons = ["30 15 * * *", "0 19 * * *", "30 0 * * *"]
+
+# Secrets (set via `npx wrangler secret put GITHUB_PAT`, never committed):
+#   GITHUB_PAT = classic PAT with 'workflow' scope
+#   REPO = "malikoliver25/StatScout"        (default in code)
+#   WORKFLOW_ID = "418967163"                (default in code)
