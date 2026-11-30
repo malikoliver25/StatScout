@@ -2121,7 +2121,8 @@ def run(cfg, notify=True):
     # no self-test ping. Digests/parlays stay ungated — cached lines <=15min old can still legitimately
     # produce picks, and digest()/dfs_digest() already no-op when empty.
     _funded = run_share > 0
-    if failures and notify and _funded:
+    _halt_note = next((f for f in failures if "stop-loss" in f or "halted" in f), None)
+    if failures and notify and (_funded or _halt_note):  # halt warnings go out even on cache-only slots — a stop-loss halt is not noise
         ok = telegram.push("StatScout fetch warnings", "\n".join(failures), priority=4, tags="warning")
         if not ok:
             failures.append("Telegram warnings push failed (see telegram: log line above for HTTP status/body)")

@@ -829,3 +829,12 @@ def test_halted_run_pushes_explicit_message_not_silence():
     i = src.index('if not final and not dfs and not quota_out and _funded:')
     block = src[i:i + 700]
     assert "if halted:" in block and "halted by stop-loss" in block and "halted_until" in block
+
+
+def test_halt_warning_passes_even_when_unfunded():
+    """The fetch-warnings push is gated on _funded, but stop-loss/halt notes must pass on cache-only
+    slots too — otherwise a halted unfunded slot is silent."""
+    import pathlib
+    src = pathlib.Path("statscout/main.py").read_text()
+    assert '_halt_note = next((f for f in failures if "stop-loss" in f or "halted" in f), None)' in src
+    assert "(_funded or _halt_note)" in src
