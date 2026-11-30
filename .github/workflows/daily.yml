@@ -1,13 +1,10 @@
 name: daily
 on:
-  schedule:
-    # All cron times are UTC. Local launchd used to own 10:30/14:00/19:30 ET; those slots moved here
-    # so delivery runs on GitHub Actions (machine can be off) — 15:30/19:00/00:30 UTC = 10:30/14:00/19:30 EST.
-    - cron: "30 15 * * *"   # 10:30am ET
-    - cron: "0 19 * * *"    # 2:00pm ET
-    - cron: "30 0 * * *"    # 7:30pm ET
-    - cron: "0 13 * * 1"    # Monday 8am ET weekly backtest report
-    - cron: "0 9 1 * *"     # 1st of month 9am UTC — season rollover (free sources) so the machine-off case is closed
+  # schedule: REMOVED — GitHub's cron registration on this repo never swapped to the new times despite
+  # UI toggles (verified: runs kept firing at old times). Scheduling is now external: cron-job.org /
+  # Cloudflare Worker POST workflow_dispatch at 15:30Z/19:00Z/00:30Z (10:30/14:00/19:30 ET).
+  # The weekly-backtest and season-rollover jobs gate on github.event.schedule, so they only run when
+  # the external scheduler sends them as workflow_dispatch too — keep their `if:` allowing dispatch.
   workflow_dispatch:
 
 permissions:
