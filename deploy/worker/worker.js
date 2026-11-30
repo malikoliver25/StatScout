@@ -19,4 +19,9 @@ export default {
     });
     console.log(`slot ${new Date(event.scheduledTime).toISOString()} -> dispatch HTTP ${res.status}`);
   },
+
+  async fetch() {
+    // health check for humans/curl — the 3 slots go through scheduled()
+    return new Response("statscout-slots: cron-only worker; slots 15:30Z/19:00Z/00:30Z\n", { status: 200 });
+  },
 };
