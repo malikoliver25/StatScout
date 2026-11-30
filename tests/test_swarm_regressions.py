@@ -820,3 +820,12 @@ def test_floors_match_ledger_grid_search_and_cap_is_wired():
     assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.51  # reverted: 0 graded props
     src = pathlib.Path("statscout/main.py").read_text()
     assert 'cfg.get("max_model_prob")' in src  # the cap is actually read
+
+
+def test_halted_run_pushes_explicit_message_not_silence():
+    """A halted funded run with 0 picks must push 'halted by stop-loss' (with expiry), not stay silent."""
+    import pathlib
+    src = pathlib.Path("statscout/main.py").read_text()
+    i = src.index('if not final and not dfs and not quota_out and _funded:')
+    block = src[i:i + 700]
+    assert "if halted:" in block and "halted by stop-loss" in block and "halted_until" in block

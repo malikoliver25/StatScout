@@ -2135,7 +2135,13 @@ def run(cfg, notify=True):
         if (parlays or _teaser) and not telegram.parlay_digest(parlays, teaser=_teaser):
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
         if not final and not dfs and not quota_out and _funded:
-            telegram.push("StatScout: no picks today", "All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.", priority=2)
+            if halted:
+                import datetime as _dt_h
+                _until = dbmod.meta_get(db, "halted_until") or ""
+                _until_txt = _dt_h.datetime.fromtimestamp(float(_until), _dt_h.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if _until else "?"
+                telegram.push("StatScout: halted by stop-loss", f"No picks this run — stop-loss active until {_until_txt}. Resume after expiry.", priority=4, tags="warning")
+            else:
+                telegram.push("StatScout: no picks today", "All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.", priority=2)
         if final == [] and dfs == [] and _funded and quota_out is False and cands:
             # funded run that scored candidates but shipped none — louder than a filter day, so a silent bug doesn't hide behind "filter day"
             telegram.push("StatScout: funded run shipped 0 picks", f"run_share={run_share:.0f}, {len(cands)} candidates scored, 0 survived filters — check edge floor / price caps / stop-loss vs slate quality.", priority=5, tags="warning")
