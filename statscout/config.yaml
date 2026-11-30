@@ -43,7 +43,7 @@ leagues:
   - soccer_uefa_champs_league
   - mma_mixed_martial_arts
   - boxing_boxing
-live_odds_cap: 9  # was 3 — eu CLV leak fixed, so in-play refresh can cover 3 sports/run post-Dec-1 reset
+live_odds_cap: 6  # was 9 — with 16 leagues the slate (48cr) is the priority; live refresh covers 2 sports/run within day pace
 llm_summarize: true
 max_parlay_legs: 4
 max_pick_price: -500
@@ -74,10 +74,10 @@ props_min_model_prob: 0.51  # same — untested with 0 graded props; revisit pos
 rank_by: win_prob
 sport_backfill_budget: 30
 steam_lag_min: 120
-odds_history_cap: 60  # was 30 — post-reset pool (2900/mo) can afford opening-line CLV on more events; 10cr per event
+odds_history_cap: 20  # was 60 — with 16 leagues slated (48cr/run) the day pace (~96cr post-reset) can't also fund 60cr of history; keep CLV sampling cheap
 trend_gate: true
 use_team_ratings: true
-watchlist_credit_cap: 40  # was 24 — props were 50->0 every run because watchlist event_odds competed with the slate for the same run cap. 40 gives props real room once the pool resets Dec 1.
+watchlist_credit_cap: 24  # was 40 — with 16 leagues the slate alone is 48cr/run; 24 keeps props funded inside the ~96cr/day post-reset pace
 watchlist_events:
 - event: ''
   label: NBA

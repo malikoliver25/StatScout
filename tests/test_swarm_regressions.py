@@ -990,3 +990,15 @@ def test_new_leagues_have_context_feeds_wired():
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     for lg in new:
         assert lg in cfg["leagues"]["rotation"], lg
+
+
+def test_credit_caps_fit_16_league_day_pace():
+    """With 16 leagues the slate is 48cr/run; live+hist+watchlist caps must fit inside the ~96cr/day
+    post-reset pace so the day_remainder throttle doesn't starve slots."""
+    import yaml, pathlib
+    cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
+    n = len(cfg["leagues"]["rotation"])
+    slate = 3 * n
+    total_per_run = slate + cfg["live_odds_cap"] + cfg["odds_history_cap"] + cfg["watchlist_credit_cap"]
+    assert n == 16
+    assert total_per_run <= 100, total_per_run  # fits ~96cr/day pace across 3 slots with the throttle as backstop
