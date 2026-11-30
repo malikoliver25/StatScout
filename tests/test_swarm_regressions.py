@@ -817,7 +817,7 @@ def test_floors_match_ledger_grid_search_and_cap_is_wired():
     assert cfg["min_model_prob"] == 0.55  # user-set floor (was 0.50 grid-search); cap unchanged
     assert cfg["max_model_prob"] == 0.90
     assert cfg["min_model_prob_totals"] == 0.72
-    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.59  # user-set 2026-11-30: only ship props with model >= 59%
+    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.59  # user-set 2026-11-30 (was 0.51 ledger-derived); untested against graded props
     src = pathlib.Path("statscout/main.py").read_text()
     assert 'cfg.get("max_model_prob")' in src  # the cap is actually read
 
