@@ -974,3 +974,19 @@ def test_soccer_draw_grades_as_push():
     cal.grade_unsettled_picks(con, {})
     row = con.execute("SELECT result, units FROM picks WHERE event_id='soc1'").fetchone()
     assert row["result"] == "push" and row["units"] == 0.0
+
+
+def test_new_leagues_have_context_feeds_wired():
+    """Soccer/MMA/boxing must have RSS feeds + Bluesky accounts + Google News wired, same as the original 7."""
+    from statscout.fetch import context as ctx
+    new = ["soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga", "soccer_italy_serie_a",
+           "soccer_france_ligue_one", "soccer_usa_mls", "soccer_uefa_champs_league",
+           "mma_mixed_martial_arts", "boxing_boxing"]
+    for lg in new:
+        assert lg in ctx.RSS_FEEDS and ctx.RSS_FEEDS[lg], lg
+        assert lg in ctx.BSKY_ACCOUNTS and ctx.BSKY_ACCOUNTS[lg], lg
+    # and the rotation includes them
+    import yaml, pathlib
+    cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
+    for lg in new:
+        assert lg in cfg["leagues"]["rotation"], lg

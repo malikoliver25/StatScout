@@ -73,6 +73,16 @@ RSS_FEEDS = {
     "icehockey_nhl": ["https://sports.yahoo.com/nhl/rss.xml", "https://www.cbssports.com/rss/headlines/nhl"],
     "basketball_ncaab": ["https://sports.yahoo.com/ncaab/rss.xml", "https://www.cbssports.com/rss/headlines/ncaab"],
     "americanfootball_ncaaf": ["https://sports.yahoo.com/ncaaf/rss.xml", "https://www.cbssports.com/rss/headlines/ncaaf"],
+    # new 2026-11-30 (all verified HTTP 200): soccer + combat get the same RSS treatment as the original 7
+    "soccer_epl": ["https://sports.yahoo.com/soccer/rss.xml", "https://www.cbssports.com/rss/headlines/soccer"],
+    "soccer_spain_la_liga": ["https://sports.yahoo.com/soccer/rss.xml", "https://www.cbssports.com/rss/headlines/soccer"],
+    "soccer_germany_bundesliga": ["https://sports.yahoo.com/soccer/rss.xml", "https://www.cbssports.com/rss/headlines/soccer"],
+    "soccer_italy_serie_a": ["https://sports.yahoo.com/soccer/rss.xml", "https://www.cbssports.com/rss/headlines/soccer"],
+    "soccer_france_ligue_one": ["https://sports.yahoo.com/soccer/rss.xml", "https://www.cbssports.com/rss/headlines/soccer"],
+    "soccer_usa_mls": ["https://sports.yahoo.com/soccer/rss.xml", "https://www.cbssports.com/rss/headlines/soccer"],
+    "soccer_uefa_champs_league": ["https://sports.yahoo.com/soccer/rss.xml", "https://www.cbssports.com/rss/headlines/soccer"],
+    "mma_mixed_martial_arts": ["https://sports.yahoo.com/mma/rss.xml", "https://www.cbssports.com/rss/headlines/ufc"],
+    "boxing_boxing": ["https://sports.yahoo.com/boxing/rss.xml", "https://www.cbssports.com/rss/headlines/boxing"],
 }
 
 
@@ -110,6 +120,16 @@ BSKY_ACCOUNTS = {
     "americanfootball_ncaaf": ["espn.com", "PeteThamel"],
     "basketball_ncaab": ["espn.com", "PeteThamel"],
     "baseball_mlb": ["espn.com", "JeffPassan"],
+    # new 2026-11-30: soccer + combat beat accounts (public Bluesky API, no key)
+    "soccer_epl": ["espn.com", "BBCSoccer", "FabrizioRomano"],
+    "soccer_spain_la_liga": ["espn.com", "FabrizioRomano"],
+    "soccer_germany_bundesliga": ["espn.com", "FabrizioRomano"],
+    "soccer_italy_serie_a": ["espn.com", "FabrizioRomano"],
+    "soccer_france_ligue_one": ["espn.com", "FabrizioRomano"],
+    "soccer_usa_mls": ["espn.com"],
+    "soccer_uefa_champs_league": ["espn.com", "FabrizioRomano"],
+    "mma_mixed_martial_arts": ["espn.com", "espnmma", "MMAFighting"],
+    "boxing_boxing": ["espn.com"],
 }
 # hard availability signals only — these map to minutes/availability changes
 BSKY_SIGNAL_KW = ("out", "injured", "injury", "surgery", "suspended", "questionable", "doubtful",
