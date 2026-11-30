@@ -710,7 +710,7 @@ def run(cfg, notify=True):
     # probe; using cfg directly here avoids a second /sports call at budget time).
     wl_cost_total = sum(len(w.get("markets", "").split(",")) for w in cfg.get("watchlist_events", []) if w.get("markets"))
     headroom = max(0, run_cap - dbmod.daily_credits(db))
-    slate_min = 3 * len(_active_leagues_today(cfg["leagues"]["rotation"])[: cfg["leagues"]["daily_sports"]])  # 3cr/league x the leagues actually slated today (offseason filtered); the /sports probe is free (no credits) and 1h-cached, shared with the slate loop at line 739
+    slate_min = 3 * min(len(_active_leagues_today(cfg["leagues"]["rotation"])), cfg["leagues"]["daily_sports"])  # 3cr/league x the leagues actually slated today (capped at daily_sports), not the whole active list
     wl_reserve = min(min(cfg.get("watchlist_credit_cap", 40), wl_cost_total), max(0, headroom - slate_min))  # was hardcoded 24, ignoring the config's 40
     slate_budget = run_cap - wl_reserve  # slate calls get the cap minus the watchlist reservation
     budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
@@ -801,7 +801,12 @@ def run(cfg, notify=True):
     day = datetime.datetime.now(datetime.timezone.utc).date().toordinal()
     rot = cfg["leagues"]["rotation"]
     active = _active_leagues_today(rot)
-    todays = active[: cfg["leagues"]["daily_sports"]]
+    # rotate the daily slice by a persisted offset (same pattern as watchlist_offset/pinnacle_offset) so the
+    # rotation tail (soccer/mma/boxing) isn't always the one budget-cut when daily_sports < active count
+    _rot_off = int(dbmod.meta_get(db, "rotation_offset") or 0) % len(active) if active else 0
+    dbmod.meta_set(db, "rotation_offset", (_rot_off + 1) % len(active) if active else 0)
+    _window = active[_rot_off:] + active[:_rot_off]
+    todays = _window[: cfg["leagues"]["daily_sports"]]
     print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} daily_credits_us={dbmod.daily_credits_us(db):.0f} run_share={run_share:.0f} budget={budget:.0f} active_leagues={len(_active_leagues_today(rot))} todays={todays} parsed_keys={len(odds_api._KEYS)} monthly_cap={odds_api.MONTHLY_CAP()}")
     _slate_us_before = dbmod.daily_credits_us(db)  # baseline for reclaiming unused slate budget after the loop
     slate_event_ids = {}  # sport -> [event_id] for every slate event seen today (used by the odds-history open-line pass)

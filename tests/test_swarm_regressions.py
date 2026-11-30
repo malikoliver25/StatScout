@@ -1002,3 +1002,15 @@ def test_credit_caps_fit_16_league_day_pace():
     total_per_run = slate + cfg["live_odds_cap"] + cfg["odds_history_cap"] + cfg["watchlist_credit_cap"]
     assert n == 16
     assert total_per_run <= 100, total_per_run  # fits ~96cr/day pace across 3 slots with the throttle as backstop
+
+
+def test_daily_league_slice_rotates_not_static_tail():
+    """todays must be a rotated window (persisted rotation_offset), not active[:daily_sports] —
+    otherwise the rotation tail (soccer/mma/boxing) is always last and gets budget-cut first."""
+    import pathlib
+    src = pathlib.Path("statscout/main.py").read_text()
+    assert "rotation_offset" in src
+    assert "active[_rot_off:] + active[:_rot_off]" in src
+    assert "_window[: cfg[\"leagues\"][\"daily_sports\"]]" in src  # the slice applies to the ROTATED window
+    # slate_min must count the capped window, not the full active list
+    assert "min(len(_active_leagues_today" in src
