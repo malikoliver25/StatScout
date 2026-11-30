@@ -645,10 +645,9 @@ def run(cfg, notify=True):
     # later slots fall to cache/free automatically once the day's pace is spent — keys always reach the 1st.
     slots_per_day = cfg["leagues"].get("slots_per_day", 2)  # estimate only; not used to divide the pace
     day_pace = (remaining // days_left) if remaining is not None else None
-    _pace_override = os.getenv("STATSCOUT_PACE_OVERRIDE")  # manual full-slate run: ignore the day pace, still bounded by remaining and the monthly pool
+    _pace_override = os.getenv("STATSCOUT_PACE_OVERRIDE")  # one-shot manual full-slate run: ignore the day pace, still bounded by server remaining + monthly pool
     if _pace_override is not None and remaining is not None:
         day_pace = remaining
-        day_remainder = remaining
     # Server-side daily spend, derived from the remaining header: store remaining at the first
     # run of each UTC day; spent_today = stored - remaining_now. The local ledger can't be used
     # (it counts eu:/live: calls and historical spend, and dwarfs the pace at thin pools).
@@ -658,6 +657,11 @@ def run(cfg, notify=True):
         dbmod.meta_set(db, _today_key, str(remaining))
         _stored = str(remaining)
     server_spent_today = max(0, int(float(_stored)) - remaining) if (remaining is not None and _stored) else 0
+    if _pace_override is not None and remaining is not None:
+        # one-shot override: pretend nothing was spent today and lift the per-run cap so the
+        # whole server-reported remaining funds THIS run (16 leagues x 3cr = 48cr slate)
+        server_spent_today = 0
+        per_run_allowance = remaining
     day_remainder = max(0, day_pace - server_spent_today) if day_pace is not None else None
     if per_run_allowance is not None and day_remainder is not None:
         run_share = min(per_run_allowance, day_remainder)
