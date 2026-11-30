@@ -70,7 +70,7 @@ pinnacle_cadence_min: 30
 pinnacle_pregame_min: 10
 pinnacle_region: eu
 props_min_edge: 0.03  # reverted: 0 graded prop picks exist, so raising this was untested; prop model caps ~0.58. Revisit after Dec 1 when props actually ship and grade.
-props_min_model_prob: 0.51  # same — untested with 0 graded props; revisit post-reset with real prop ledger data
+props_min_model_prob: 0.59  # user-set 2026-11-30: only ship props where the model clears 59% (Fears-under class); lower 0.51 let every 55% prop through. Untested against a graded prop ledger — revisit after props grade post-reset.
 rank_by: win_prob
 sport_backfill_budget: 30
 steam_lag_min: 120
