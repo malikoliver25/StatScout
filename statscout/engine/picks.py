@@ -66,17 +66,31 @@ def event_summary(cand: dict, ctx: dict) -> str:
     st = cand.get("side_team") or cand["side"]
     opp = cand.get("opponent") or ""
     cctx = cand.get("ctx") if isinstance(cand.get("ctx"), dict) else ctx
-    ev_flags = [f for f in cctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f)]
+    _own = [f for f in cctx.get("injury_flags", []) if st and st in f and (not opp or opp not in f)]
+    _oppf = [f for f in cctx.get("injury_flags", []) if opp and opp in f and (not st or st not in f)]
+    _both = [f for f in cctx.get("injury_flags", []) if st and st in f and opp and opp in f]
+    ev_flags = _own + _both  # own-side flags (incl. flags naming both teams) count for us
+    opp_flags = _oppf + _both
     news = cctx.get("event_news", [])
     if not news:
-        # fall back to the sport news list scoped to this event's teams
+        # fall back to the sport news list scoped to this event's teams (loose word match:
+        # headlines say "Boston College" or "Eagles", not the full "Boston College Eagles")
         _teams = [t for t in str(cand.get("event_label") or cand.get("_teams") or "").split(" vs ") if t]
-        news = [n for n in (cctx.get("news_items") or []) if any(t in (n.get("headline") or n.get("title") or "") for t in _teams)]
+        _words = {w for t in _teams for w in t.split() if len(w) >= 4}
+        news = [n for n in (cctx.get("news_items") or [])
+                if any(w in (n.get("headline") or n.get("title") or "") for w in _words)]
     sents = []
+    _inj_bits = []
     if ev_flags:
-        sents.append(f"{st} is hit by {len(ev_flags)} injury/availability flag(s) ({ev_flags[0].split(': ',1)[-1]}); the opponent side carries none of those.")
+        _inj_bits.append(f"our side has {len(ev_flags)} injury flag(s) ({ev_flags[0].split(': ',1)[-1]})")
+    if opp_flags:
+        _inj_bits.append(f"opponent has {len(opp_flags)} ({opp_flags[0].split(': ',1)[-1]})")
+    elif ev_flags:
+        _inj_bits.append("opponent is clean")
+    if _inj_bits:
+        sents.append("; ".join(_inj_bits) + ".")
     elif news:
-        sents.append(f"Latest on this matchup: {news[0][:110]}.")
+        sents.append(f"Latest on this matchup: {news[0].get('headline') or news[0].get('title','')[:110]}.")
     if cand.get("point") is not None:
         sents.append(f"Taking {st} {cand.get('market')} {cand['point']:+.1f} at {cand['price']:+.0f}: model win {cand['model_prob']:.0%} vs market {cand['implied']:.0%}, edge {cand['edge']:+.1%}.")
     else:
