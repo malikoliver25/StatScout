@@ -65,8 +65,13 @@ def event_summary(cand: dict, ctx: dict) -> str:
     the event's own injuries/news (already scoped), rest/schedule, weather, line value."""
     st = cand.get("side_team") or cand["side"]
     opp = cand.get("opponent") or ""
-    ev_flags = [f for f in ctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f)]
-    news = ctx.get("event_news", [])
+    cctx = cand.get("ctx") if isinstance(cand.get("ctx"), dict) else ctx
+    ev_flags = [f for f in cctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f)]
+    news = cctx.get("event_news", [])
+    if not news:
+        # fall back to the sport news list scoped to this event's teams
+        _teams = [t for t in str(cand.get("event_label") or cand.get("_teams") or "").split(" vs ") if t]
+        news = [n for n in (cctx.get("news_items") or []) if any(t in (n.get("headline") or n.get("title") or "") for t in _teams)]
     sents = []
     if ev_flags:
         sents.append(f"{st} is hit by {len(ev_flags)} injury/availability flag(s) ({ev_flags[0].split(': ',1)[-1]}); the opponent side carries none of those.")
@@ -78,7 +83,9 @@ def event_summary(cand: dict, ctx: dict) -> str:
         sents.append(f"Taking {st} ML at {cand['price']:+.0f}: model win {cand['model_prob']:.0%} vs market {cand['implied']:.0%}, edge {cand['edge']:+.1%}.")
     if not sents:
         sents.append(f"{st} at {cand['price']:+.0f}: model {cand['model_prob']:.0%} vs market {cand['implied']:.0%} (edge {cand['edge']:+.1%}).")
-    # matchup context: opponent's external def rating and our streak, when available
+    # matchup context: opponent's external def rating and our form/streak — prefer the
+    # candidate's own per-side ctx (totals sides carry side_team=Over, so team_history keyed
+    # by team name misses; _side_form/_side_streak are computed per side in score_slate)
     _th = cand.get("team_history") or {}
     _sth = _th.get(st) or {}
     _bits = []
@@ -86,9 +93,14 @@ def event_summary(cand: dict, ctx: dict) -> str:
     if _opp_dr is not None:
         _src = (_th.get(opp) or {}).get("def_rating_src", "")
         _bits.append(f"opp def {_opp_dr:.2f}" + (f" ({_src})" if _src else ""))
-    _sk = _sth.get("streak")
+    _sk = _sth.get("streak") or cctx.get("streak")
     if _sk:
         _bits.append(f"{'W' if _sk > 0 else 'L'}{abs(_sk)} streak")
+    _form = _sth.get("last10_win_pct")
+    if _form is None:
+        _form = cctx.get("form")
+    if _form is not None:
+        _bits.append(f"L10 {_form:.0%}")
     if _bits:
         sents.append("; ".join(_bits) + ".")
     return " ".join(sents[:3])
