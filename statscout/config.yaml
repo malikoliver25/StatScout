@@ -30,7 +30,7 @@ leagues:
   - americanfootball_nfl
   - icehockey_nhl
   - basketball_ncaab
-  - americanfootball_ncaaf
+  # - americanfootball_ncaaf  # EXCLUDED 2026-11-30: 0W-13L (-13u) in the ledger — every pick lost, CLV +0.12 says the market was right. Re-add when its CLV turns positive.
   - basketball_wnba
   - baseball_mlb
 live_odds_cap: 9  # was 3 — eu CLV leak fixed, so in-play refresh can cover 3 sports/run post-Dec-1 reset
