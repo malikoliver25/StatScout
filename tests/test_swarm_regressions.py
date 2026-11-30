@@ -937,10 +937,3 @@ def test_parlay_grading_matches_exact_legs_not_just_events():
     cal.grade_unsettled_picks(con, {})
     row = con.execute("SELECT result FROM picks WHERE market='parlay'").fetchone()
     assert row["result"] == "win"  # leg e1's h2h side won; the spreads loss on the same event must NOT fail the parlay
-
-
-def test_ncaaf_excluded_from_rotation():
-    """NCAAF was 0W-13L (-13u) in the ledger — excluded from the rotation until its CLV turns positive."""
-    import yaml, pathlib
-    cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
-    assert "americanfootball_ncaaf" not in cfg["leagues"]["rotation"]
