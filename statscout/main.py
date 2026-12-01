@@ -2189,7 +2189,22 @@ def run(cfg, notify=True):
             _best[k] = p
     prop_cands = list(_best.values())
     _prop_key = (lambda p: (p["edge"], p["model_prob"])) if rank_by == "edge" else (lambda p: (p["model_prob"], p["edge"]))
-    dfs = sorted(prop_cands, key=_prop_key, reverse=True)[:10]  # cap 10, but fewer is fine — never pad; one best prop per player/market/line
+    # Per-player cap: one prop per player by default — Ja Morant REB 3.5 and REB 2.5 are the SAME
+    # bet (correlated), so keep only his best and free the slot for another player's prop.
+    _per_player = cfg.get("max_props_per_player", 1)
+    _ranked = sorted(prop_cands, key=_prop_key, reverse=True)
+    _seen_players = {}
+    _picked = []
+    for p in _ranked:
+        _pn = (p.get("prop_player") or p.get("side") or "").lower()
+        if _per_player and _pn:
+            if _seen_players.get(_pn, 0) >= _per_player:
+                continue
+            _seen_players[_pn] = _seen_players.get(_pn, 0) + 1
+        _picked.append(p)
+        if len(_picked) >= 10:
+            break
+    dfs = _picked  # cap 10, per-player cap applied, never pad
     # Alternate prop lines for the top DFS props: the /events/{id}/odds endpoint with the prop's
     # own market key returns alternate points (Over 24.5 vs 25.5 vs 26.5...) — key-number shopping
     # for CLV. 3cr per event; capped by prop_alt_lines_cap and the day-remainder guard like alt lines.
