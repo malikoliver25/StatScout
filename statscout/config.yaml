@@ -71,7 +71,7 @@ pinnacle_cadence_min: 30
 pinnacle_pregame_min: 10
 pinnacle_region: eu
 props_min_edge: 0.03  # reverted: 0 graded prop picks exist, so raising this was untested; prop model caps ~0.58. Revisit after Dec 1 when props actually ship and grade.
-props_min_model_prob: 0.51  # 2026-12-01: prop model now has full ctx (gamelog/stddev, MIN bump, per-sport injuries/news/pace, own-injury hard-zero) — floors back to ledger-derived values
+props_min_model_prob: 0.56  # raised 2026-12-01 per user: prop model_prob caps ~0.58 (matchup-only weight, context/roster/market default 0.5 dilute it), so 0.56 admits only near-max-confidence props. Game-pick ledger: 0.56-0.60 band = 50% win / +0.81u (n=4), 0.60+ = 53.8% / +0.49u (n=13) vs 0.50-0.56 = 42.3% / +5.03u on n=26 — small-sample, revisit once prop_picks grades n>=30. Edge gate stays 0.03: edge bands show 0.05-0.12 = 50-57% win, 0.12+ = 35.9% win / -6.89u (n=39), i.e. big-edge game picks were losers — do NOT raise edge yet.
 props_off_sports: []  # 2026-12-01: basketball fade REMOVED per user — context wiring (e42e8ea) addresses the Nov 30 failure modes (LaVine DNP voids via prop-player-out filter, Fears direction via MIN bump + variance). Re-fade per league if the graded prop ledger goes negative.
 rank_by: win_prob
 sport_backfill_budget: 30

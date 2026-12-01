@@ -2135,6 +2135,15 @@ def run(cfg, notify=True):
     # side-unknown props (ESPN fallback "O/U"): model stays 0.5, so edge = 0.5 - implied clears
     # the floor on any longshot price — artifact edge, not value. Drop them from pick contention.
     prop_cands = [p for p in prop_cands if (p.get("prop_side") or "").lower() not in ("o/u", "")]
+    # calibrate prop model_prob against the graded prop ledger (same transform as game picks) —
+    # props grade from prop_picks, so calibrate() falls back to the game-pick ledger bins when the
+    # prop ledger is thin; edge/EV recompute from the calibrated prob
+    _prop_cal = []
+    for p in prop_cands:
+        _mp = calibrate.calibrate(db, p["model_prob"])
+        _pr = p.get("best_price") or p["price"]
+        _prop_cal.append(dict(p, model_prob=_mp, edge=_mp - p["implied"], ev=om.ev_per_unit(_mp, _pr)))
+    prop_cands = _prop_cal
     _off_sports = set(cfg.get("props_off_sports") or [])
     if _off_sports:
         _n0 = len(prop_cands)
