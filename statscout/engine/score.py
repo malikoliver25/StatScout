@@ -135,6 +135,22 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if _xg and stat_key == "SOCCER_GOALS" and side in ("over", "under", "o/u"):
             # anytime-goal scorer markets price ~P(score) directly; xG/game of 0.5+ is an elite rate
             base += 0.10 * max(-1.0, min(1.0, (_xg - 0.30) / 0.30)) * (1 if side in ("over", "o/u") else -1)
+        # NFL game script: heavy favorite (-7+) tends run-heavy (RB volume up, pass volume down);
+        # big underdog (+7+) is forced to pass — QB/WR volume up, RB down. Uses the event's main spread.
+        _gs = game.get("game_spread")
+        if _gs is not None and stat_key in ("REC", "TD", "RUSH_YDS", "PASS_YDS", "RUSH_ATT"):
+            _fav = -float(_gs)  # home perspective; prop team side resolved below
+            _pt = _normalize_team(game.get("prop_team") or str(game.get("teams", "")).split(" vs ")[0])
+            _is_home = _pt == _normalize_team(str(game.get("home_team") or ""))
+            if _is_home:
+                _script = -_fav  # home fav (spread<0) -> run script for home
+            else:
+                _script = _fav
+            _dir = 1 if stat_key in ("REC", "TD", "PASS_YDS") else -1  # pass-heavy helps pass props, hurts RB
+            base += 0.05 * max(-1.0, min(1.0, _script / 7.0)) * _dir * (1 if side == "over" else -1)
+        # high-variance markets (STL/BLK/3PM): model baseline is less reliable — shrink toward 0.5
+        if stat_key in ("STL", "BLK", "3PM"):
+            base -= (base - 0.5) * 0.3  # shrink 30% toward even-money
         # NHL: per-60 rate vs line (skater stats from api.nhle.com carry TOI + rates)
         _toi = pstats.get("TOI")
         if _toi and avg is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "PTS"):

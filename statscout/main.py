@@ -360,6 +360,14 @@ def _build_sides(ev, cfg):
             _extra = set(cfg.get("extra_markets", {}).get(ev.get("sport") or ev.get("sport_key") or "", ()))
             if m["key"] not in ("h2h", "spreads", "totals", "team_totals") and m["key"] not in _extra and not (is_prop and ev.get("live")):
                 continue  # v1 scope: ML/spread/total/team-total + config extra_markets (period markets) + in-play player props only
+            if m["key"] == "spreads":
+                for _o in m.get("outcomes", []):
+                    if ev.get("home_team") and _o.get("name") == ev.get("home_team") and _o.get("point") is not None:
+                        ev.setdefault("game", {})["game_spread"] = _o["point"]  # negative = home fav
+            elif m["key"] == "totals":
+                for _o in m.get("outcomes", []):
+                    if "over" in str(_o.get("name", "")).lower() and _o.get("point") is not None:
+                        ev.setdefault("game", {})["game_total"] = _o["point"]
             for out in m.get("outcomes", []):
                 name = out["name"]
                 if "spreads" in m["key"]:
@@ -1759,6 +1767,11 @@ def run(cfg, notify=True):
                 prop_cands.extend(sc)
                 continue
             ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {}), "player_gamelog": _gamelog_by_sport.get(w["sport"], {}), "absence_delta": _absence_by_sport.get(w["sport"], {}), "team_history": _team_history(w["sport"])}, "sides": []}
+            for _mc in (cands if isinstance(cands, list) else []):
+                if _mc.get("event_id") == w.get("event") and _mc.get("market") == "spreads" and _mc.get("point") is not None:
+                    ev.setdefault("game", {})["game_spread"] = _mc["point"]
+                if _mc.get("event_id") == w.get("event") and _mc.get("market") == "totals" and _mc.get("point") is not None:
+                    ev.setdefault("game", {})["game_total"] = _mc["point"]
             w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)
             if w_espn_id and w_espn_id in _live_espn_by_sport.get(w["sport"], []):
                 ev["game"]["live_stats"] = _live_stats_by_sport.get(w["sport"], {})
