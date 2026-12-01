@@ -1774,6 +1774,9 @@ def run(cfg, notify=True):
                     ev.setdefault("game", {})["game_spread"] = _mc["point"]
                 if _mc.get("event_id") == w.get("event") and _mc.get("market") == "totals" and _mc.get("point") is not None:
                     ev.setdefault("game", {})["game_total"] = _mc["point"]
+            _cev_ev = next((e for e in events if e.get("id") == w.get("event")), None) if events else None
+            if _cev_ev and _cev_ev.get("game", {}).get("weather"):
+                ev.setdefault("game", {})["weather"] = _cev_ev["game"]["weather"]
             w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)
             if w_espn_id and w_espn_id in _live_espn_by_sport.get(w["sport"], []):
                 ev["game"]["live_stats"] = _live_stats_by_sport.get(w["sport"], {})

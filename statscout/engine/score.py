@@ -160,6 +160,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # high-variance markets (STL/BLK/3PM): model baseline is less reliable — shrink toward 0.5
         if stat_key in ("STL", "BLK", "3PM"):
             base -= (base - 0.5) * 0.3  # shrink 30% toward even-money
+        # weather on props: wind kills passing volume (NFL) and long kicks; cold shrinks ball props (NFL/MLB)
+        _wx = game.get("weather") or {}
+        _wind = _wx.get("wind_mph")
+        if _wind is not None and sport in ("americanfootball_nfl", "americanfootball_ncaaf") and stat_key in ("PASS_YDS", "REC", "REC_YDS", "TD"):
+            if _wind >= 15:
+                base -= 0.06 * (1 if side == "over" else -1)
+            elif _wind >= 10:
+                base -= 0.03 * (1 if side == "over" else -1)
+        _temp = _wx.get("temp")
+        if _temp is not None and _temp < 32 and stat_key in ("REC_YDS", "PASS_YDS", "RUSH_YDS", "HITS", "TB") and sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
+            base -= 0.03 * (1 if side == "over" else -1)  # frozen ball = fewer yards/hits
         # NHL: per-60 rate vs line (skater stats from api.nhle.com carry TOI + rates)
         _toi = pstats.get("TOI")
         if _toi and avg is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "PTS"):
@@ -246,6 +257,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _scr = sum(1 for _, kind, _ in _nh if kind == "script")
             if _scr and stat_key in ("PTS", "REC", "RUSH_YDS", "REC_YDS", "SHOTS", "GOALS"):
                 base += 0.03 * min(_scr, 2) * (1 if side == "over" else -1)
+        # public fade on props: prop public % is keyed by side ("Over"/"Under") — if >=75% of
+        # tickets are on the OTHER side and our point hasn't moved, the sharp side is ours
+        _ppmap = (ctx.get("public_betting_pct") or {}).get(game.get("event_id")) or {}
+        _pside = "Over" if side == "over" else ("Under" if side == "under" else "")
+        if _pside and _ppmap.get(_pside) is not None:
+            _pub = _ppmap[_pside]
+            if _pub <= 0.25:
+                base += 0.04 * (1 if side == "over" else -1)  # we're on the unpopular side = potential value
+            elif _pub >= 0.75:
+                base -= 0.04 * (1 if side == "over" else -1)  # fading the crowd
         # live in-play props: adjust by the player's CURRENT game stat vs the line, weighted by
         # how much of the game is left (a 0 with 2 minutes left in Q4 is a real signal, not noise)
         live = (game.get("live_stats") or {}).get(game.get("prop_player", "").lower())
@@ -869,6 +890,10 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["sport"] = ev.get("sport") or ev.get("sport_key", "")
             side_game["weather"] = game.get("weather") or ev.get("game", {}).get("weather") or {}
             side_game["altitude_ft"] = game.get("altitude_ft") or ev.get("game", {}).get("altitude_ft") or 0
+            side_game["game_spread"] = game.get("game_spread") or ev.get("game", {}).get("game_spread")
+            side_game["game_total"] = game.get("game_total") or ev.get("game", {}).get("game_total")
+            side_game["home_team"] = ev.get("home_team") or game.get("home_team") or ""
+            side_game["away_team"] = ev.get("away_team") or game.get("away_team") or ""
             side_game["umpire_impact"] = game.get("umpire_impact") or ev.get("game", {}).get("umpire_impact")
             side_game["side_role"] = side.get("side_role", "")
             side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
