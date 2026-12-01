@@ -13,6 +13,71 @@ def mlb_schedule(date):
     return _get(f"https://statsapi.mlb.com/api/v1/schedule?sportId=1&date={date}")
 
 
+_LINEUP_CACHE = {}
+
+
+def mlb_lineups(date):
+    """Map normalized 'first last' -> batting order spot (1-9) for a date, from the free
+    statsapi schedule (lineups endpoint per game). ONE schedule call + one lineups call per game,
+    cached 6h. Leadoff/2-hole get ~0.5 more PA/game than 8-9 — the dominant HITS/TB variable.
+    Returns {player: {"spot": int, "team": abbr}}. {} on failure."""
+    import time as _t, datetime as _dt
+    d = date or _dt.date.today().strftime("%Y-%m-%d")
+    cached = _LINEUP_CACHE.get(d)
+    if cached and _t.time() - cached[0] < 21600:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"mlb_lineups:{d}", 21600)
+        if pv:
+            _LINEUP_CACHE[d] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        sched = _get(f"https://statsapi.mlb.com/api/v1/schedule?sportId=1&date={d}&hydrate=team,linescore") or {}
+        games = [g for day in (sched.get("dates") or []) for g in day.get("games") or []]
+        from concurrent.futures import ThreadPoolExecutor as _TPE
+        def _one(g):
+            res = {}
+            try:
+                lu = _get(f"https://statsapi.mlb.com/api/v1/game/{g['gamePk']}/linescore") or {}
+                for side in ("home", "away"):
+                    for p in ((lu.get("teams") or {}).get(side) or {}).get("battingOrder", []) or []:
+                        # battingOrder is a list of player IDs — resolve via schedule's teams? Use game feed instead:
+                        pass
+                # linescore doesn't carry names; use the boxscore for names+order
+                bx = _get(f"https://statsapi.mlb.com/api/v1/game/{g['gamePk']}/boxscore") or {}
+                for side in ("home", "away"):
+                    t = (bx.get("teams") or {}).get(side) or {}
+                    abbr = (t.get("team") or {}).get("abbreviation", "")
+                    for pid, p in (t.get("players") or {}).items():
+                        bo = p.get("battingOrder")
+                        nm = (p.get("person") or {}).get("fullName", "")
+                        if bo and nm:
+                            try:
+                                res[nm.lower()] = {"spot": int(str(bo).replace("th", "").replace("st", "").replace("nd", "").replace("rd", "")), "team": abbr}
+                            except ValueError:
+                                pass
+            except Exception:
+                pass
+            return res
+        with _TPE(max_workers=6) as ex:
+            for r in ex.map(_one, games[:20]):  # cap 20 games/day
+                out.update(r)
+        _LINEUP_CACHE[d] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            if out:
+                _dbmod.cache_set(None, f"mlb_lineups:{d}", out)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return out
+
+
 
 
 def nhl_scoreboard(date):
@@ -1049,7 +1114,7 @@ def nfl_player_receiving(season=2026):
         return cached[1]
     try:
         from .. import db as _dbmod
-        pv = _dbmod.cache_get(None, f"nfl_rec:{season}", 43200)
+        pv = _dbmod.cache_get(None, f"nfl_rec:v2:{season}", 43200)
         if pv:
             _NFL_REC_CACHE[season] = (_t.time(), pv)
             return pv
@@ -1063,22 +1128,33 @@ def nfl_player_receiving(season=2026):
         agg = {}
         games = {}
         for row in _csv.DictReader(_io.StringIO(raw)):
-            if row.get("play_type") != "pass" or row.get("complete_pass") != "1":
-                # count targets on incomplete too: use 'pass_attempt' with receiver_player_name
-                if row.get("play_type") != "pass":
-                    continue
-            name = (row.get("receiver_player_name") or "").strip()
+            if row.get("play_type") not in ("pass", "run"):
+                continue
+            # rusher on run plays, receiver on pass plays
+            name = (row.get("receiver_player_name") or row.get("rusher_player_name") or "").strip()
             if not name:
                 continue
             rec = 1 if row.get("complete_pass") == "1" else 0
-            yds = float(row.get("yards_gained") or 0) if rec else 0.0
+            yds = float(row.get("yards_gained") or 0) if (rec or row.get("play_type") == "run") else 0.0
             air = float(row.get("air_yards") or 0) if row.get("air_yards") not in (None, "") else 0.0
             gid = row.get("game_id")
-            a = agg.setdefault(name.lower(), {"TGT": 0, "REC": 0, "REC_YDS": 0.0, "AIR_YDS": 0.0})
-            a["TGT"] += 1
-            a["REC"] += rec
-            a["REC_YDS"] += yds
-            a["AIR_YDS"] += air
+            # red zone = inside the opponent 20 (yardline_100 = yards to opponent goal line)
+            yl = row.get("yardline_100")
+            try:
+                in_rz = yl not in (None, "") and float(yl) <= 20
+            except ValueError:
+                in_rz = False
+            td = 1 if row.get("touchdown") == "1" else 0
+            a = agg.setdefault(name.lower(), {"TGT": 0, "REC": 0, "REC_YDS": 0.0, "AIR_YDS": 0.0, "RZ_TGT": 0, "RZ_TD": 0})
+            if row.get("play_type") == "pass":
+                a["TGT"] += 1
+                a["REC"] += rec
+                a["REC_YDS"] += yds
+                a["AIR_YDS"] += air
+            if in_rz:
+                if row.get("play_type") == "pass":
+                    a["RZ_TGT"] += 1
+                a["RZ_TD"] += td
             games.setdefault(name.lower(), set()).add(gid)
         out = {}
         for n, a in agg.items():
@@ -1088,7 +1164,7 @@ def nfl_player_receiving(season=2026):
         try:
             from .. import db as _dbmod
             if out:
-                _dbmod.cache_set(None, f"nfl_rec:{season}", out)
+                _dbmod.cache_set(None, f"nfl_rec:v2:{season}", out)
         except Exception:
             pass
         return out

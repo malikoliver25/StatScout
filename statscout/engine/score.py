@@ -120,10 +120,19 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _tgt = pstats.get("TGT")
             if _tgt and stat_key == "REC" and pt is not None and side in ("over", "under"):
                 base += 0.10 * max(-1.0, min(1.0, (_tgt - pt) / 3.0)) * (1 if side == "over" else -1)
+            # NFL red-zone share: RZ_TD/game is the sharpest anytime-TD signal — a goal-line back
+            # with 0.3 RZ TDs/game is a strong anytime-TD play even on a modest target count
+            _rztd = pstats.get("RZ_TD")
+            if _rztd and stat_key == "TD" and side in ("over", "under", "o/u"):
+                base += 0.12 * max(-1.0, min(1.0, (_rztd - 0.15) / 0.25)) * (1 if side in ("over", "o/u") else -1)  # 0.4 RZ TD/g -> +0.12
         # MLB Baseball Savant: xwOBA vs league avg drives HITS/TB; barrel% drives HR; K% drives pitcher Ks
         _xw = pstats.get("xwoba")
         if _xw and stat_key in ("HITS", "TB") and pt is not None and side in ("over", "under"):
             base += 0.08 * max(-1.0, min(1.0, (_xw - 0.320) / 0.06)) * (1 if side == "over" else -1)  # .350 xwOBA -> +0.04
+        # MLB lineup spot: leadoff/2-hole bat ~0.5-0.7 more PA/game than 8/9 — dominant for HITS/TB
+        _spot = pstats.get("LINEUP_SPOT")
+        if _spot and stat_key in ("HITS", "TB") and side in ("over", "under"):
+            base += 0.08 * max(-1.0, min(1.0, (5.0 - _spot) / 4.0)) * (1 if side == "over" else -1)  # spot 1 -> +0.08, spot 9 -> -0.08
         _brl = pstats.get("barrel_pct")
         if _brl and stat_key == "HR" and pt is not None and side in ("over", "under"):
             base += 0.10 * max(-1.0, min(1.0, (_brl - 8.0) / 10.0)) * (1 if side == "over" else -1)  # 18% barrel -> +0.10

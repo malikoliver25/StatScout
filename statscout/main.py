@@ -102,6 +102,8 @@ def _player_stats(sport):
                 out.setdefault(name, {}).update(st)
             for name, st in (_la4.savant_pitcher_pct(2026) or {}).items():
                 out.setdefault(name, {}).update(st)
+            for name, st in (_la4.mlb_lineups() or {}).items():
+                out.setdefault(name, {}).update({"LINEUP_SPOT": st["spot"]})
         return out
     except Exception:
         return {}
