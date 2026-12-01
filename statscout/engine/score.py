@@ -145,9 +145,20 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if _std and avg and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC"):
             cv = _std / max(avg, 1e-6)  # coefficient of variation
             base -= 0.05 * max(-1.0, min(1.0, (cv - 0.35) * 3.0)) * (1 if side == "under" else -1)  # high-variance -> under prob down
-        # 3) teammate usage vacuum: more teammates out = more usage for this player
-        if out_w > 0:
-            base += 0.02 * min(out_w, 3) * (1 if side == "over" else -1)
+        # 3) teammate usage vacuum: base bump per teammate out, PLUS measured per-pair absence
+        #    deltas — if this player historically scores +4 PTS without teammate T and T is Out,
+        #    add that delta (scaled to a prob shift). This is the sharpest prop edge available.
+        _abs = (game.get("absence_delta") or {}).get(game.get("prop_player", "").lower()) or {}
+        _vac = 0.0
+        for f in team_flags:
+            _tm = _normalize_team(f.split(":")[-1].split("(")[0].strip())
+            _vac += 0.02
+            _d = _abs.get(_tm) or {}
+            _delta = _d.get("delta")
+            if _delta and stat_key == "PTS" and side in ("over", "under"):
+                _vac += 0.03 * max(-1.0, min(1.0, _delta / 4.0))  # +4 PTS absence bump -> +0.03 prob
+        if _vac:
+            base += min(_vac, 0.12) * (1 if side == "over" else -1)
         # 4) opponent pace (basketball): faster game = more possessions = higher counting stats
         _pace = _opp_hist.get("pace")
         if _pace is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):

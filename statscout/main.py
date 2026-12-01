@@ -212,6 +212,76 @@ def _player_gamelog(sport, n=10):
         pass
     return out
 
+def _teammate_absence_delta(sport, n=20):
+    """{player_lower: {teammate_lower: {'with': avg, 'without': avg, 'n_without': k, 'delta': d}}}
+    — how each player's per-game stat changes when a key teammate is DNP. From free boxscores
+    (each box flags _dnp per player), cached 12h. Feeds the usage-vacuum prop signal: if Player X
+    averages +4 PTS without their PG, an Over is sharper when that PG is Out. Only pairs with
+    k>=3 absence games are kept (noise floor)."""
+    from statscout.fetch import espn as _e
+    cache_key = f"absence_delta:{sport}:{n}"
+    try:
+        pv = dbmod.cache_get(None, cache_key, 43200)
+        if pv is not None:
+            return pv
+    except Exception:
+        pass
+    import datetime as _dt
+    out = {}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        ev_ids = []
+        for off in range(0, 25):
+            d = (_dt.date.today() - _dt.timedelta(days=off)).strftime("%Y%m%d")
+            sb = _e.scoreboard(sport, d) or {}
+            for ev in sb.get("events", []):
+                comp = (ev.get("competitions") or [{}])[0]
+                st = comp.get("status") or {}
+                if (st.get("type") or {}).get("state") == "post":
+                    ev_ids.append(ev.get("id"))
+            if len(ev_ids) >= 50:
+                break
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, ev_ids[:50]))
+        # per game: split players into played vs dnp; accumulate each played player's stats
+        # split by whether each OTHER regular was absent
+        pair_stats = {}  # (player, teammate) -> {"with": [pts...], "without": [pts...]}
+        for box in boxes:
+            players = [(p, s) for p, s in box.items() if not s.get("_dnp")]
+            dnps = {p for p, s in box.items() if s.get("_dnp")}
+            if not dnps or len(players) < 5:
+                continue
+            for pname, pstat in players:
+                for tm in dnps:
+                    if tm == pname:
+                        continue
+                    pts = pstat.get("PTS")
+                    if pts is None:
+                        continue
+                    k = (pname, tm)
+                    pair_stats.setdefault(k, {"with": [], "without": []})
+                    pair_stats[k]["without" if tm in dnps else "with"].append(float(pts))
+        for (pname, tm), d in pair_stats.items():
+            wo = d["without"]
+            if len(wo) < 3:
+                continue
+            with_avg = sum(d["with"]) / len(d["with"]) if d["with"] else None
+            without_avg = sum(wo) / len(wo)
+            delta = (without_avg - with_avg) if with_avg is not None else None
+            out.setdefault(pname, {})[tm] = {
+                "with": round(with_avg, 2) if with_avg is not None else None,
+                "without": round(without_avg, 2),
+                "n_without": len(wo),
+                "delta": round(delta, 2) if delta is not None else None,
+            }
+    except Exception:
+        pass
+    try:
+        dbmod.cache_set(None, cache_key, out)
+    except Exception:
+        pass
+    return out
+
 
 def _live_stats(sport, espn_event_ids):
     """For in-play events: {player_name_lower: {PTS/REB/AST current-game totals, frac_left}} from
@@ -632,6 +702,10 @@ def run(cfg, notify=True):
     for w0 in cfg.get("watchlist_events", []):
         if w0.get("sport") and w0["sport"] not in _gamelog_by_sport:
             _gamelog_by_sport[w0["sport"]] = _player_gamelog(w0["sport"])  # per-game lines + stddev, 6h cached
+    _absence_by_sport = {}
+    for w0 in cfg.get("watchlist_events", []):
+        if w0.get("sport") and w0["sport"] not in _absence_by_sport:
+            _absence_by_sport[w0["sport"]] = _teammate_absence_delta(w0["sport"])  # usage-vacuum deltas, 12h cached
     # per-sport ctx: the slate loop overwrites `ctx` per league; keep each league's fully-fetched
     # ctx (injuries/news/weather/team_history) so the watchlist prop loop scores props with the
     # RIGHT league's context instead of whichever sport ran last.
@@ -1647,7 +1721,7 @@ def run(cfg, notify=True):
                     c["source"] = "espn"
                 prop_cands.extend(sc)
                 continue
-            ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {}), "player_gamelog": _gamelog_by_sport.get(w["sport"], {}), "team_history": _team_history(w["sport"])}, "sides": []}
+            ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {}), "player_gamelog": _gamelog_by_sport.get(w["sport"], {}), "absence_delta": _absence_by_sport.get(w["sport"], {}), "team_history": _team_history(w["sport"])}, "sides": []}
             w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)
             if w_espn_id and w_espn_id in _live_espn_by_sport.get(w["sport"], []):
                 ev["game"]["live_stats"] = _live_stats_by_sport.get(w["sport"], {})
