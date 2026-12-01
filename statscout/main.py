@@ -1531,7 +1531,7 @@ def run(cfg, notify=True):
             try:
                 # inPlay rejects player_* markets (422) — team markets only; live props come from
                 # the watchlist's per-event call on in-play events instead
-                live = odds_api.live_odds(db, sport, budget=budget - live_spent, credits=min(3, live_cap - live_spent))
+                live = odds_api.live_odds(db, sport, bookmakers=cfg["bookmakers"], budget=budget - live_spent, credits=min(3, live_cap - live_spent))  # my_books only — unfiltered live call ingested bovada/betus/etc rows nobody reads
                 if live:
                     for le in live:
                         le["live"] = True
