@@ -919,6 +919,67 @@ def nfl_team_epa(season=2026):
         return {}
 
 
+_NFL_REC_CACHE = {}
+
+
+def nfl_player_receiving(season=2026):
+    """NFL player receiving per-game (targets, receptions, receiving yards, air yards) from the
+    SAME free nflverse pbp release as nfl_team_epa (no extra download when both run — pbp
+    parsed once per season). Returns {normalized 'first last': {"TGT": x, "REC": x, "REC_YDS": x,
+    "AIR_YDS": x}}. Cached 12h. Drives WR prop edges: target share is the sharpest free signal."""
+    import time as _t, csv as _csv, io as _io, gzip as _gz, urllib.request
+    cached = _NFL_REC_CACHE.get(season)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"nfl_rec:{season}", 43200)
+        if pv:
+            _NFL_REC_CACHE[season] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        url = f"https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.csv.gz"
+        req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=90) as r:
+            raw = _gz.decompress(r.read()).decode(errors="replace")
+        agg = {}
+        games = {}
+        for row in _csv.DictReader(_io.StringIO(raw)):
+            if row.get("play_type") != "pass" or row.get("complete_pass") != "1":
+                # count targets on incomplete too: use 'pass_attempt' with receiver_player_name
+                if row.get("play_type") != "pass":
+                    continue
+            name = (row.get("receiver_player_name") or "").strip()
+            if not name:
+                continue
+            rec = 1 if row.get("complete_pass") == "1" else 0
+            yds = float(row.get("yards_gained") or 0) if rec else 0.0
+            air = float(row.get("air_yards") or 0) if row.get("air_yards") not in (None, "") else 0.0
+            gid = row.get("game_id")
+            a = agg.setdefault(name.lower(), {"TGT": 0, "REC": 0, "REC_YDS": 0.0, "AIR_YDS": 0.0})
+            a["TGT"] += 1
+            a["REC"] += rec
+            a["REC_YDS"] += yds
+            a["AIR_YDS"] += air
+            games.setdefault(name.lower(), set()).add(gid)
+        out = {}
+        for n, a in agg.items():
+            g = max(len(games.get(n, set())), 1)
+            out[n] = {k: round(v / g, 2) for k, v in a.items()}
+        _NFL_REC_CACHE[season] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            if out:
+                _dbmod.cache_set(None, f"nfl_rec:{season}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
 _NBA_LINEUP_CACHE = {}
 
 

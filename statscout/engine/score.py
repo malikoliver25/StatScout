@@ -112,12 +112,26 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _usg = pstats.get("usage")
             if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
                 base += 0.05 * max(-1.0, min(1.0, (_usg - 0.20) / 0.10)) * (1 if side == "over" else -1)  # usg 0.30 -> +0.05 over
+            # NFL: target share — TGT/game vs the REC line directly (a 9-target WR on a 6.5 line
+            # is a strong over; the market prices yards more than volume)
+            _tgt = pstats.get("TGT")
+            if _tgt and stat_key == "REC" and pt is not None and side in ("over", "under"):
+                base += 0.10 * max(-1.0, min(1.0, (_tgt - pt) / 3.0)) * (1 if side == "over" else -1)
         # NHL: per-60 rate vs line (skater stats from api.nhle.com carry TOI + rates)
         _toi = pstats.get("TOI")
         if _toi and avg is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "PTS"):
             _per60 = avg * 60.0 / max(_toi, 1.0)
             _line_per60 = pt * 60.0 / max(_toi, 1.0)
             base += 0.08 * max(-1.0, min(1.0, (_per60 - _line_per60) / 2.0)) * (1 if side == "over" else -1)
+        # rest into the prop: back-to-back (0 rest) drags counting stats, 3+ days fresh helps
+        _teams_s = str(game.get("teams", ""))
+        _pt_team = game.get("prop_team") or _teams_s.split(" vs ")[0].strip()
+        _rd = game.get("rest_home_team") if _normalize_team(_pt_team) == _normalize_team(str(game.get("home_team") or "")) else game.get("rest_away_team")
+        if _rd is not None and pt is not None and side in ("over", "under") and stat_key:
+            if _rd == 0:
+                base -= 0.04 * (1 if side == "over" else -1)
+            elif _rd >= 3:
+                base += 0.03 * (1 if side == "over" else -1)
         # last-5-games form vs season average (heater/slump): blend 60% season + 40% last5
         last5 = (game.get("player_last5") or {}).get(game.get("prop_player", "").lower()) or {}
         l5 = last5.get(stat_key) if stat_key else None
@@ -182,9 +196,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # 5) news sentiment on the player's team: negative headlines (injury/controversy) -> slight down
         _nh = [n for n in (ctx.get("news_hits") or []) if _me and _me in _normalize_team(str(n[0]))]
         if _nh:
-            _neg = sum(1 for _, kind, _ in _nh if kind in ("out", "injury", "trade", "controversy"))
+            _neg = sum(2 if kind == "out_late" else 1 for _, kind, _ in _nh if kind in ("out", "out_late", "injury", "trade", "controversy"))
             if _neg:
-                base -= 0.03 * min(_neg, 3) * (1 if side == "over" else -1)
+                base -= 0.03 * min(_neg, 4) * (1 if side == "over" else -1)
             # script news (run-heavy, bell-cow, up-tempo): volume props lean over
             _scr = sum(1 for _, kind, _ in _nh if kind == "script")
             if _scr and stat_key in ("PTS", "REC", "RUSH_YDS", "REC_YDS", "SHOTS", "GOALS"):
@@ -559,6 +573,15 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                 open_point = opener["point"]
         except Exception:
             pass
+    # player props: the POINT moved since open (price moves are just vig on props) —
+    # line moved down toward an Over = sharp money on Over; up = sharp on Under
+    if market.startswith("player_") and open_point is not None and latest_point is not None:
+        _pm = float(latest_point) - float(open_point)
+        _ps = str(game.get("prop_side") or "").lower()
+        if _ps in ("over", "o"):
+            score += max(-0.08, min(0.08, -_pm * 0.04))  # line down = over sharper
+        elif _ps in ("under", "u"):
+            score += max(-0.08, min(0.08, _pm * 0.04))
 
     # also check Pinnacle close as sharp reference (gap fix 6)
     pinnacle_close_price = None

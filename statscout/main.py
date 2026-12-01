@@ -89,6 +89,12 @@ def _player_stats(sport):
             from .engine.calibrate import _normalize_team as _nt
             for name, st in (_la2.torvik_player_advanced() or {}).items():
                 out.setdefault(name, {}).update({"usage": st["usage"], "ortg": st["ortg"], "drtg": st["drtg"], "school": st.get("school", "")})
+        if sport == "americanfootball_nfl":
+            # nflverse pbp receiving per-game (TGT/REC/REC_YDS/AIR_YDS) — target share is the
+            # sharpest free WR prop signal; merged over ESPN's basic stats
+            from statscout.fetch import league_apis as _la3
+            for name, st in (_la3.nfl_player_receiving(2026) or {}).items():
+                out.setdefault(name, {}).update(st)
         return out
     except Exception:
         return {}
@@ -1298,6 +1304,10 @@ def run(cfg, notify=True):
                 continue
             if OUT_RE.search(title):
                 tl = title.lower()
+                # timing tier: a "ruled out" headline <1h old is a late scratch (sharp, market hasn't
+                # fully repriced) — weight it as "out_late"; 1-6h old stays plain "out"
+                _age_h = (now.timestamp() - pub_ts) / 3600.0 if pub_ts else 99
+                _kind = "out_late" if _age_h < 1.0 else "out"
                 for ev in events:
                     # match full team name OR its nickname as a whole word — a Lakers post
                     # must not attach to a Clippers event, but 'Lakers' should match 'Los Angeles Lakers'
@@ -1306,7 +1316,7 @@ def run(cfg, notify=True):
                             continue
                         nick = t.lower().split()[-1]
                         if t.lower() in tl or (len(nick) >= 5 and _re.search(r"\b" + _re.escape(nick) + r"\b", tl)):
-                            ctx["news_hits"].append((t, "out", pub_ts))
+                            ctx["news_hits"].append((t, _kind, pub_ts))
                             break
             # run-script / tempo keywords -> "script" hit: football RB/OL news and basketball
             # pace talk shift game-script expectations (props lean on volume)
