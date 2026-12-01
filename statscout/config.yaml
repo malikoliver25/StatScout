@@ -156,3 +156,11 @@ weights:
   context: 0.23512968230375747
   roster_news: 0.20596927367977663
   market_clv: 0.2071629988834547
+  # prop-specific weights: the prop branch puts ALL signal in matchup and leaves the other
+  # categories at 0.5, capping model_prob at ~0.58. Give roster_news (injuries/news) and
+  # market_clv (line movement/steam) real weight so confident props can exceed 0.56 and the
+  # floor admits volume again. matchup carries the baseline + all prop signals.
+  props_matchup: 0.55
+  props_context: 0.10
+  props_roster_news: 0.20
+  props_market_clv: 0.15
