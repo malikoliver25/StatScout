@@ -124,6 +124,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if dr is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):
             # dr 0.9 = good defense, 1.1 = bad; shift ±0.05 at the extremes
             base += 0.05 * max(-1.0, min(1.0, (dr - 1.0) * 5.0)) * (1 if side == "over" else -1)
+        # hockey goalie matchup: opponent's pts_against vs league avg — a weak opposing goalie
+        # inflates shooter props (SHOTS/GOALS) and goalie-over/under accordingly
+        _pa = _opp_hist.get("pts_against")
+        if _pa is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "SAVES"):
+            base += 0.05 * max(-1.0, min(1.0, (_pa - 3.0) / 1.5)) * (1 if side == "over" else -1)  # NHL avg ~3.0 GA
         # teammate-out impact: if a starter on the prop's team is Out/IR, the usage shifts to this
         # player — bump the over side; if THIS player is out, the prop is void/moot (drop upstream)
         _team_norms = {_normalize_team(t) for t in str(game.get("teams", "")).split(" vs ") if t}
@@ -153,10 +158,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         for f in team_flags:
             _tm = _normalize_team(f.split(":")[-1].split("(")[0].strip())
             _vac += 0.02
-            _d = _abs.get(_tm) or {}
+            _d = (_abs.get(_tm) or {}).get(stat_key) or {}
             _delta = _d.get("delta")
-            if _delta and stat_key == "PTS" and side in ("over", "under"):
-                _vac += 0.03 * max(-1.0, min(1.0, _delta / 4.0))  # +4 PTS absence bump -> +0.03 prob
+            if _delta and side in ("over", "under") and stat_key:
+                _scale = {"PTS": 4.0, "REB": 3.0, "AST": 3.0, "REC": 2.0, "TD": 0.5, "GOALS": 0.5, "SHOTS": 3.0}.get(stat_key, 3.0)
+                _vac += 0.03 * max(-1.0, min(1.0, _delta / _scale))  # e.g. +4 PTS absence bump -> +0.03 prob
         if _vac:
             base += min(_vac, 0.12) * (1 if side == "over" else -1)
         # 4) opponent pace (basketball): faster game = more possessions = higher counting stats

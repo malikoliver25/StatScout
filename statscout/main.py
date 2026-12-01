@@ -255,20 +255,21 @@ def _teammate_absence_delta(sport, n=20):
                 for tm in dnps:
                     if tm == pname:
                         continue
-                    pts = pstat.get("PTS")
-                    if pts is None:
-                        continue
-                    k = (pname, tm)
-                    pair_stats.setdefault(k, {"with": [], "without": []})
-                    pair_stats[k]["without" if tm in dnps else "with"].append(float(pts))
-        for (pname, tm), d in pair_stats.items():
+                    for sk in ("PTS", "REB", "AST", "REC", "TD", "GOALS", "SHOTS"):
+                        v = pstat.get(sk)
+                        if v is None:
+                            continue
+                        k = (pname, tm, sk)
+                        pair_stats.setdefault(k, {"with": [], "without": []})
+                        pair_stats[k]["without" if tm in dnps else "with"].append(float(v))
+        for (pname, tm, sk), d in pair_stats.items():
             wo = d["without"]
             if len(wo) < 3:
                 continue
             with_avg = sum(d["with"]) / len(d["with"]) if d["with"] else None
             without_avg = sum(wo) / len(wo)
             delta = (without_avg - with_avg) if with_avg is not None else None
-            out.setdefault(pname, {})[tm] = {
+            out.setdefault(pname, {}).setdefault(tm, {})[sk] = {
                 "with": round(with_avg, 2) if with_avg is not None else None,
                 "without": round(without_avg, 2),
                 "n_without": len(wo),
