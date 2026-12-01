@@ -82,6 +82,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                     "player_points_rebounds_assists": "PRA", "player_points_rebounds": "PR", "player_points_assists": "PA",
                     "player_hits": "HITS", "player_total_bases": "TB", "player_home_runs": "HR",
                     "player_runs_rbis": "RBI", "player_strikeouts": "K",
+                    "batter_hits": "HITS", "batter_total_bases": "TB", "batter_home_runs": "HR",
+                    "batter_hits_runs_rbis": "HITS", "pitcher_strikeouts": "K",
+                    "player_goal_scorer_anytime": "SOCCER_GOALS", "player_first_goal_scorer": "SOCCER_GOALS",
                     "points": "PTS", "rebounds": "REB", "assists": "AST", "receptions": "REC"}.get(base_mkt, "")
         avg = pstats.get(stat_key) if stat_key else None
         pt = game.get("point")
@@ -117,6 +120,21 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _tgt = pstats.get("TGT")
             if _tgt and stat_key == "REC" and pt is not None and side in ("over", "under"):
                 base += 0.10 * max(-1.0, min(1.0, (_tgt - pt) / 3.0)) * (1 if side == "over" else -1)
+        # MLB Baseball Savant: xwOBA vs league avg drives HITS/TB; barrel% drives HR; K% drives pitcher Ks
+        _xw = pstats.get("xwoba")
+        if _xw and stat_key in ("HITS", "TB") and pt is not None and side in ("over", "under"):
+            base += 0.08 * max(-1.0, min(1.0, (_xw - 0.320) / 0.06)) * (1 if side == "over" else -1)  # .350 xwOBA -> +0.04
+        _brl = pstats.get("barrel_pct")
+        if _brl and stat_key == "HR" and pt is not None and side in ("over", "under"):
+            base += 0.10 * max(-1.0, min(1.0, (_brl - 8.0) / 10.0)) * (1 if side == "over" else -1)  # 18% barrel -> +0.10
+        _kp = pstats.get("k_pct")
+        if _kp and stat_key == "K" and pt is not None and side in ("over", "under"):
+            base += 0.08 * max(-1.0, min(1.0, (_kp - 24.0) / 8.0)) * (1 if side == "over" else -1)  # 32% K -> +0.08
+        # soccer: xG/game vs the goal-scorer market's implied prob — high-xG forward = sharper anytime goal
+        _xg = pstats.get("XG")
+        if _xg and stat_key == "SOCCER_GOALS" and side in ("over", "under", "o/u"):
+            # anytime-goal scorer markets price ~P(score) directly; xG/game of 0.5+ is an elite rate
+            base += 0.10 * max(-1.0, min(1.0, (_xg - 0.30) / 0.30)) * (1 if side in ("over", "o/u") else -1)
         # NHL: per-60 rate vs line (skater stats from api.nhle.com carry TOI + rates)
         _toi = pstats.get("TOI")
         if _toi and avg is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "PTS"):

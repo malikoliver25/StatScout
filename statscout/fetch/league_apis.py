@@ -747,6 +747,122 @@ def statcast_xwoba(season=2026, side="pitcher"):
         return {}
 
 
+_SAVANT_CACHE = {}
+
+
+def savant_batter_expected(season=2026):
+    """MLB batter expected stats from Baseball Savant free CSV (no key):
+    expected_statistics?type=batter — per player {xwoba, xslg, xba, barrel_pct, ev, whiff_pct}.
+    Keyed normalized 'first last'. Cached 12h. Drives batter_hits/total_bases/HR props:
+    xwoba >> xslg for contact hitters, barrel% for HR."""
+    import time as _t
+    ck = ("batter_exp", season)
+    cached = _SAVANT_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"savant_batter_exp:{season}", 43200)
+        if pv:
+            _SAVANT_CACHE[ck] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        import csv as _csv, io as _io, urllib.request
+        req = urllib.request.Request(
+            f"https://baseballsavant.mlb.com/leaderboard/expected_statistics?type=batter&year={season}&csv=true",
+            headers={"User-Agent": "statscout/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=25) as r:
+            text = r.read().decode().lstrip("\ufeff")
+            rows = list(_csv.DictReader(_io.StringIO(text)))
+        out = {}
+        for x in rows:
+            nm = (x.get("last_name, first_name") or "").strip().strip('"')
+            if "," in nm:
+                ln, fn = [p.strip() for p in nm.split(",", 1)]
+            else:
+                ln, fn = nm, ""
+            if not (ln and fn):
+                continue
+            def _f(k):
+                v = x.get(k)
+                try:
+                    return float(v) if v not in (None, "") else None
+                except ValueError:
+                    return None
+            rec = {"xwoba": _f("est_woba"), "xslg": _f("est_slg"), "xba": _f("est_ba"),
+                   "barrel_pct": _f("brl_pa"), "ev": _f("ev"), "whiff_pct": _f("whiff_percent")}
+            if any(v is not None for v in rec.values()):
+                out[f"{fn} {ln}".lower()] = rec
+        _SAVANT_CACHE[ck] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            if out:
+                _dbmod.cache_set(None, f"savant_batter_exp:{season}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+def savant_pitcher_pct(season=2026):
+    """MLB pitcher K%/BB% from Baseball Savant percentiles CSV (no key) — drives pitcher_strikeouts
+    props. Returns {'first last': {"k_pct": x, "bb_pct": y}}. Cached 12h."""
+    import time as _t
+    ck = ("pitcher_pct", season)
+    cached = _SAVANT_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"savant_pitcher_pct:{season}", 43200)
+        if pv:
+            _SAVANT_CACHE[ck] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        import csv as _csv, io as _io, urllib.request
+        req = urllib.request.Request(
+            f"https://baseballsavant.mlb.com/leaderboard/percentile-rankings?type=pitcher&year={season}&csv=true",
+            headers={"User-Agent": "statscout/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=25) as r:
+            text = r.read().decode().lstrip("\ufeff")
+            rows = list(_csv.DictReader(_io.StringIO(text)))
+        out = {}
+        for x in rows:
+            nm = (x.get("last_name, first_name") or "").strip().strip('"')
+            if "," in nm:
+                ln, fn = [p.strip() for p in nm.split(",", 1)]
+            else:
+                ln, fn = nm, ""
+            if not (ln and fn):
+                continue
+            def _f(k):
+                v = x.get(k)
+                try:
+                    return float(v) if v not in (None, "") else None
+                except ValueError:
+                    return None
+            rec = {"k_pct": _f("k_percent"), "bb_pct": _f("bb_percent")}
+            if any(v is not None for v in rec.values()):
+                out[f"{fn} {ln}".lower()] = rec
+        _SAVANT_CACHE[ck] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            if out:
+                _dbmod.cache_set(None, f"savant_pitcher_pct:{season}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
 _TORVIK_PLAYER_CACHE = {}
 
 

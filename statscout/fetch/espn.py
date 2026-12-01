@@ -291,6 +291,10 @@ def player_season_stats(league_key):
                         "HR": per.get("avgHomeRuns"),
                         "RBI": per.get("avgRunsBattedIn"),
                         "K": per.get("avgStrikeouts"),
+                        # soccer (ESPN core avg names): goals/shots/xG per game
+                        "SOCCER_GOALS": per.get("avgGoals"),
+                        "SOCCER_SHOTS": per.get("avgShots") or per.get("avgShotsOnGoal"),
+                        "XG": per.get("avgExpectedGoals") or per.get("avgXg") or per.get("avgxG"),
                     }
                     # combo props (PRA/PR/PA) = sums of components; compute so score.py's
                     # prop baseline finds them instead of None

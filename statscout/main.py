@@ -95,6 +95,13 @@ def _player_stats(sport):
             from statscout.fetch import league_apis as _la3
             for name, st in (_la3.nfl_player_receiving(2026) or {}).items():
                 out.setdefault(name, {}).update(st)
+        if sport == "baseball_mlb":
+            # Baseball Savant free CSVs: batter xwOBA/xSLG/barrel%/EV + pitcher K%/BB%
+            from statscout.fetch import league_apis as _la4
+            for name, st in (_la4.savant_batter_expected(2026) or {}).items():
+                out.setdefault(name, {}).update(st)
+            for name, st in (_la4.savant_pitcher_pct(2026) or {}).items():
+                out.setdefault(name, {}).update(st)
         return out
     except Exception:
         return {}
