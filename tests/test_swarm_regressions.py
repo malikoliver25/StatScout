@@ -817,7 +817,7 @@ def test_floors_match_ledger_grid_search_and_cap_is_wired():
     assert cfg["min_model_prob"] == 0.56  # user-set 2026-12-01 floor (was 0.55); cap unchanged
     assert cfg["max_model_prob"] == 0.90
     assert cfg["min_model_prob_totals"] == 0.72
-    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.51  # reverted 2026-12-01 from user-set 0.59; basketball props faded via props_off_sports instead
+    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.56  # 2026-12-01: user-set 0.56 (prop model caps ~0.58); edge stays 0.03 until prop_picks grades n>=30
     src = pathlib.Path("statscout/main.py").read_text()
     assert 'cfg.get("max_model_prob")' in src  # the cap is actually read
 
