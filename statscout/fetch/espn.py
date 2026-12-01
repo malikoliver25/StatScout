@@ -53,8 +53,15 @@ def _safe(fn, *a, **kw):
 def scoreboard(league_key, date=None):
     sport, lg = SPORT_MAP[league_key]
     url = f"{SITE}/{sport}/{lg}/scoreboard"
+    params = {}
     if date:
-        url += "?" + urllib.parse.urlencode({"dates": date})
+        params["dates"] = date
+    if lg == "mens-college-basketball":
+        # default scoreboard only returns D1; groups=50 adds DII/DIII so DIII picks (St. Thomas etc.) grade. NOTE: groups= takes ONE id (comma lists 400); 50 covers the non-D1 games we hit.
+        params["groups"] = "50"
+        params["limit"] = "600"
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
     d = _safe(_get, url)
     if d is None:
         return {"_espn_error": True}  # fetch failed — distinguishable from a genuine empty slate ([] events)

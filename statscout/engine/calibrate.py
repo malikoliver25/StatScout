@@ -373,7 +373,7 @@ def _final_scores_scan(sport, event_id, event_label, days):
                 disp = (t.get("team") or {}).get("displayName", "")
                 ab = (t.get("team") or {}).get("abbreviation", "")
                 if disp and ab:
-                    abbr_of[_normalize_team(disp)] = {"TB": "TBL", "LA": "LAK", "SJ": "SJS"}.get(ab.upper(), ab.upper())  # api-web uses TBL/LAK/SJS; ESPN uses TB/LA/SJ
+                    abbr_of[_normalize_team(disp)] = {"TB": "TBL", "LA": "LAK", "SJ": "SJS", "NJ": "NJD"}.get(ab.upper(), ab.upper())  # api-web uses TBL/LAK/SJS/NJD; ESPN uses TB/LA/SJ/NJ
             want = set()
             for t in event_label.split(" vs "):
                 t = t.strip()
