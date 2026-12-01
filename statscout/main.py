@@ -1931,6 +1931,12 @@ def run(cfg, notify=True):
     # side-unknown props (ESPN fallback "O/U"): model stays 0.5, so edge = 0.5 - implied clears
     # the floor on any longshot price — artifact edge, not value. Drop them from pick contention.
     prop_cands = [p for p in prop_cands if (p.get("prop_side") or "").lower() not in ("o/u", "")]
+    _off_sports = set(cfg.get("props_off_sports") or [])
+    if _off_sports:
+        _n0 = len(prop_cands)
+        prop_cands = [p for p in prop_cands if (p.get("sport") or p.get("sport_key") or "") not in _off_sports]
+        if _n0 != len(prop_cands):
+            print(f"FILTER props_off_sports={sorted(_off_sports)}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)})")
     # prop CLV-leak filter: same idea as the game-pick leak filter, but from prop_picks' own ledger — drop prop markets where we consistently lose CLV (n>=15, avg_delta<0)
     try:
         _prop_leak = {}

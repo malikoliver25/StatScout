@@ -71,6 +71,7 @@ pinnacle_pregame_min: 10
 pinnacle_region: eu
 props_min_edge: 0.03  # reverted: 0 graded prop picks exist, so raising this was untested; prop model caps ~0.58. Revisit after Dec 1 when props actually ship and grade.
 props_min_model_prob: 0.59  # user-set 2026-11-30: only ship props where the model clears 59% (Fears-under class); lower 0.51 let every 55% prop through. Untested against a graded prop ledger — revisit after props grade post-reset.
+props_off_sports: [basketball_nba]  # user-set 2026-12-01: fade all NBA player props — Nov 30 slate went 1W-4L-5V (LaVine DNP voids + Fears FT-driven overs); the prop digest's "market 5%" implied is an n-way devig artifact across all prop outcomes, so edges are inflated. Remove when a graded prop ledger shows NBA props winning.
 rank_by: win_prob
 sport_backfill_budget: 30
 steam_lag_min: 120
