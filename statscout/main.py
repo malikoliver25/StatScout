@@ -2173,6 +2173,14 @@ def run(cfg, notify=True):
         pass
     if prop_min_edge > 0:
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
+    prop_max_edge = cfg.get("props_max_edge")
+    if prop_max_edge is not None:
+        _n0 = len(prop_cands)
+        # edge ceiling, not just floor: edge>=0.20 on game picks went 32% win / -6.9u (n=25) —
+        # the model overpredicts at the tail, so huge 'edges' are usually our model misreading the line
+        prop_cands = [p for p in prop_cands if p["edge"] <= prop_max_edge]
+        if _n0 != len(prop_cands):
+            print(f"FILTER props_max_edge={prop_max_edge}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} overconfident)")
     if max_prop_price is not None:
         prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) <= max_prop_price]  # was raw price only — now line-shopped
     min_mp = cfg.get("props_min_model_prob", cfg.get("min_model_prob"))
