@@ -2093,6 +2093,9 @@ def run(cfg, notify=True):
                 _o, _e = p.get("_open_price"), p.get("best_price") or p.get("price")
                 if _o is not None and _e is not None and _o != _e:
                     facts.append(f"line moved {_o:+.0f} -> {_e:+.0f} since open")
+            if p.get("alt_lines"):
+                _al = "; ".join(f"{a['point']} @ {a['price']:+.0f} ({a['book']})" for a in p["alt_lines"][:3])
+                facts.append(f"alt lines: {_al}")
             if p.get("_close_price"):
                 facts.append(f"sharp (Pinnacle) close at {p['_close_price']:+.0f}")
             _th = p.get("team_history") or {}
@@ -2178,6 +2181,33 @@ def run(cfg, notify=True):
     prop_cands = list(_best.values())
     _prop_key = (lambda p: (p["edge"], p["model_prob"])) if rank_by == "edge" else (lambda p: (p["model_prob"], p["edge"]))
     dfs = sorted(prop_cands, key=_prop_key, reverse=True)[:10]  # cap 10, but fewer is fine — never pad; one best prop per player/market/line
+    # Alternate prop lines for the top DFS props: the /events/{id}/odds endpoint with the prop's
+    # own market key returns alternate points (Over 24.5 vs 25.5 vs 26.5...) — key-number shopping
+    # for CLV. 3cr per event; capped by prop_alt_lines_cap and the day-remainder guard like alt lines.
+    prop_alt_cap = cfg.get("prop_alt_lines_cap", 0)
+    if prop_alt_cap > 0 and day_remainder is not None and day_remainder < 30:
+        prop_alt_cap = 0
+    _prop_alt_spent = 0
+    if prop_alt_cap > 0:
+        seen_alt_events = set()
+        for p in dfs[:prop_alt_cap]:
+            if p.get("event_id") in seen_alt_events or not p.get("market"):
+                continue
+            seen_alt_events.add(p["event_id"])
+            try:
+                alt = odds_api.alternate_lines(db, p.get("sport") or p.get("sport_key") or "", p["event_id"], cfg["my_books"], markets=(p["market"],), budget=budget - _prop_alt_spent, credits=3)
+            except Exception as e:
+                failures.append(_redact(f"prop alternate_lines {p.get('event_id')}: {e}"))
+                continue
+            if alt:
+                # attach all alternate points for this player's side, best price first
+                _side = p.get("side") or ""
+                _alts = [a for a in alt if a.get("outcome") == _side and a.get("point") is not None]
+                _alts.sort(key=lambda a: -(a.get("price") or -10000))  # best (highest) price first
+                if _alts:
+                    p["alt_lines"] = [{"point": a["point"], "price": a["price"], "book": a["book"]} for a in _alts[:5]]
+                    p["best_alt"] = p["alt_lines"][0]
+                    _prop_alt_spent += 3
     # Parlays from the already-filtered main picks + props (highest combined win chance wins);
     # cross-league/cross-event by default, same-game legs allowed but SGP-haircut.
     # Live in-play legs are dropped inside build_parlays itself, so every caller is covered.

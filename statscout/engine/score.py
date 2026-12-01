@@ -713,6 +713,39 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                 score += 0.06  # steam: >=4 books moved in our favor within 30 min
         except Exception:
             pass
+    # prop steam on the POINT: >=4 books updated within 30 min AND the point moved against our side
+    if db is not None and game.get("event_id") and market.startswith("player_") and open_point is not None:
+        try:
+            import time as _t3, datetime as _dt11
+            rows = db.execute(
+                "SELECT book, point, last_update FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? AND point IS NOT NULL",
+                (game["event_id"], market, side_team),
+            ).fetchall()
+            now = _t3.time()
+            _ps = str(game.get("prop_side") or "").lower()
+            against = 0
+            for r in rows:
+                lu = r["last_update"]
+                if not lu or r["point"] is None:
+                    continue
+                try:
+                    lu_ts = _dt11.datetime.fromisoformat(str(lu).replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    continue
+                if now - lu_ts <= 1800:
+                    _mv = float(r["point"]) - float(open_point)
+                    # point moving DOWN hurts an Over, UP hurts an Under
+                    if (_ps in ("over", "o") and _mv < 0) or (_ps in ("under", "u") and _mv > 0):
+                        against += 1
+            if against >= 4:
+                score -= 0.06  # steam against our side on the prop point
+            elif against == 0 and open_point is not None and latest_point is not None and float(latest_point) != float(open_point):
+                # point moved in our favor with no opposing steam — mild sharp agreement
+                _mv = float(latest_point) - float(open_point)
+                if (_ps in ("over", "o") and _mv < 0) or (_ps in ("under", "u") and _mv > 0):
+                    score += 0.03
+        except Exception:
+            pass
     # RLM detection: line moved against public % (sharp money on other side)
     public_pct_map = ctx.get("public_betting_pct") if ctx else None
     public_pct = None  # RLM inert unless public_betting.json is manually seeded per event

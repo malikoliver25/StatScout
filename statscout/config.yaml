@@ -1,4 +1,5 @@
 alt_lines_cap: 12  # 3cr/event from the Odds API pool; post-Dec-1 pool (2900/mo) key-shops alt lines for CLV on spreads AND totals (avg CLV currently -1.83)
+prop_alt_lines_cap: 6  # 3cr/event: alternate prop points (Over 24.5/25.5/26.5...) on top DFS props for CLV key-shopping; same <30cr day-remainder guard as alt_lines_cap
 backfill_results: true
 bankroll:
   bankroll_units: 100
