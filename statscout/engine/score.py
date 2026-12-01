@@ -175,6 +175,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _neg = sum(1 for _, kind, _ in _nh if kind in ("out", "injury", "trade", "controversy"))
             if _neg:
                 base -= 0.03 * min(_neg, 3) * (1 if side == "over" else -1)
+            # script news (run-heavy, bell-cow, up-tempo): volume props lean over
+            _scr = sum(1 for _, kind, _ in _nh if kind == "script")
+            if _scr and stat_key in ("PTS", "REC", "RUSH_YDS", "REC_YDS", "SHOTS", "GOALS"):
+                base += 0.03 * min(_scr, 2) * (1 if side == "over" else -1)
         # live in-play props: adjust by the player's CURRENT game stat vs the line, weighted by
         # how much of the game is left (a 0 with 2 minutes left in Q4 is a real signal, not noise)
         live = (game.get("live_stats") or {}).get(game.get("prop_player", "").lower())

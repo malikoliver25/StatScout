@@ -1072,6 +1072,12 @@ def run(cfg, notify=True):
                 g = ev.setdefault("game", {})
                 # canonical shape: team_history keyed by the RAW slate team name
                 g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
+                # attach ESPN advanced pace per team so the prop pace signal fires on slate events too
+                _adv_sp = team_adv.get(sport) or {}
+                for t in slate_teams:
+                    _a = _adv_sp.get(t) or {}
+                    if _a.get("pace") is not None and _normalize_team(t) in raw_hist:
+                        raw_hist[_normalize_team(t)][1]["pace"] = _a["pace"]
                 # external adjusted defensive rating overrides the PTS-rate approximation
                 # for basketball (biggest model weight is matchup; this sharpens it)
                 for t in slate_teams:
@@ -1301,6 +1307,19 @@ def run(cfg, notify=True):
                         nick = t.lower().split()[-1]
                         if t.lower() in tl or (len(nick) >= 5 and _re.search(r"\b" + _re.escape(nick) + r"\b", tl)):
                             ctx["news_hits"].append((t, "out", pub_ts))
+                            break
+            # run-script / tempo keywords -> "script" hit: football RB/OL news and basketball
+            # pace talk shift game-script expectations (props lean on volume)
+            SCRIPT_RE = _re.compile(r"\b(run[- ]?heavy|bell cow|workload|bellcow|offensive line|o-?line|starting (rb|te|wr)|feature back|goal-line|tempo|fast[- ]pace|up-tempo|high[- ]pace|run game|play-action|checkdown|screen game)\b", _re.I)
+            if SCRIPT_RE.search(title):
+                tl = title.lower()
+                for ev in events:
+                    for t in (ev.get("home_team") or "", ev.get("away_team") or ""):
+                        if not t or len(t) < 5:
+                            continue
+                        nick = t.lower().split()[-1]
+                        if t.lower() in tl or (len(nick) >= 5 and _re.search(r"\b" + _re.escape(nick) + r"\b", tl)):
+                            ctx["news_hits"].append((t, "script", pub_ts))
                             break
         for ev in events:
             ev["sport"] = sport  # tag with the league we fetched it for (Odds API payloads carry sport_key only)
