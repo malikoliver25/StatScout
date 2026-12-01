@@ -108,6 +108,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 if pmin >= 32 and pt and pt >= 15 and stat_key == "PTS":
                     diff = diff * 1.0 + max(0.0, (pmin - 32.0) / 32.0) * 3.0  # +up to +3 PTS-equivalent at 64 MIN
             base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * sign
+            # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
+            _usg = pstats.get("usage")
+            if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
+                base += 0.05 * max(-1.0, min(1.0, (_usg - 0.20) / 0.10)) * (1 if side == "over" else -1)  # usg 0.30 -> +0.05 over
+        # NHL: per-60 rate vs line (skater stats from api.nhle.com carry TOI + rates)
+        _toi = pstats.get("TOI")
+        if _toi and avg is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "PTS"):
+            _per60 = avg * 60.0 / max(_toi, 1.0)
+            _line_per60 = pt * 60.0 / max(_toi, 1.0)
+            base += 0.08 * max(-1.0, min(1.0, (_per60 - _line_per60) / 2.0)) * (1 if side == "over" else -1)
         # last-5-games form vs season average (heater/slump): blend 60% season + 40% last5
         last5 = (game.get("player_last5") or {}).get(game.get("prop_player", "").lower()) or {}
         l5 = last5.get(stat_key) if stat_key else None

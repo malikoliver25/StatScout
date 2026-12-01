@@ -225,6 +225,7 @@ def nhl_skater_stats(season_id=None):
                 "GOALS": round((r.get("goals") or 0) / gp, 2),
                 "AST": round((r.get("assists") or 0) / gp, 2),
                 "SHOTS": round((r.get("shots") or 0) / gp, 2),
+                "TOI": round((r.get("timeOnIce") or 0) / 60.0 / gp, 1),  # avg minutes per game (timeOnIce is seconds)
             }
     except Exception:
         pass
