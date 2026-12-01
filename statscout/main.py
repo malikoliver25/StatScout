@@ -2098,6 +2098,13 @@ def run(cfg, notify=True):
     prop_cands_before_filter = len(prop_cands)
     # venue line-shop for props too: best price across my_books per prop (outcome keys are now 'Player Over')
     for p in prop_cands:
+        if not p.get("espn_event_id"):
+            try:
+                _eid, _ = match_espn_event(p.get("sport") or p.get("sport_key") or "", p["event_id"])
+                if _eid:
+                    p["espn_event_id"] = _eid
+            except Exception:
+                pass
         prices = {}
         for r in db.execute(
             "SELECT book, price FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)",
@@ -2351,6 +2358,8 @@ def run(cfg, notify=True):
             "confidence": "A" if p["edge"] > 0.03 else "B",
             "category_scores": json.dumps(p.get("category_scores", {})),
             "stake": kelly_stake_prop,
+            "espn_event_id": p.get("espn_event_id") or "",
+            "player": p.get("prop_player") or "",
         })
     dbmod.commit(db)
     # Cache-only slots (run_share==0) stay quiet on the NOISE only: no fetch-warnings, no "no picks",

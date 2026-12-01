@@ -387,9 +387,9 @@ def migrate(db):
             db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role", "commence_time") else (f"ALTER TABLE picks ADD COLUMN {col} INTEGER DEFAULT 0" if col == "clv_excluded" else f"ALTER TABLE picks ADD COLUMN {col} REAL"))
             db.commit()
     cols = [r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
-    for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake", "result", "units", "clv_excluded"):
+    for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake", "result", "units", "clv_excluded", "espn_event_id", "player"):
         if col not in cols:
-            db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col in ("category_scores", "result") else (f"ALTER TABLE prop_picks ADD COLUMN {col} INTEGER DEFAULT 0" if col == "clv_excluded" else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL"))
+            db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col in ("category_scores", "result", "espn_event_id", "player") else (f"ALTER TABLE prop_picks ADD COLUMN {col} INTEGER DEFAULT 0" if col == "clv_excluded" else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL"))
             db.commit()
     # legacy rows predate clv_excluded — NULL fails the `=0` filters, so backfill to 0
     for t in ("picks", "prop_picks"):

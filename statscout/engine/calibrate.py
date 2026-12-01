@@ -936,7 +936,7 @@ def grade_prop_picks(db) -> dict:
     Returns {graded, skipped, errors}."""
     graded = skipped = errors = 0
     rows = db.execute(
-        "SELECT id, event_id, sport, side, market, price, point FROM prop_picks WHERE result IS NULL"
+        "SELECT id, event_id, sport, side, market, price, point, espn_event_id, player FROM prop_picks WHERE result IS NULL"
     ).fetchall()
     for r in rows:
         try:
@@ -948,38 +948,39 @@ def grade_prop_picks(db) -> dict:
             # we stored no espn id on prop_picks, so match by scanning recent scoreboards for the event's teams.
             # Simpler: prop_picks side is "Player Over/Under" — extract player name
             side = r["side"] or ""
-            import re as _re
-            m = _re.match(r"(.+?)\s+(Over|Under)", side)
-            if not m:
-                skipped += 1
-                continue
-            player = m.group(1).strip().lower()
-            direction = m.group(2).lower()
-            # find the event: scan today/yesterday scoreboard for any event; we need the right one.
-            # prop_picks.event_id is the Odds API hex id; match via the picks table event_label if present, else skip
-            ev = db.execute("SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (r["event_id"],)).fetchone()
-            label = (ev["event_label"] if ev else "") or ""
-            teams = [t.strip() for t in label.split(" vs ")] if label else []
-            if not teams:
-                skipped += 1
-                continue
-            # find ESPN event id by team names in last 2 days of scoreboards
-            import datetime as _dt
             from statscout.fetch import espn as _espn
-            espn_eid = None
-            for sb in _map_days(_days_back(3, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {}):
-                d = "current"
-                for e in sb.get("events", []):
-                    comp = (e.get("competitions") or [{}])[0]
-                    names = {c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])}
-                    if names and names == set(teams):
-                        espn_eid = e.get("id")
-                        break
-                if espn_eid:
-                    break
+            import re as _re
+            # prefer the columns stored at log time (espn_event_id + player) — exact, no scoreboard scan
+            espn_eid = (r["espn_event_id"] if "espn_event_id" in r.keys() else "") or ""
+            player = (r["player"] if "player" in r.keys() else "") or ""
+            if not player:
+                m = _re.match(r"(.+?)\s+(Over|Under)", side)
+                if not m:
+                    skipped += 1
+                    continue
+                player = m.group(1).strip().lower()
+            direction = "over" if _re.search(r"\bover\b", side, _re.I) else ("under" if _re.search(r"\bunder\b", side, _re.I) else "")
             if not espn_eid:
-                skipped += 1
-                continue
+                # legacy rows: fall back to the old team-name scoreboard scan
+                ev = db.execute("SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (r["event_id"],)).fetchone()
+                label = (ev["event_label"] if ev else "") or ""
+                teams = [t.strip() for t in label.split(" vs ")] if label else []
+                if not teams:
+                    skipped += 1
+                    continue
+                from statscout.fetch import espn as _espn
+                for sb in _map_days(_days_back(3, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {}):
+                    for e in sb.get("events", []):
+                        comp = (e.get("competitions") or [{}])[0]
+                        names = {c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])}
+                        if names and names == set(teams):
+                            espn_eid = e.get("id")
+                            break
+                    if espn_eid:
+                        break
+                if not espn_eid:
+                    skipped += 1
+                    continue
             stats = _espn.boxscore_player_stats(sport, espn_eid)
             pstats = stats.get(player)
             if not pstats:
