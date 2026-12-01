@@ -2188,7 +2188,9 @@ def run(cfg, notify=True):
         if k not in _best or (p.get("best_price") or p["price"]) > (_best[k].get("best_price") or _best[k]["price"]):
             _best[k] = p
     prop_cands = list(_best.values())
-    _prop_key = (lambda p: (p["edge"], p["model_prob"])) if rank_by == "edge" else (lambda p: (p["model_prob"], p["edge"]))
+    # tie-break by best price (higher American = better value): same player/model on two lines
+    # (REB 3.5 @ +140 vs 2.5 @ -170) resolves to the one paying more for the same prob
+    _prop_key = (lambda p: (p["edge"], p["model_prob"], p.get("best_price") or p["price"])) if rank_by == "edge" else (lambda p: (p["model_prob"], p["edge"], p.get("best_price") or p["price"]))
     # Per-player cap: one prop per player by default — Ja Morant REB 3.5 and REB 2.5 are the SAME
     # bet (correlated), so keep only his best and free the slot for another player's prop.
     _per_player = cfg.get("max_props_per_player", 1)
