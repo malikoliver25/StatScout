@@ -1937,6 +1937,15 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if (p.get("sport") or p.get("sport_key") or "") not in _off_sports]
         if _n0 != len(prop_cands):
             print(f"FILTER props_off_sports={sorted(_off_sports)}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)})")
+    # prop player himself is Out/IR/Doubtful -> the prop voids (zero minutes); never ship it.
+    # Nov 30: 5 LaVine props shipped and all voided on a DNP — injury flags were in ctx but unused here.
+    _inj = last_ctx.get("injury_flags") or []
+    if _inj:
+        _n0 = len(prop_cands)
+        _out_players = {calibrate._normalize_team(f.split(":")[-1].split("(")[0].strip()) for f in _inj if any(s in f for s in (" Out", "(Out", "IR", "Doubtful", "Injured Reserve"))}
+        prop_cands = [p for p in prop_cands if calibrate._normalize_team(p.get("prop_player") or "") not in _out_players]
+        if _n0 != len(prop_cands):
+            print(f"FILTER prop-player-out: {len(prop_cands)} (dropped {_n0 - len(prop_cands)})")
     # prop CLV-leak filter: same idea as the game-pick leak filter, but from prop_picks' own ledger — drop prop markets where we consistently lose CLV (n>=15, avg_delta<0)
     try:
         _prop_leak = {}
