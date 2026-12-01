@@ -156,6 +156,62 @@ def _player_last5(sport, team_names=None, n=5):
         pass
     return out
 
+def _player_gamelog(sport, n=10):
+    """{player_lower: {'log_PTS': [...], 'std_PTS': float, ...}} — per-game lines over the last n
+    team games, plus stddev per stat. Free (boxscore endpoint, 24h cached). Feeds the prop
+    variance signal (high-CV scorers make unders riskier)."""
+    import math as _m
+    from statscout.fetch import espn as _e
+    from .engine.calibrate import _normalize_team
+    cache_key = f"player_gamelog:{sport}:{n}"
+    try:
+        pv = dbmod.cache_get(None, cache_key, 21600)
+        if pv is not None:
+            return pv
+    except Exception:
+        pass
+    import datetime as _dt
+    out = {}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        ev_ids = []
+        for off in range(0, 15):
+            d = (_dt.date.today() - _dt.timedelta(days=off)).strftime("%Y%m%d")
+            sb = _e.scoreboard(sport, d) or {}
+            for ev in sb.get("events", []):
+                comp = (ev.get("competitions") or [{}])[0]
+                st = comp.get("status") or {}
+                if (st.get("type") or {}).get("state") == "post":
+                    ev_ids.append(ev.get("id"))
+            if len(ev_ids) >= 40:
+                break
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, ev_ids[:40]))
+        seen = {}
+        for box in boxes:
+            for pname, pstat in box.items():
+                if pstat.get("_dnp"):
+                    continue
+                seen.setdefault(pname, []).append(pstat)
+        for pname, glist in seen.items():
+            recent = glist[:n]
+            if len(recent) < 3:
+                continue
+            entry = {"games": len(recent)}
+            for sk in ("PTS", "REB", "AST", "MIN"):
+                vals = [float(g.get(sk) or 0) for g in recent]
+                entry[f"log_{sk}"] = [round(v, 1) for v in vals]
+                mean = sum(vals) / len(vals)
+                entry[f"std_{sk}"] = round(_m.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals)), 2)
+            out[pname] = entry
+    except Exception:
+        pass
+    try:
+        dbmod.cache_set(None, cache_key, out)
+    except Exception:
+        pass
+    return out
+
 
 def _live_stats(sport, espn_event_ids):
     """For in-play events: {player_name_lower: {PTS/REB/AST current-game totals, frac_left}} from
@@ -572,6 +628,14 @@ def run(cfg, notify=True):
     for w0 in cfg.get("watchlist_events", []):
         if w0.get("sport") and w0["sport"] not in _last5_by_sport:
             _last5_by_sport[w0["sport"]] = _player_last5(w0["sport"])  # last-5-game averages, 6h cached
+    _gamelog_by_sport = {}
+    for w0 in cfg.get("watchlist_events", []):
+        if w0.get("sport") and w0["sport"] not in _gamelog_by_sport:
+            _gamelog_by_sport[w0["sport"]] = _player_gamelog(w0["sport"])  # per-game lines + stddev, 6h cached
+    # per-sport ctx: the slate loop overwrites `ctx` per league; keep each league's fully-fetched
+    # ctx (injuries/news/weather/team_history) so the watchlist prop loop scores props with the
+    # RIGHT league's context instead of whichever sport ran last.
+    _ctx_by_sport = {}
 
     # CFBD Elo (opponent-adjusted, updated after every game) for NCAAF only — CFBD's
     # football data is college (verified: /teams has no classification==nfl, /games league=nfl
@@ -1239,6 +1303,7 @@ def run(cfg, notify=True):
             else:
                 failures.append(f"{sport}: no upcoming games today (slate empty or all games already started) — skipped")
             continue
+        _ctx_by_sport[sport] = dict(ctx)  # keep this league's injuries/news/weather for the prop loop
         sport_cands = score.score_slate(events, ctx, weights, db=db, market_weights=market_weights)
         for c in sport_cands:
             c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density"), "travel_miles": c.get("_side_travel_miles"), "form": c.get("_side_form"), "streak": c.get("_side_streak")}
@@ -1574,7 +1639,7 @@ def run(cfg, notify=True):
                         "opponent": w.get("label", ""),
                         "_espn_prob": p.get("model_prob"),
                     })
-                sc = score.score_slate([ev], ctx, prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
+                sc = score.score_slate([ev], _ctx_by_sport.get(w["sport"], ctx), prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
                 for c in sc:
                     c["side_team"] = c.get("prop_player", "")
                     c["opponent"] = w.get("label", "")
@@ -1582,7 +1647,7 @@ def run(cfg, notify=True):
                     c["source"] = "espn"
                 prop_cands.extend(sc)
                 continue
-            ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {})}, "sides": []}
+            ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {}), "player_gamelog": _gamelog_by_sport.get(w["sport"], {}), "team_history": _team_history(w["sport"])}, "sides": []}
             w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)
             if w_espn_id and w_espn_id in _live_espn_by_sport.get(w["sport"], []):
                 ev["game"]["live_stats"] = _live_stats_by_sport.get(w["sport"], {})
@@ -1601,7 +1666,7 @@ def run(cfg, notify=True):
                             "side_team": out.get("description", ""),   # player name, used to scope injuries/news
                             "opponent": (next((t for t in str((_cev or {}).get("event_label") or "").split(" vs ") if t and t != (ev.get("game", {}).get("teams") or "").split(" vs ")[0]), None) or w.get("label", "")),
                         })
-            sc = score.score_slate([ev], ctx, prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
+            sc = score.score_slate([ev], _ctx_by_sport.get(w["sport"], ctx), prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
             for c in sc:
                 c["side_team"] = c.get("prop_player", "")
                 _teams_ev = str((_cev or {}).get("event_label") or ev.get("game", {}).get("teams") or "")

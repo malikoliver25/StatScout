@@ -102,6 +102,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 league_typical_min = 30.0
                 if pmin < 20 and pt and pt >= 15 and stat_key == "PTS":
                     diff *= max(0.3, pmin / league_typical_min)
+                # reverse case (Nov 30 Fears: 37 MIN in a high-scoring game, line set off his season
+                # average — the market underprices starters in pace-up games): bump expectation for
+                # high-minute players on counting stats
+                if pmin >= 32 and pt and pt >= 15 and stat_key == "PTS":
+                    diff = diff * 1.0 + max(0.0, (pmin - 32.0) / 32.0) * 3.0  # +up to +3 PTS-equivalent at 64 MIN
             base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * sign
         # last-5-games form vs season average (heater/slump): blend 60% season + 40% last5
         last5 = (game.get("player_last5") or {}).get(game.get("prop_player", "").lower()) or {}
@@ -127,6 +132,32 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             out_w = sum(1 for f in team_flags if any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")))
             if out_w > 0:
                 base += 0.04 * out_w * (1 if side == "over" else -1)  # capped by final clamp
+        # ponytail: the prop branch previously ignored most of ctx; wire it all in here.
+        # 1) own injury status — prop voids at zero minutes; hard-zero the prob (upstream filter
+        #    also drops these, this is the model-side backstop)
+        _me = _normalize_team(game.get("prop_player", ""))
+        if _me and any(_me in _normalize_team(f.split(":")[-1]) and any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")) for f in (ctx.get("injury_flags") or [])):
+            base = 0.0 if side == "over" else 1.0
+        # 2) game-log variance: a high-variance scorer (big stddev) makes unders riskier — the line
+        #    prices the mean, not the tail. Scale by stddev/avg.
+        _gl = (game.get("player_gamelog") or {}).get(game.get("prop_player", "").lower()) or {}
+        _std = _gl.get("std_" + stat_key) if stat_key else None
+        if _std and avg and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC"):
+            cv = _std / max(avg, 1e-6)  # coefficient of variation
+            base -= 0.05 * max(-1.0, min(1.0, (cv - 0.35) * 3.0)) * (1 if side == "under" else -1)  # high-variance -> under prob down
+        # 3) teammate usage vacuum: more teammates out = more usage for this player
+        if out_w > 0:
+            base += 0.02 * min(out_w, 3) * (1 if side == "over" else -1)
+        # 4) opponent pace (basketball): faster game = more possessions = higher counting stats
+        _pace = _opp_hist.get("pace")
+        if _pace is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):
+            base += 0.04 * max(-1.0, min(1.0, (_pace - 100.0) / 10.0)) * (1 if side == "over" else -1)
+        # 5) news sentiment on the player's team: negative headlines (injury/controversy) -> slight down
+        _nh = [n for n in (ctx.get("news_hits") or []) if _me and _me in _normalize_team(str(n[0]))]
+        if _nh:
+            _neg = sum(1 for _, kind, _ in _nh if kind in ("out", "injury", "trade", "controversy"))
+            if _neg:
+                base -= 0.03 * min(_neg, 3) * (1 if side == "over" else -1)
         # live in-play props: adjust by the player's CURRENT game stat vs the line, weighted by
         # how much of the game is left (a 0 with 2 minutes left in Q4 is a real signal, not noise)
         live = (game.get("live_stats") or {}).get(game.get("prop_player", "").lower())
