@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS fetch_cache (
 CREATE INDEX IF NOT EXISTS idx_snap_event_ts ON odds_snapshots(event_id, ts);
 CREATE INDEX IF NOT EXISTS idx_snap_sport_ts ON odds_snapshots(sport, ts);
 CREATE INDEX IF NOT EXISTS idx_snap_ev_mkt_out ON odds_snapshots(event_id, market, outcome, ts);
-CREATE INDEX IF NOT EXISTS idx_snap_dedupe ON odds_snapshots(event_id, book, market, outcome, last_update, ts);
+CREATE INDEX IF NOT EXISTS idx_snap_dedupe ON odds_snapshots(event_id, book, market, outcome, price, point, ts);
 CREATE INDEX IF NOT EXISTS idx_picks_result ON picks(result);
 CREATE INDEX IF NOT EXISTS idx_picks_version ON picks(model_version);
 CREATE INDEX IF NOT EXISTS idx_picks_dedup ON picks(event_id, market, outcome, ts);
@@ -161,12 +161,13 @@ def init_schema(db):
 
 
 def log_snapshot(db, event_id, sport, book, market, outcome, price, point, last_update, commence_time=None, ts=None):
-    # dedupe: re-fetching the same slate rewrites every row every run (148k rows/4d). Skip when the
-    # (event, book, market, outcome, last_update) tuple is unchanged — the API's last_update moves on any price/point change.
-    if last_update is not None:
+    # dedupe on the actual line (price IS ? AND point IS ?), not last_update: the API bumps
+    # last_update on every fetch even when the line didn't move (13.5k of 17.8k keys had
+    # last_update states > price/point states), so keying on last_update still rewrote every row.
+    if price is not None or point is not None:
         row = db.execute(
-            "SELECT 1 FROM odds_snapshots WHERE event_id=? AND book=? AND market=? AND outcome=? AND last_update=? ORDER BY ts DESC LIMIT 1",
-            (event_id, book, market, outcome, last_update),
+            "SELECT 1 FROM odds_snapshots WHERE event_id=? AND book=? AND market=? AND outcome=? AND price IS ? AND point IS ? ORDER BY ts DESC LIMIT 1",
+            (event_id, book, market, outcome, price, point),
         ).fetchone()
         if row:
             return
