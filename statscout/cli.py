@@ -10,7 +10,7 @@ from .notify import telegram
 
 def main():
     ap = argparse.ArgumentParser(prog="statscout")
-    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "backtest", "compare-models", "tune-weights", "backfill-model-version", "backfill-sport"])
+    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "backtest", "compare-models", "tune-weights", "backfill-model-version", "backfill-sport", "grade"])
     ap.add_argument("--config", default=None)  # None -> load_config anchors to the repo-root config.yaml
     ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
     ap.add_argument("--k", type=int, default=2)
@@ -116,6 +116,19 @@ def main():
         budget = cfg.get("sport_backfill_budget", 30)
         n = calibrate.backfill_sport(db, budget=budget)
         print(f"tagged {n} picks with sport")
+    elif args.cmd == "grade":
+        # grade every shipped-but-ungraded bet: picks (singles+parlays) and prop_picks.
+        # Rule: anything pushed to Telegram was taken, so it MUST settle in the ledger.
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        from .engine import calibrate
+        g = calibrate.grade_unsettled_picks(db, cfg)
+        pg = calibrate.grade_prop_picks(db)
+        dbmod.commit(db)
+        open_picks = db.execute("SELECT COUNT(*) c FROM picks WHERE result IS NULL").fetchone()["c"]
+        open_props = db.execute("SELECT COUNT(*) c FROM prop_picks WHERE result IS NULL").fetchone()["c"]
+        print(f"picks: graded={g['graded']} skipped={g['skipped']} errors={g['errors']} | still open={open_picks}")
+        print(f"props: graded={pg['graded']} skipped={pg['skipped']} errors={pg['errors']} | still open={open_props}")
 
 
 if __name__ == "__main__":

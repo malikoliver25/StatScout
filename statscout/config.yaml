@@ -46,20 +46,27 @@ leagues:
   - boxing_boxing
 live_odds_cap: 6  # was 9 — with 16 leagues the slate (48cr) is the priority; live refresh covers 2 sports/run within day pace
 llm_summarize: true
-max_parlay_legs: 4
+max_parlay_legs: 2  # was 4 — 0W-16L ledger; 2-leg parlays at high combined prob lose less per hit
 max_pick_price: -500
 max_prop_price: 300
 min_prop_price: -140  # juice floor: blocks -150/-160 props. Breakeven at -160 is 61.5%; at -140 it's 58.3% and pays more per unit at the same model prob, so this costs nothing if the model is right and protects the unproven tail (prop ledger: 0 graded). Game ledger -160 band: n=2. Gafford REB 5.5 @ -160 (edge +20%) would be blocked; the same prop at -140 or better ships.
 min_consensus: 0.3
 min_cover_prob_dog: 0.7
 min_edge_to_pick: 0.05  # grid search over the ledger: mp[0.5,0.9]+edge>=0.05 = best volume-adjusted profit (n=43, +11.1u, +0.26u/pick); edge>=0.10 alone cuts volume without improving per-pick profit
-max_edge_to_pick: 0.20  # edge CEILING for game picks (mirrors props_max_edge): edge>=0.20 went 32-40% win / -6.4u (n=27, avg model 0.83 vs actual 0.33). Dec 1 digest shipped NCAAB totals at edge +24-33% — all in this losing zone. Sweet spot: edge 0.05-0.12.
+max_edge_to_pick: 0.12  # edge CEILING for game picks: edge 0.12-0.20 went 35.9% win / -6.89u (n=39); edge>=0.20 went 32-40% win / -6.4u (n=27). Sweet spot: edge 0.05-0.12 (55% win, +3.95u). Dec 1 digest shipped NCAAB totals at edge +24-33% — all in the losing zone.
 min_model_prob: 0.56  # user-set 2026-12-01: ledger n=73 graded — mp>=0.56 (cap 0.90, edge>=0.05) 44.2% win, -6.18u vs mp>=0.55's 42.6% / -7.27u; blocks the 0.55-0.56 band (25% win, n=4). Unlocks Flyers-class +121 ML (mp 0.551) out.
 max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) — live-boosted overconfident tail (frac_left*0.20 boost); drop picks above this
 min_model_prob_totals: 0.72  # totals floor: blocks the 0.709 Yale-class pick, passes 0.752 UConn-class. Pregame totals model caps at ~0.69 (max logged 0.6935), so this effectively ships only live-boosted or extreme-edge totals. (80% is unreachable — model ceiling ~0.75 even at absurd rating gaps.) CLV-leak filter still applies on top.
-min_parlay_prob: 0.25
-max_parlay_edge: 0.20  # combined parlay edge ceiling: model_prob - 1/payout. Actions-DB parlays at edge>=0.20: 13 shipped, 0 graded wins. Legs are gated separately by max_parlay_leg_edge (defaults to max_edge_to_pick=0.20).
+off_markets:  # hard kill-list "sport:market" — ledger-proven losers. 2026-12-02: ncaab totals 2W-8L (-5.96u).
+  - basketball_ncaab:totals
+edge_overrides:  # per "sport:market" min/max edge on top of global min/max_edge_to_pick. 2026-12-02: ncaab totals edge>=0.12 went 0W-7L; other markets at same edge 4W-1L.
+  basketball_ncaab:totals: {min: 0.05, max: 0.12}
+min_parlay_prob: 0.55  # was 0.25 — old parlays shipped at 25% combined win prob (coin flip); require 55%+
+max_parlay_edge: 0.05  # was 0.12 — combined edge ceiling; old 0W-16L parlays were built with leg edges up to 0.20+
+min_parlay_leg_prob: 0.60  # each leg's own model_prob floor inside build_parlays
+max_parlay_leg_prob: 0.85  # and ceiling — no overconfident legs (mp>0.85 tail went 0W-9L in ledger)
 min_pick_price: 250
+ship_parlays: true  # 2026-12-02: re-enabled per user WITH raised bars: max_parlay_legs=2, min_parlay_prob=0.55, max_parlay_edge=0.05, all legs must be non-live singles with edge<=0.12 and mp in [0.60,0.85]. Old 0W-16L parlays were built at min_prob 0.25 with legs up to edge 0.20+.
 my_books:
 - fanduel
 - draftkings
@@ -74,8 +81,9 @@ pinnacle_cadence_min: 30
 pinnacle_pregame_min: 10
 pinnacle_region: eu
 props_min_edge: 0.03  # reverted: 0 graded prop picks exist, so raising this was untested; prop model caps ~0.58. Revisit after Dec 1 when props actually ship and grade.
-props_max_edge: 0.20  # edge CEILING: game-pick ledger edge>=0.20 went 32% win / -6.9u (n=25, avg model 0.83 vs actual 0.32) — the model overpredicts at the tail, so huge edges (like +28.6% on a +140 prop) are usually us misreading the line, not market inefficiency. Sweet spot was edge 0.08-0.12 (55% win, +3.95u).
-props_min_model_prob: 0.56  # raised 2026-12-01 per user: prop model_prob caps ~0.58 (matchup-only weight, context/roster/market default 0.5 dilute it), so 0.56 admits only near-max-confidence props. Game-pick ledger: 0.56-0.60 band = 50% win / +0.81u (n=4), 0.60+ = 53.8% / +0.49u (n=13) vs 0.50-0.56 = 42.3% / +5.03u on n=26 — small-sample, revisit once prop_picks grades n>=30. Edge gate stays 0.03: edge bands show 0.05-0.12 = 50-57% win, 0.12+ = 35.9% win / -6.89u (n=39), i.e. big-edge game picks were losers — do NOT raise edge yet.
+props_max_edge: 0.12  # edge CEILING: game-pick ledger edge 0.12+ = 35.9% win / -6.89u (n=39); edge>=0.20 = 32% win / -6.9u. Sweet spot edge 0.05-0.12 (50-57% win). 2026-12-02: every prop shipped at edge 0.16-0.20 (mp 0.68-0.77 vs devigged implied 0.51-0.58 on -110..-166 prices) — all in the overconfident tail.
+props_max_raw_edge: 0.12  # same ceiling but vs RAW breakeven_pct(price), not devigged implied — devigging a -160 pair yields 0.50 implied, so devigged edge overstates true edge by the vig. Defaults to props_max_edge.
+props_min_model_prob: 0.62  # raised 2026-12-02: prop ledger 0 graded, but today's shipped props at mp 0.68-0.77 with raw-implied breakevens 0.62-0.85 are the unproven tail (devigging makes their edge look bigger than it is). Game ledger mp 0.60+ = 53.8% win / +0.49u (n=13); 0.50-0.56 = 42.3% / +5.03u (n=26). Revisit once prop_picks grades n>=30.
 props_off_sports: []  # 2026-12-01: basketball fade REMOVED per user — context wiring (e42e8ea) addresses the Nov 30 failure modes (LaVine DNP voids via prop-player-out filter, Fears direction via MIN bump + variance). Re-fade per league if the graded prop ledger goes negative.
 max_props_per_player: 1  # one prop per player in the digest — same player's REB 3.5 + REB 2.5 are one correlated bet; keep his best, free the slot for another player. Raise to 2+ if you want combos (PRA + PTS same player) back.
 rank_by: win_prob

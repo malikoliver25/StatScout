@@ -115,6 +115,17 @@ def prune(db, days=7):
     cutoff = _t.time() - days * 86400
     try:
         db.execute("DELETE FROM odds_snapshots WHERE ts < ?", (cutoff,))
+        # compaction: beyond the retention window, keep only the NEWEST row per distinct line —
+        # 27k+ superseded duplicates (same event/book/market/outcome/price/point logged repeatedly)
+        # are dead weight that opening_snapshot/latest_snapshot never read (they ORDER BY ts).
+        # Events referenced by picks are never touched.
+        db.execute("""
+            DELETE FROM odds_snapshots WHERE ts < ? AND id NOT IN (
+                SELECT MAX(id) FROM odds_snapshots
+                WHERE ts < ?
+                GROUP BY event_id, book, market, outcome, price, point
+            ) AND event_id NOT IN (SELECT DISTINCT event_id FROM picks)
+        """, (cutoff, cutoff))
         db.execute("DELETE FROM seen_news WHERE ts < ?", (cutoff,))
         db.execute("DELETE FROM fetch_cache WHERE ts < ?", (cutoff,))  # persisted fetch caches ride the same 7-day prune
         meta_set(db, "pruned_day", today)

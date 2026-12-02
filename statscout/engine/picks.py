@@ -179,7 +179,7 @@ def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     return cand
 
 
-def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob: float = 0.25, max_leg_edge: float | None = None, max_parlay_edge: float | None = None) -> list[dict]:
+def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob: float = 0.25, max_leg_edge: float | None = None, max_parlay_edge: float | None = None, min_leg_prob: float | None = None, max_leg_prob: float | None = None) -> list[dict]:
     """Build same- and cross-game parlays from a pool of already-filtered picks/props.
     pool items need: event_id, sport, side, price, model_prob (the market's own probability),
     market, event_label, point. Cross-game legs: parlay win prob = product of leg probs.
@@ -191,6 +191,11 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob:
     for c in pool:
         if c.get("live"):
             continue  # no live legs in parlays, from any caller
+        mp = c.get("model_prob", 0.5)
+        if min_leg_prob is not None and mp < min_leg_prob:
+            continue  # weak leg — old parlays shipped 0.25-prob legs and went 0W-16L
+        if max_leg_prob is not None and mp > max_leg_prob:
+            continue  # overconfident leg (mp>0.85 tail = 0W-9L in ledger)
         legs_by_event.setdefault(c["event_id"], []).append(c)
     legs = []
     for ev, cs in legs_by_event.items():

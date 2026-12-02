@@ -17,9 +17,9 @@ from ..fetch import espn as espn_fetch
 CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]  # local copy — score.py imports from here (circular otherwise)
 BIN_EDGES = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 1.00]
 MIN_SAMPLES = 5  # don't trust a bin until it has at least this many settled picks
-MIN_LEDGER = 100  # below this many settled picks the whole ledger is too thin to remap
-                  # model_prob (the 0.56 floor then gates on the model's own opinion, not a
-                  # noisy bin rate) — ponytail: 100 chosen so ~30-pick ledgers never remap
+MIN_LEDGER = 30  # 2026-12-02: ledger has 34 graded picks — at 100 the calibrator never remapped and raw
+                  # model_prob (systematically overconfident, esp. edge>=0.12 tail) flowed straight into
+                  # edge/EV/stakes. 30 = enough that per-bin remap is meaningful; below that, raw passes.
 
 
 def _bin_index(prob: float) -> int:
@@ -157,15 +157,29 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                         _l = _leg_meta[_eid]
                         _conds.append("(event_id=? AND market=? AND outcome=?)")
                         _params += [_eid, _l.get("market") or "h2h", _l.get("side") or ""]
+                    # legs live in BOTH picks (game legs) and prop_picks (player-prop legs) — union them.
+                    # prop_picks may not exist in minimal test schemas — guard on table presence.
+                    _has_prop = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone()
                     leg_rows = db.execute(
                         f"SELECT DISTINCT event_id, result FROM picks WHERE market != 'parlay' AND result IS NOT NULL AND ({' OR '.join(_conds)})",
                         _params,
                     ).fetchall()
+                    if _has_prop:
+                        # prop_picks stores the leg side in `side` (not `outcome` like picks)
+                        leg_rows += db.execute(
+                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE result IS NOT NULL AND ({' OR '.join(['(event_id=? AND market=? AND side=?)'] * len(leg_ids))})",
+                            _params,
+                        ).fetchall()
                 else:
                     leg_rows = db.execute(
                         f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
                         leg_ids,
                     ).fetchall() if leg_ids else []
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone():
+                        leg_rows += db.execute(
+                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND result IS NOT NULL",
+                            leg_ids,
+                        ).fetchall() if leg_ids else []
                 if not leg_ids or len(leg_rows) < len(set(leg_ids)):
                     skipped += 1  # not every distinct leg settled yet
                     continue
@@ -945,6 +959,114 @@ def backfill_side_role(db) -> int:
 
 
 
+def _soccer_goal_scorers(db, sport, espn_eid, event_id):
+    """Return (set of scorer names lowercased, set of assist names) for a soccer event from ESPN
+    scoreboard competition details (free site API, cached). Own goals excluded. Falls back to team-pair
+    scoreboard scan via odds_snapshots h2h outcomes when espn_eid is empty (legacy rows)."""
+    from statscout.fetch import espn as _espn
+    if not espn_eid:
+        outs = [x["outcome"] for x in db.execute("SELECT DISTINCT outcome FROM odds_snapshots WHERE event_id=? AND market='h2h' LIMIT 4", (event_id,)).fetchall()]
+        label = " vs ".join(outs[:2]) if len(outs) >= 2 else ""
+        if not label:
+            ev2 = db.execute("SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (event_id,)).fetchone()
+            label = (ev2["event_label"] if ev2 else "") or ""
+        teams = [t.strip() for t in label.split(" vs ")] if label else []
+        if len(teams) != 2:
+            return None
+        for sb in _map_days(_days_back(7, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {}):
+            for e in sb.get("events", []):
+                comp = (e.get("competitions") or [{}])[0]
+                names = {_normalize_team(c.get("team", {}).get("displayName", "")) for c in comp.get("competitors", [])}
+                if names and names == {_normalize_team(t) for t in teams}:
+                    espn_eid = e.get("id")
+                    break
+            if espn_eid:
+                break
+        if not espn_eid:
+            return None
+    # scan the days around the event (and 7 back) for the event id with finished status
+    found = None
+    for sb in _map_days(_days_back(7, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {}):
+        for e in sb.get("events", []):
+            if str(e.get("id")) == str(espn_eid):
+                found = e
+                break
+        if found:
+            break
+    if not found:
+        return None
+    comp = (found.get("competitions") or [{}])[0]
+    status = ((found.get("status") or {}).get("type") or {})
+    if not status.get("completed"):
+        return None  # game not finished — can't grade yet
+    scorers, assisters = set(), set()
+    for det in comp.get("details") or []:
+        if det.get("scoringPlay") and not det.get("ownGoal"):
+            for a in det.get("athletesInvolved") or []:
+                nm = a.get("displayName")
+                if nm:
+                    scorers.add(nm.lower())
+        # assists: ESPN detail type 'Assist' or athletesInvolved on non-goal? Goal details carry the assister as second athlete in some feeds; also check type text
+        ttext = str((det.get("type") or {}).get("text") or "").lower()
+        if "assist" in ttext:
+            for a in det.get("athletesInvolved") or []:
+                nm = a.get("displayName")
+                if nm:
+                    assisters.add(nm.lower())
+    # goal events: second athlete involved is typically the assister
+    for det in comp.get("details") or []:
+        if det.get("scoringPlay"):
+            inv = det.get("athletesInvolved") or []
+            if len(inv) >= 2 and inv[1].get("displayName"):
+                assisters.add(inv[1]["displayName"].lower())
+    return scorers, assisters
+
+
+def _grade_soccer_prop(db, r) -> str:
+    """Grade one soccer prop row. Markets: player_goal_scorer_anytime / player_first_goal_scorer
+    (Yes/No via side), player_assists (Over/Under line). Returns 'graded'|'skipped'|'error'."""
+    try:
+        import re as _re
+        side = r["side"] or ""
+        sport = r["sport"]
+        espn_eid = (r["espn_event_id"] if "espn_event_id" in r.keys() else "") or ""
+        player = (r["player"] if "player" in r.keys() else "") or ""
+        if not player:
+            m = _re.match(r"(.+?)\s+(Over|Under|Yes|No)", side)
+            if not m:
+                return "skipped"
+            player = m.group(1).strip().lower()
+        mkt = r["market"] or ""
+        res = _soccer_goal_scorers(db, sport, espn_eid, r["event_id"])
+        if res is None:
+            return "skipped"
+        scorers, assisters = res
+        price = r["price"]
+        if mkt in ("player_goal_scorer_anytime", "player_first_goal_scorer"):
+            hit = player in scorers
+            is_yes = bool(_re.search(r"\byes\b", side, _re.I))
+            result = ("win" if hit else "loss") if is_yes else ("loss" if hit else "win")
+        elif mkt == "player_assists":
+            # Over/Under on assist count: ESPN details expose assist events (player as 2nd athlete on a goal);
+            # membership -> 1.0, else 0.0. Lines are 0.5, so this resolves Over 0.5 / Under 0.5 exactly.
+            actual = 1.0 if player in assisters else 0.0
+            line = r["point"]
+            if line is None:
+                return "skipped"
+            direction = "over" if _re.search(r"\bover\b", side, _re.I) else "under"
+            if direction == "over":
+                result = "win" if actual > line else ("push" if actual == line else "loss")
+            else:
+                result = "win" if actual < line else ("push" if actual == line else "loss")
+        else:
+            return "skipped"
+        units = compute_units(price, result) if result != "push" else 0.0
+        db.execute("UPDATE prop_picks SET result=?, units=? WHERE id=?", (result, units, r["id"]))
+        return "graded"
+    except Exception:
+        return "error"
+
+
 def grade_prop_picks(db) -> dict:
     """Grade player-prop picks (prop_picks) from ESPN boxscore player stats.
     Only NBA/NFL props via ESPN summary endpoint; others skipped.
@@ -956,8 +1078,19 @@ def grade_prop_picks(db) -> dict:
     for r in rows:
         try:
             sport = r["sport"]
-            if sport not in ("basketball_nba", "basketball_wnba", "basketball_ncaab", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl"):
+            _is_soccer = sport.startswith("soccer_")
+            if not _is_soccer and sport not in ("basketball_nba", "basketball_wnba", "basketball_ncaab", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl"):
                 skipped += 1
+                continue
+            # soccer props grade from ESPN scoreboard goal/assist details (free site API), not boxscore
+            if _is_soccer:
+                res = _grade_soccer_prop(db, r)
+                if res == "graded":
+                    graded += 1
+                elif res == "skipped":
+                    skipped += 1
+                else:
+                    errors += 1
                 continue
             # find ESPN event id by matching the odds event to ESPN scoreboard via match in main is complex;
             # we stored no espn id on prop_picks, so match by scanning recent scoreboards for the event's teams.
@@ -976,15 +1109,20 @@ def grade_prop_picks(db) -> dict:
                 player = m.group(1).strip().lower()
             direction = "over" if _re.search(r"\bover\b", side, _re.I) else ("under" if _re.search(r"\bunder\b", side, _re.I) else "")
             if not espn_eid:
-                # legacy rows: fall back to the old team-name scoreboard scan
-                ev = db.execute("SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (r["event_id"],)).fetchone()
-                label = (ev["event_label"] if ev else "") or ""
+                # legacy rows (logged before espn_event_id was stamped): reconstruct the event label
+                # from odds_snapshots (prop-only events have no picks row), then scan recent ESPN
+                # scoreboards for a matching team pair. 7-day window — late/OT/rescheduled games.
+                outs = [x["outcome"] for x in db.execute("SELECT DISTINCT outcome FROM odds_snapshots WHERE event_id=? AND market='h2h' LIMIT 4", (r["event_id"],)).fetchall()]
+                label = " vs ".join(outs[:2]) if len(outs) >= 2 else ""
+                if not label:
+                    ev2 = db.execute("SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (r["event_id"],)).fetchone()
+                    label = (ev2["event_label"] if ev2 else "") or ""
                 teams = [t.strip() for t in label.split(" vs ")] if label else []
-                if not teams:
+                if len(teams) != 2:
                     skipped += 1
                     continue
                 from statscout.fetch import espn as _espn
-                for sb in _map_days(_days_back(3, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {}):
+                for sb in _map_days(_days_back(7, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {}):
                     for e in sb.get("events", []):
                         comp = (e.get("competitions") or [{}])[0]
                         names = {c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])}

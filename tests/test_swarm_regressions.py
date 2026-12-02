@@ -81,13 +81,13 @@ def test_calibrate_thin_ledger_returns_raw():
     con = sqlite3.connect(":memory:")
     con.row_factory = sqlite3.Row
     con.execute("CREATE TABLE picks (model_prob REAL, result TEXT)")
-    # 30 settled, all wins in the 0.60-0.65 bin -> bin rate 1.0, would remap 0.62 -> 1.0
-    for _ in range(30):
+    # 29 settled, all wins in the 0.60-0.65 bin -> bin rate 1.0, would remap 0.62 -> 1.0;
+    # MIN_LEDGER is 30, so below it raw passes through
+    for _ in range(29):
         con.execute("INSERT INTO picks VALUES (0.62, 'win')")
-    assert calibrate.calibrate(con, 0.62) == 0.62  # thin ledger: raw, not 1.0
-    # above MIN_LEDGER the bin remap applies again
-    for _ in range(100):
-        con.execute("INSERT INTO picks VALUES (0.62, 'win')")
+    assert calibrate.calibrate(con, 0.62) == 0.62  # below MIN_LEDGER: raw, not 1.0
+    # at/above MIN_LEDGER the bin remap applies again
+    con.execute("INSERT INTO picks VALUES (0.62, 'win')")
     assert calibrate.calibrate(con, 0.62) == 1.0
 
 
@@ -824,7 +824,7 @@ def test_floors_match_ledger_grid_search_and_cap_is_wired():
     assert cfg["min_model_prob"] == 0.56  # user-set 2026-12-01 floor (was 0.55); cap unchanged
     assert cfg["max_model_prob"] == 0.90
     assert cfg["min_model_prob_totals"] == 0.72
-    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.56  # 2026-12-01: user-set 0.56 (prop model caps ~0.58); edge stays 0.03 until prop_picks grades n>=30
+    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.62  # 2026-12-02: raised to 0.62 — shipped props at mp 0.68-0.77 on -110..-166 were the overconfident tail; revisit once prop_picks grades n>=30
     src = pathlib.Path("statscout/main.py").read_text()
     assert 'cfg.get("max_model_prob")' in src  # the cap is actually read
 
