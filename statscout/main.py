@@ -2263,7 +2263,7 @@ def run(cfg, notify=True):
     # Parlays from the already-filtered main picks + props (highest combined win chance wins);
     # cross-league/cross-event by default, same-game legs allowed but SGP-haircut.
     # Live in-play legs are dropped inside build_parlays itself, so every caller is covered.
-    parlays = picks_mod.build_parlays(list(final) + list(dfs), max_legs=cfg.get("max_parlay_legs", 3), min_prob=cfg.get("min_parlay_prob", 0.25)) if (final or dfs) else []
+    parlays = picks_mod.build_parlays(list(final) + list(dfs), max_legs=cfg.get("max_parlay_legs", 3), min_prob=cfg.get("min_parlay_prob", 0.25), max_leg_edge=cfg.get("max_parlay_leg_edge", cfg.get("max_edge_to_pick")), max_parlay_edge=cfg.get("max_parlay_edge")) if (final or dfs) else []
     # Kelly stake per parlay from its combined prob and decimal payout: f = (p*b - q)/b, b = payout-1, capped like main picks
     stake_multiplier = 1.0  # defined here (before first use); the drawdown block below may halve it
     _kf = (cfg.get("bankroll") or {}).get("kelly_fraction", 0.125)

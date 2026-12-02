@@ -179,7 +179,7 @@ def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     return cand
 
 
-def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob: float = 0.25) -> list[dict]:
+def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob: float = 0.25, max_leg_edge: float | None = None, max_parlay_edge: float | None = None) -> list[dict]:
     """Build same- and cross-game parlays from a pool of already-filtered picks/props.
     pool items need: event_id, sport, side, price, model_prob (the market's own probability),
     market, event_label, point. Cross-game legs: parlay win prob = product of leg probs.
@@ -227,5 +227,11 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob:
                 "sports": sorted({c.get("sport", "") for c in combo}),
             })
     out = [p for p in out if p["model_prob"] >= min_prob]  # combined-prob floor; short/empty list is fine — never padded
+    if max_leg_edge is not None:
+        # no overconfident legs: a leg with edge>max_leg_edge is the model misreading the line
+        # (ledger: edge>=0.20 went 32-40% win), and its inflated prob poisons the parlay product
+        out = [p for p in out if all(c.get("edge", 0.0) <= max_leg_edge for c in p["legs"])]
+    if max_parlay_edge is not None:
+        out = [p for p in out if (p["model_prob"] - (1.0 / p["payout_decimal"])) <= max_parlay_edge]
     out.sort(key=lambda x: (x["ev"], x["model_prob"]), reverse=True)  # rank by EV, tie-break win prob
     return out[:top_n]

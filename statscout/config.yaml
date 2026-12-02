@@ -58,6 +58,7 @@ min_model_prob: 0.56  # user-set 2026-12-01: ledger n=73 graded — mp>=0.56 (ca
 max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) — live-boosted overconfident tail (frac_left*0.20 boost); drop picks above this
 min_model_prob_totals: 0.72  # totals floor: blocks the 0.709 Yale-class pick, passes 0.752 UConn-class. Pregame totals model caps at ~0.69 (max logged 0.6935), so this effectively ships only live-boosted or extreme-edge totals. (80% is unreachable — model ceiling ~0.75 even at absurd rating gaps.) CLV-leak filter still applies on top.
 min_parlay_prob: 0.25
+max_parlay_edge: 0.20  # combined parlay edge ceiling: model_prob - 1/payout. Actions-DB parlays at edge>=0.20: 13 shipped, 0 graded wins. Legs are gated separately by max_parlay_leg_edge (defaults to max_edge_to_pick=0.20).
 min_pick_price: 250
 my_books:
 - fanduel
