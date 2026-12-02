@@ -124,7 +124,7 @@ def _player_last5(sport, team_names=None, n=5):
         if pv is not None:
             return pv
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:127: {type(e).__name__}", file=_sys.stderr)
     import datetime as _dt
     out = {}
     try:
@@ -164,11 +164,11 @@ def _player_last5(sport, team_names=None, n=5):
                 "games": len(recent),
             }
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:167: {type(e).__name__}", file=_sys.stderr)
     try:
         dbmod.cache_set(None, cache_key, out)
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:171: {type(e).__name__}", file=_sys.stderr)
     return out
 
 def _player_gamelog(sport, n=10):
@@ -184,7 +184,7 @@ def _player_gamelog(sport, n=10):
         if pv is not None:
             return pv
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:187: {type(e).__name__}", file=_sys.stderr)
     import datetime as _dt
     out = {}
     try:
@@ -220,11 +220,11 @@ def _player_gamelog(sport, n=10):
                 entry[f"std_{sk}"] = round(_m.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals)), 2)
             out[pname] = entry
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:223: {type(e).__name__}", file=_sys.stderr)
     try:
         dbmod.cache_set(None, cache_key, out)
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:227: {type(e).__name__}", file=_sys.stderr)
     return out
 
 def _teammate_absence_delta(sport, n=20):
@@ -240,7 +240,7 @@ def _teammate_absence_delta(sport, n=20):
         if pv is not None:
             return pv
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:243: {type(e).__name__}", file=_sys.stderr)
     import datetime as _dt
     out = {}
     try:
@@ -291,11 +291,11 @@ def _teammate_absence_delta(sport, n=20):
                 "delta": round(delta, 2) if delta is not None else None,
             }
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:294: {type(e).__name__}", file=_sys.stderr)
     try:
         dbmod.cache_set(None, cache_key, out)
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:298: {type(e).__name__}", file=_sys.stderr)
     return out
 
 
@@ -412,7 +412,7 @@ def _rest_days(sport, days_back=4):
             _rest_days._cache[sport] = (_t.time(), pv)
             return pv
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:415: {type(e).__name__}", file=_sys.stderr)
     import datetime as _dt
     from statscout.fetch import espn as _e
     last_game = {}
@@ -438,7 +438,7 @@ def _rest_days(sport, days_back=4):
                         if offset <= 4:
                             density[name] = density.get(name, 0) + 1
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:441: {type(e).__name__}", file=_sys.stderr)
     if not hasattr(_rest_days, "_cache"):
         _rest_days._cache = {}
     result = (last_game, density, last_city)
@@ -446,7 +446,7 @@ def _rest_days(sport, days_back=4):
     try:
         dbmod.cache_set(None, f"rest_days:{sport}", [list(last_game.items()), list(density.items()), list(last_city.items())])
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:449: {type(e).__name__}", file=_sys.stderr)
     return result
 
 
@@ -467,7 +467,7 @@ def _team_history(sport, days_back=60, last_n=10):
             _team_history._cache[sport] = (_t.time(), pv)
             return pv
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:470: {type(e).__name__}", file=_sys.stderr)
     import datetime as _dt
     from statscout.fetch import espn as _e
     from .engine.calibrate import _normalize_team
@@ -503,7 +503,7 @@ def _team_history(sport, days_back=60, last_n=10):
                         games.setdefault(n0, []).append((d, n1, s0 > s1, h0, s0, s1))  # +scored, +allowed for defensive rating
                         games.setdefault(n1, []).append((d, n0, s1 > s0, not h0, s1, s0))
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:506: {type(e).__name__}", file=_sys.stderr)
     out = {}
     # league mean points per game over THIS sport's games only (NBA ~112, NHL ~3 — per-sport normalization)
     _all_games = [g for gs2 in games.values() for g in gs2]
@@ -545,7 +545,7 @@ def _team_history(sport, days_back=60, last_n=10):
     try:
         dbmod.cache_set(None, f"team_history:{sport}", out)
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:548: {type(e).__name__}", file=_sys.stderr)
     return out
 def _next_games(sport, only_teams=None):
     from .engine.calibrate import _normalize_team
@@ -567,7 +567,7 @@ def _next_games(sport, only_teams=None):
             _next_games._cache[cache_key] = (_t.time(), pv)
             return pv
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:570: {type(e).__name__}", file=_sys.stderr)
     import datetime as _dt
     from statscout.fetch import espn as _e
     today = datetime.datetime.now(datetime.timezone.utc).date()
@@ -618,14 +618,14 @@ def _next_games(sport, only_teams=None):
                 if best:
                     out[disp] = (best[0].isoformat(), best[1], (best[0] - today).days)
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:621: {type(e).__name__}", file=_sys.stderr)
     if not hasattr(_next_games, "_cache"):
         _next_games._cache = {}
     _next_games._cache[cache_key] = (_t.time(), out)
     try:
         dbmod.cache_set(None, f"next_games:{sport}:{sorted(cache_key[1]) if cache_key[1] else 'all'}", out)
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:628: {type(e).__name__}", file=_sys.stderr)
     return out
 def match_espn_event(sport, odds_event_id):
     """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
@@ -744,7 +744,7 @@ def run(cfg, notify=True):
             from statscout.fetch import league_apis as _la0
             cfbd_elo = _la0.cfbd_elo_ratings()  # one call per run, 12h cached
         except Exception:
-            pass
+            import sys as _sys; print(f"WARN swallowed at main.py:747: {type(e).__name__}", file=_sys.stderr)
     # ESPN core team advanced stats (pace, off_rtg, eFG, TS) for basketball leagues — free,
     # 12h cached; used as the ratings-logistic input for NCAAB (RAPTOR csv is NBA-only)
     team_adv = {}
@@ -753,7 +753,7 @@ def run(cfg, notify=True):
             try:
                 team_adv[_sp] = espn.team_season_advanced(_sp)
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:756: {type(e).__name__}", file=_sys.stderr)
     if ratings_cache:
         for sport in rot:
             if sport != "basketball_nba":
@@ -765,7 +765,7 @@ def run(cfg, notify=True):
                     if disp and abbr in ratings_cache:
                         rating_name_map[disp] = abbr
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:768: {type(e).__name__}", file=_sys.stderr)
     try:
         remaining = odds_api.quota_remaining()
     except Exception as e:
@@ -780,7 +780,7 @@ def run(cfg, notify=True):
             if low:
                 telegram.push("StatScout key low", "Odds API keys under 50cr: " + ", ".join(low) + " — add another ODDS_API_KEYS entry", priority=5, tags="warning")
         except Exception:
-            pass
+            import sys as _sys; print(f"WARN swallowed at main.py:783: {type(e).__name__}", file=_sys.stderr)
     budget = cfg["credit_budget_per_day"]
     if remaining is not None:
         # stateless pacing: spend at most the even monthly allowance, no DB persistence needed.
@@ -960,7 +960,7 @@ def run(cfg, notify=True):
                 from statscout.fetch import league_apis as _la4
                 ctx["cfbd_line_moves"] = _la4.cfbd_lines()  # free open->close movement, 12h cached
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:963: {type(e).__name__}", file=_sys.stderr)
         try:
             events = []  # defined before any raise: the except handler reads it at line 770
             _mkts = ("h2h", "spreads", "totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
@@ -977,7 +977,7 @@ def run(cfg, notify=True):
             try:
                 body = e.read().decode()[:120]
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:980: {type(e).__name__}", file=_sys.stderr)
             # combat sports have no spreads/totals markets — one bad key 422s the whole slate call;
             # retry h2h alone so mma/boxing can still ship moneyline picks
             if code == 422 and sport in ("mma_mixed_martial_arts", "boxing_boxing") and not events:
@@ -1002,7 +1002,7 @@ def run(cfg, notify=True):
             _map.update(_pb.scrape_public_pct(_slate_names))
             ctx["public_betting_pct"] = _map
         except Exception:
-            pass
+            import sys as _sys; print(f"WARN swallowed at main.py:1005: {type(e).__name__}", file=_sys.stderr)
         # paid events carry home_team/away_team; cached/free-schedule events may not — derive before anything reads them
         for ev in events:
             if not ev.get("home_team") and ev.get("bookmakers"):
@@ -1023,7 +1023,7 @@ def run(cfg, notify=True):
                     _sp_def = _la.cfbd_sp_defense()   # once per run (12h cached), not per event
                     _sp_both = _la.cfbd_sp_ratings()  # same endpoint, offense+defense
                 except Exception:
-                    pass
+                    import sys as _sys; print(f"WARN swallowed at main.py:1026: {type(e).__name__}", file=_sys.stderr)
             _ext_def = {}
             _ext_src = "espn_adv"
             if sport in ("basketball_ncaab", "basketball_nba", "basketball_wnba", "icehockey_nhl", "americanfootball_nfl", "americanfootball_ncaaf"):
@@ -1046,7 +1046,7 @@ def run(cfg, notify=True):
                                 if nt in _ff and nt in raw_hist:
                                     raw_hist[nt][1]["four_factors"] = _ff[nt]
                         except Exception:
-                            pass
+                            import sys as _sys; print(f"WARN swallowed at main.py:1049: {type(e).__name__}", file=_sys.stderr)
                     elif sport == "icehockey_nhl":
                         # MoneyPuck 5v5 xG differential, keyed by 3-letter code — map ESPN
                         # displayName -> abbr via espn.teams, then normalize for lookup
@@ -1066,7 +1066,7 @@ def run(cfg, notify=True):
                                     if ab in _lines:
                                         raw_hist.setdefault(_normalize_team(t), (t, {}))[1].setdefault("line_xg_pct", _lines[ab]["xg_pct"])
                         except Exception:
-                            pass
+                            import sys as _sys; print(f"WARN swallowed at main.py:1069: {type(e).__name__}", file=_sys.stderr)
                     elif sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
                         # nflverse EPA/play: epa_def > 0 = good defense. Convert to the
                         # def_rating ratio scale via z-score around the league mean.
@@ -1145,7 +1145,7 @@ def run(cfg, notify=True):
                 g["player_stats"] = _stats_by_sport.get(sport, {})  # prefetched once per run above — no fetch in the hot loop
                 g["player_last5"] = _last5_by_sport.get(sport, {})
         except Exception:
-            pass
+            import sys as _sys; print(f"WARN swallowed at main.py:1148: {type(e).__name__}", file=_sys.stderr)
         if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "icehockey_nhl", "basketball_nba", "basketball_ncaab"):
             try:
                 from statscout.fetch import context as _ctx
@@ -1219,9 +1219,9 @@ def run(cfg, notify=True):
                                 if ts:
                                     ev.setdefault("game", {})[f"team_strength_{side_key}"] = ts
                     except Exception:
-                        pass
+                        import sys as _sys; print(f"WARN swallowed at main.py:1222: {type(e).__name__}", file=_sys.stderr)
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:1224: {type(e).__name__}", file=_sys.stderr)
         if sport == "baseball_mlb":
             try:
                 import datetime as _dt2
@@ -1247,16 +1247,16 @@ def run(cfg, notify=True):
                         for ev in events:
                             ev.setdefault("game", {})["pitcher_xwoba_map"] = xw
                 except Exception:
-                    pass
+                    import sys as _sys; print(f"WARN swallowed at main.py:1250: {type(e).__name__}", file=_sys.stderr)
                 try:
                     bq = _la.savant_batter_quality(2026)
                     if bq:
                         for ev in events:
                             ev.setdefault("game", {})["batter_quality_map"] = bq
                 except Exception:
-                    pass
+                    import sys as _sys; print(f"WARN swallowed at main.py:1257: {type(e).__name__}", file=_sys.stderr)
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:1259: {type(e).__name__}", file=_sys.stderr)
         inj = espn.injuries(sport) or []
         # real schema: flat list of {team, athlete, status, short}
         ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i.get('position','')}) {i['status']}" + (f" @{i.get('updateDate','')}" if i.get("updateDate") else "") for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable", "Injured Reserve", "IR-LT", "Day-to-Day", "Game Time Decision")]
@@ -1280,7 +1280,7 @@ def run(cfg, notify=True):
                             dbmod.mark_news(db, h, sport, title + " (Google News)")
                             news_items.append({"title": title, "link": n.get("link"), "pubDate": n.get("pubDate")})
         except Exception:
-            pass
+            import sys as _sys; print(f"WARN swallowed at main.py:1283: {type(e).__name__}", file=_sys.stderr)
         for a in news_items[:10]:
             import hashlib
             title = a.get("headline") or a.get("title") or ""
@@ -1372,7 +1372,7 @@ def run(cfg, notify=True):
                             if _an in _ln_map:
                                 ev["game"]["lineup_net_opp"] = _ln_map[_an]
                 except Exception:
-                    pass
+                    import sys as _sys; print(f"WARN swallowed at main.py:1375: {type(e).__name__}", file=_sys.stderr)
             _adv = team_adv.get(sport) or {}
             if _adv and sport in ("basketball_ncaab", "basketball_wnba"):
                 # NCAAB/WNBA have no RAPTOR cache; use ESPN off_rtg (pts/100 poss) as the
@@ -1454,7 +1454,7 @@ def run(cfg, notify=True):
                         c["stale_odds"] = True  # a >2h spread means the slowest book's price is days old — the line is not tradable
                         c["ctx"]["stale_odds_min"] = f"lag {lag:.0f}min"
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:1457: {type(e).__name__}", file=_sys.stderr)
             # Stale-data guard (framework: feed delayed >5min during game windows -> don't score).
             # Use last_update (the BOOK's timestamp), not our local ts — every snapshot is written
             # in the same run so MAX(ts) is always ~now and never stale.
@@ -1477,7 +1477,7 @@ def run(cfg, notify=True):
                             c["stale_odds"] = True
                             c["ctx"]["stale_odds_min"] = round(age_min, 1)
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:1480: {type(e).__name__}", file=_sys.stderr)
         cands.extend(sport_cands)
         slate_event_ids.setdefault(sport, []).extend(e.get("id") for e in events if e.get("id"))
     # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
@@ -1498,7 +1498,7 @@ def run(cfg, notify=True):
             if _ids:
                 _inplay_espn[_sp] = _ids
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:1501: {type(e).__name__}", file=_sys.stderr)
     def _is_actually_live(c):
         # commence_time in the past is necessary but NOT sufficient (postponed games keep stale commence_time) —
         # require ESPN to say the event is in progress before labeling [LIVE in-play]
@@ -1618,7 +1618,7 @@ def run(cfg, notify=True):
                     dbmod.meta_set(db, f"pin_last:{psport}", str(pin_now))
                     dbmod.meta_set(db, f"pin_day:{psport}", pin_day)
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:1621: {type(e).__name__}", file=_sys.stderr)
     # Opening-line history for today's events (cleanest CLV reference): one /odds-history call
     # per event, budget-guarded, capped so it can't starve the slate/watchlist. Snapshots land
     # as book="{book}:open" and opening_snapshot() reads them for line-movement CLV.
@@ -1717,7 +1717,7 @@ def run(cfg, notify=True):
                         failures.append(f"watchlist {w.get('label')}: event already started/final — skipped")
                         continue
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:1720: {type(e).__name__}", file=_sys.stderr)
             try:
                 cost = len(w["markets"].split(",")) if w.get("markets") else 0
                 if cost == 0:
@@ -1749,7 +1749,7 @@ def run(cfg, notify=True):
                         if cid or eid_espn:
                             pb = _e.prop_bets(w["sport"], eid_espn, cid or eid_espn)
                     except Exception:
-                        pass
+                        import sys as _sys; print(f"WARN swallowed at main.py:1752: {type(e).__name__}", file=_sys.stderr)
                 if not pb:
                     continue
                 ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""),
@@ -1880,7 +1880,7 @@ def run(cfg, notify=True):
             if _open:
                 c["_open_price"] = _open["price"]
         except Exception:
-            pass
+            import sys as _sys; print(f"WARN swallowed at main.py:1883: {type(e).__name__}", file=_sys.stderr)
         picks_mod.attach_reason(c, c.get("ctx", {}))
 
     min_edge = cfg.get("min_edge_to_pick", 0.0)
@@ -1962,7 +1962,7 @@ def run(cfg, notify=True):
         if n_clv != len(eligible):
             print(f"FILTER after clv-leak: {len(eligible)} (dropped {n_clv - len(eligible)})")
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:1965: {type(e).__name__}", file=_sys.stderr)
     # Public-fade gate: when public_betting.json shows >=80% of bets on OUR side of a two-way
     # market, the line is inflated by the public — drop the pick (no value on a lopsided public side).
     try:
@@ -1972,7 +1972,7 @@ def run(cfg, notify=True):
         if n_pub != len(eligible):
             print(f"FILTER after public-fade>=80%: {len(eligible)} (dropped {n_pub - len(eligible)})")
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:1975: {type(e).__name__}", file=_sys.stderr)
     eligible = [c for c in eligible if not c.get("stale_odds")]  # stale market data (>5min) -> drop, don't score
     eligible = [c for c in eligible if not c.get("final")]      # final games (started >3h ago) are never picks — even with fresh in-play last_update
     print(f"FILTER after stale-drop: {len(eligible) + n_final} (dropped {n_stale} stale, {n_final} final)")
@@ -2144,7 +2144,7 @@ def run(cfg, notify=True):
                 if _eid:
                     p["espn_event_id"] = _eid
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:2147: {type(e).__name__}", file=_sys.stderr)
         prices = {}
         for r in db.execute(
             "SELECT book, price FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)",
@@ -2189,7 +2189,7 @@ def run(cfg, notify=True):
             prop_cands = [p for p in prop_cands if p.get("market", "") not in _prop_bad]
             print(f"FILTER after prop clv-leak: {len(prop_cands)} (dropped {_n0 - len(prop_cands)}, markets {sorted(_prop_bad)})")
     except Exception:
-        pass
+        import sys as _sys; print(f"WARN swallowed at main.py:2192: {type(e).__name__}", file=_sys.stderr)
     if prop_min_edge > 0:
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     prop_max_edge = cfg.get("props_max_edge")
@@ -2403,7 +2403,7 @@ def run(cfg, notify=True):
                 kelly_stake *= 1.25  # +25% size on markets we beat close — the ledger's edge signal
                 p["clv_tier"] = True  # surfaced as [CLV+] in the digest
         except Exception:
-            pass
+            import sys as _sys; print(f"WARN swallowed at main.py:2406: {type(e).__name__}", file=_sys.stderr)
         kelly_stake = max(0.0, min(kelly_stake, kelly_max))
         kelly_stake = min(kelly_stake, cap_pct)  # cap at % of bankroll
         stake_units = round(round(kelly_stake * stake_multiplier / 0.05) * 0.05, 4)  # clean 5-cent increments, drawdown-halved
@@ -2540,7 +2540,7 @@ def run(cfg, notify=True):
                 if _cmp["b"]["n"] > 0 and _cmp["a"]["n"] > 0 and _cmp["delta"].get("win_rate") is not None:
                     lines.append(f"model v2 vs v1: WR {_cmp['a']['win_rate']:.1%}->{_cmp['b']['win_rate']:.1%} (n={_cmp['a']['n']}/{_cmp['b']['n']}), CLV {_cmp['a'].get('avg_clv') or 0:+.3f}->{_cmp['b'].get('avg_clv') or 0:+.3f}")
             except Exception:
-                pass
+                import sys as _sys; print(f"WARN swallowed at main.py:2543: {type(e).__name__}", file=_sys.stderr)
             if not telegram.push("StatScout results", "\n".join(lines), priority=3):
                 failures.append("Telegram results push failed (see telegram: log line above for HTTP status/body)")
     # deliver any failures that accumulated during digest delivery before the self-test
