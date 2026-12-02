@@ -1883,6 +1883,15 @@ def run(cfg, notify=True):
     if min_edge > 0:
         eligible = [c for c in eligible if c["edge"] >= min_edge]
         print(f"FILTER after min_edge={min_edge}: {len(eligible)}")
+    max_edge = cfg.get("max_edge_to_pick")
+    if max_edge is not None:
+        _n0 = len(eligible)
+        # edge ceiling (mirrors props_max_edge): edge>=0.20 on game picks went 32-40% win / -6.4u
+        # (n=27, avg model 0.83 vs actual ~0.33) — the model overpredicts at the tail. The Dec 1
+        # digest shipped NCAAB totals at edge +24-33% (mp 74-83%) in exactly this zone.
+        eligible = [c for c in eligible if c["edge"] <= max_edge]
+        if _n0 != len(eligible):
+            print(f"FILTER after max_edge={max_edge}: {len(eligible)} (dropped {_n0 - len(eligible)} overconfident)")
     min_mp = cfg.get("min_model_prob")
     if min_mp is not None:
         n_before = len(eligible)
