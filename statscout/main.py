@@ -2183,6 +2183,15 @@ def run(cfg, notify=True):
             print(f"FILTER props_max_edge={prop_max_edge}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} overconfident)")
     if max_prop_price is not None:
         prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) <= max_prop_price]  # was raw price only — now line-shopped
+    min_prop_price = cfg.get("min_prop_price")
+    if min_prop_price is not None:
+        # juice floor: at -160 breakeven is 61.5%; with 0 graded prop picks, heavy-juice props are the
+        # unproven tail (game ledger -160 zone: n=2). Same prob at -140 pays MORE per unit, so blocking
+        # -160 costs nothing if the model is right and saves a lot if it's overstated.
+        _n0 = len(prop_cands)
+        prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) >= min_prop_price]
+        if _n0 != len(prop_cands):
+            print(f"FILTER min_prop_price={min_prop_price}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} heavy-juice)")
     min_mp = cfg.get("props_min_model_prob", cfg.get("min_model_prob"))
     if min_mp is not None:
         prop_cands = [p for p in prop_cands if p.get("model_prob", 0.0) >= min_mp]  # prop-specific floor; game-level min_model_prob is too high for the prop model's narrow spread

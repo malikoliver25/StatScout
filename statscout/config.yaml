@@ -49,6 +49,7 @@ llm_summarize: true
 max_parlay_legs: 4
 max_pick_price: -500
 max_prop_price: 300
+min_prop_price: -140  # juice floor: blocks -150/-160 props. Breakeven at -160 is 61.5%; at -140 it's 58.3% and pays more per unit at the same model prob, so this costs nothing if the model is right and protects the unproven tail (prop ledger: 0 graded). Game ledger -160 band: n=2. Gafford REB 5.5 @ -160 (edge +20%) would be blocked; the same prop at -140 or better ships.
 min_consensus: 0.3
 min_cover_prob_dog: 0.7
 min_edge_to_pick: 0.05  # grid search over the ledger: mp[0.5,0.9]+edge>=0.05 = best volume-adjusted profit (n=43, +11.1u, +0.26u/pick); edge>=0.10 alone cuts volume without improving per-pick profit
