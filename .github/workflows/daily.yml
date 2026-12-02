@@ -36,12 +36,12 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          # key is per-run (github.run_number) but restore-keys prefix-matches the NEWEST save, so the
-          # next run always restores the latest ledger; saves accumulate ~60MB each until Actions'
-          # 10GB/7-day eviction — a fixed key (statscout-db-latest) would make this intentional and bounded
-          key: statscout-db-${{ github.run_number }}
+          # fixed key: every run restores the latest ledger AND saves back to the same entry.
+          # The old per-run key (statscout-db-${run_number}) accumulated a ~15-60MB cache entry per run
+          # until Actions' 10GB/7-day eviction, and a missed save left later runs on a stale ledger.
+          key: statscout-db-latest
           restore-keys: |
-            statscout-db-
+            statscout-db-latest
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -78,6 +78,12 @@ jobs:
           name: statscout-db-backup-${{ github.run_id }}
           path: statscout-backup-*.db
           retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: statscout-db-latest-artifact   # fixed name: local sync script pulls this exact artifact every run
+          path: statscout-backup-*.db
+          retention-days: 7
+          if-no-files-found: error
       - name: Liveness check — fail + Telegram alert if no DB write in 26h (schedule may be disabled, e.g. 60d inactivity)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -110,7 +116,7 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-${{ github.run_number }}   # shared primary key with the run job
+          key: statscout-db-latest   # shared fixed key with the run job — one bounded cache entry
           restore-keys: |
             statscout-db
       - uses: actions/setup-python@v5
@@ -179,9 +185,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-${{ github.run_number }}   # shared primary key with the run job
+          key: statscout-db-latest   # shared fixed key with the run job — one bounded cache entry
           restore-keys: |
-            statscout-db-
+            statscout-db-latest
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -206,9 +212,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-${{ github.run_number }}   # shared primary key with the run job
+          key: statscout-db-latest   # shared fixed key with the run job — one bounded cache entry
           restore-keys: |
-            statscout-db-
+            statscout-db-latest
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
