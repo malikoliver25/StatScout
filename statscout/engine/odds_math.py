@@ -85,21 +85,25 @@ def cover_prob(win_prob: float, point: float, sport: str) -> float:
 
 def total_prob(rating_diff: float | None, rating_scale: str, sport: str, line: float) -> float:
     """P(total > line) for the Over side. MARKET-ANCHORED: mu_T = the posted line (the market's
-    implied combined total), adjusted only by the strength edge; sigma_T = margin sigma * sqrt(2).
-    Anchoring to the league mean instead made every high-line game read ~82% under regardless of
-    the teams — the manufactured-edge pattern (the 11-23 NCAAB batch of ten 71%-under picks)."""
+    implied combined total), adjusted only by the total-edge signal; sigma_T = margin sigma * sqrt(2).
+    rating_diff semantics per scale:
+      off_rtg: score.py now passes a PTS edge on the total (pace + combined offense), so k=1.0 —
+        1 pt of edge moves mu 1 pt. The old k=0.55 came from passing off_rtg_A - off_rtg_B (a SPREAD
+        signal, wrong units for a total): GA-BC's 20.8 off-diff -> +11.4pt shift -> 76% "lock" on a
+        game that finished 20 pts under the line. Ledger: mp>=0.70 totals went 2W-7L.
+      elo/raptor: unchanged (football/basketball win-prob scales)."""
     import math
     sigma_m = MARGIN_SIGMA.get(sport, 12.0)
     sigma_t = sigma_m * math.sqrt(2)
     mu = line  # market-anchored
     if rating_diff:
-        k = {"elo": 0.025, "off_rtg": 0.55, "raptor": 0.75}.get(rating_scale, 0.5)
-        # cap the mu shift at 4% of the line: NCAAB ratings come from ESPN off_rtg ALONE (def_rtg is
-        # absent from the feed), so a 20+ off_rtg diff -> +11pt shift on a 149 line turned a 12%-luck
-        # game (GA-BC Dec 1, total 129 vs 149) into a 76% "lock". 4% cap -> mu 154.96 -> mp 0.645, blocked
-        # by the 0.72 totals floor instead of shipping as +26% edge.
+        k = {"elo": 0.025, "off_rtg": 1.0, "raptor": 0.75}.get(rating_scale, 0.5)
+        # cap the mu shift at 2.5% of the line: the ledger shows totals edge above ~2.5% of the line
+        # is noise (mp>=0.70 bin: 33% actual win, n=9). 2.5% of a 149 line = 3.7pts -> max mp ~0.60,
+        # which the 0.72 totals floor blocks outright. Effectively: totals only ship with extreme,
+        # well-supported edges or not at all.
         shift = rating_diff * k
-        shift = max(-0.04 * line, min(0.04 * line, shift))
+        shift = max(-0.025 * line, min(0.025 * line, shift))
         mu += shift
     return 1.0 / (1.0 + math.exp(-1.702 * (mu - line) / sigma_t))
 

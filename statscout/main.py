@@ -1378,13 +1378,23 @@ def run(cfg, notify=True):
                 # NCAAB/WNBA have no RAPTOR cache; use ESPN off_rtg (pts/100 poss) as the
                 # ratings-logistic input, keyed by raw slate team names
                 _rtg_by_name = {}
+                _pace_by_name = {}
+                _net_by_name = {}
                 for t in {x for x in (ev.get("home_team"), ev.get("away_team")) if x}:
                     if t in _adv and _adv[t].get("off_rtg") is not None:
                         _rtg_by_name[t] = _adv[t]["off_rtg"]
+                        _pace_by_name[t] = _adv[t].get("pace")
+                        # net scoring strength for TOTALS: off_rtg minus own defensive allowance.
+                        # ESPN core has no def_rtg; derive def from standings point_diff in score.py's
+                        # team_history (def_rating ratio) — here just carry off_rtg and pace; the
+                        # totals edge in score.py uses pace + off_rtg sum, not the spread diff.
+                        _net_by_name[t] = _adv[t].get("off_rtg")
                 if _rtg_by_name:
                     ev.setdefault("game", {})["ratings"] = _rtg_by_name
                     ev["game"]["rating_name_map"] = {k: k for k in _rtg_by_name}
                     ev["game"]["rating_scale"] = "off_rtg"  # pts/100 poss — score.py picks divisor 25
+                    ev["game"]["pace_by_team"] = {k: v for k, v in _pace_by_name.items() if v}
+                    ev["game"]["net_off_by_team"] = _net_by_name
             if cfbd_elo and sport == "americanfootball_ncaaf":
                 # CFBD elo keyed by RAW slate team names (school resolved via alias map), so
                 # score.py's ratings logistic works with a trivial name map

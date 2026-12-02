@@ -990,11 +990,26 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             _rt = side_game.get("ratings") or {}
             _nm = side_game.get("rating_name_map") or {}
             if market == "totals":
-                # totals sides are named Over/Under — use the EVENT's two teams for the strength diff
+                # totals sides are named Over/Under — use the EVENT's two teams.
+                # ROOT FIX: the totals edge is NOT off_rtg_A - off_rtg_B (that's the SPREAD signal —
+                # who wins). The total is driven by combined pace and combined scoring:
+                #   pace edge = (paceA + paceB)/2 - 100  (possessions/game above avg -> more points)
+                #   off edge  = (offA + offB)/2 - league-ish 100 (off_rtg is pts/100poss)
+                # Encode as a synthetic "total_diff" in points: shift = pace_edge*0.5 + (off_sum/2 - 100)*0.5
+                # so total_prob's k treats it as a pts edge on the line. No pace data -> fall back to
+                # the old spread diff but at HALF strength (it still weakly correlates with total via
+                # blowout-prone matchups), and the 4% cap in total_prob still bounds the damage.
                 _teams = [t for t in str(side_game.get("teams", "")).split(" vs ") if t]
                 _ks = [_nm.get(t, t) for t in _teams]
+                _pace_map = side_game.get("pace_by_team") or {}
                 if len(_ks) == 2 and _ks[0] in _rt and _ks[1] in _rt:
-                    _rdiff = _rt[_ks[0]] - _rt[_ks[1]]
+                    _pa, _pb = _pace_map.get(_ks[0]), _pace_map.get(_ks[1])
+                    if _pa and _pb:
+                        _pace_edge = (_pa + _pb) / 2.0 - 100.0
+                        _off_sum = (_rt[_ks[0]] + _rt[_ks[1]]) / 2.0
+                        _rdiff = _pace_edge * 0.5 + (_off_sum - 100.0) * 0.5  # pts edge on the total
+                    else:
+                        _rdiff = (_rt[_ks[0]] - _rt[_ks[1]]) * 0.5  # degraded: spread signal at half weight
             else:
                 _stk = _nm.get(side_game.get("side_team") or "", side_game.get("side_team") or "")
                 _opk = _nm.get(side_game.get("opponent") or "", side_game.get("opponent") or "")

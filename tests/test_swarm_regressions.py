@@ -29,9 +29,16 @@ def test_cover_prob_direction_and_monotonic():
 
 
 def test_total_prob_market_anchored():
-    """HuntScore: total_prob output must not depend on the line (market-anchored)."""
+    """HuntScore: total_prob is market-anchored — mu = line + shift, so P(over) depends only on
+    shift/sigma_t, not on the line itself. Same absolute pts edge -> same prob at any line
+    (as long as the edge is under that line's 2.5% cap). The cap binds huge edges at 2.5% of
+    line, so totals can never print 0.9+ (ledger: mp>=0.70 totals went 2W-7L)."""
     from statscout.engine import odds_math as om
-    assert om.total_prob(5, "off_rtg", "basketball_ncaab", 141.5) == om.total_prob(5, "off_rtg", "basketball_ncaab", 181.5)
+    p1 = om.total_prob(3, "off_rtg", "basketball_ncaab", 141.5)   # under cap 3.54
+    p2 = om.total_prob(3, "off_rtg", "basketball_ncaab", 181.5)   # under cap 4.54
+    assert abs(p1 - p2) < 1e-12  # same pts edge -> same prob regardless of line
+    p_cap = om.total_prob(999, "off_rtg", "basketball_ncaab", 141.5)
+    assert p_cap < 0.62  # capped at 2.5% of 141.5 = 3.54pts -> mp ~0.59, never 0.9+
 
 
 def test_parlay_sgp_combos_skipped_not_haircut_silently():
