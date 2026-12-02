@@ -999,17 +999,20 @@ def test_new_leagues_have_context_feeds_wired():
         assert lg in cfg["leagues"]["rotation"], lg
 
 
-def test_credit_caps_fit_16_league_day_pace():
-    """With 16 leagues the slate is 48cr/run; live+hist+watchlist caps must fit inside the ~96cr/day
-    post-reset pace so the day_remainder throttle doesn't starve slots. watchlist_credit_cap is
-    shared across all leagues' prop events (multi-event expansion draws from the same cap)."""
+def test_credit_caps_cover_all_16_leagues():
+    """2026-12-02 full-coverage budget: slate(48) + live(48) + hist(20) + watchlist(49) must fit the
+    raised per-run cap of 260 (STATSCOUT_BUDGET_PER_RUN in daily.yml). The server-side day pace
+    (~116cr/day from the 3500cr/mo pool) is the real limiter via day_remainder, not these caps.
+    watchlist_credit_cap covers ALL 14 watchlist leagues in one run (49 = sum of market counts)."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     n = len(cfg["leagues"]["rotation"])
     slate = 3 * n
     total_per_run = slate + cfg["live_odds_cap"] + cfg["odds_history_cap"] + cfg["watchlist_credit_cap"]
     assert n == 16
-    assert total_per_run <= 100, total_per_run
+    assert cfg["leagues"]["daily_sports"] == 16  # whole rotation slated every run
+    assert total_per_run <= 260, total_per_run  # fits STATSCOUT_BUDGET_PER_RUN=260 in daily.yml
+    assert cfg["watchlist_credit_cap"] >= 49  # all 14 watchlist leagues funded in one run
     assert cfg["watchlist_events_per_sport"] >= 1  # multi-event prop expansion is configured
 
 

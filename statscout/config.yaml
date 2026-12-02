@@ -13,7 +13,7 @@ bankroll:
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
 # kalshi removed 2026-11-24: not an Odds-API book — HTTP 422 on the whole /odds/ slate call
 # (logs/launchd.err.log:82). Kalshi prices still feed the pipeline via validate.KALSHI_SERIES.
-credit_budget_per_day: 150  # 45 was exhausting before all 5 leagues got paid slates; 369 credits remain server-side
+credit_budget_per_day: 300  # 2026-12-02: was 150 — full 16-league coverage needs ~205-250cr/run worst case (slate 48 + watchlist 49 + live 48 + pinnacle 48 + hist 20 + alt 12 + scores 16). 3500cr/mo pool = 116cr/day server pace; the pace is the real limiter, not this cap.
 cross_check:
   agree_tol: 0.04
   enabled: true
@@ -44,7 +44,7 @@ leagues:
   - soccer_uefa_champs_league
   - mma_mixed_martial_arts
   - boxing_boxing
-live_odds_cap: 6  # was 9 — with 16 leagues the slate (48cr) is the priority; live refresh covers 2 sports/run within day pace
+live_odds_cap: 48  # 2026-12-02: was 6 — live refresh for ALL 16 leagues in one run (3cr each), so a day with games live in every league still gets in-play lines.
 llm_summarize: true
 max_parlay_legs: 2  # was 4 — 0W-16L ledger; 2-leg parlays at high combined prob lose less per hit
 max_pick_price: -500
@@ -92,7 +92,7 @@ steam_lag_min: 120
 odds_history_cap: 20  # was 60 — with 16 leagues slated (48cr/run) the day pace (~96cr post-reset) can't also fund 60cr of history; keep CLV sampling cheap
 trend_gate: true
 use_team_ratings: true
-watchlist_credit_cap: 24  # multi-event props share this cap (NBA 7cr/event is the big one); slate(48)+live(6)+hist(20)+24 fits the ~96cr/day post-reset pace
+watchlist_credit_cap: 49  # 2026-12-02: was 24 — at 24 the rotated watchlist funded only ~6 of 14 leagues per run, so EPL/LaLiga/SerieA/Bundesliga/Ligue1/NHL/MLS props rarely shipped. Full 14-league coverage costs 49cr (sum of all per-league market counts).
 watchlist_events_per_sport: 3  # auto-filled watchlist entries scan up to this many upcoming events per sport per run (budget-capped by watchlist_credit_cap)
 watchlist_events:
 - event: ''

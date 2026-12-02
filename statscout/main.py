@@ -1702,6 +1702,12 @@ def run(cfg, notify=True):
     # rotate which watchlist entries get first call each run (persisted offset, same pattern as
     # pinnacle_offset) so one big entry (NBA 7cr) can't monopolize the daily watchlist budget
     _wl_entries = cfg.get("watchlist_events", [])
+    # reset the rotation offset each UTC day so with the cap now covering all leagues (49cr),
+    # league order within a run is deterministic from day start instead of drifting per run.
+    _wl_day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    if dbmod.meta_get(db, "watchlist_offset_day") != _wl_day:
+        dbmod.meta_set(db, "watchlist_offset", "0")
+        dbmod.meta_set(db, "watchlist_offset_day", _wl_day)
     _wl_off = int(dbmod.meta_get(db, "watchlist_offset") or 0) % len(_wl_entries) if _wl_entries else 0
     _wl_order = _wl_entries[_wl_off:] + _wl_entries[:_wl_off] if _wl_entries else []
     dbmod.meta_set(db, "watchlist_offset", (_wl_off + 1) % len(_wl_entries) if _wl_entries else 0)
