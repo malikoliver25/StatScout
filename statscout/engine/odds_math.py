@@ -94,7 +94,13 @@ def total_prob(rating_diff: float | None, rating_scale: str, sport: str, line: f
     mu = line  # market-anchored
     if rating_diff:
         k = {"elo": 0.025, "off_rtg": 0.55, "raptor": 0.75}.get(rating_scale, 0.5)
-        mu += rating_diff * k
+        # cap the mu shift at 4% of the line: NCAAB ratings come from ESPN off_rtg ALONE (def_rtg is
+        # absent from the feed), so a 20+ off_rtg diff -> +11pt shift on a 149 line turned a 12%-luck
+        # game (GA-BC Dec 1, total 129 vs 149) into a 76% "lock". 4% cap -> mu 154.96 -> mp 0.645, blocked
+        # by the 0.72 totals floor instead of shipping as +26% edge.
+        shift = rating_diff * k
+        shift = max(-0.04 * line, min(0.04 * line, shift))
+        mu += shift
     return 1.0 / (1.0 + math.exp(-1.702 * (mu - line) / sigma_t))
 
 
