@@ -119,6 +119,13 @@ def prune(db, days=7):
         db.execute("DELETE FROM fetch_cache WHERE ts < ?", (cutoff,))  # persisted fetch caches ride the same 7-day prune
         meta_set(db, "pruned_day", today)
         db.commit()
+        # bound WAL growth: between daily prunes the -wal file can grow to tens of MB; a
+        # TRUNCATE checkpoint after the deletes keeps the Actions cache entry (which includes
+        # -wal/-shm) small and the VACUUM INTO artifact fast.
+        try:
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.OperationalError:
+            pass
     except sqlite3.OperationalError:
         pass
 
