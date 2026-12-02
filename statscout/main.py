@@ -948,11 +948,14 @@ def run(cfg, notify=True):
     _slate_us_before = dbmod.daily_credits_us(db)  # baseline for reclaiming unused slate budget after the loop
     slate_event_ids = {}  # sport -> [event_id] for every slate event seen today (used by the odds-history open-line pass)
     standings_map = {}
-    for sport in todays:
-        try:
-            standings_map[sport] = espn.standings(sport)
-        except Exception:
-            standings_map[sport] = {}
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    with _TPE(max_workers=min(8, max(1, len(todays)))) as _ex:
+        _fut = {s: _ex.submit(espn.standings, s) for s in todays}
+        for s, f in _fut.items():
+            try:
+                standings_map[s] = f.result()
+            except Exception:
+                standings_map[s] = {}
     for sport in todays:
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {}, "public_betting_pct": {}}  # define before the loop body: if every league skips, later code (event_notes) must not hit an unbound ctx
         if sport == "americanfootball_ncaaf":

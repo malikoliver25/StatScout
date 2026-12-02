@@ -30,35 +30,50 @@ def _bin_index(prob: float) -> int:
     return len(BIN_EDGES) - 2
 
 
-def calibrate(db, model_prob: float) -> float:
-    """Return the calibrated (empirically observed) win probability for a given
-    model_prob. Falls back to raw model_prob when no settled data exists for the
-    bin or neighboring bins."""
+def _calibration_bins(db) -> tuple[list[int], list[int]] | None:
+    """One ledger scan -> per-bin (wins, total). Process-cached; invalidated by _BIN_CACHE_TS
+    age (60s) so a grading pass mid-run is picked up without a restart. Returns None when the
+    ledger is too thin (< MIN_LEDGER settled rows) — callers then use raw model_prob."""
+    import time as _t
+    now = _t.time()
+    cached = _BIN_CACHE.get("bins")
+    if cached and now - cached[0] < 60 and cached[1] is not None:
+        return cached[1]
     rows = db.execute(
         # bin on model_prob against each market's own graded outcome: spreads grade on COVER and
         # since c015856 model_prob on spreads IS P(cover) — self-consistent; h2h grades on win and
         # model_prob is P(win). win_prob column is analysis-only, never binned here.
         "SELECT model_prob, result FROM picks WHERE result IS NOT NULL AND model_prob IS NOT NULL"  # manual 'took' rows have NULL model_prob; _bin_index(None) raises
     ).fetchall()
-    if not rows:
-        return model_prob
     if len(rows) < MIN_LEDGER:
-        return model_prob  # thin ledger: raw model_prob, not a per-bin empirical rate
-
-    # accumulate per-bin wins/total
+        _BIN_CACHE["bins"] = (now, None)
+        return None
     wins = [0] * (len(BIN_EDGES) - 1)
     total = [0] * (len(BIN_EDGES) - 1)
     for r in rows:
-        mp = r["model_prob"]
-        bi = _bin_index(mp)
+        bi = _bin_index(r["model_prob"])
         total[bi] += 1
         if r["result"] and r["result"].strip().lower() == "win":
             wins[bi] += 1
+    _BIN_CACHE["bins"] = (now, (wins, total))
+    return wins, total
 
+
+_BIN_CACHE: dict = {}
+
+
+def calibrate(db, model_prob: float) -> float:
+    """Return the calibrated (empirically observed) win probability for a given
+    model_prob. Falls back to raw model_prob when no settled data exists for the
+    bin or neighboring bins. Bins are computed once per 60s, not per call — the old
+    version ran a full-ledger SELECT for every candidate (N scans per run)."""
+    bt = _calibration_bins(db)
+    if bt is None:
+        return model_prob
+    wins, total = bt
     bi = _bin_index(model_prob)
     if total[bi] >= MIN_SAMPLES:
         return wins[bi] / total[bi]
-
     # no local samples: expand outward to nearest bin with enough data
     best, best_dist = None, 999
     for i in range(len(total)):
