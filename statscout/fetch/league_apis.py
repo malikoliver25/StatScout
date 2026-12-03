@@ -1435,3 +1435,94 @@ def savant_batter_quality(season=2026):
         return {}
 
 
+
+
+_NBA_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "x-nba-stats-origin": "stats",
+    "x-nba-stats-token": "true",
+    "Referer": "https://stats.nba.com/",
+}
+
+
+def nba_team_rosters(season="2026-27"):
+    """stats.nba.com commonteamroster per team (free, no key, needs NBA stats headers).
+    Returns {team_id: [{name, position, jersey, height, weight, experience, school}]}.
+    One call per team (~30), 24h cached. Used to derive expected starters via the
+    depth chart ordering + injury report cross-ref."""
+    import time as _t
+    ck = f"nba_rosters:{season}"
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, ck, 86400)
+        if pv:
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        teams = _get("https://stats.nba.com/stats/commonteams", headers=_NBA_HEADERS) or {}
+        for t in ((teams.get("resultSets") or [{}])[0].get("rowSet") or []):
+            tid, abbr = t[2], t[3]
+            try:
+                d = _get(f"https://stats.nba.com/stats/commonteamroster?LeagueID=00&Season={season}&TeamID={tid}", headers=_NBA_HEADERS, timeout=15) or {}
+                rows = ((d.get("resultSets") or [{}])[0].get("rowSet") or [])
+                out[abbr] = [{"name": r[3], "position": r[4] if len(r) > 4 else "", "jersey": r[5] if len(r) > 5 else ""} for r in rows]
+            except Exception:
+                continue
+        if out:
+            try:
+                from .. import db as _dbmod
+                _dbmod.cache_set(None, ck, out)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return out
+
+
+def nba_player_per100(season="2026-27"):
+    """stats.nba.com leaguedashplayerstats PerMode=Per100Possessions (free, 1 call, 24h cached).
+    Returns {normalized player name: {PTS100, REB100, AST100, MIN, USG}} — pace-adjusted rates
+    that remove the pace confound from raw per-game averages."""
+    import time as _t
+    from ..engine.calibrate import _normalize_team as _norm
+    ck = f"nba_per100:{season}"
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, ck, 86400)
+        if pv:
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        url = ("https://stats.nba.com/stats/leaguedashplayerstats?LeagueID=00&Season={s}"
+               "&PerMode=Per100Possessions&MeasureType=Base&SeasonType=Regular+Season"
+               "&PlayerOrTeam=Player&pageSize=500").format(s=season)
+        d = _get(url, headers=_NBA_HEADERS, timeout=30) or {}
+        hdrs = ((d.get("resultSets") or [{}])[0].get("headers") or [])
+        rows = ((d.get("resultSets") or [{}])[0].get("rowSet") or [])
+        ix = {h: i for i, h in enumerate(hdrs)}
+        for r in rows:
+            nm = _norm(r[ix.get("PLAYER_NAME", 1)] or "")
+            if not nm:
+                continue
+            try:
+                out[nm] = {"PTS100": float(r[ix["PTS"]]) if "PTS" in ix else None,
+                           "REB100": float(r[ix["REB"]]) if "REB" in ix else None,
+                           "AST100": float(r[ix["AST"]]) if "AST" in ix else None,
+                           "MIN": float(r[ix["MIN"]]) if "MIN" in ix else None,
+                           "USG": float(r[ix["USG_PCT"]]) if "USG_PCT" in ix else None}
+            except Exception:
+                continue
+        if out:
+            try:
+                from .. import db as _dbmod
+                _dbmod.cache_set(None, ck, out)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return out

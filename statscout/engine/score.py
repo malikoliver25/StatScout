@@ -241,6 +241,15 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         _me = _normalize_team(game.get("prop_player", ""))
         if _me and any(_me in _normalize_team(f.split(":")[-1]) and any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")) for f in (ctx.get("injury_flags") or [])):
             base = 0.0 if side == "over" else 1.0
+        # 2026-12-03: injury shortComment nuance — "minutes capped/limit" on a playable status
+        # (DTD/Q/GTD) means reduced volume even when the player suits up; shave the over side.
+        _raw = ctx.get("injuries_raw") or []
+        for _ri in _raw:
+            if _me and _normalize_team(_ri.get("athlete", "")) == _me:
+                _sh = str(_ri.get("short", "")).lower()
+                if any(k in _sh for k in ("minutes cap", "minute cap", "capped at", "limit of", "under ", "no more than", "will be limited", "on a minutes")):
+                    base -= 0.05 * (1 if side == "over" else -1)
+                break
         # 2) game-log variance: a high-variance scorer (big stddev) makes unders riskier — the line
         #    prices the mean, not the tail. Scale by stddev/avg.
         _gl = (game.get("player_gamelog") or {}).get(game.get("prop_player", "").lower()) or {}
@@ -1000,6 +1009,12 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             scores = category_scores(side_game, ctx, _w, db=db)
             mp = model_prob(scores, _w)
             price = side["price"]
+            # 2026-12-03: ESPN propBets open-vs-current line movement (free steam proxy; Odds-API
+            # /historical/ 402s on the free tier). The side carries _espn_prob = 0.5 + 0.05*move from
+            # espn.prop_bets — blend 50/50 with the model so a moved line shifts but never dominates.
+            _ep = side.get("_espn_prob")
+            if _ep is not None:
+                mp = 0.5 * mp + 0.5 * _ep
             market = side.get("market", "h2h")
             point = side.get("point")
             key = (market, side["name"])

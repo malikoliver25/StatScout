@@ -1905,6 +1905,26 @@ def run(cfg, notify=True):
                             "side_team": out.get("description", ""),   # player name, used to scope injuries/news
                             "opponent": (next((t for t in str((_cev or {}).get("event_label") or "").split(" vs ") if t and t != (ev.get("game", {}).get("teams") or "").split(" vs ")[0]), None) or w.get("label", "")),
                         })
+            # 2026-12-03: attach ESPN propBets open->current line movement to the PAID prop sides.
+            # (The ESPN fallback sides are O/U and dropped at :2287+8, so _espn_prob only counts here.)
+            # Match by normalized player + market (prop_points -> player_points).
+            try:
+                from statscout.engine.calibrate import _normalize_team as _nrm
+                _espn_pb = {}
+                if w_espn_id:
+                    _eid, _cid = match_espn_event(w["sport"], w["event"])
+                    if _eid or _cid:
+                        from statscout.fetch import espn as _e2
+                        for _p in _e2.prop_bets(w["sport"], _eid, _cid or _eid):
+                            _mk = str(_p.get("market", "")).replace("prop_", "player_")
+                            _espn_pb[(_nrm(_p.get("player", "")), _mk)] = _p.get("model_prob")
+                if _espn_pb:
+                    for _s in ev["sides"]:
+                        _k = (_nrm(_s.get("prop_player", "")), _s.get("market", ""))
+                        if _k in _espn_pb:
+                            _s["_espn_prob"] = _espn_pb[_k]
+            except Exception:
+                pass
             sc = score.score_slate([ev], _ctx_by_sport.get(w["sport"], ctx), prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
             # stamp the ESPN event id so grade_prop_picks can boxscore-grade these props without a
             # scoreboard scan (2026-12-02: 8 shipped props had empty espn_event_id and never graded)
