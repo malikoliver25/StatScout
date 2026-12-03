@@ -72,18 +72,19 @@ def calibrate(db, model_prob: float) -> float:
         return model_prob
     wins, total = bt
     bi = _bin_index(model_prob)
+    tot_all = sum(total)
+    win_all = sum(wins)
+    global_rate = (win_all / tot_all) if tot_all else model_prob
     if total[bi] >= MIN_SAMPLES:
         return wins[bi] / total[bi]
-    # no local samples: expand outward to nearest bin with enough data
-    best, best_dist = None, 999
-    for i in range(len(total)):
-        if total[i] >= MIN_SAMPLES:
-            dist = abs(i - bi)
-            if dist < best_dist:
-                best, best_dist = i, dist
-    if best is not None:
-        return wins[best] / total[best]
-    return model_prob
+    # 2026-12-03: thin bin (< MIN_SAMPLES) — blend with the GLOBAL ledger rate, not nearest
+    # neighbor. Nearest-bin expansion collapsed mp>=0.90 to bin5's 0/5 (rate 0.0) even though
+    # bin8 is 2/2, killing every high-confidence spread pick at the edge gate. Shrinkage:
+    # weight the bin by its n, the global by MIN_SAMPLES — a 2/2 bin pulls toward 2/7, not 0.
+    if total[bi] > 0:
+        w = total[bi] / (total[bi] + MIN_SAMPLES)
+        return w * (wins[bi] / total[bi]) + (1 - w) * global_rate
+    return global_rate
 
 
 
