@@ -754,6 +754,10 @@ def run(cfg, notify=True):
     for w0 in cfg.get("watchlist_events", []):
         if w0.get("sport") and w0["sport"] not in _absence_by_sport:
             _absence_by_sport[w0["sport"]] = _teammate_absence_delta(w0["sport"])  # usage-vacuum deltas, 12h cached
+    _posdef_by_sport = {}
+    for w0 in cfg.get("watchlist_events", []):
+        if w0.get("sport") and w0["sport"] not in _posdef_by_sport and w0["sport"].startswith("basketball"):
+            _posdef_by_sport[w0["sport"]] = _pos_defense(w0["sport"])  # per-position DvP from existing boxscores, 6h cached
     # per-sport ctx: the slate loop overwrites `ctx` per league; keep each league's fully-fetched
     # ctx (injuries/news/weather/team_history) so the watchlist prop loop scores props with the
     # RIGHT league's context instead of whichever sport ran last.
@@ -1868,7 +1872,7 @@ def run(cfg, notify=True):
                     c["source"] = "espn"
                 prop_cands.extend(sc)
                 continue
-            ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {}), "player_gamelog": _gamelog_by_sport.get(w["sport"], {}), "absence_delta": _absence_by_sport.get(w["sport"], {}), "team_history": _team_history(w["sport"])}, "sides": []}
+            ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {}), "player_gamelog": _gamelog_by_sport.get(w["sport"], {}), "absence_delta": _absence_by_sport.get(w["sport"], {}), "team_history": _team_history(w["sport"]), "pos_def": _posdef_by_sport.get(w["sport"], {})}, "sides": []}
             for _mc in (cands if isinstance(cands, list) else []):
                 if _mc.get("event_id") == w.get("event") and _mc.get("market") == "spreads" and _mc.get("point") is not None:
                     ev.setdefault("game", {})["game_spread"] = _mc["point"]
@@ -2737,3 +2741,93 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def _pos_defense(sport, n=10):
+    """2026-12-03: per-position (G/F/C) points/rebounds/assists ALLOWED by each team over its last
+    n games, derived from the same ESPN boxscores _player_gamelog already fetches (zero extra HTTP).
+    Returns {team_norm: {"G": {"PTS": x, "REB": y, "AST": z, "n": k}, "F": {...}, "C": {...}},
+             "_league": {"G": {...}, ...}} — ratios vs league per-position average in the consumer.
+    Cached 6h. Only basketball leagues have _pos in boxscores; others return {}."""
+    from statscout.fetch import espn as _e
+    from .engine.calibrate import _normalize_team
+    cache_key = f"pos_def:{sport}:{n}"
+    try:
+        pv = dbmod.cache_get(None, cache_key, 21600)
+        if pv is not None:
+            return pv
+    except Exception:
+        pass
+    import datetime as _dt
+    out = {}
+    league = {}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        evs = []  # (event_id, [(team_name, opponent_name)])
+        for off in range(0, 15):
+            d = (_dt.date.today() - _dt.timedelta(days=off)).strftime("%Y%m%d")
+            sb = _e.scoreboard(sport, d) or {}
+            for ev in sb.get("events", []):
+                comp = (ev.get("competitions") or [{}])[0]
+                st = comp.get("status") or {}
+                if (st.get("type") or {}).get("state") != "post":
+                    continue
+                teams = [(c.get("team") or {}).get("displayName") or "" for c in comp.get("competitors", [])]
+                if len(teams) >= 2:
+                    evs.append((ev.get("id"), teams[:2]))
+            if len(evs) >= 40:
+                break
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, [e[0] for e in evs[:40]]))
+        # boxscore_player_stats is keyed by player only — need team attribution, so re-fetch raw summary per event is too costly;
+        # instead use the team blocks: we lost team mapping above, so rebuild per-event team->players via scoreboard competitors order
+        # ponytail: boxscore_player_stats flattens teams; for per-TEAM defense we need the opponent side. Use a light raw fetch of summary per event ONLY for team blocks.
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            raws = list(ex.map(lambda eid: _e._safe(_e._get, f"{_e.WEB}/{_e.SPORT_MAP[sport][0]}/{_e.SPORT_MAP[sport][1]}/summary?event={eid}") or {}, [e[0] for e in evs[:40]]))
+        for (eid, teams), raw in zip(evs[:40], raws):
+            blocks = (raw.get("boxscore", {}).get("players") or [])
+            if len(blocks) < 2 or len(teams) < 2:
+                continue
+            # blocks[0] belongs to competitors[0] (home-ish order matches scoreboard competitors)
+            for bi, block in enumerate(blocks[:2]):
+                opp_idx = 1 - bi
+                def_team = _normalize_team(teams[bi])
+                opp_team = _normalize_team(teams[opp_idx])
+                if not def_team:
+                    continue
+                stat_block = (block.get("statistics") or [{}])[0]
+                names = stat_block.get("names") or []
+                for a in stat_block.get("athletes", []):
+                    ath = a.get("athlete") or {}
+                    if a.get("didNotPlay"):
+                        continue
+                    pos = ((ath.get("position") or {}).get("abbreviation") or "")[:1].upper()
+                    if pos not in ("G", "F", "C"):
+                        pos = "F"
+                    stats = a.get("stats") or []
+                    st = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
+                    try:
+                        pts, reb, ast = float(st.get("PTS") or 0), float(st.get("REB") or 0), float(st.get("AST") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    slot = out.setdefault(def_team, {}).setdefault(pos, {"PTS": 0.0, "REB": 0.0, "AST": 0.0, "n": 0})
+                    slot["PTS"] += pts; slot["REB"] += reb; slot["AST"] += ast; slot["n"] += 1
+                    lslot = league.setdefault(pos, {"PTS": 0.0, "REB": 0.0, "AST": 0.0, "n": 0})
+                    lslot["PTS"] += pts; lslot["REB"] += reb; lslot["AST"] += ast; lslot["n"] += 1
+        # normalize to per-game-per-player averages
+        for t, positions in out.items():
+            for pos, s in positions.items():
+                if s["n"]:
+                    s["PTS"] = round(s["PTS"] / s["n"], 2); s["REB"] = round(s["REB"] / s["n"], 2); s["AST"] = round(s["AST"] / s["n"], 2)
+        for pos, s in league.items():
+            if s["n"]:
+                s["PTS"] = round(s["PTS"] / s["n"], 2); s["REB"] = round(s["REB"] / s["n"], 2); s["AST"] = round(s["AST"] / s["n"], 2)
+        out["_league"] = league
+        if out:
+            try:
+                dbmod.cache_set(None, cache_key, out)
+            except Exception:
+                pass
+    except Exception as e:
+        import sys as _sys; print(f"WARN swallowed at main.py:_pos_defense: {type(e).__name__}", file=_sys.stderr)
+    return out

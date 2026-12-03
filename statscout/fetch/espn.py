@@ -285,9 +285,9 @@ def player_season_stats(league_key):
                 name, aid = (a.get("displayName") or "").lower(), a.get("id")
                 if name and aid and name not in seen:
                     seen.add(name)
-                    players.append((name, aid))
+                    players.append((name, aid, ((a.get("position") or {}).get("abbreviation") or "")))  # 2026-12-03: keep _pos for per-position DvP
         def _fetch_stats(item):
-            name, aid = item
+            name, aid, pos = item
             det = _safe(_get, f"{CORE}/{sport}/leagues/{lg}/athletes/{aid}") or {}
             sref = (det.get("statistics") or {}).get("$ref")
             if not sref or not _safe_url(sref):
@@ -345,6 +345,8 @@ def player_season_stats(league_key):
                         out[name]["PR"] = round(_p + _r, 2)
                     if None not in (_p, _a):
                         out[name]["PA"] = round(_p + _a, 2)
+                    if pos:
+                        out[name]["_pos"] = pos  # 2026-12-03: per-position DvP key
     except Exception as e:
         print(f"player_season_stats {league_key} failed: {type(e).__name__}")  # no raw exception text (keeps logs uniform with _redact)
     _PLAYER_STATS_CACHE[league_key] = (_t.time(), out)
@@ -528,6 +530,9 @@ def boxscore_player_stats(league_key, espn_event_id):
                 stats = a.get("stats") or []
                 entry = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
                 entry["_dnp"] = bool(a.get("didNotPlay")) or "DNP" in str(a.get("reason") or "").upper()
+                entry["_pos"] = (ath.get("position") or {}).get("abbreviation") or ""   # 2026-12-03: feeds per-position DvP
+                entry["_starter"] = bool(a.get("starter"))                               # 2026-12-03: starter-only DvP + starter/minutes signals
+                entry["_aid"] = str(ath.get("id") or "")
                 out[pname] = entry
     except Exception:
         pass

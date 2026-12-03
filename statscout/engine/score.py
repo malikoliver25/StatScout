@@ -206,6 +206,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 base -= 0.04 * (1 if side == "over" else -1)
             elif _rd >= 3:
                 base += 0.03 * (1 if side == "over" else -1)
+        # 2026-12-03: schedule density for the prop's team (3-in-4 = fatigue). Attached at
+        # main.py:1886 but unreachable via side_role on prop sides — read directly like rest above.
+        _dn = game.get("density_home_team") if _normalize_team(_pt_team) == _normalize_team(str(game.get("home_team") or "")) else game.get("density_away_team")
+        if _dn is not None and _dn >= 3 and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
+            base -= 0.04 * (1 if side == "over" else -1)
         # last-5-games form vs season average (heater/slump): blend 60% season + 40% last5
         last5 = (game.get("player_last5") or {}).get(game.get("prop_player", "").lower()) or {}
         l5 = last5.get(stat_key) if stat_key else None
@@ -213,6 +218,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             blended = 0.6 * avg + 0.4 * l5
             diff = blended - pt
             base += 0.10 * max(-1.0, min(1.0, diff / 3.0)) * (1 if side == "over" else -1)
+        # 2026-12-03: minutes/role trend — last-5 MIN vs season MIN. A usage jump (trade, teammate
+        # out, coach change) lifts counting-stat overs; a role cut suppresses them. Data already in
+        # player_last5, previously unused for MIN.
+        l5min = last5.get("MIN") if last5 else None
+        if l5min is not None and pmin and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS") and last5.get("games", 0) >= 3:
+            _min_ratio = l5min / max(pmin, 1.0)
+            if _min_ratio > 1.15:      # +15% minutes trend -> more opportunities
+                base += 0.05 * min(1.0, (_min_ratio - 1.15) / 0.3) * (1 if side == "over" else -1)
+            elif _min_ratio < 0.85:    # -15% -> role shrinking
+                base -= 0.05 * min(1.0, (0.85 - _min_ratio) / 0.3) * (1 if side == "over" else -1)
         # opponent defense vs the prop's stat: a bad defensive team (def_rating > 1.0) inflates
         # scoring props; a good one suppresses them. Approximated via scoring rate (PTS) since
         # per-position defense isn't available on free tiers.
@@ -222,6 +237,20 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if dr is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):
             # dr 0.9 = good defense, 1.1 = bad; shift ±0.05 at the extremes
             base += 0.05 * max(-1.0, min(1.0, (dr - 1.0) * 5.0)) * (1 if side == "over" else -1)
+        # 2026-12-03: per-position defense (G/F/C) from ESPN boxscores — sharper than all-position
+        # def_rating. Ratio of opponent's allowed stat at the player's position vs league average.
+        _pd = game.get("pos_def") or {}
+        _league = _pd.get("_league") or {}
+        if _opp and _league and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
+            _ppos = ((pstats.get("_pos") or "")[:1].upper()) or "F"
+            if _ppos not in ("G", "F", "C"):
+                _ppos = "F"
+            _opp_slot = (_pd.get(_opp) or {}).get(_ppos) or {}
+            _lg_slot = _league.get(_ppos) or {}
+            _a, _l = _opp_slot.get(stat_key), _lg_slot.get(stat_key)
+            if _a is not None and _l and _l > 0:
+                _ratio = _a / _l
+                base += 0.05 * max(-1.0, min(1.0, (_ratio - 1.0) * 5.0)) * (1 if side == "over" else -1)
         # hockey goalie matchup: opponent's pts_against vs league avg — a weak opposing goalie
         # inflates shooter props (SHOTS/GOALS) and goalie-over/under accordingly
         _pa = _opp_hist.get("pts_against")
@@ -774,6 +803,39 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                 if (_ps in ("over", "o") and _mv < 0) or (_ps in ("under", "u") and _mv > 0):
                     score += 0.03
         except Exception:
+            # 2026-12-03: point-move VELOCITY from own snapshots — a >=1.0pt move in the last
+            # 60 min is steam regardless of book count. The block above counts books; this adds magnitude.
+            try:
+                rows2 = db.execute(
+                    "SELECT point, last_update FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? AND point IS NOT NULL ORDER BY ts DESC LIMIT 40",
+                    (game["event_id"], market, side_team),
+                ).fetchall()
+                if rows2:
+                    now2 = _t3.time()
+                    _first_recent = None
+                    _latest_pt = None
+                    for r in rows2:
+                        lu = r["last_update"]
+                        if not lu or r["point"] is None:
+                            continue
+                        try:
+                            lu_ts = _dt11.datetime.fromisoformat(str(lu).replace("Z", "+00:00")).timestamp()
+                        except Exception:
+                            continue
+                        if _latest_pt is None:
+                            _latest_pt = float(r["point"])
+                        if now2 - lu_ts <= 3600:
+                            _first_recent = float(r["point"])
+                            break
+                    if _first_recent is not None and _latest_pt is not None:
+                        _vel = _latest_pt - _first_recent  # point moved this much in the last hour
+                        if abs(_vel) >= 1.0:
+                            if (_ps in ("over", "o") and _vel > 0) or (_ps in ("under", "u") and _vel < 0):
+                                score -= 0.05 * min(1.0, abs(_vel) / 2.0)  # sharp moved the line against us fast
+                            else:
+                                score += 0.03 * min(1.0, abs(_vel) / 2.0)
+            except Exception:
+                pass
             pass
     # RLM detection: line moved against public % (sharp money on other side)
     public_pct_map = ctx.get("public_betting_pct") if ctx else None
@@ -970,6 +1032,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["rating_scale"] = game.get("rating_scale", "")
             side_game["slate_teams"] = game.get("slate_teams") or []
             side_game["team_history"] = game.get("team_history") or {}
+            side_game["pos_def"] = game.get("pos_def") or {}   # 2026-12-03: per-position (G/F/C) DvP
             side_game["lineup_net"] = game.get("lineup_net")
             side_game["lineup_net_opp"] = game.get("lineup_net_opp")
             side_game["player_stats"] = game.get("player_stats") or {}

@@ -1090,3 +1090,55 @@ def test_injury_minutes_cap_shaves_over():
     b0 = score.category_scores(dict(g), ctx_clean, w)["matchup"]
     b1 = score.category_scores(dict(g), ctx_cap, w)["matchup"]
     assert b1 < b0, f"minutes-cap shortComment should lower over base: {b0} -> {b1}"
+
+
+def test_pos_def_per_position_term_fires():
+    """2026-12-03: opponent allowing more PTS to the prop player's position than league avg
+    must raise the over base; a position the opponent defends well must not."""
+    from statscout.engine import score
+    w = {"matchup": 1.0, "context": 1.0, "roster_news": 1.0, "market_clv": 1.0}
+    ctx = {"injury_flags": [], "injuries_raw": [], "news_hits": []}
+    pos_def = {"_league": {"G": {"PTS": 10.0, "REB": 4.0, "AST": 5.0, "n": 100},
+                           "F": {"PTS": 10.0, "REB": 5.0, "AST": 3.0, "n": 100},
+                           "C": {"PTS": 8.0, "REB": 8.0, "AST": 2.0, "n": 100}},
+               "phoenix suns": {"G": {"PTS": 11.0, "REB": 4.0, "AST": 5.0, "n": 30},   # allows +10% PTS to G
+                              "F": {"PTS": 10.0, "REB": 5.0, "AST": 3.0, "n": 30},
+                              "C": {"PTS": 8.0, "REB": 8.0, "AST": 2.0, "n": 30}}}
+    def mk(pos):
+        return {"prop_player": "Keegan Murray", "market_key": "player_points", "point": 12.5,
+                "prop_side": "over", "teams": "Phoenix Suns vs Sacramento Kings",
+                "home_team": "Phoenix Suns", "prop_team": "Sacramento Kings", "opponent": "Phoenix Suns",
+                "sport": "basketball_nba", "pos_def": pos_def,
+                "player_stats": {"keegan murray": {"PTS": 13.2, "MIN": 30, "_pos": pos}}, "team_history": {}}
+    g_over = score.category_scores(mk("G"), ctx, w)["matchup"]
+    c_flat = score.category_scores(mk("C"), ctx, w)["matchup"]
+    assert g_over > c_flat, f"weak G defense should lift G over base: {g_over} vs C {c_flat}"
+
+
+def test_min_trend_moves_over_base():
+    """2026-12-03: last-5 MIN well above season MIN (role expansion) lifts counting-stat overs;
+    a shrinking role lowers them. Uses data already in player_last5."""
+    from statscout.engine import score
+    w = {"matchup": 1.0, "context": 1.0, "roster_news": 1.0, "market_clv": 1.0}
+    ctx = {"injury_flags": [], "injuries_raw": [], "news_hits": []}
+    def mk(l5min):
+        return {"prop_player": "Keegan Murray", "market_key": "player_points", "point": 12.5,
+                "prop_side": "over", "teams": "Phoenix Suns vs Sacramento Kings",
+                "home_team": "Phoenix Suns", "prop_team": "Sacramento Kings", "sport": "basketball_nba",
+                "player_stats": {"keegan murray": {"PTS": 13.2, "MIN": 30}}, "team_history": {},
+                "player_last5": {"keegan murray": {"PTS": 13.2, "MIN": l5min, "games": 5}}}
+    up = score.category_scores(mk(36.0), ctx, w)["matchup"]
+    down = score.category_scores(mk(24.0), ctx, w)["matchup"]
+    flat = score.category_scores(mk(30.0), ctx, w)["matchup"]
+    assert up > flat > down, f"MIN trend should move base monotonically: up={up} flat={flat} down={down}"
+
+
+def test_stale_venue_rejected_in_implied_prob_space():
+    """2026-12-03: attach_venues must reject a book whose implied prob is >2.5pp off the median
+    (American odds aren't linear cents — compare via breakeven_pct), keeping >=2 survivors."""
+    from statscout.engine import picks
+    c = picks.attach_venues({"market": "player_points"},
+                            {"b1": -110, "b2": -115, "b3": -120, "b4": 150}, ["b1", "b2", "b3", "b4"])
+    assert "b4" not in c["venues"] and c["best_price"] == -110
+    c2 = picks.attach_venues({"market": "player_points"}, {"b1": -110, "b2": -115, "b3": -120}, ["b1", "b2", "b3"])
+    assert set(c2["venues"]) == {"b1", "b2", "b3"} and c2["best_price"] == -110

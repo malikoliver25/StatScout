@@ -171,6 +171,15 @@ def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
         safe = {b: p for b, p in venues.items() if med == 0 or abs(p) <= abs(med) * 2.5}
         if safe:
             venues = safe
+        # 2026-12-03: consensus-stale rejection in IMPLIED-PROB space (American odds aren't linear
+        # cents — -250 vs -200 is not "50c stale"). A book >2.5pp implied off the median is a stale
+        # line, not value. Guard: keep >=2 survivors so best_price can't get stripped to nothing.
+        if len(venues) >= 3:
+            med2 = statistics.median(venues.values())
+            med_be = om.breakeven_pct(med2)
+            stale = {b for b, p in venues.items() if abs(om.breakeven_pct(p) - med_be) > 0.025}
+            if stale and len(venues) - len(stale) >= 2:
+                venues = {b: p for b, p in venues.items() if b not in stale}
     best = max(venues, key=lambda b: venues[b]) if venues else None  # American odds: higher number = better price for bettor (-110 > -150; +250 > +200)
     cand["venues"] = venues
     cand["best_venue"] = best
