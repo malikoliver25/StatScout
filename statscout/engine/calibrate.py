@@ -36,7 +36,8 @@ def _calibration_bins(db, ledger: str = "picks") -> tuple[list[int], list[int]] 
     ledger is too thin (< MIN_LEDGER settled rows) — callers then use raw model_prob."""
     import time as _t
     now = _t.time()
-    cached = _BIN_CACHE.get("bins")
+    ck = ("bins", ledger)
+    cached = _BIN_CACHE.get(ck)
     if cached and now - cached[0] < 60 and cached[1] is not None:
         return cached[1]
     rows = db.execute(
@@ -46,7 +47,7 @@ def _calibration_bins(db, ledger: str = "picks") -> tuple[list[int], list[int]] 
         f"SELECT model_prob, result FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL"  # manual 'took' rows have NULL model_prob; _bin_index(None) raises
     ).fetchall()
     if len(rows) < MIN_LEDGER:
-        _BIN_CACHE["bins"] = (now, None)
+        _BIN_CACHE[ck] = (now, None)
         return None
     wins = [0] * (len(BIN_EDGES) - 1)
     total = [0] * (len(BIN_EDGES) - 1)
@@ -55,7 +56,7 @@ def _calibration_bins(db, ledger: str = "picks") -> tuple[list[int], list[int]] 
         total[bi] += 1
         if r["result"] and r["result"].strip().lower() == "win":
             wins[bi] += 1
-    _BIN_CACHE["bins"] = (now, (wins, total))
+    _BIN_CACHE[ck] = (now, (wins, total))
     return wins, total
 
 
