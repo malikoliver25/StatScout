@@ -291,7 +291,7 @@ def player_season_stats(league_key):
             det = _safe(_get, f"{CORE}/{sport}/leagues/{lg}/athletes/{aid}") or {}
             sref = (det.get("statistics") or {}).get("$ref")
             if not sref or not _safe_url(sref):
-                return name, None
+                return name, None, pos
             st = _safe(_get, sref.replace("http://", "https://")) or {}
             per = {}
             for cat in ((st.get("splits") or {}).get("categories") or []):
@@ -299,9 +299,9 @@ def player_season_stats(league_key):
                     nm, val = x.get("name"), x.get("value")
                     if nm and isinstance(val, (int, float)) and nm.lower().startswith("avg"):
                         per[nm] = val
-            return name, per
+            return name, per, pos
         with ThreadPoolExecutor(max_workers=8) as ex:
-            for name, per in ex.map(_fetch_stats, players):
+            for name, per, pos in ex.map(_fetch_stats, players):
                 if per:
                     out[name] = {
                         "PTS": per.get("avgPoints"),

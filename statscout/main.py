@@ -1517,7 +1517,13 @@ def run(cfg, notify=True):
             else:
                 failures.append(f"{sport}: no upcoming games today (slate empty or all games already started) — skipped")
             continue
-        _ctx_by_sport[sport] = dict(ctx)  # keep this league's injuries/news/weather for the prop loop
+        if sport == "basketball_nba":
+            try:
+                from statscout.fetch.lineups import expected_starters_map as _esm
+                ctx["expected_starters"] = _esm()  # RotoWire expected-5 + may-not-play, 1h cached, 1 GET/run
+            except Exception:
+                ctx["expected_starters"] = {}
+        _ctx_by_sport[sport] = dict(ctx)  # keep this league's injuries/news/weather/starters for the prop loop
         sport_cands = score.score_slate(events, ctx, weights, db=db, market_weights=market_weights)
         for c in sport_cands:
             c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density"), "travel_miles": c.get("_side_travel_miles"), "form": c.get("_side_form"), "streak": c.get("_side_streak")}

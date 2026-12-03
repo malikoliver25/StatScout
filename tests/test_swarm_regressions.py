@@ -1142,3 +1142,44 @@ def test_stale_venue_rejected_in_implied_prob_space():
     assert "b4" not in c["venues"] and c["best_price"] == -110
     c2 = picks.attach_venues({"market": "player_points"}, {"b1": -110, "b2": -115, "b3": -120}, ["b1", "b2", "b3"])
     assert set(c2["venues"]) == {"b1", "b2", "b3"} and c2["best_price"] == -110
+
+
+def test_player_season_stats_pos_tuple_no_nameerror():
+    """2026-12-03: regression — _fetch_stats unpacked `pos` but returned 2-tuple, so
+    out[name]['_pos'] raised NameError, the except swallowed it, and {} was cached 24h.
+    Assert the source returns 3-tuples in BOTH branches and the loop unpacks 3."""
+    src = open("statscout/fetch/espn.py").read()
+    assert "return name, None, pos" in src, "no-sref branch must return pos"
+    assert "return name, per, pos" in src, "normal branch must return pos"
+    assert "for name, per, pos in ex.map(_fetch_stats, players)" in src, "loop must unpack 3-tuple"
+
+
+def test_rotowire_starters_signal():
+    """2026-12-03: ctx.expected_starters (RotoWire) must move the prop base — confirmed starter
+    bumps overs, may-not-play with Out drops them."""
+    from statscout.engine import score
+    w = {"matchup": 1.0, "context": 1.0, "roster_news": 1.0, "market_clv": 1.0}
+    def mk():
+        return {"prop_player": "Trae Young", "market_key": "player_points", "point": 24.5,
+                "prop_side": "over", "teams": "Atlanta Hawks vs Miami Heat",
+                "sport": "basketball_nba", "home_team": "Miami Heat", "prop_team": "Atlanta Hawks",
+                "player_stats": {"trae young": {"PTS": 25.0, "MIN": 35}}, "team_history": {}}
+    base_ctx = {"injury_flags": [], "injuries_raw": [], "news_hits": [], "expected_starters": {}}
+    b0 = score.category_scores(mk(), base_ctx, w)["matchup"]
+    b_start = score.category_scores(mk(), {**base_ctx, "expected_starters": {"trae young": {"starter": True, "status": None, "game": "ATL vs MIA"}}}, w)["matchup"]
+    b_out = score.category_scores(mk(), {**base_ctx, "expected_starters": {"trae young": {"starter": False, "status": "Out", "game": "ATL vs MIA"}}}, w)["matchup"]
+    assert b_start > b0 > b_out, f"starter should lift, out should drop: {b_start} > {b0} > {b_out}"
+
+
+def test_rotowire_map_keys_are_full_names():
+    """2026-12-03: regression — the parser originally keyed on abbreviated link text
+    ('J. Harden'), so _normalize_team(prop_player) never matched. Assert the a[title]
+    capture: the source must read self._a_title, and a live map (if fetch works) must
+    contain a full-name key, not an initial-abbreviated one."""
+    src = open("statscout/fetch/lineups.py").read()
+    assert "self._a_title" in src and "dict(attrs).get(\"title\"" in src, "parser must capture the inner a[title] full name"
+    from statscout.fetch.lineups import expected_starters_map
+    m = expected_starters_map()
+    if m:  # only when the live fetch succeeded
+        bad = [k for k in m if len(k.split()[0]) <= 2 and "." in k.split()[0]]  # 'j. harden' style
+        assert not bad, f"abbreviated-name keys leaked into the map: {bad[:5]}"

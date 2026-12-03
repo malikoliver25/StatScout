@@ -279,6 +279,18 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 if any(k in _sh for k in ("minutes cap", "minute cap", "capped at", "limit of", "under ", "no more than", "will be limited", "on a minutes")):
                     base -= 0.05 * (1 if side == "over" else -1)
                 break
+        # 2026-12-03: RotoWire expected starters / may-not-play (second source besides ESPN injuries).
+        # Confirmed starter -> full minutes expected -> bump counting-stat overs; may-not-play -> drop.
+        _es = (ctx.get("expected_starters") or {}).get(_me) if _me else None
+        if _es and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
+            if _es.get("starter"):
+                base += 0.03 * (1 if side == "over" else -1)
+            else:
+                _st = str(_es.get("status") or "").lower()
+                if any(k in _st for k in ("out", "very unlikely", "doubtful")):
+                    base -= 0.08 * (1 if side == "over" else -1)
+                elif any(k in _st for k in ("ques", "uncertain", "50", "75")):
+                    base -= 0.04 * (1 if side == "over" else -1)
         # 2) game-log variance: a high-variance scorer (big stddev) makes unders riskier — the line
         #    prices the mean, not the tail. Scale by stddev/avg.
         _gl = (game.get("player_gamelog") or {}).get(game.get("prop_player", "").lower()) or {}
