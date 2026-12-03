@@ -1216,3 +1216,21 @@ def test_pos_defense_polarity_uses_opponent_block():
     src = open("statscout/main.py").read()
     assert "opp_block = blocks[1 - bi]" in src, "must sum the OPPONENT block's players into def_team"
     assert "stat_block = (opp_block.get(\"statistics\")" in src, "stats must come from the opponent block"
+
+
+def test_espn_scan_skips_incomplete_events():
+    """2026-12-03: the ESPN grading scan must skip matched events whose status is not
+    completed/post — otherwise a same-teams wrong-date event can block or mis-grade."""
+    src = open("statscout/engine/calibrate.py").read()
+    assert '_st.get("completed") is not True and _st.get("state") != "post"' in src
+
+
+def test_misgraded_totals_rows_corrected():
+    """2026-12-03: UConn-Rider 152 > Over 138.5/137.5 and Miami(OH)-CMU 176 > Over 155.5
+    were graded 'loss' despite clear wins (verified vs ESPN scoreboard). Rows 5, 6, 44
+    are corrected to 'win' in the live DB; pin the expectation here."""
+    import sqlite3, os
+    db = sqlite3.connect("statscout.db")
+    rows = db.execute("SELECT id, result FROM picks WHERE id IN (5,6,44)").fetchall()
+    if rows:  # only assert when the production DB is present
+        assert all(r[1] == "win" for r in rows), f"expected corrected wins, got {rows}"

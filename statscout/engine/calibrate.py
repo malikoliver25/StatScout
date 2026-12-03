@@ -500,6 +500,12 @@ def _final_scores_scan(sport, event_id, event_label, days):
                             continue
                         espn_teams = {_normalize_team(c.get("team", {}).get("displayName", "")) for c in competitors if c.get("team", {}).get("displayName")}
                         if espn_teams == norm_teams:
+                            # 2026-12-03: only grade from completed events — a matched-but-not-final
+                            # event (same two teams, wrong date/doubleheader) must not return None and
+                            # block later correct matches, nor return a stale score.
+                            _st = (comp.get("status") or {}).get("type") or {}
+                            if _st.get("completed") is not True and _st.get("state") != "post":
+                                continue
                             home = next((c for c in competitors if c.get("homeAway") == "home"), None)
                             away = next((c for c in competitors if c.get("homeAway") == "away"), None)
                             if not home or not away:
