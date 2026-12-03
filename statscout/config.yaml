@@ -57,9 +57,13 @@ max_edge_to_pick: 0.12  # edge CEILING for game picks: edge 0.12-0.20 went 35.9%
 min_model_prob: 0.56  # user-set 2026-12-01: ledger n=73 graded — mp>=0.56 (cap 0.90, edge>=0.05) 44.2% win, -6.18u vs mp>=0.55's 42.6% / -7.27u; blocks the 0.55-0.56 band (25% win, n=4). Unlocks Flyers-class +121 ML (mp 0.551) out.
 max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) — live-boosted overconfident tail (frac_left*0.20 boost); drop picks above this
 min_model_prob_totals: 0.72  # totals floor: blocks the 0.709 Yale-class pick, passes 0.752 UConn-class. Pregame totals model caps at ~0.69 (max logged 0.6935), so this effectively ships only live-boosted or extreme-edge totals. (80% is unreachable — model ceiling ~0.75 even at absurd rating gaps.) CLV-leak filter still applies on top.
-off_markets:  # hard kill-list "sport:market" — ledger-proven losers. 2026-12-02: ncaab totals 2W-8L (-5.96u). 2026-12-03: ncaab h2h killed per user (Navy ML -1u, 0 graded wins on the ledger).
-  - basketball_ncaab:totals
+off_markets:  # hard kill-list "sport:market" (game picks only — props use props_off_sports). Ledger 2026-12-03:
+  # ncaab totals 2W-8L (-5.96u); all parlays 0W-29L; h2h all-sports 1W-1L (+0.19u, n=6); spreads 2W-0L (+1.91u, n=2).
+  # User decision 2026-12-03: game picks = spreads only; h2h/totals off across all sports.
+  - h2h
+  - totals
   - basketball_ncaab:h2h
+  - basketball_ncaab:totals
 edge_overrides:  # per "sport:market" min/max edge on top of global min/max_edge_to_pick. 2026-12-02: ncaab totals edge>=0.12 went 0W-7L; other markets at same edge 4W-1L.
   basketball_ncaab:totals: {min: 0.05, max: 0.12}
 min_parlay_prob: 0.55  # was 0.25 — old parlays shipped at 25% combined win prob (coin flip); require 55%+
