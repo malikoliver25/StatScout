@@ -14,3 +14,4 @@ LOCAL-SCHEDULE.md
 QUOTA-RUNBOOK.md
 *.db.ro*
 .wrangler/
+logs/.slot-fire.lock

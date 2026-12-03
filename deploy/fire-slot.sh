@@ -19,13 +19,20 @@ fi
 # older than that must not suppress today's slots forever) and every skip is pushed to Telegram
 # so a missed slot is visible, not silent.
 LOCK="$(cd "$(dirname "$0")/.." && pwd)/logs/.slot-fire.lock"
-exec 9>"$LOCK" || { echo "$TS cannot open lockfile $LOCK" >>"$LOG"; exit 3; }
+# 2026-12-03: launchd only sets HOME/PATH, so pull Telegram creds from the repo .env (secrets stay out of the plist)
+if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
+  _ENVF="$(cd "$(dirname "$0")/.." && pwd)/.env"
+  [ -f "$_ENVF" ] && eval "$(grep -E '^(TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID)=' "$_ENVF" | sed 's/^/export /')"
+fi
+# exec replaces the process, so its || branch never runs — check writability first
+touch "$LOCK" 2>/dev/null || { echo "$TS cannot open lockfile $LOCK" >>"$LOG"; exit 3; }
+exec 9>"$LOCK"
 if ! flock -n 9; then
   echo "$TS SKIP: another slot invocation holds the lock" >>"$LOG"
   [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" -d text="StatScout slot skipped: duplicate invocation at $TS" >/dev/null 2>&1
   exit 0
 fi
-ACTIVE=$(gh api "repos/malikoliver25/StatScout/actions/runs?per_page=10&status=in_progress,queued,pending,waiting" --jq --arg cutoff "$(date -u -d '-60 minutes' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-60M +%Y-%m-%dT%H:%M:%SZ)" '[.workflow_runs[] | select(.name=="daily" and .created_at >= $cutoff) | .id] | length' 2>/dev/null)
+ACTIVE=$(CUTOFF=$(date -u -v-60M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '-60 minutes' +%Y-%m-%dT%H:%M:%SZ); for _s in pending in_progress; do gh api "repos/malikoliver25/StatScout/actions/runs?per_page=10&status=$_s" 2>/dev/null; done | jq -s --arg cutoff "$CUTOFF" 'add | [.workflow_runs[] | select(.name=="daily" and .created_at >= $cutoff) | .id] | length' 2>/dev/null)
 if [ "${ACTIVE:-0}" -gt 0 ] && [ "$1" != "uncap" ]; then
   echo "$TS SKIP: a daily run is already active/queued ($ACTIVE)" >>"$LOG"
   [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" -d text="StatScout slot skipped at $TS: a daily run is already active/queued ($ACTIVE)" >/dev/null 2>&1
