@@ -1427,6 +1427,8 @@ def run(cfg, notify=True):
                 # adjoe for off_rtg — ESPN's paceFactor and off_rtg are both derived from the same
                 # possession counts, so using both double-counts pace into the totals signal.
                 # Same free CSV, cached 12h. Fall back to ESPN per team on lookup miss.
+                _torvik_oe = {}
+                _abbr_by_name = {}
                 if sport == "basketball_ncaab":
                     try:
                         from .fetch import league_apis as _la_ext
