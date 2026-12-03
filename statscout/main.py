@@ -1902,7 +1902,7 @@ def run(cfg, notify=True):
     # morning-after CLV: push each newly settled pick's close + CLV delta so entry-vs-close is visible per pick
     if notify and grading.get("graded"):
         _rows = db.execute("SELECT outcome, market, entry_price, entry_point, result, clv_delta, event_label FROM picks WHERE result IS NOT NULL AND pinnacle_close_ts IS NOT NULL ORDER BY ts DESC LIMIT ?", (grading["graded"],)).fetchall()
-        _cl = [f"{r['outcome']} {r['market']} @ {r['entry_price']:+.0f}: {r['result']}" + (f" CLV {r['clv_delta']*100:+.1f}%" if r['clv_delta'] is not None else "") + (f" [{r['event_label']}]" if r['event_label'] else "") for r in _rows]
+        _cl = [f"{r['outcome']} {r['market']} @ {r['entry_price']:+.0f}: {r['result']}" + ((f" CLV {r['clv_delta']:+.1f}pt" if r['market'] in ("spreads", "totals") else f" CLV {r['clv_delta']:+.0f}c") if r['clv_delta'] is not None else "") + (f" [{r['event_label']}]" if r['event_label'] else "") for r in _rows]
         if _cl:
             telegram.push("StatScout settled CLV", "\n".join(_cl[:12]), priority=3)
     prop_grading = calibrate.grade_prop_picks(db)
