@@ -162,11 +162,17 @@ def _player_last5(sport, team_names=None, n=5):
                 return 0.0
         for pname, glist in games_seen.items():
             recent = glist[:n]
+            _p = sum(_num(g, "PTS") for g in recent) / len(recent)
+            _r = sum(_num(g, "REB") for g in recent) / len(recent)
+            _a = sum(_num(g, "AST") for g in recent) / len(recent)
             out[pname] = {
-                "PTS": round(sum(_num(g, "PTS") for g in recent) / len(recent), 2),
-                "REB": round(sum(_num(g, "REB") for g in recent) / len(recent), 2),
-                "AST": round(sum(_num(g, "AST") for g in recent) / len(recent), 2),
+                "PTS": round(_p, 2),
+                "REB": round(_r, 2),
+                "AST": round(_a, 2),
                 "MIN": round(sum(_num(g, "MIN") for g in recent) / len(recent), 1),
+                "PR": round(_p + _r, 2),    # 2026-12-03: composite markets scored as None before — the 60/40 blend never fired for PR/PRA/PA props
+                "PRA": round(_p + _r + _a, 2),
+                "PA": round(_p + _a, 2),
                 "games": len(recent),
             }
     except Exception as e:
