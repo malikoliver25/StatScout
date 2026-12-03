@@ -627,6 +627,84 @@ def torvik_defense(year=None):
         return {}
 
 
+_TORVIK_OE_CACHE = {}
+
+
+def torvik_offense_tempo(year=None):
+    """NCAAB adjusted offense + tempo per team from the SAME BartTorvik {year}_team_results.csv
+    that torvik_defense reads (adjoe, adjt columns — previously fetched and discarded).
+    Returns {normalized_team: {"adjoe": float, "adjt": float}}. Cached 12h in-process + db.
+    {} on failure. Separate from torvik_defense so its flat-float return shape and cache key
+    are untouched."""
+    import time as _t, csv as _csv, io as _io
+    if year is None:
+        import datetime as _dt
+        year = _dt.datetime.now(_dt.timezone.utc).year
+    cached = _TORVIK_OE_CACHE.get(year)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"torvik_oe:{year}", 43200)
+        if pv:
+            _TORVIK_OE_CACHE[year] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        from ..engine.calibrate import _normalize_team as _nt
+        req = urllib.request.Request(
+            f"https://barttorvik.com/{year}_team_results.csv",
+            headers={"User-Agent": "statscout/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as r:
+            text = r.read().decode()
+        out = {}
+        _seen_city = {}
+        _collide = set()
+        for row in _csv.DictReader(_io.StringIO(text)):
+            team, adjoe, adjt = row.get("team"), row.get("adjoe"), row.get("adjt")
+            if team and adjoe and adjt:
+                try:
+                    rec = {"adjoe": float(adjoe), "adjt": float(adjt)}
+                    out[_nt(team)] = rec
+                    # 2026-12-03: key by mascot-stripped city too, but AMBIGUOUS city keys (Miami FL
+                    # vs Miami OH, Detroit vs Detroit Mercy) are dropped below — never resolve a bare
+                    # city to the wrong school. ESPN-abbreviation aliases are authoritative and
+                    # unambiguous, so they always win.
+                    _espn_alias = {"CONN": "connecticut", "M-OH": "miami oh", "MIA": "miami fl",
+                                   "DETM": "detroit mercy", "BOIS": "boise state", "CCSU": "central connecticut"}
+                    _tk = team.lower().replace(".", "")
+                    for _ab, _tgt in _espn_alias.items():
+                        if _tk == _tgt or _nt(team) == _tgt:
+                            out[_ab.lower()] = rec
+                            break
+                    _w = _nt(team).split()
+                    _city = " ".join(_w[:-1]) if len(_w) > 1 else (_w[0] if _w else "")
+                    if _city:
+                        if _city in _seen_city and _seen_city[_city] != _nt(team):
+                            _collide.add(_city)
+                        else:
+                            _seen_city[_city] = _nt(team)
+                except ValueError:
+                    pass
+        for _c in _collide:  # drop ambiguous bare-city keys entirely
+            _seen_city.pop(_c, None)
+        for _c, _tt in _seen_city.items():
+            if _c not in out:
+                out[_c] = out[_tt]
+        _TORVIK_OE_CACHE[year] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            if out:
+                _dbmod.cache_set(None, f"torvik_oe:{year}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
 _NBA_DEF_CACHE = {}
 
 

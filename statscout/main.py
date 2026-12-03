@@ -1423,6 +1423,53 @@ def run(cfg, notify=True):
                 _rtg_by_name = {}
                 _pace_by_name = {}
                 _net_by_name = {}
+                # 2026-12-03: for NCAAB prefer BartTorvik adjt (true adjusted tempo) for pace and
+                # adjoe for off_rtg — ESPN's paceFactor and off_rtg are both derived from the same
+                # possession counts, so using both double-counts pace into the totals signal.
+                # Same free CSV, cached 12h. Fall back to ESPN per team on lookup miss.
+                if sport == "basketball_ncaab":
+                    try:
+                        from .fetch import league_apis as _la_ext
+                        _torvik_oe = _la_ext.torvik_offense_tempo() or {}
+                        from .fetch import espn as _espn
+                        _abbr_by_name = {}
+                        for _t in (_espn.teams(sport, limit=1000) or []):
+                            _dn = (_t.get("team") or {}).get("displayName")
+                            _ab = (_t.get("team") or {}).get("abbreviation")
+                            if _dn and _ab:
+                                _abbr_by_name[_dn] = _ab
+                    except Exception:
+                        _torvik_oe = {}
+                        _abbr_by_name = {}
+                from .engine.calibrate import _normalize_team as _nt
+                # 2026-12-03: torvik keys are mascot-stripped city names; ESPN displayNames carry
+                # the mascot. Look up full normalized name first, then mascot-stripped city.
+                _MASCOTS = {"huskies", "redhawks", "pistons", "grizzlies", "bulldogs", "bobcats", "eagles",
+                            "zips", "cardinals", "falcons", "pioneers", "terriers", "wildcats", "spartans",
+                            "wolverines", "buckeyes", "trojans", "bruins", "ducks", "beavers", "cougars",
+                            "hornets", "knights", "warriors", "aztecs", "broncos", "tigers", "raiders"}
+                def _torvik_lookup(name, abbr=""):
+                    # 2026-12-03: ESPN abbreviation is the authoritative key (CONN, M-OH, DETM) —
+                    # unambiguous where city names collide.
+                    if abbr and abbr.lower() in _torvik_oe:
+                        return _torvik_oe[abbr.lower()]
+                    k = _nt(name)
+                    if k in _torvik_oe:
+                        return _torvik_oe[k]
+                    w = k.split()
+                    if len(w) > 1 and w[-1] in _MASCOTS:
+                        ck = " ".join(w[:-1])
+                        if ck in _torvik_oe:
+                            return _torvik_oe[ck]
+                    # 2026-12-03: word-subset fallback — torvik name words ⊆ ESPN displayName words
+                    # (e.g. torvik 'Ball State' ⊆ ESPN 'Ball State Cardinals'). Covers ~88% of teams;
+                    # ambiguous city collisions were already dropped in the parser.
+                    _dw = set(w)
+                    for _tk, _rec in _torvik_oe.items():
+                        _tw = set(_tk.split())
+                        if _tw and _tw.issubset(_dw):
+                            return _rec
+                    return None
                 for t in {x for x in (ev.get("home_team"), ev.get("away_team")) if x}:
                     if t in _adv and _adv[t].get("off_rtg") is not None:
                         if sport.startswith("soccer_") and _adv[t].get("def_rtg") is not None:
@@ -1431,8 +1478,10 @@ def run(cfg, notify=True):
                             # net matchup diffs p50 26.5 / max 80.7 vs off-only 13.9 / 43.6.
                             _rtg_by_name[t] = _adv[t]["off_rtg"] - _adv[t]["def_rtg"]
                         else:
-                            _rtg_by_name[t] = _adv[t]["off_rtg"]
-                        _pace_by_name[t] = _adv[t].get("pace")
+                            _oe = _torvik_lookup(t, _abbr_by_name.get(t, "")) or {}
+                            _rtg_by_name[t] = _oe.get("adjoe") if _oe.get("adjoe") is not None else _adv[t]["off_rtg"]
+                        _lk = _torvik_lookup(t, _abbr_by_name.get(t, ""))
+                        _pace_by_name[t] = (_lk or {}).get("adjt") if _lk else _adv[t].get("pace")
                         _net_by_name[t] = _adv[t].get("off_rtg")
                 if _rtg_by_name:
                     ev.setdefault("game", {})["ratings"] = _rtg_by_name

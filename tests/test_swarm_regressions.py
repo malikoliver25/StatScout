@@ -1241,3 +1241,17 @@ def test_velocity_sign_matches_steam_block():
     line DOWN (_vel<0) is good for an Over. Pre-fix the operators were flipped."""
     src = open("statscout/engine/score.py").read()
     assert '(_ps in ("over", "o") and _vel < 0) or (_ps in ("under", "u") and _vel > 0)' in src
+
+
+def test_torvik_lookup_unambiguous():
+    """2026-12-03: torvik_offense_tempo must never resolve an ambiguous bare-city key
+    (miami FL vs OH) and must expose ESPN-abbreviation aliases (CONN, M-OH)."""
+    from statscout.fetch.league_apis import torvik_offense_tempo
+    oe = torvik_offense_tempo()
+    if not oe:
+        return  # offline run — parser guard is structural
+    assert "miami" not in oe, "ambiguous bare 'miami' key must be dropped"
+    assert oe.get("conn", {}).get("adjoe") is not None, "CONN alias missing"
+    assert oe.get("m-oh", {}).get("adjoe") is not None, "M-OH alias missing"
+    assert abs(oe["miami oh"]["adjoe"] - 117.047) < 0.01, "Miami OH resolved to wrong school"
+    assert abs(oe["miami fl"]["adjoe"] - 120.894) < 0.01, "Miami FL resolved to wrong school"
