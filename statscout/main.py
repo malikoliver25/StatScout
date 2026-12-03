@@ -1729,6 +1729,13 @@ def run(cfg, notify=True):
                 failures.append(_redact(f"odds_history {sport}: {e}"))
     # DFS watchlist: per-event player-prop calls (budget-guarded, 1 credit per market key)
     # watchlist entries with a blank event id are auto-filled with the first live event of that sport
+    # 2026-12-03: rest/density for watchlist prop events (previously slate-only, so the prop rest block was dead)
+    try:
+        _wl_entries0 = cfg.get("watchlist_events") or [{}]
+        _wl_sport = _wl_entries0[0].get("sport", "")
+        _wl_rest_map, _wl_density_map, _ = _rest_days(_wl_sport) if _wl_sport else ({}, {}, {})
+    except Exception:
+        _wl_rest_map, _wl_density_map = {}, {}
     prop_cands = []
     wl_credits = 0
     wl_cap = cfg.get("watchlist_credit_cap", 6)
@@ -1867,6 +1874,17 @@ def run(cfg, notify=True):
                     ev.setdefault("game", {})["game_spread"] = _mc["point"]
                 if _mc.get("event_id") == w.get("event") and _mc.get("market") == "totals" and _mc.get("point") is not None:
                     ev.setdefault("game", {})["game_total"] = _mc["point"]
+            # 2026-12-03: carry home/away + rest/density so the prop rest block (score.py) fires on watchlist events
+            _teams_lbl = str((_cev or {}).get("event_label") or w.get("label", "") or "")
+            _parts = [t.strip() for t in _teams_lbl.split(" vs ") if t.strip()]
+            if len(_parts) >= 2:
+                ev["home_team"], ev["away_team"] = _parts[0], _parts[1]
+                ev["game"]["home_team"], ev["game"]["away_team"] = _parts[0], _parts[1]
+                for _sk, _tm in (("home_team", _parts[0]), ("away_team", _parts[1])):
+                    if _tm in _wl_rest_map:
+                        ev["game"][f"rest_{_sk}"] = _wl_rest_map[_tm]
+                    if _tm in _wl_density_map:
+                        ev["game"][f"density_{_sk}"] = _wl_density_map[_tm]
             _cev_ev = next((e for e in events if e.get("id") == w.get("event")), None) if events else None
             if _cev_ev and _cev_ev.get("game", {}).get("weather"):
                 ev.setdefault("game", {})["weather"] = _cev_ev["game"]["weather"]

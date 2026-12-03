@@ -111,6 +111,26 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 if pmin >= 32 and pt and pt >= 15 and stat_key == "PTS":
                     diff = diff * 1.0 + max(0.0, (pmin - 32.0) / 32.0) * 3.0  # +up to +3 PTS-equivalent at 64 MIN
             base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * sign
+            # 2026-12-03: Vegas game total -> expected game volume. A high-total game inflates
+            # counting-stat overs; a low-total game suppresses them. game_total is attached at
+            # main.py:1876 but was never read here.
+            _gt = game.get("game_total")
+            if _gt and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS", "PASS_YDS"):
+                base += 0.05 * max(-1.0, min(1.0, (float(_gt) - 220.0) / 20.0)) * (1 if side == "over" else -1)  # 240 total -> +0.05 over, 200 -> -0.05
+            # 2026-12-03: pregame blowout/game-script for NBA (the Dec 2 Bridges loss: -12 favorite's
+            # starter sat in Q4 of a 116-101 game). Big favorite -> expected garbage-time minutes ->
+            # haircut overs on high-minute starters; big dog -> chase script -> bump overs.
+            if sport == "basketball_nba" or sport == "basketball_wnba" or sport == "basketball_ncaab":
+                _gs2 = game.get("game_spread")
+                if _gs2 is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
+                    _pt2 = _normalize_team(game.get("prop_team") or "")
+                    _home_n = _normalize_team(str(game.get("home_team") or ""))
+                    _fav = float(_gs2)  # negative = home favored
+                    _team_fav = (_fav if _pt2 == _home_n else -_fav)  # this prop's team spread (neg = fav)
+                    if _team_fav <= -10:  # big favorite: starter minutes risk in Q4
+                        base -= 0.05 * max(0.0, min(1.0, (-_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
+                    elif _team_fav >= 10:  # big dog: chase script, more possessions/usage
+                        base += 0.04 * max(0.0, min(1.0, (_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
             # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
             _usg = pstats.get("usage")
             if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
@@ -947,6 +967,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["player_last5"] = game.get("player_last5") or {}
             side_game["live_stats"] = game.get("live_stats") or {}
             side_game["live"] = game.get("live", ev.get("live", False))
+            side_game["player_gamelog"] = game.get("player_gamelog") or {}   # 2026-12-03: was read by the prop CV block but never copied -> dead
+            side_game["absence_delta"] = game.get("absence_delta") or {}     # 2026-12-03: per-pair teammate-absence deltas, same dead-wiring fix
             side_game["watchlist"] = game.get("watchlist", False)
             side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
             side_game["home_team"] = ev.get("home_team", "")
