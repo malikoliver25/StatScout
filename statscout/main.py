@@ -1922,6 +1922,7 @@ def run(cfg, notify=True):
             _close = dbmod.latest_snapshot(db, c["event_id"], c.get("market", "h2h"), c["side"])
             if _close and str(_close["book"]).lower() == "pinnacle":
                 c["_close_price"] = _close["price"]
+                c["_close_point"] = _close["point"]  # spreads/totals: CLV must compare close POINT vs entry point, not close price vs entry point
             _open = dbmod.opening_snapshot(db, c["event_id"], c.get("market", "h2h"), c["side"])
             if _open:
                 c["_open_price"] = _open["price"]

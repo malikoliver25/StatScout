@@ -95,7 +95,7 @@ def fmt_pick(p: dict) -> str:
     _close = p.get("_close_price")
     if _close is not None and _entry:
         from ..engine.clv import clv_delta as _clv_delta
-        _d = _clv_delta(_entry, _close, p.get("market", "h2h"), p.get("point"), None, side=p.get("side", ""))
+        _d = _clv_delta(_entry, _close, p.get("market", "h2h"), p.get("point"), p.get("_close_point"), side=p.get("side", ""))
         if _d is not None:
             # 2026-12-03: clv_delta is CENTS for h2h and POINTS for spreads/totals — do NOT *100 it
             # as a percent (entry +107 vs close -106 rendered as "CLV +21300%"). Render in the
