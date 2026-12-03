@@ -80,15 +80,15 @@ def test_calibrate_thin_ledger_returns_raw():
     from statscout.engine import calibrate
     con = sqlite3.connect(":memory:")
     con.row_factory = sqlite3.Row
-    con.execute("CREATE TABLE picks (model_prob REAL, implied_prob REAL, result TEXT)")
+    con.execute("CREATE TABLE picks (model_prob REAL, implied_prob REAL, result TEXT, market TEXT)")
     # 29 settled, all wins in the 0.60-0.65 bin at implied 0.60 -> lift = 1.0 - 0.60 = +0.40;
     # MIN_LEDGER is 30, so below it raw passes through
     for _ in range(29):
-        con.execute("INSERT INTO picks VALUES (0.62, 0.60, 'win')")
+        con.execute("INSERT INTO picks VALUES (0.62, 0.60, 'win', 'spreads')")
     assert calibrate.calibrate(con, 0.62) == 0.62  # below MIN_LEDGER: raw, not remapped
     # at/above MIN_LEDGER the lift calibration applies: be(0.60) + lift(+0.40) = 1.0
-    con.execute("INSERT INTO picks VALUES (0.62, 0.60, 'win')")
-    assert calibrate.calibrate(con, 0.62) == 1.0
+    con.execute("INSERT INTO picks VALUES (0.62, 0.60, 'win', 'spreads')")
+    assert calibrate.calibrate(con, 0.62, market="spreads") == 1.0
 
 
 def test_key_rotation_drains_sequentially():
@@ -1255,3 +1255,34 @@ def test_torvik_lookup_unambiguous():
     assert oe.get("m-oh", {}).get("adjoe") is not None, "M-OH alias missing"
     assert abs(oe["miami oh"]["adjoe"] - 117.047) < 0.01, "Miami OH resolved to wrong school"
     assert abs(oe["miami fl"]["adjoe"] - 120.894) < 0.01, "Miami FL resolved to wrong school"
+
+
+def test_total_prob_point_dependent_with_anchor():
+    """2026-12-03: total_prob with an anchor_line must vary with the candidate line —
+    pre-fix, mu was anchored to the candidate's own line so every alt line of one event
+    printed an identical model_prob (GA-BC 0.7592 at both 147.0 and 149.5)."""
+    from statscout.engine.odds_math import total_prob
+    a = total_prob(5.0, "off_rtg", "basketball_ncaab", 147.0, anchor_line=147.0)
+    b = total_prob(5.0, "off_rtg", "basketball_ncaab", 149.5, anchor_line=147.0)
+    assert abs(a - b) > 1e-6, f"alt lines must differ: {a} vs {b}"
+    assert b < a, "higher line must lower Over prob"
+
+
+def test_calibration_per_market_family():
+    """2026-12-03: calibrate() must accept a market kwarg and _calibration_bins must
+    filter by family with a global fallback when the family is thin."""
+    import sqlite3, tempfile, os
+    from statscout.engine import calibrate as C
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE picks (model_prob REAL, implied_prob REAL, result TEXT, market TEXT)")
+    # 40 spreads rows (all wins) + 40 totals rows (all losses) at the same prob/bin — opposite lifts
+    for i in range(40):
+        db.execute("INSERT INTO picks VALUES (?,?,?,?)", (0.80, 0.55, "win", "spreads"))
+        db.execute("INSERT INTO picks VALUES (?,?,?,?)", (0.80, 0.55, "loss", "totals"))
+    db.commit()
+    C._BIN_CACHE.clear()
+    sp = C.calibrate(db, 0.80, market="spreads")
+    to = C.calibrate(db, 0.80, market="totals")
+    os.unlink(path)
+    assert sp != to, f"per-family calibration must differ: spreads={sp} vs totals={to}"

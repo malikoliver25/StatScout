@@ -83,9 +83,14 @@ def cover_prob(win_prob: float, point: float, sport: str) -> float:
 
 
 
-def total_prob(rating_diff: float | None, rating_scale: str, sport: str, line: float) -> float:
-    """P(total > line) for the Over side. MARKET-ANCHORED: mu_T = the posted line (the market's
-    implied combined total), adjusted only by the total-edge signal; sigma_T = margin sigma * sqrt(2).
+def total_prob(rating_diff: float | None, rating_scale: str, sport: str, line: float, anchor_line: float | None = None) -> float:
+    """P(total > line) for the Over side. MARKET-ANCHORED: mu_T = the event's OPEN/first-seen line
+    (a fixed reference across all alt lines of one event), adjusted only by the total-edge
+    signal; sigma_T = margin sigma * sqrt(2). `line` is the candidate being priced.
+    2026-12-03: anchoring mu to the CANDIDATE's own line made mu - line = shift, so every alt
+    line of one event printed an identical model_prob (GA-BC 0.759238405410791 at BOTH 147.0 and
+    149.5) — the model was point-independent, which is why alt-line totals doubled exposure at
+    indistinguishable probs. anchor_line defaults to line (single-line events unchanged).
     rating_diff semantics per scale:
       off_rtg: score.py now passes a PTS edge on the total (pace + combined offense), so k=1.0 —
         1 pt of edge moves mu 1 pt. The old k=0.55 came from passing off_rtg_A - off_rtg_B (a SPREAD
@@ -95,15 +100,15 @@ def total_prob(rating_diff: float | None, rating_scale: str, sport: str, line: f
     import math
     sigma_m = MARGIN_SIGMA.get(sport, 12.0)
     sigma_t = sigma_m * math.sqrt(2)
-    mu = line  # market-anchored
+    mu = anchor_line if anchor_line is not None else line  # fixed event reference, NOT the candidate line
     if rating_diff:
         k = {"elo": 0.025, "off_rtg": 1.0, "raptor": 0.75, "epa_x100": 0.75, "nhl_gd_x10": 0.75, "soccer_xg_x50": 0.5}.get(rating_scale, 0.5)
-        # cap the mu shift at 2.5% of the line: the ledger shows totals edge above ~2.5% of the line
+        # cap the mu shift at 2.5% of the anchor line: the ledger shows totals edge above ~2.5% of the line
         # is noise (mp>=0.70 bin: 33% actual win, n=9). 2.5% of a 149 line = 3.7pts -> max mp ~0.60,
         # which the 0.72 totals floor blocks outright. Effectively: totals only ship with extreme,
         # well-supported edges or not at all.
         shift = rating_diff * k
-        shift = max(-0.025 * line, min(0.025 * line, shift))
+        shift = max(-0.025 * mu, min(0.025 * mu, shift))
         mu += shift
     return 1.0 / (1.0 + math.exp(-1.702 * (mu - line) / sigma_t))
 

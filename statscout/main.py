@@ -1715,7 +1715,7 @@ def run(cfg, notify=True):
     # displayed win% matches historical reality, not just the model's opinion.
     _calibrated = []
     for c in cands:
-        _cal = calibrate.calibrate(db, c["model_prob"])  # one ledger scan per candidate, not three
+        _cal = calibrate.calibrate(db, c["model_prob"], market=c.get("market", ""))  # one ledger scan per candidate, not three; per-market-family bins
         _calibrated.append(dict(c, model_prob=_cal, edge=_cal - c["implied"], ev=om.ev_per_unit(_cal, c["price"])))
     cands = _calibrated
     # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded. ROTATE which leagues get a close
@@ -2377,7 +2377,7 @@ def run(cfg, notify=True):
     # edge/EV recompute from the calibrated prob
     _prop_cal = []
     for p in prop_cands:
-        _mp = calibrate.calibrate(db, p["model_prob"], ledger="prop_picks")
+        _mp = calibrate.calibrate(db, p["model_prob"], ledger="prop_picks", market=p.get("market", "player_props"))
         _pr = p.get("best_price") or p["price"]
         _prop_cal.append(dict(p, model_prob=_mp, edge=_mp - p["implied"], ev=om.ev_per_unit(_mp, _pr)))
     prop_cands = _prop_cal

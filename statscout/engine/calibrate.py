@@ -30,22 +30,53 @@ def _bin_index(prob: float) -> int:
     return len(BIN_EDGES) - 2
 
 
-def _calibration_bins(db, ledger: str = "picks") -> tuple[list[int], list[int]] | None:
-    """One ledger scan -> per-bin (wins, total). Process-cached; invalidated by _BIN_CACHE_TS
-    age (60s) so a grading pass mid-run is picked up without a restart. Returns None when the
-    ledger is too thin (< MIN_LEDGER settled rows) — callers then use raw model_prob."""
+def _market_family(market: str) -> str:
+    """2026-12-03: coarse market family for per-family calibration bins."""
+    m = (market or "").lower()
+    if mkt_is_h2h_family(m):
+        return "h2h"
+    if mkt_is_spread_family(m):
+        return "spreads"
+    if mkt_is_total_family(m):
+        return "totals"
+    if m == "parlay":
+        return "parlay"
+    if m.startswith("player_"):
+        return "props"
+    return ""
+
+
+def _calibration_bins(db, ledger: str = "picks", family: str = "") -> tuple[list[int], list[int]] | None:
+    """One ledger scan -> per-bin (wins, total). 2026-12-03: when `family` is given the bins
+    cover only that market family (h2h/spreads/totals/props/parlay); if the family's settled
+    rows are below MIN_LEDGER the all-ledger bins are returned instead. Process-cached 60s."""
     import time as _t
     now = _t.time()
-    ck = ("bins", ledger)
+    ck = ("bins", ledger, family)
     cached = _BIN_CACHE.get(ck)
     if cached and now - cached[0] < 60 and cached[1] is not None:
         return cached[1]
+    where = "result IS NOT NULL AND model_prob IS NOT NULL"
+    if family:
+        # family predicates mirror _market_family without importing at module scope cycle
+        if family == "h2h":
+            where += " AND (market='h2h' OR market LIKE 'h2h_%')"
+        elif family == "spreads":
+            where += " AND market LIKE '%spread%'"
+        elif family == "totals":
+            where += " AND market LIKE '%total%'"
+        elif family == "parlay":
+            where += " AND market='parlay'"
+        elif family == "props":
+            where += " AND market LIKE 'player_%'"
     rows = db.execute(
         # bin on model_prob against each market's own graded outcome: spreads grade on COVER and
         # since c015856 model_prob on spreads IS P(cover) — self-consistent; h2h grades on win and
         # model_prob is P(win). win_prob column is analysis-only, never binned here.
-        f"SELECT model_prob, result FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL"  # manual 'took' rows have NULL model_prob; _bin_index(None) raises
+        f"SELECT model_prob, result FROM {ledger} WHERE {where}"  # manual 'took' rows have NULL model_prob; _bin_index(None) raises
     ).fetchall()
+    if len(rows) < MIN_LEDGER and family:
+        return _calibration_bins(db, ledger, "")  # thin family -> global bins
     if len(rows) < MIN_LEDGER:
         _BIN_CACHE[ck] = (now, None)
         return None
@@ -63,12 +94,14 @@ def _calibration_bins(db, ledger: str = "picks") -> tuple[list[int], list[int]] 
 _BIN_CACHE: dict = {}
 
 
-def calibrate(db, model_prob: float, ledger: str = "picks") -> float:
+def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") -> float:
     """Return the calibrated (empirically observed) win probability for a given
-    model_prob. Falls back to raw model_prob when no settled data exists for the
-    bin or neighboring bins. Bins are computed once per 60s, not per call — the old
-    version ran a full-ledger SELECT for every candidate (N scans per run)."""
-    bt = _calibration_bins(db, ledger)
+    model_prob. 2026-12-03: bins are PER MARKET FAMILY (h2h/spreads/totals/props/other) —
+    the ledger showed totals miscalibrated in the opposite direction from spreads, so one
+    global bin set mixed them. Falls back to the global bins when the family's settled
+    rows are below MIN_LEDGER. Falls back to raw model_prob when no settled data exists."""
+    fam = _market_family(market) if market else ""
+    bt = _calibration_bins(db, ledger, fam)
     if bt is None:
         return model_prob
     wins, total = bt
@@ -80,38 +113,54 @@ def calibrate(db, model_prob: float, ledger: str = "picks") -> float:
     # model_prob p is the market-implied breakeven at the avg price in that bin; calibration then
     # measures whether the model beats the market in that bin (the quantity the edge gate cares
     # about). Fallback chain: bin's own lift over breakeven -> global lift -> raw prob.
+    # 2026-12-03: lift/breakeven rows are bucketed PER MARKET FAMILY too — a totals candidate
+    # must not inherit the spreads' (or parlays') observed lift. market column exists on both
+    # picks and prop_picks.
     rows = db.execute(
-        f"SELECT model_prob, implied_prob, result FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL AND implied_prob IS NOT NULL"
+        f"SELECT model_prob, implied_prob, result, market FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL AND implied_prob IS NOT NULL"
     ).fetchall()
     if len(rows) >= MIN_LEDGER:
         from collections import defaultdict
-        bin_be = defaultdict(list); bin_res = defaultdict(list)
+        fam_be = defaultdict(lambda: defaultdict(list)); fam_res = defaultdict(lambda: defaultdict(list))
         for r in rows:
+            f = _market_family(r["market"] or "")
             b = _bin_index(r["model_prob"])
-            bin_be[b].append(r["implied_prob"]); bin_res[b].append(1 if str(r["result"]).strip().lower() == "win" else 0)
-        lift = {}
-        for b in range(len(BIN_EDGES) - 1):
-            if bin_res[b]:
-                be = sum(bin_be[b]) / len(bin_be[b])
-                lift[b] = sum(bin_res[b]) / len(bin_res[b]) - be  # observed win rate minus breakeven
-        tot_n = sum(len(v) for v in bin_res.values())
-        glob_be = sum(sum(v) for v in bin_be.values()) / tot_n
-        glob_win = sum(sum(v) for v in bin_res.values()) / tot_n
-        global_lift = glob_win - glob_be
+            fam_be[f][b].append(r["implied_prob"]); fam_res[f][b].append(1 if str(r["result"]).strip().lower() == "win" else 0)
+        def _family_lift(f):
+            bin_be, bin_res = fam_be.get(f, {}), fam_res.get(f, {})
+            lift = {}
+            for b in range(len(BIN_EDGES) - 1):
+                if bin_res.get(b):
+                    be = sum(bin_be[b]) / len(bin_be[b])
+                    lift[b] = sum(bin_res[b]) / len(bin_res[b]) - be
+            n = sum(len(v) for v in bin_res.values())
+            if not n:
+                return lift, 0.0
+            g_be = sum(sum(v) for v in bin_be.values()) / n
+            g_win = sum(sum(v) for v in bin_res.values()) / n
+            return lift, g_win - g_be
+        lift, global_lift = _family_lift(fam)
+        g_lift, g_glob_lift = _family_lift("")
+        bin_be, bin_res = fam_be.get(fam, {}), fam_res.get(fam, {})
+        tot_fam = sum(len(v) for v in bin_res.values())
+        if tot_fam < MIN_LEDGER and fam:
+            # thin family: shrink toward the all-ledger (global) family
+            bin_be, bin_res = fam_be.get("", {}), fam_res.get("", {})
+            lift, global_lift = g_lift, g_glob_lift
         if total[bi] >= MIN_SAMPLES:
             l = lift.get(bi, 0.0)
-            be = sum(bin_be[bi]) / len(bin_be[bi]) if bin_be[bi] else model_prob
+            be = sum(bin_be[bi]) / len(bin_be[bi]) if bin_be.get(bi) else model_prob
             # floor at the candidate's own breakeven: the ledger's global lift is deeply negative
-            # (-0.18) because it is dominated by kill-listed totals/parlays; a candidate that already
+            # because it is dominated by kill-listed totals/parlays; a candidate that already
             # passed the edge gate should never calibrate BELOW the market's own breakeven.
             return max(be, min(1.0, be + l))
-        # thin bin: shrink the bin's lift toward the global lift, then apply to this bin's breakeven
+        # thin bin: shrink the bin's lift toward the family/global lift, then apply to this bin's breakeven
         if total[bi] > 0:
             w = total[bi] / (total[bi] + MIN_SAMPLES)
             l = w * lift.get(bi, 0.0) + (1 - w) * global_lift
         else:
             l = global_lift
-        be = sum(bin_be[bi]) / len(bin_be[bi]) if bin_be[bi] else model_prob
+        be = sum(bin_be[bi]) / len(bin_be[bi]) if bin_be.get(bi) else model_prob
         return max(be, min(1.0, be + l))
     return model_prob
 

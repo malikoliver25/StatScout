@@ -1120,6 +1120,17 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                         _pace_edge = (_pa + _pb) / 2.0 - 100.0
                         _off_sum = (_rt[_ks[0]] + _rt[_ks[1]]) / 2.0
                         _rdiff = _pace_edge * 0.5 + (_off_sum - 100.0) * 0.5  # pts edge on the total
+                        # 2026-12-03: consume torvik four_factors (attached per team in
+                        # team_history by main.py, previously never read). Combined EFG% and
+                        # FTR edge -> expected points (~0.8 pts per EFG pt, ~0.25 per FTR pt
+                        # over a full game), weighted 0.25 so it can't dominate pace/offense.
+                        _ff_sum = 0.0
+                        _hist = side_game.get("team_history") or {}
+                        for _t in _teams:
+                            _fh = (_hist.get(_t) or {}).get("four_factors") or {}
+                            if _fh:
+                                _ff_sum += (float(_fh.get("efg") or 0) - 50.0) * 0.8 + (float(_fh.get("ftr") or 0) - 30.0) * 0.25
+                        _rdiff += _ff_sum * 0.25
                     elif side_game.get("rating_scale") in ("epa_x100", "nhl_gd_x10", "soccer_xg_x50"):
                         _rdiff = None  # no pace data for these scales: the degraded spread-diff path would push mu to the 2.5% cap (documented noise) — neutral instead
                     else:
@@ -1158,7 +1169,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 if _rdiff is None or abs(_rdiff) < 1.0:
                     mp = 0.5
                 else:
-                    p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point))
+                    p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point), anchor_line=float(open_point) if open_point is not None else None)
                     mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
             e = mp - implied
             out.append({
