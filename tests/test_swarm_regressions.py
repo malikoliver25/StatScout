@@ -1026,3 +1026,26 @@ def test_daily_league_slice_rotates_not_static_tail():
     assert "_window[: cfg[\"leagues\"][\"daily_sports\"]]" in src  # the slice applies to the ROTATED window
     # slate_min must count the capped window, not the full active list
     assert "min(len(_active_leagues_today" in src
+
+
+def test_prop_injury_filter_drops_dtd_q_out_players():
+    """2026-12-03: the prop injury filter must drop players whose injury status is
+    Out/Doubtful/Questionable/Day-To-Day/Game Time Decision — regardless of casing.
+    The ESPN feed emits 'Day-To-Day' (capital T); a case-sensitive 'Day-to-Day'
+    match shipped Barnes/Green props that voided on DNP."""
+    import re
+    src = open("statscout/main.py").read()
+    # the filter line must match statuses case-insensitively (f.lower())
+    m = re.search(r"_out_players = \{.*?for f in _inj if (.*?)\}", src, re.S)
+    assert m and "f.lower()" in m.group(1), "filter must lowercase the flag before status matching"
+    # simulate the shipped expression on feed-realistic flags (both casings)
+    from statscout.engine import calibrate
+    flags = [
+        "Toronto Raptors: Scottie Barnes (F) Day-To-Day",
+        "Phoenix Suns: Jalen Green (G) Day-to-Day",
+        "Boston Celtics: Jayson Tatum (F) Out",
+        "Denver Nuggets: Jamal Murray (G) Questionable",
+    ]
+    out = {calibrate._normalize_team(f.split(":")[-1].split("(")[0].strip())
+           for f in flags if any(w in f.lower() for w in (" out", "(out", "ir", "doubtful", "day-to-day", "day to day", "questionable", "game time decision", "suspension"))}
+    assert "scottie barnes" in out and "jalen green" in out and "jayson tatum" in out and "jamal murray" in out
