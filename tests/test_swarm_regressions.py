@@ -1049,3 +1049,44 @@ def test_prop_injury_filter_drops_dtd_q_out_players():
     out = {calibrate._normalize_team(f.split(":")[-1].split("(")[0].strip())
            for f in flags if any(w in f.lower() for w in (" out", "(out", "ir", "doubtful", "day-to-day", "day to day", "questionable", "game time decision", "suspension"))}
     assert "scottie barnes" in out and "jalen green" in out and "jayson tatum" in out and "jamal murray" in out
+
+
+def test_espn_prob_blends_into_paid_prop_side():
+    """2026-12-03: a paid prop side carrying _espn_prob (ESPN propBets open->current move)
+    must have its model_prob blended toward the ESPN move. O/U fallback sides are dropped
+    upstream, so the blend only matters on sides that survive."""
+    from statscout.engine import score
+    w = {"matchup": 1.0, "context": 1.0, "roster_news": 1.0, "market_clv": 1.0}
+    ev = {"id": "ev1", "sport": "basketball_nba", "game": {"teams": "Phoenix Suns vs Sacramento Kings",
+          "player_stats": {"keegan murray": {"PTS": 13.2, "MIN": 30}}, "prop_player": "Keegan Murray",
+          "prop_side": "over", "market_key": "player_points", "point": 12.5}, "sides": []}
+    side = {"name": "Keegan Murray Over", "price": -110, "market": "player_points", "point": 12.5,
+            "prop_player": "Keegan Murray", "prop_side": "over", "side_team": "Keegan Murray",
+            "opponent": "Phoenix Suns"}
+    ev["sides"] = [dict(side)]
+    base = score.score_slate([ev], {}, w)[0]["model_prob"]
+    ev["sides"] = [dict(side, _espn_prob=0.60)]  # line moved up -> sharp money on over
+    moved = score.score_slate([ev], {}, w)[0]["model_prob"]
+    assert moved > base, f"_espn_prob=0.60 should raise over prob: {base} -> {moved}"
+    ev["sides"] = [dict(side, _espn_prob=0.40)]
+    down = score.score_slate([ev], {}, w)[0]["model_prob"]
+    assert down < base, f"_espn_prob=0.40 should lower over prob: {base} -> {down}"
+
+
+def test_injury_minutes_cap_shaves_over():
+    """2026-12-03: a playable-status injury whose shortComment says minutes are capped
+    ('capped at 24 minutes') must lower the over base even though status isn't Out."""
+    from statscout.engine import score
+    w = {"matchup": 1.0, "context": 1.0, "roster_news": 1.0, "market_clv": 1.0}
+    g = {"prop_player": "Scottie Barnes", "market_key": "player_points", "point": 25.5,
+         "prop_side": "over", "sport": "basketball_nba",
+         "teams": "Toronto Raptors vs San Antonio Spurs", "prop_team": "Toronto Raptors",
+         "home_team": "San Antonio Spurs", "away_team": "Toronto Raptors",
+         "player_stats": {"scottie barnes": {"PTS": 20.0, "MIN": 34}}, "team_history": {}}
+    ctx_clean = {"injury_flags": [], "injuries_raw": []}
+    ctx_cap = {"injury_flags": ["Toronto Raptors: Scottie Barnes (F) Day-To-Day"],
+               "injuries_raw": [{"team": "Toronto Raptors", "athlete": "Scottie Barnes",
+                                 "status": "Day-To-Day", "short": "Barnes will be capped at 24 minutes."}]}
+    b0 = score.category_scores(dict(g), ctx_clean, w)["matchup"]
+    b1 = score.category_scores(dict(g), ctx_cap, w)["matchup"]
+    assert b1 < b0, f"minutes-cap shortComment should lower over base: {b0} -> {b1}"
