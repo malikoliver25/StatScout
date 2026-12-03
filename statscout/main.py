@@ -633,9 +633,15 @@ def _next_games(sport, only_teams=None):
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:628: {type(e).__name__}", file=_sys.stderr)
     return out
+_MATCH_ESPN_MEMO = {}  # (sport, odds_event_id) -> (espn_id, comp_id); one Odds/ESPN fetch per event per run
 def match_espn_event(sport, odds_event_id):
     """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
-    Rotates Odds API keys so an exhausted key doesn't block the ESPN fallback."""
+    Rotates Odds API keys so an exhausted key doesn't block the ESPN fallback.
+    Memoized per run: _is_actually_live calls this per candidate, and without the memo a full
+    slate means one Odds /events + up to 3 ESPN scoreboard fetches PER candidate (main.py:1522)."""
+    _k = (sport, odds_event_id)
+    if _k in _MATCH_ESPN_MEMO:
+        return _MATCH_ESPN_MEMO[_k]
     import urllib.request, urllib.parse, json
     from statscout.secrets import odds_api_keys
     from statscout.fetch import espn as _e
@@ -647,6 +653,7 @@ def match_espn_event(sport, odds_event_id):
                 sched = json.loads(r.read().decode())
             e = next((x for x in sched if x["id"] == odds_event_id), None)
             if not e:
+                _MATCH_ESPN_MEMO[_k] = (None, None)
                 return None, None
             ht, at = e.get("home_team"), e.get("away_team")
             sb = _e.scoreboard(sport) or {}
@@ -659,10 +666,14 @@ def match_espn_event(sport, odds_event_id):
                     comp = (ev.get("competitions") or [{}])[0]
                     names = {_norm(c.get("team", {}).get("displayName", "")) for c in comp.get("competitors", [])}
                     if ht_n in names and at_n in names:
-                        return ev.get("id"), comp.get("id")
+                        _r = (ev.get("id"), comp.get("id"))
+                        _MATCH_ESPN_MEMO[_k] = _r
+                        return _r
+            _MATCH_ESPN_MEMO[_k] = (None, None)
             return None, None
         except Exception:
             continue
+    _MATCH_ESPN_MEMO[_k] = (None, None)
     return None, None
 
 
@@ -694,6 +705,8 @@ def public_fade_ok(c, pb_map, threshold=0.80):
 
 
 def run(cfg, notify=True):
+    import time as _t
+    _DEADLINE = _t.monotonic() + cfg.get("max_run_seconds", 20 * 60)  # ponytail: wall-clock bound so a slow ESPN/Odds day can't wedge the job past the slot window; loops check _t.monotonic() > _DEADLINE and degrade to cache/free sources
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
     backfill = cfg.get("backfill_results", True)
@@ -971,6 +984,9 @@ def run(cfg, notify=True):
             except Exception:
                 standings_map[s] = {}
     for sport in todays:
+        if _t.monotonic() > _DEADLINE:
+            failures.append("deadline hit: remaining slate leagues skipped (cache/free sources only)")
+            break
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {}, "public_betting_pct": {}}  # define before the loop body: if every league skips, later code (event_notes) must not hit an unbound ctx
         if sport == "americanfootball_ncaaf":
             try:
@@ -1556,7 +1572,7 @@ def run(cfg, notify=True):
         # order alone decided which live games got refreshed (2026-12-02: low live volume despite
         # games live in many leagues). Same credits, better targeting.
         for sport in sorted(todays, key=lambda s: 0 if _inplay_espn.get(s) else 1):
-            if live_spent >= live_cap:
+            if live_spent >= live_cap or _t.monotonic() > _DEADLINE:
                 break
             try:
                 # inPlay rejects player_* markets (422) — team markets only; live props come from
@@ -1649,7 +1665,7 @@ def run(cfg, notify=True):
         # so "every event once per run" doesn't become 10cr x N events x 3 runs/day
         hist_off = int(dbmod.meta_get(db, "hist_offset") or 0)
         for sport in todays:
-            if hist_spent >= hist_cap:
+            if hist_spent >= hist_cap or _t.monotonic() > _DEADLINE:
                 break
             eids = slate_event_ids.get(sport, [])
             if not eids:

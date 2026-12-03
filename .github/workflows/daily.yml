@@ -27,6 +27,7 @@ jobs:
     concurrency:
       group: daily-run
       cancel-in-progress: false
+    timeout-minutes: 45  # 2026-12-03: a wedged run otherwise sits in_progress forever and, with cancel-in-progress: false, every later slot queues behind it silently
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

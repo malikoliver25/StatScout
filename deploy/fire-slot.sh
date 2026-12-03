@@ -14,18 +14,22 @@ fi
 if [ -z "$GH_TOKEN" ]; then
   echo "$TS NO TOKEN" >>"$LOG"; exit 4
 fi
-# 2026-12-03: single-fire guard — launchd can fire the same slot twice seconds apart (observed
-# 2026-12-03T00:30Z: two dispatches 5s apart; GitHub cancelled one run and the survivor stalled).
-# flock makes the second invocation exit immediately, and we also skip if any daily run is
-# already queued/running so a slot never double-books.
+# 2026-12-03: single-fire guard. flock makes a duplicate invocation within the same slot exit
+# immediately. The active-run check only counts runs created in the last 60 min (a wedged run
+# older than that must not suppress today's slots forever) and every skip is pushed to Telegram
+# so a missed slot is visible, not silent.
 LOCK="$(cd "$(dirname "$0")/.." && pwd)/logs/.slot-fire.lock"
-exec 9>"$LOCK"
+exec 9>"$LOCK" || { echo "$TS cannot open lockfile $LOCK" >>"$LOG"; exit 3; }
 if ! flock -n 9; then
-  echo "$TS SKIP: another slot invocation holds the lock" >>"$LOG"; exit 0
+  echo "$TS SKIP: another slot invocation holds the lock" >>"$LOG"
+  [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" -d text="StatScout slot skipped: duplicate invocation at $TS" >/dev/null 2>&1
+  exit 0
 fi
-ACTIVE=$(gh api "repos/malikoliver25/StatScout/actions/runs?per_page=5&status=in_progress,queued,pending,waiting" --jq '[.workflow_runs[] | select(.name=="daily") | .id] | length' 2>/dev/null)
+ACTIVE=$(gh api "repos/malikoliver25/StatScout/actions/runs?per_page=10&status=in_progress,queued,pending,waiting" --jq --arg cutoff "$(date -u -d '-60 minutes' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-60M +%Y-%m-%dT%H:%M:%SZ)" '[.workflow_runs[] | select(.name=="daily" and .created_at >= $cutoff) | .id] | length' 2>/dev/null)
 if [ "${ACTIVE:-0}" -gt 0 ] && [ "$1" != "uncap" ]; then
-  echo "$TS SKIP: a daily run is already active/queued ($ACTIVE)" >>"$LOG"; exit 0
+  echo "$TS SKIP: a daily run is already active/queued ($ACTIVE)" >>"$LOG"
+  [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" -d text="StatScout slot skipped at $TS: a daily run is already active/queued ($ACTIVE)" >/dev/null 2>&1
+  exit 0
 fi
 BODY='{"ref":"main"}'
 if [ "$1" = "uncap" ]; then
