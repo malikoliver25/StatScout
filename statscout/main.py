@@ -1415,12 +1415,14 @@ def run(cfg, notify=True):
                 _net_by_name = {}
                 for t in {x for x in (ev.get("home_team"), ev.get("away_team")) if x}:
                     if t in _adv and _adv[t].get("off_rtg") is not None:
-                        _rtg_by_name[t] = _adv[t]["off_rtg"]
+                        if sport.startswith("soccer_") and _adv[t].get("def_rtg") is not None:
+                            # soccer: NET strength (xGF - xGA per game, x50). Off-only ranks Brighton (94) above
+                            # Arsenal (80.7) despite Arsenal's far better defense (42.1 vs 69.9); measured on EPL:
+                            # net matchup diffs p50 26.5 / max 80.7 vs off-only 13.9 / 43.6.
+                            _rtg_by_name[t] = _adv[t]["off_rtg"] - _adv[t]["def_rtg"]
+                        else:
+                            _rtg_by_name[t] = _adv[t]["off_rtg"]
                         _pace_by_name[t] = _adv[t].get("pace")
-                        # net scoring strength for TOTALS: off_rtg minus own defensive allowance.
-                        # ESPN core has no def_rtg; derive def from standings point_diff in score.py's
-                        # team_history (def_rating ratio) — here just carry off_rtg and pace; the
-                        # totals edge in score.py uses pace + off_rtg sum, not the spread diff.
                         _net_by_name[t] = _adv[t].get("off_rtg")
                 if _rtg_by_name:
                     ev.setdefault("game", {})["ratings"] = _rtg_by_name
