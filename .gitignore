@@ -15,3 +15,4 @@ QUOTA-RUNBOOK.md
 *.db.ro*
 .wrangler/
 logs/.slot-fire.lock
+graphify-out/
