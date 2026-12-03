@@ -143,31 +143,31 @@ watchlist_events:
 # lists only markets verified valid for that sport's event endpoint.
 - event: ''
   label: EPL
-  markets: player_assists,player_goal_scorer_anytime,player_first_goal_scorer
+  markets: player_first_goal_scorer
   sport: soccer_epl
 - event: ''
   label: LaLiga
-  markets: player_assists,player_goal_scorer_anytime,player_first_goal_scorer
+  markets: player_first_goal_scorer
   sport: soccer_spain_la_liga
 - event: ''
   label: Bundesliga
-  markets: player_assists,player_goal_scorer_anytime,player_first_goal_scorer
+  markets: player_first_goal_scorer
   sport: soccer_germany_bundesliga
 - event: ''
   label: SerieA
-  markets: player_assists,player_goal_scorer_anytime,player_first_goal_scorer
+  markets: player_first_goal_scorer
   sport: soccer_italy_serie_a
 - event: ''
   label: Ligue1
-  markets: player_assists,player_goal_scorer_anytime,player_first_goal_scorer
+  markets: player_first_goal_scorer
   sport: soccer_france_ligue_one
 - event: ''
   label: MLS
-  markets: player_assists,player_goal_scorer_anytime,player_first_goal_scorer
+  markets: player_first_goal_scorer
   sport: soccer_usa_mls
 - event: ''
   label: UCL
-  markets: player_assists,player_goal_scorer_anytime,player_first_goal_scorer
+  markets: player_first_goal_scorer
   sport: soccer_uefa_champs_league
 weights:
   matchup: 0.35173804513301116

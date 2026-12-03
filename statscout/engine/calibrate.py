@@ -1164,7 +1164,8 @@ def grade_prop_picks(db) -> dict:
                     skipped += 1
                     continue
             stats = _espn.boxscore_player_stats(sport, espn_eid)
-            pstats = stats.get(player)
+            _pk = str(player).strip().lower().rstrip('.')
+            pstats = stats.get(_pk) or stats.get(_pk + '.')
             if not pstats:
                 skipped += 1
                 continue
