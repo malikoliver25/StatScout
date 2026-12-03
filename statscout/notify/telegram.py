@@ -101,7 +101,7 @@ def fmt_pick(p: dict) -> str:
             # as a percent (entry +107 vs close -106 rendered as "CLV +21300%"). Render in the
             # delta's own unit.
             _m = p.get("market", "h2h")
-            out += f" [CLV {_d:+.0f}c]" if _m == "h2h" else f" [CLV {_d:+.1f}pt]"
+            out += f" [CLV {_d:+.1f}pt]" if _m in ("spreads", "totals") else f" [CLV {_d:+.0f}c]"
     _open = p.get("_open_price")
     if _open is not None and _entry and _open != _entry:
         out += f" [line {_open:+.0f}->{_entry:+.0f}]"
