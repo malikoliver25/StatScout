@@ -1292,7 +1292,7 @@ def run(cfg, notify=True):
                 import sys as _sys; print(f"WARN swallowed at main.py:1259: {type(e).__name__}", file=_sys.stderr)
         inj = espn.injuries(sport) or []
         # real schema: flat list of {team, athlete, status, short}
-        ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i.get('position','')}) {i['status']}" + (f" @{i.get('updateDate','')}" if i.get("updateDate") else "") for i in inj if i.get("status") in ("Out", "Doubtful", "Questionable", "Injured Reserve", "IR-LT", "Day-to-Day", "Game Time Decision")]
+        ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i.get('position','')}) {i['status']}" + (f" @{i.get('updateDate','')}" if i.get("updateDate") else "") for i in inj if i.get("status") and any(w in i["status"].lower() for w in ("out", "doubtful", "questionable", "ir", "day-to-day", "day to day", "game time decision", "suspension"))]
         ctx["injuries_raw"] = inj
         news_items = espn.news(sport) or []
         news_items += context.league_rss_headlines(sport, limit=15)  # Yahoo/CBS/Fox RSS, free
@@ -2287,7 +2287,7 @@ def run(cfg, notify=True):
     _inj = last_ctx.get("injury_flags") or []
     if _inj:
         _n0 = len(prop_cands)
-        _out_players = {calibrate._normalize_team(f.split(":")[-1].split("(")[0].strip()) for f in _inj if any(s in f for s in (" Out", "(Out", "IR", "Doubtful", "Injured Reserve", "Day-to-Day", "(Day-to-Day", "Questionable", "(Questionable", "Game Time Decision"))}  # 2026-12-03: DTD/Q also dropped — Barnes (elbow) and Green (illness) were Day-To-Day on Dec 2, shipped, and voided on DNP
+        _out_players = {calibrate._normalize_team(f.split(":")[-1].split("(")[0].strip()) for f in _inj if any(w in f.lower() for w in (" out", "(out", "ir", "doubtful", "day-to-day", "day to day", "questionable", "game time decision", "suspension"))}  # 2026-12-03: DTD/Q/GTD also dropped — Barnes (elbow) and Green (illness) were Day-To-Day on Dec 2, shipped, and voided on DNP. Case-insensitive: the feed emits both 'Day-To-Day' and 'Day-to-Day'.
         prop_cands = [p for p in prop_cands if calibrate._normalize_team(p.get("prop_player") or "") not in _out_players]
         if _n0 != len(prop_cands):
             print(f"FILTER prop-player-out: {len(prop_cands)} (dropped {_n0 - len(prop_cands)})")
