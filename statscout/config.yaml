@@ -59,7 +59,9 @@ max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) — live-boosted overconfident 
 min_model_prob_totals: 0.72  # totals floor: blocks the 0.709 Yale-class pick, passes 0.752 UConn-class. Pregame totals model caps at ~0.69 (max logged 0.6935), so this effectively ships only live-boosted or extreme-edge totals. (80% is unreachable — model ceiling ~0.75 even at absurd rating gaps.) CLV-leak filter still applies on top.
 off_markets:  # hard kill-list "sport:market" (game picks only — props use props_off_sports). Ledger 2026-12-03:
   # ncaab totals 2W-8L (-5.96u); all parlays 0W-29L; h2h all-sports 1W-1L (+0.19u, n=6); spreads 2W-0L (+1.91u, n=2).
-  # User decision 2026-12-03: game picks = spreads only; h2h/totals off across all sports.
+  # User decision 2026-12-03: game picks = spreads only; h2h/totals off across all sports. CONSEQUENCE:
+  # build_parlays draws legs from the post-filter pool (main.py:2359), so parlays are now spreads-only too;
+  # soccer/MMA/combat game picks (h2h-only markets) go dark. Props unaffected (props_off_sports is separate).
   - h2h
   - totals
   - basketball_ncaab:h2h
