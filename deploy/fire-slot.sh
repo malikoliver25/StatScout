@@ -14,6 +14,19 @@ fi
 if [ -z "$GH_TOKEN" ]; then
   echo "$TS NO TOKEN" >>"$LOG"; exit 4
 fi
+# 2026-12-03: single-fire guard — launchd can fire the same slot twice seconds apart (observed
+# 2026-12-03T00:30Z: two dispatches 5s apart; GitHub cancelled one run and the survivor stalled).
+# flock makes the second invocation exit immediately, and we also skip if any daily run is
+# already queued/running so a slot never double-books.
+LOCK="$(cd "$(dirname "$0")/.." && pwd)/logs/.slot-fire.lock"
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "$TS SKIP: another slot invocation holds the lock" >>"$LOG"; exit 0
+fi
+ACTIVE=$(gh api "repos/malikoliver25/StatScout/actions/runs?per_page=5&status=in_progress,queued,pending,waiting" --jq '[.workflow_runs[] | select(.name=="daily") | .id] | length' 2>/dev/null)
+if [ "${ACTIVE:-0}" -gt 0 ] && [ "$1" != "uncap" ]; then
+  echo "$TS SKIP: a daily run is already active/queued ($ACTIVE)" >>"$LOG"; exit 0
+fi
 BODY='{"ref":"main"}'
 if [ "$1" = "uncap" ]; then
   BODY='{"ref":"main","inputs":{"pace_override":"1"}}'
