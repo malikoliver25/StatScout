@@ -1122,15 +1122,20 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                         _rdiff = _pace_edge * 0.5 + (_off_sum - 100.0) * 0.5  # pts edge on the total
                         # 2026-12-03: consume torvik four_factors (attached per team in
                         # team_history by main.py, previously never read). Combined EFG% and
-                        # FTR edge -> expected points (~0.8 pts per EFG pt, ~0.25 per FTR pt
-                        # over a full game), weighted 0.25 so it can't dominate pace/offense.
+                        # FTR edge -> expected points. Weight 0.08 (not 0.25): the coefficients
+                        # are unvalidated and the ledger shows season-rating totals edges went
+                        # 2W-7L at mp>=0.70, so this term must be a small nudge, not a swing.
+                        # Gate on games_seen >= 5 like the last10_win_pct term at :424.
                         _ff_sum = 0.0
                         _hist = side_game.get("team_history") or {}
                         for _t in _teams:
-                            _fh = (_hist.get(_t) or {}).get("four_factors") or {}
+                            _th = _hist.get(_t) or {}
+                            if (_th.get("games_seen") or 0) < 5:
+                                continue
+                            _fh = _th.get("four_factors") or {}
                             if _fh:
                                 _ff_sum += (float(_fh.get("efg") or 0) - 50.0) * 0.8 + (float(_fh.get("ftr") or 0) - 30.0) * 0.25
-                        _rdiff += _ff_sum * 0.25
+                        _rdiff += _ff_sum * 0.08
                     elif side_game.get("rating_scale") in ("epa_x100", "nhl_gd_x10", "soccer_xg_x50"):
                         _rdiff = None  # no pace data for these scales: the degraded spread-diff path would push mu to the 2.5% cap (documented noise) — neutral instead
                     else:

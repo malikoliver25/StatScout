@@ -1483,7 +1483,13 @@ def run(cfg, notify=True):
                             _oe = _torvik_lookup(t, _abbr_by_name.get(t, "")) or {}
                             _rtg_by_name[t] = _oe.get("adjoe") if _oe.get("adjoe") is not None else _adv[t]["off_rtg"]
                         _lk = _torvik_lookup(t, _abbr_by_name.get(t, ""))
-                        _pace_by_name[t] = (_lk or {}).get("adjt") if _lk else _adv[t].get("pace")
+                        # 2026-12-03: torvik adjt is possessions/game (~62-75, median ~67.5), NOT the
+                        # ~100-centred paceFactor scale score.py assumes (pace_edge = avg-100). Rescale
+                        # onto the 100-centred scale: adjt * (100 / league_median_adjt) so league avg = 100.
+                        if _lk and _lk.get("adjt") is not None:
+                            _pace_by_name[t] = _lk["adjt"] * (100.0 / 67.5)
+                        else:
+                            _pace_by_name[t] = _adv[t].get("pace")
                         _net_by_name[t] = _adv[t].get("off_rtg")
                 if _rtg_by_name:
                     ev.setdefault("game", {})["ratings"] = _rtg_by_name
