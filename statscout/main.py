@@ -1549,7 +1549,10 @@ def run(cfg, notify=True):
     live_spent = 0
     live_props = []
     if live_cap > 0 and not quota_out:
-        for sport in todays:
+        # visit sports with confirmed in-progress games first: the cap breaks the loop, so rotation
+        # order alone decided which live games got refreshed (2026-12-02: low live volume despite
+        # games live in many leagues). Same credits, better targeting.
+        for sport in sorted(todays, key=lambda s: 0 if _inplay_espn.get(s) else 1):
             if live_spent >= live_cap:
                 break
             try:
@@ -2056,7 +2059,11 @@ def run(cfg, notify=True):
         if cur is None or c["model_prob"] > cur["model_prob"]:
             _by_ev[c["event_id"]] = c
     best_by_event = _by_ev
-    deduped = sorted(best_by_event.values(), key=lambda c: c["model_prob"], reverse=True)[:10]  # cap 10, but fewer is fine — never pad
+    # 2026-12-02 live-priority: confirmed in-play picks (ESPN-verified) fill digest slots first,
+    # pregame fills the remainder — selection priority ONLY, every candidate already passed the
+    # same gates (edge/prob/price/kill-list) above. Live picks will be graded via the new picks.live
+    # column, so the "live always wins" hypothesis becomes measurable instead of anecdotal.
+    deduped = sorted(best_by_event.values(), key=lambda c: (bool(c.get("live")), c["model_prob"]), reverse=True)[:10]  # cap 10, but fewer is fine — never pad
     final = deduped
     # exposure caps: max 2 picks per sport and max 40% of the digest from one event's side
     # (prevents one slate from dominating; parlays already haircut same-game legs)
@@ -2467,7 +2474,7 @@ def run(cfg, notify=True):
         if _dd_left and float(_dd_left) > 0:
             dbmod.meta_set(db, "drawdown_bets_left", float(_dd_left) - 1)  # decrement per logged pick
         dbmod.log_pick(db, {
-            "ts": time.time(), "event_id": p["event_id"], "event_label": p.get("event_label", ""), "side_role": p.get("side_role", p.get("side", "")), "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"), "commence_time": p.get("commence_time", ""),
+            "ts": time.time(), "event_id": p["event_id"], "event_label": p.get("event_label", ""), "side_role": p.get("side_role", p.get("side", "")), "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"), "commence_time": p.get("commence_time", ""), "live": int(bool(p.get("live"))),
             "model_prob": p["model_prob"], "win_prob": p.get("win_prob"), "implied_prob": p["implied"], "fallback_no_edge": int(bool(p.get("fallback_no_edge"))),
             "edge": p["edge"], "ev_per_unit": p["ev"], "venues": str(p.get("venues", {})),
             "confidence": "A" if p["edge"] > 0.03 else "B", "kelly_frac": cfg["bankroll"]["kelly_fraction"],
