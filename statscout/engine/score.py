@@ -293,7 +293,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         #   off_rtg: pts/100 poss, typical edge ±10-15; div 25 maps +13.4 -> 0.63, +28 -> 0.75,
         #     +48 (elite-vs-worst) -> 0.87 — a routine gap never saturates the category
         diff = ratings[st_key] - ratings[opp_key]
-        div = {"elo": 350.0, "off_rtg": 25.0, "epa_x100": 25.0, "nhl_gd_x10": 25.0}.get(game.get("rating_scale") or "", 3.0)  # default raptor. elo div was 100 — a 500-pt CFBD diff saturated win_prob at 0.993, then mu=sigma*logit(wp) exploded and cover_prob printed 0.99 on -7.5 favorites (all 13 graded NCAAF picks were losses, every one mp>0.68 edge>0.17 on a 3-21pt favorite). div 350 maps 500 diff -> wp 0.80 -> cover ~0.75, 300 diff -> 0.58. epa_x100/nhl_gd_x10: diff ~ N(0, ~15) for a real edge, div 25 maps +15 -> wp 0.73 — matches off_rtg calibration, never saturates.
+        div = {"elo": 350.0, "off_rtg": 25.0, "epa_x100": 25.0, "nhl_gd_x10": 25.0, "soccer_xg_x50": 65.0}.get(game.get("rating_scale") or "", 3.0)  # default raptor. elo div was 100 — a 500-pt CFBD diff saturated win_prob at 0.993, then mu=sigma*logit(wp) exploded and cover_prob printed 0.99 on -7.5 favorites (all 13 graded NCAAF picks were losses, every one mp>0.68 edge>0.17 on a 3-21pt favorite). div 350 maps 500 diff -> wp 0.80 -> cover ~0.75, 300 diff -> 0.58. epa_x100/nhl_gd_x10: points-ish diffs, div 25 maps +15 -> wp 0.73. soccer_xg_x50: rating is xG/game x50 (goal units); top-vs-bottom diff ~85 -> div 65 gives wp 0.74, consistent with the other scales without saturating.
         base = 1 / (1 + math.exp(-diff / div))
         # lineup-level net rating (sportsdataverse) as a second signal: blend 30% into the
         # logistic when present — it captures five-man unit quality that season RAPTOR misses
@@ -1008,6 +1008,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                         _pace_edge = (_pa + _pb) / 2.0 - 100.0
                         _off_sum = (_rt[_ks[0]] + _rt[_ks[1]]) / 2.0
                         _rdiff = _pace_edge * 0.5 + (_off_sum - 100.0) * 0.5  # pts edge on the total
+                    elif side_game.get("rating_scale") in ("epa_x100", "nhl_gd_x10", "soccer_xg_x50"):
+                        _rdiff = None  # no pace data for these scales: the degraded spread-diff path would push mu to the 2.5% cap (documented noise) — neutral instead
                     else:
                         _rdiff = (_rt[_ks[0]] - _rt[_ks[1]]) * 0.5  # degraded: spread signal at half weight
             else:

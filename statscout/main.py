@@ -1425,7 +1425,7 @@ def run(cfg, notify=True):
                 if _rtg_by_name:
                     ev.setdefault("game", {})["ratings"] = _rtg_by_name
                     ev["game"]["rating_name_map"] = {k: k for k in _rtg_by_name}
-                    ev["game"]["rating_scale"] = "off_rtg"  # pts/100 poss — score.py picks divisor 25
+                    ev["game"]["rating_scale"] = "soccer_xg_x50" if sport.startswith("soccer_") else "off_rtg"  # soccer: xG/game x50, goal-unit scale — own divisor below; basketball: pts/100 poss, div 25
                     ev["game"]["pace_by_team"] = {k: v for k, v in _pace_by_name.items() if v}
                     ev["game"]["net_off_by_team"] = _net_by_name
             if sport == "americanfootball_nfl":
