@@ -987,8 +987,8 @@ def test_new_leagues_have_context_feeds_wired():
     """Soccer/MMA/boxing must have RSS feeds + Bluesky accounts + Google News wired, same as the original 7."""
     from statscout.fetch import context as ctx
     new = ["soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga", "soccer_italy_serie_a",
-           "soccer_france_ligue_one", "soccer_usa_mls", "soccer_uefa_champs_league",
-           "mma_mixed_martial_arts", "boxing_boxing"]
+           "soccer_france_ligue_one", "soccer_usa_mls", "soccer_uefa_champs_league"]
+    # mma/boxing dropped from the rotation 2026-12-03 (h2h kill-listed, no spreads — dead game-pick spend)
     for lg in new:
         assert lg in ctx.RSS_FEEDS and ctx.RSS_FEEDS[lg], lg
         assert lg in ctx.BSKY_ACCOUNTS and ctx.BSKY_ACCOUNTS[lg], lg
@@ -999,7 +999,7 @@ def test_new_leagues_have_context_feeds_wired():
         assert lg in cfg["leagues"]["rotation"], lg
 
 
-def test_credit_caps_cover_all_16_leagues():
+def test_credit_caps_cover_all_14_leagues():
     """2026-12-02 full-coverage budget: slate(48) + live(48) + hist(20) + watchlist(49) must fit the
     raised per-run cap of 260 (STATSCOUT_BUDGET_PER_RUN in daily.yml). The server-side day pace
     (~116cr/day from the 3500cr/mo pool) is the real limiter via day_remainder, not these caps.
@@ -1009,8 +1009,8 @@ def test_credit_caps_cover_all_16_leagues():
     n = len(cfg["leagues"]["rotation"])
     slate = 3 * n
     total_per_run = slate + cfg["live_odds_cap"] + cfg["odds_history_cap"] + cfg["watchlist_credit_cap"]
-    assert n == 16
-    assert cfg["leagues"]["daily_sports"] == 16  # whole rotation slated every run
+    assert n == 14
+    assert cfg["leagues"]["daily_sports"] == 14  # whole rotation slated every run
     assert total_per_run <= 260, total_per_run  # fits STATSCOUT_BUDGET_PER_RUN=260 in daily.yml
     assert cfg["watchlist_credit_cap"] >= 49  # all 14 watchlist leagues funded in one run
     assert cfg["watchlist_events_per_sport"] >= 1  # multi-event prop expansion is configured

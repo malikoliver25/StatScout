@@ -25,7 +25,7 @@ house_rules:
     exclude_shootout: true
 leagues:
   slots_per_day: 3  # matches the 3 permanent StartCalendarInterval entries (10:30/14:00/19:30 ET); unfunded slots cost 0 credits under day-level pacing
-  daily_sports: 16  # was 7 — rotation now has 16 leagues (7 existing + 7 soccer + mma + boxing); each costs ~3cr/slate/run
+  daily_sports: 14  # was 16 — 2026-12-03: mma/boxing dropped from the rotation; with h2h kill-listed they have no shippable game market, so their 3cr/slate/run was dead spend (~6cr/run reclaimed)
   rotation:
   - basketball_nba
   - americanfootball_nfl
@@ -42,8 +42,6 @@ leagues:
   - soccer_france_ligue_one
   - soccer_usa_mls
   - soccer_uefa_champs_league
-  - mma_mixed_martial_arts
-  - boxing_boxing
 live_odds_cap: 48  # 2026-12-02: was 6 — live refresh for ALL 16 leagues in one run (3cr each), so a day with games live in every league still gets in-play lines.
 llm_summarize: true
 max_parlay_legs: 2  # was 4 — 0W-16L ledger; 2-leg parlays at high combined prob lose less per hit
