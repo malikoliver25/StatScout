@@ -2272,7 +2272,7 @@ def run(cfg, notify=True):
     # prop ledger is thin; edge/EV recompute from the calibrated prob
     _prop_cal = []
     for p in prop_cands:
-        _mp = calibrate.calibrate(db, p["model_prob"])
+        _mp = calibrate.calibrate(db, p["model_prob"], ledger="prop_picks")
         _pr = p.get("best_price") or p["price"]
         _prop_cal.append(dict(p, model_prob=_mp, edge=_mp - p["implied"], ev=om.ev_per_unit(_mp, _pr)))
     prop_cands = _prop_cal

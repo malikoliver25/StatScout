@@ -30,7 +30,7 @@ def _bin_index(prob: float) -> int:
     return len(BIN_EDGES) - 2
 
 
-def _calibration_bins(db) -> tuple[list[int], list[int]] | None:
+def _calibration_bins(db, ledger: str = "picks") -> tuple[list[int], list[int]] | None:
     """One ledger scan -> per-bin (wins, total). Process-cached; invalidated by _BIN_CACHE_TS
     age (60s) so a grading pass mid-run is picked up without a restart. Returns None when the
     ledger is too thin (< MIN_LEDGER settled rows) — callers then use raw model_prob."""
@@ -43,7 +43,7 @@ def _calibration_bins(db) -> tuple[list[int], list[int]] | None:
         # bin on model_prob against each market's own graded outcome: spreads grade on COVER and
         # since c015856 model_prob on spreads IS P(cover) — self-consistent; h2h grades on win and
         # model_prob is P(win). win_prob column is analysis-only, never binned here.
-        "SELECT model_prob, result FROM picks WHERE result IS NOT NULL AND model_prob IS NOT NULL"  # manual 'took' rows have NULL model_prob; _bin_index(None) raises
+        f"SELECT model_prob, result FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL"  # manual 'took' rows have NULL model_prob; _bin_index(None) raises
     ).fetchall()
     if len(rows) < MIN_LEDGER:
         _BIN_CACHE["bins"] = (now, None)
@@ -62,12 +62,12 @@ def _calibration_bins(db) -> tuple[list[int], list[int]] | None:
 _BIN_CACHE: dict = {}
 
 
-def calibrate(db, model_prob: float) -> float:
+def calibrate(db, model_prob: float, ledger: str = "picks") -> float:
     """Return the calibrated (empirically observed) win probability for a given
     model_prob. Falls back to raw model_prob when no settled data exists for the
     bin or neighboring bins. Bins are computed once per 60s, not per call — the old
     version ran a full-ledger SELECT for every candidate (N scans per run)."""
-    bt = _calibration_bins(db)
+    bt = _calibration_bins(db, ledger)
     if bt is None:
         return model_prob
     wins, total = bt
@@ -80,7 +80,7 @@ def calibrate(db, model_prob: float) -> float:
     # measures whether the model beats the market in that bin (the quantity the edge gate cares
     # about). Fallback chain: bin's own lift over breakeven -> global lift -> raw prob.
     rows = db.execute(
-        "SELECT model_prob, implied_prob, result FROM picks WHERE result IS NOT NULL AND model_prob IS NOT NULL AND implied_prob IS NOT NULL"
+        f"SELECT model_prob, implied_prob, result FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL AND implied_prob IS NOT NULL"
     ).fetchall()
     if len(rows) >= MIN_LEDGER:
         from collections import defaultdict
