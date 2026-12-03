@@ -22,7 +22,7 @@ LOCK="$(cd "$(dirname "$0")/.." && pwd)/logs/.slot-fire.lock"
 # 2026-12-03: launchd only sets HOME/PATH, so pull Telegram creds from the repo .env (secrets stay out of the plist)
 if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
   _ENVF="$(cd "$(dirname "$0")/.." && pwd)/.env"
-  [ -f "$_ENVF" ] && eval "$(grep -E '^(TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID)=' "$_ENVF" | sed 's/^/export /')"
+  [ -f "$_ENVF" ] && eval "$(grep -E '^(TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID)=' "$_ENVF" | sed -E 's/[[:space:]]+#.*$//; s/^/export /')"
 fi
 # exec replaces the process, so its || branch never runs — check writability first
 touch "$LOCK" 2>/dev/null || { echo "$TS cannot open lockfile $LOCK" >>"$LOG"; exit 3; }
