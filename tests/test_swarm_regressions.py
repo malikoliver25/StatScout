@@ -771,12 +771,12 @@ def test_stop_loss_weight_is_units_not_stake_scaled():
 
 
 def test_totals_gated_by_clv_leak_and_mp_floor():
-    """Totals are gated two ways: CLV-leak filter (unit-aware, n>=5) AND min_model_prob_totals=0.72
+    """Totals are gated two ways: CLV-leak filter (unit-aware, n>=5) AND min_model_prob_totals=0.66
     (blocks 0.709 Yale-class, passes 0.752 UConn-class; pregame model caps at ~0.69 so only
     live-boosted/extreme totals ship). 80% is unreachable."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
-    assert cfg["min_model_prob_totals"] == 0.72
+    assert cfg["min_model_prob_totals"] == 0.66
     src = pathlib.Path("statscout/main.py").read_text()
     assert "_CLV_LEAK_MIN_N = 5" in src
     assert '"total" in c.get("market"' in src
@@ -803,17 +803,18 @@ def test_clv_leak_thresholds_are_per_market_and_unit_aware():
     assert bad("h2h", 2, -87.0) is False           # too few samples
     assert bad("h2h", 10, -1.5) is True
 
-
-def test_totals_floor_blocks_yale_keeps_uconn():
-    """min_model_prob_totals=0.72: Yale-class totals pick (mp 0.709) is blocked, UConn-class (0.752)
-    passes. Pregame totals cap at ~0.69 so this ships only live-boosted/extreme totals. 80% is unreachable."""
+def test_totals_floor_admits_pregame_ceiling_blocks_weak_band():
+    """min_model_prob_totals=0.66 (2026-12-03 re-enable): after the point-independence fix
+    (e36a7a7) the pregame totals model caps at ~0.69, so 0.66 admits the well-supported top
+    of the pregame range (Yale-class 0.709, UConn-class 0.752) while still blocking the weak
+    band below (0.60). 80% remains unreachable — model ceiling ~0.75."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     t = cfg["min_model_prob_totals"]
-    assert t == 0.72
-    assert not (0.709 >= t) and (0.752 >= t)
+    assert t == 0.66
+    assert (0.709 >= t) and (0.752 >= t)  # top of pregame range ships
+    assert not (0.60 >= t)  # weak band still blocked
     assert t < 0.80  # 80% unreachable — model ceiling ~0.75
-
 
 def test_floors_match_ledger_grid_search_and_cap_is_wired():
     """Floors must match the ledger grid search (mp[0.5,0.9] edge>=0.05 = best volume-adjusted profit),
@@ -823,7 +824,7 @@ def test_floors_match_ledger_grid_search_and_cap_is_wired():
     assert cfg["min_edge_to_pick"] == 0.05
     assert cfg["min_model_prob"] == 0.56  # user-set 2026-12-01 floor (was 0.55); cap unchanged
     assert cfg["max_model_prob"] == 0.90
-    assert cfg["min_model_prob_totals"] == 0.72
+    assert cfg["min_model_prob_totals"] == 0.66
     assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.62  # 2026-12-02: raised to 0.62 — shipped props at mp 0.68-0.77 on -110..-166 were the overconfident tail; revisit once prop_picks grades n>=30
     src = pathlib.Path("statscout/main.py").read_text()
     assert 'cfg.get("max_model_prob")' in src  # the cap is actually read
@@ -1009,8 +1010,8 @@ def test_credit_caps_cover_all_14_leagues():
     n = len(cfg["leagues"]["rotation"])
     slate = 3 * n
     total_per_run = slate + cfg["live_odds_cap"] + cfg["odds_history_cap"] + cfg["watchlist_credit_cap"]
-    assert n == 14
-    assert cfg["leagues"]["daily_sports"] == 14  # whole rotation slated every run
+    assert n == 16
+    assert cfg["leagues"]["daily_sports"] == 16  # whole rotation slated every run
     assert total_per_run <= 260, total_per_run  # fits STATSCOUT_BUDGET_PER_RUN=260 in daily.yml
     assert cfg["watchlist_credit_cap"] >= 49  # all 14 watchlist leagues funded in one run
     assert cfg["watchlist_events_per_sport"] >= 1  # multi-event prop expansion is configured

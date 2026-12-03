@@ -25,7 +25,7 @@ house_rules:
     exclude_shootout: true
 leagues:
   slots_per_day: 3  # matches the 3 permanent StartCalendarInterval entries (10:30/14:00/19:30 ET); unfunded slots cost 0 credits under day-level pacing
-  daily_sports: 14  # was 16 — 2026-12-03: mma/boxing dropped from the rotation; with h2h kill-listed they have no shippable game market, so their 3cr/slate/run was dead spend (~6cr/run reclaimed)
+  daily_sports: 16  # 2026-12-03: back to 16 — mma/boxing returned to the rotation now that h2h is re-enabled (off_markets emptied), so they have a shippable game market again (+6cr/run slate spend)
   rotation:
   - basketball_nba
   - americanfootball_nfl
@@ -42,9 +42,11 @@ leagues:
   - soccer_france_ligue_one
   - soccer_usa_mls
   - soccer_uefa_champs_league
+  - mma_mixed_martial_arts
+  - boxing_boxing
 live_odds_cap: 48  # 2026-12-02: was 6 — live refresh for ALL 16 leagues in one run (3cr each), so a day with games live in every league still gets in-play lines.
 llm_summarize: true
-max_parlay_legs: 2  # was 4 — 0W-16L ledger; 2-leg parlays at high combined prob lose less per hit
+max_parlay_legs: 3  # 2026-12-03: 2 -> 3 on user re-enable; still far from the 0W-16L 4-leg era
 max_pick_price: -500
 max_prop_price: 300
 min_prop_price: -140  # juice floor: blocks -150/-160 props. Breakeven at -160 is 61.5%; at -140 it's 58.3% and pays more per unit at the same model prob, so this costs nothing if the model is right and protects the unproven tail (prop ledger: 0 graded). Game ledger -160 band: n=2. Gafford REB 5.5 @ -160 (edge +20%) would be blocked; the same prop at -140 or better ships.
@@ -54,24 +56,16 @@ min_edge_to_pick: 0.05  # grid search over the ledger: mp[0.5,0.9]+edge>=0.05 = 
 max_edge_to_pick: 0.12  # edge CEILING for game picks: edge 0.12-0.20 went 35.9% win / -6.89u (n=39); edge>=0.20 went 32-40% win / -6.4u (n=27). Sweet spot: edge 0.05-0.12 (55% win, +3.95u). Dec 1 digest shipped NCAAB totals at edge +24-33% — all in the losing zone.
 min_model_prob: 0.56  # user-set 2026-12-01: ledger n=73 graded — mp>=0.56 (cap 0.90, edge>=0.05) 44.2% win, -6.18u vs mp>=0.55's 42.6% / -7.27u; blocks the 0.55-0.56 band (25% win, n=4). Unlocks Flyers-class +121 ML (mp 0.551) out.
 max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) — live-boosted overconfident tail (frac_left*0.20 boost); drop picks above this
-min_model_prob_totals: 0.72  # totals floor: blocks the 0.709 Yale-class pick, passes 0.752 UConn-class. Pregame totals model caps at ~0.69 (max logged 0.6935), so this effectively ships only live-boosted or extreme-edge totals. (80% is unreachable — model ceiling ~0.75 even at absurd rating gaps.) CLV-leak filter still applies on top.
-off_markets:  # hard kill-list "sport:market" (game picks only — props use props_off_sports). Ledger 2026-12-03:
-  # ncaab totals 2W-8L (-5.96u); all parlays 0W-29L; h2h all-sports 1W-1L (+0.19u, n=6); spreads 2W-0L (+1.91u, n=2).
-  # User decision 2026-12-03: game picks = spreads only; h2h/totals off across all sports. CONSEQUENCE:
-  # build_parlays draws legs from the post-filter pool (main.py:2359), so parlays are now spreads-only too.
-  # Soccer keeps its spread (Asian handicap) lane; MMA/boxing have no spreads (main.py:1014 h2h fallback) — their game picks go dark. Props unaffected.
-  - h2h
-  - totals
-  - basketball_ncaab:h2h
-  - basketball_ncaab:totals
+min_model_prob_totals: 0.66  # 2026-12-03: lowered from 0.72 — user re-enabled totals as picks for all leagues; pregame totals model caps at ~0.69 (max logged 0.6935) after the point-independence fix (e36a7a7), so 0.72 blocked ALL pregame totals. 0.66 admits the well-supported top of the pregame range while still excluding the noise band. CLV-leak filter still applies on top.
+off_markets: []  # 2026-12-03: EMPTIED per user — h2h and totals re-enabled as game picks for ALL leagues (previous kill-list was set on the pre-correction ledger). History: ncaab totals 5W-5L (-0.62u) after grading fix 84fa0aa (3 mis-graded rows corrected); parlays 0W-29L; h2h all-sports 1W-1L (+0.19u, n=6, 4 pushes); spreads 2W-0L (+1.91u, n=2). Parlays re-enabled too (see ship_parlays bars below).
 edge_overrides:  # per "sport:market" min/max edge on top of global min/max_edge_to_pick. 2026-12-02: ncaab totals edge>=0.12 went 0W-7L; other markets at same edge 4W-1L.
   basketball_ncaab:totals: {min: 0.05, max: 0.12}
-min_parlay_prob: 0.55  # was 0.25 — old parlays shipped at 25% combined win prob (coin flip); require 55%+
-max_parlay_edge: 0.05  # was 0.12 — combined edge ceiling; old 0W-16L parlays were built with leg edges up to 0.20+
-min_parlay_leg_prob: 0.60  # each leg's own model_prob floor inside build_parlays
-max_parlay_leg_prob: 0.85  # and ceiling — no overconfident legs (mp>0.85 tail went 0W-9L in ledger)
+min_parlay_prob: 0.60  # 2026-12-03: 0.55 -> 0.60 on re-enable — combined win prob floor (old 0.25 parlays went 0W-16L)
+max_parlay_edge: 0.08  # 2026-12-03: 0.05 -> 0.08 — combined edge ceiling (leg edges up to 0.20+ built the 0W-29L ledger)
+min_parlay_leg_prob: 0.58  # 2026-12-03: 0.60 -> 0.58 — each leg's own model_prob floor inside build_parlays
+max_parlay_leg_prob: 0.88  # and ceiling — mp>0.85 tail went 0W-9L in the ledger
 min_pick_price: 250
-ship_parlays: true  # 2026-12-02: re-enabled per user WITH raised bars: max_parlay_legs=2, min_parlay_prob=0.55, max_parlay_edge=0.05, all legs must be non-live singles with edge<=0.12 and mp in [0.60,0.85]. Old 0W-16L parlays were built at min_prob 0.25 with legs up to edge 0.20+.
+ship_parlays: true  # 2026-12-03: re-enabled for ALL leagues/markets (h2h+totals back on). Bars: max 3 legs, combined prob>=0.60, combined edge<=0.08, legs non-live singles with edge<=0.12 and mp in [0.58,0.88]. Legs draw from the full post-filter pool (spreads+h2h+totals), not spreads-only.
 my_books:
 - fanduel
 - draftkings
