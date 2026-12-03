@@ -841,7 +841,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                     if _first_recent is not None and _latest_pt is not None:
                         _vel = _latest_pt - _first_recent  # point moved this much in the last hour
                         if abs(_vel) >= 1.0:
-                            if (_ps in ("over", "o") and _vel > 0) or (_ps in ("under", "u") and _vel < 0):
+                            if (_ps in ("over", "o") and _vel < 0) or (_ps in ("under", "u") and _vel > 0):
                                 score -= 0.05 * min(1.0, abs(_vel) / 2.0)  # sharp moved the line against us fast
                             else:
                                 score += 0.03 * min(1.0, abs(_vel) / 2.0)

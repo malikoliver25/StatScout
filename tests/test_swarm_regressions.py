@@ -1234,3 +1234,10 @@ def test_misgraded_totals_rows_corrected():
     rows = db.execute("SELECT id, result FROM picks WHERE id IN (5,6,44)").fetchall()
     if rows:  # only assert when the production DB is present
         assert all(r[1] == "win" for r in rows), f"expected corrected wins, got {rows}"
+
+
+def test_velocity_sign_matches_steam_block():
+    """2026-12-03: score.py velocity term must agree with the steam block at :815 —
+    line DOWN (_vel<0) is good for an Over. Pre-fix the operators were flipped."""
+    src = open("statscout/engine/score.py").read()
+    assert '(_ps in ("over", "o") and _vel < 0) or (_ps in ("under", "u") and _vel > 0)' in src
