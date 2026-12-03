@@ -1183,3 +1183,36 @@ def test_rotowire_map_keys_are_full_names():
     if m:  # only when the live fetch succeeded
         bad = [k for k in m if len(k.split()[0]) <= 2 and "." in k.split()[0]]  # 'j. harden' style
         assert not bad, f"abbreviated-name keys leaked into the map: {bad[:5]}"
+
+
+def test_pos_defense_keys_blocks_by_own_team():
+    """2026-12-03: regression — _pos_defense matched summary boxscore blocks to scoreboard
+    competitors by INDEX, but the orders differ (blocks [away, home] vs competitors [home, away]),
+    inverting every team's defensive profile (own players' stats instead of opponents').
+    The source must key each block by its own team identity from the payload."""
+    src = open("statscout/main.py").read()
+    assert "block_teams = [_normalize_team((b.get(\"team\")" in src, "must key blocks by their own team.displayName, not index"
+    assert "def_team = block_teams[bi]" in src
+
+
+def test_prop_point_velocity_block_on_normal_path():
+    """2026-12-03: regression — the point-move velocity block was accidentally nested inside
+    the steam block's `except Exception:` handler, so it only ran when the steam block threw.
+    Assert it now sits in the normal try path (indented under try, before the except)."""
+    import re
+    src = open("statscout/engine/score.py").read()
+    # the velocity query must appear BEFORE the steam block's closing 'except Exception:\n            pass'
+    vel_pos = src.find("ORDER BY ts DESC LIMIT 40")
+    # find the steam block's except that follows the 'score += 0.03' favor line
+    steam_except = src.find("except Exception:", src.find("score += 0.03"))
+    assert vel_pos != -1 and steam_except != -1
+    assert vel_pos < steam_except, "velocity block must run on the normal path, not inside the except handler"
+
+
+def test_pos_defense_polarity_uses_opponent_block():
+    """2026-12-03: regression — after fixing team naming, the block still summed the defending
+    team's OWN players into its profile (self-stats). Polarity fix: attribute blocks[1-bi]'s
+    players (the opponent's) to def_team. Verified live: Pistons G-allowed 10.27 vs ground-truth 9.50."""
+    src = open("statscout/main.py").read()
+    assert "opp_block = blocks[1 - bi]" in src, "must sum the OPPONENT block's players into def_team"
+    assert "stat_block = (opp_block.get(\"statistics\")" in src, "stats must come from the opponent block"

@@ -2800,14 +2800,18 @@ def _pos_defense(sport, n=10):
             blocks = (raw.get("boxscore", {}).get("players") or [])
             if len(blocks) < 2 or len(teams) < 2:
                 continue
-            # blocks[0] belongs to competitors[0] (home-ish order matches scoreboard competitors)
+            # 2026-12-03: key each block by its OWN team identity from the payload — live probe
+            # showed summary blocks are [away, home] while scoreboard competitors are [home, away],
+            # so index-matching inverts every team's defensive profile (own stats, not opponent's).
+            block_teams = [_normalize_team((b.get("team") or {}).get("displayName") or "") for b in blocks[:2]]
             for bi, block in enumerate(blocks[:2]):
-                opp_idx = 1 - bi
-                def_team = _normalize_team(teams[bi])
-                opp_team = _normalize_team(teams[opp_idx])
+                def_team = block_teams[bi]
+                # 2026-12-03: POLARITY — a team's defense is what the OPPONENT scored. Sum the
+                # other block's players (blocks[1-bi]) into def_team, not this block's own.
+                opp_block = blocks[1 - bi] if len(blocks) > 1 - bi else block
                 if not def_team:
                     continue
-                stat_block = (block.get("statistics") or [{}])[0]
+                stat_block = (opp_block.get("statistics") or [{}])[0]
                 names = stat_block.get("names") or []
                 for a in stat_block.get("athletes", []):
                     ath = a.get("athlete") or {}

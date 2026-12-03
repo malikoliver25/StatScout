@@ -814,9 +814,8 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                 _mv = float(latest_point) - float(open_point)
                 if (_ps in ("over", "o") and _mv < 0) or (_ps in ("under", "u") and _mv > 0):
                     score += 0.03
-        except Exception:
             # 2026-12-03: point-move VELOCITY from own snapshots — a >=1.0pt move in the last
-            # 60 min is steam regardless of book count. The block above counts books; this adds magnitude.
+            # 60 min is steam regardless of book count. Sign matches :815: line DOWN = good for Over.
             try:
                 rows2 = db.execute(
                     "SELECT point, last_update FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? AND point IS NOT NULL ORDER BY ts DESC LIMIT 40",
@@ -848,6 +847,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                                 score += 0.03 * min(1.0, abs(_vel) / 2.0)
             except Exception:
                 pass
+        except Exception:
             pass
     # RLM detection: line moved against public % (sharp money on other side)
     public_pct_map = ctx.get("public_betting_pct") if ctx else None
