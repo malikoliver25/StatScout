@@ -97,7 +97,7 @@ def total_prob(rating_diff: float | None, rating_scale: str, sport: str, line: f
     sigma_t = sigma_m * math.sqrt(2)
     mu = line  # market-anchored
     if rating_diff:
-        k = {"elo": 0.025, "off_rtg": 1.0, "raptor": 0.75}.get(rating_scale, 0.5)
+        k = {"elo": 0.025, "off_rtg": 1.0, "raptor": 0.75, "epa_x100": 0.75, "nhl_gd_x10": 0.75}.get(rating_scale, 0.5)
         # cap the mu shift at 2.5% of the line: the ledger shows totals edge above ~2.5% of the line
         # is noise (mp>=0.70 bin: 33% actual win, n=9). 2.5% of a 149 line = 3.7pts -> max mp ~0.60,
         # which the 0.72 totals floor blocks outright. Effectively: totals only ship with extreme,

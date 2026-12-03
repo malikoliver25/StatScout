@@ -72,19 +72,47 @@ def calibrate(db, model_prob: float) -> float:
         return model_prob
     wins, total = bt
     bi = _bin_index(model_prob)
-    tot_all = sum(total)
-    win_all = sum(wins)
-    global_rate = (win_all / tot_all) if tot_all else model_prob
-    if total[bi] >= MIN_SAMPLES:
-        return wins[bi] / total[bi]
-    # 2026-12-03: thin bin (< MIN_SAMPLES) — blend with the GLOBAL ledger rate, not nearest
-    # neighbor. Nearest-bin expansion collapsed mp>=0.90 to bin5's 0/5 (rate 0.0) even though
-    # bin8 is 2/2, killing every high-confidence spread pick at the edge gate. Shrinkage:
-    # weight the bin by its n, the global by MIN_SAMPLES — a 2/2 bin pulls toward 2/7, not 0.
-    if total[bi] > 0:
-        w = total[bi] / (total[bi] + MIN_SAMPLES)
-        return w * (wins[bi] / total[bi]) + (1 - w) * global_rate
-    return global_rate
+    # 2026-12-03: calibrate the DELTA (model vs market), not the raw level. The raw global win
+    # rate (~0.11 on a ledger dominated by kill-listed totals/parlays) is not the right prior for
+    # a pick the gates already selected on edge; it collapsed every mid-range candidate to ~0 and
+    # zeroed the pool at min_model_prob (run 47011392382: 862 -> 0). Instead: expected win rate at
+    # model_prob p is the market-implied breakeven at the avg price in that bin; calibration then
+    # measures whether the model beats the market in that bin (the quantity the edge gate cares
+    # about). Fallback chain: bin's own lift over breakeven -> global lift -> raw prob.
+    rows = db.execute(
+        "SELECT model_prob, implied_prob, result FROM picks WHERE result IS NOT NULL AND model_prob IS NOT NULL AND implied_prob IS NOT NULL"
+    ).fetchall()
+    if len(rows) >= MIN_LEDGER:
+        from collections import defaultdict
+        bin_be = defaultdict(list); bin_res = defaultdict(list)
+        for r in rows:
+            b = _bin_index(r["model_prob"])
+            bin_be[b].append(r["implied_prob"]); bin_res[b].append(1 if str(r["result"]).strip().lower() == "win" else 0)
+        lift = {}
+        for b in range(len(BIN_EDGES) - 1):
+            if bin_res[b]:
+                be = sum(bin_be[b]) / len(bin_be[b])
+                lift[b] = sum(bin_res[b]) / len(bin_res[b]) - be  # observed win rate minus breakeven
+        tot_n = sum(len(v) for v in bin_res.values())
+        glob_be = sum(sum(v) for v in bin_be.values()) / tot_n
+        glob_win = sum(sum(v) for v in bin_res.values()) / tot_n
+        global_lift = glob_win - glob_be
+        if total[bi] >= MIN_SAMPLES:
+            l = lift.get(bi, 0.0)
+            be = sum(bin_be[bi]) / len(bin_be[bi]) if bin_be[bi] else model_prob
+            # floor at the candidate's own breakeven: the ledger's global lift is deeply negative
+            # (-0.18) because it is dominated by kill-listed totals/parlays; a candidate that already
+            # passed the edge gate should never calibrate BELOW the market's own breakeven.
+            return max(be, min(1.0, be + l))
+        # thin bin: shrink the bin's lift toward the global lift, then apply to this bin's breakeven
+        if total[bi] > 0:
+            w = total[bi] / (total[bi] + MIN_SAMPLES)
+            l = w * lift.get(bi, 0.0) + (1 - w) * global_lift
+        else:
+            l = global_lift
+        be = sum(bin_be[bi]) / len(bin_be[bi]) if bin_be[bi] else model_prob
+        return max(be, min(1.0, be + l))
+    return model_prob
 
 
 

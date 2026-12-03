@@ -80,14 +80,14 @@ def test_calibrate_thin_ledger_returns_raw():
     from statscout.engine import calibrate
     con = sqlite3.connect(":memory:")
     con.row_factory = sqlite3.Row
-    con.execute("CREATE TABLE picks (model_prob REAL, result TEXT)")
-    # 29 settled, all wins in the 0.60-0.65 bin -> bin rate 1.0, would remap 0.62 -> 1.0;
+    con.execute("CREATE TABLE picks (model_prob REAL, implied_prob REAL, result TEXT)")
+    # 29 settled, all wins in the 0.60-0.65 bin at implied 0.60 -> lift = 1.0 - 0.60 = +0.40;
     # MIN_LEDGER is 30, so below it raw passes through
     for _ in range(29):
-        con.execute("INSERT INTO picks VALUES (0.62, 'win')")
-    assert calibrate.calibrate(con, 0.62) == 0.62  # below MIN_LEDGER: raw, not 1.0
-    # at/above MIN_LEDGER the bin remap applies again
-    con.execute("INSERT INTO picks VALUES (0.62, 'win')")
+        con.execute("INSERT INTO picks VALUES (0.62, 0.60, 'win')")
+    assert calibrate.calibrate(con, 0.62) == 0.62  # below MIN_LEDGER: raw, not remapped
+    # at/above MIN_LEDGER the lift calibration applies: be(0.60) + lift(+0.40) = 1.0
+    con.execute("INSERT INTO picks VALUES (0.62, 0.60, 'win')")
     assert calibrate.calibrate(con, 0.62) == 1.0
 
 

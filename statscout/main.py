@@ -773,7 +773,7 @@ def run(cfg, notify=True):
     # 12h cached; used as the ratings-logistic input for NCAAB (RAPTOR csv is NBA-only)
     team_adv = {}
     for _sp in rot:
-        if _sp in ("basketball_nba", "basketball_ncaab", "basketball_wnba"):
+        if _sp.startswith("basketball_") or _sp.startswith("soccer_"):
             try:
                 team_adv[_sp] = espn.team_season_advanced(_sp)
             except Exception as e:
@@ -1407,7 +1407,7 @@ def run(cfg, notify=True):
                 except Exception as e:
                     import sys as _sys; print(f"WARN swallowed at main.py:1375: {type(e).__name__}", file=_sys.stderr)
             _adv = team_adv.get(sport) or {}
-            if _adv and sport in ("basketball_ncaab", "basketball_wnba"):
+            if _adv and (sport.startswith("basketball_") or sport.startswith("soccer_")):
                 # NCAAB/WNBA have no RAPTOR cache; use ESPN off_rtg (pts/100 poss) as the
                 # ratings-logistic input, keyed by raw slate team names
                 _rtg_by_name = {}
@@ -1428,6 +1428,44 @@ def run(cfg, notify=True):
                     ev["game"]["rating_scale"] = "off_rtg"  # pts/100 poss — score.py picks divisor 25
                     ev["game"]["pace_by_team"] = {k: v for k, v in _pace_by_name.items() if v}
                     ev["game"]["net_off_by_team"] = _net_by_name
+            if sport == "americanfootball_nfl":
+                # NFL: nflverse EPA/play -> ratings logistic. epa_off - epa_def is combined net
+                # EPA/play (~+0.3..-0.3); x100 puts it on a points-ish scale; score.py's logistic
+                # divisor 25 maps a 0.2 EPA/play edge to logit(0.8).
+                try:
+                    from statscout.fetch import league_apis as _la5
+                    epa = _la5.nfl_team_epa()
+                    abbr_map = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (espn.teams(sport) or [])}
+                    _rtg_by_name = {}
+                    for t in {x for x in (ev.get("home_team"), ev.get("away_team")) if x}:
+                        a = abbr_map.get(t, "")
+                        if a and a in epa and epa[a].get("epa_off") is not None and epa[a].get("epa_def") is not None:
+                            _rtg_by_name[t] = (epa[a]["epa_off"] - epa[a]["epa_def"]) * 100.0
+                    if _rtg_by_name:
+                        ev.setdefault("game", {})["ratings"] = _rtg_by_name
+                        ev["game"]["rating_name_map"] = {k: k for k in _rtg_by_name}
+                        ev["game"]["rating_scale"] = "epa_x100"
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed at main.py:nfl_epa_ratings: {type(e).__name__}", file=_sys.stderr)
+            if sport == "icehockey_nhl":
+                # NHL: team strength (gd + cfd per game) as the ratings input. gd ~+1.5..-1.5,
+                # cfd ~+8..-8; sum x10 -> points-ish scale, divisor 25 in score.py.
+                try:
+                    from statscout.fetch import league_apis as _la6
+                    ts = _la6.nhl_team_strength()
+                    _rtg_by_name = {}
+                    for t in {x for x in (ev.get("home_team"), ev.get("away_team")) if x}:
+                        s = ts.get(t)
+                        # gd only: cfd (shot diff ~±8) is 5x the size of gd (~±1.5 goals) and has
+                        # zero calibration behind it — it would dominate the logistic with noise
+                        if s and s.get("gd") is not None:
+                            _rtg_by_name[t] = s["gd"] * 10.0
+                    if _rtg_by_name:
+                        ev.setdefault("game", {})["ratings"] = _rtg_by_name
+                        ev["game"]["rating_name_map"] = {k: k for k in _rtg_by_name}
+                        ev["game"]["rating_scale"] = "nhl_gd_x10"
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed at main.py:nhl_ratings: {type(e).__name__}", file=_sys.stderr)
             if cfbd_elo and sport == "americanfootball_ncaaf":
                 # CFBD elo keyed by RAW slate team names (school resolved via alias map), so
                 # score.py's ratings logistic works with a trivial name map

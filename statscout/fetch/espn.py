@@ -180,6 +180,34 @@ def team_season_advanced(league_key, season=2026):
             name = (t.get("team") or {}).get("displayName", "")
             if not tid or not name:
                 return name, None
+            if sport == "soccer":
+                # soccer core team statistics are behind a $ref: /v2/.../teams/{tid}/statistics -> .../statistics/0
+                d0 = _safe(_get, f"{CORE}/{sport}/leagues/{lg}/seasons/{season}/types/1/teams/{tid}/statistics?lang=en&region=us") or {}
+                ref = d0.get("$ref") or ""
+                if ref.startswith("http"):
+                    ref = ref.replace("http://", "https://")
+                    ref = ref + ("/0?lang=en&region=us" if ref.endswith("statistics") else "?lang=en&region=us")
+                    d = _safe(_get, ref) or {}
+                else:
+                    d = {}
+                stats = {}
+                for cat in ((d.get("splits") or {}).get("categories") or []):
+                    for st in cat.get("stats") or []:
+                        nm, val = st.get("name"), st.get("value")
+                        if nm and isinstance(val, (int, float)):
+                            stats[nm] = val
+                if not stats:
+                    return name, None
+                gp = stats.get("gamesPlayed") or stats.get("games") or 0
+                gf_pg = (stats.get("avgGoals") if stats.get("avgGoals") is not None else (stats.get("totalGoals") / gp if gp else None))
+                ga_pg = (stats.get("avgGoalsConceded") if stats.get("avgGoalsConceded") is not None else (stats.get("goalsConceded") / gp if gp else None))
+                xgf = stats.get("avgExpectedGoals"); xga = stats.get("avgExpectedGoalsConceded")
+                off = xgf if xgf is not None else gf_pg
+                deff = xga if xga is not None else ga_pg
+                if off is None:
+                    return name, None
+                # scale to a points-ish rating: goals/game ~0.8-2.8 -> x50 puts it near 40-140 like off_rtg
+                return name, {"pace": None, "off_rtg": off * 50.0, "def_rtg": (deff * 50.0 if deff is not None else None), "gf_pg": gf_pg, "ga_pg": ga_pg}
             d = _safe(_get, f"{CORE}/{sport}/leagues/{lg}/seasons/{season}/types/2/teams/{tid}/statistics/0?lang=en&region=us") or {}
             stats = {}
             for cat in ((d.get("splits") or {}).get("categories") or []):
