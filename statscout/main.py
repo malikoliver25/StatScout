@@ -2287,7 +2287,7 @@ def run(cfg, notify=True):
     _inj = last_ctx.get("injury_flags") or []
     if _inj:
         _n0 = len(prop_cands)
-        _out_players = {calibrate._normalize_team(f.split(":")[-1].split("(")[0].strip()) for f in _inj if any(s in f for s in (" Out", "(Out", "IR", "Doubtful", "Injured Reserve"))}
+        _out_players = {calibrate._normalize_team(f.split(":")[-1].split("(")[0].strip()) for f in _inj if any(s in f for s in (" Out", "(Out", "IR", "Doubtful", "Injured Reserve", "Day-to-Day", "(Day-to-Day", "Questionable", "(Questionable", "Game Time Decision"))}  # 2026-12-03: DTD/Q also dropped — Barnes (elbow) and Green (illness) were Day-To-Day on Dec 2, shipped, and voided on DNP
         prop_cands = [p for p in prop_cands if calibrate._normalize_team(p.get("prop_player") or "") not in _out_players]
         if _n0 != len(prop_cands):
             print(f"FILTER prop-player-out: {len(prop_cands)} (dropped {_n0 - len(prop_cands)})")
