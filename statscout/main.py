@@ -782,14 +782,17 @@ def run(cfg, notify=True):
     except Exception as e:
         remaining = None
         failures.append(_redact(f"quota_remaining failed: {e}"))
-    # key-health alert: ping when any key is under 50 remaining so a spent key never
-    # surprises us mid-month — reuses the quota_remaining() probe (1 request/key already
-    # made); reports key INDEX, never a key prefix
+    # key-health alert: ping only when the spendable POOL is low — a single spent key in a
+    # multi-key pool (key#0 rem=0 with 6 keys at 500) is normal rotation, not worth a ping.
+    # Alert when total remaining < 50cr OR fewer than 2 keys hold any credits.
     if notify:
         try:
-            low = [f"key#{i} rem={r}" for i, r in enumerate(odds_api.per_key_remaining()) if r is not None and r < 50]
-            if low:
-                telegram.push("StatScout key low", "Odds API keys under 50cr: " + ", ".join(low) + " — add another ODDS_API_KEYS entry", priority=5, tags="warning")
+            _pk = odds_api.per_key_remaining()
+            _pool = sum(r for r in _pk if r is not None)
+            _live_keys = sum(1 for r in _pk if r is not None and r > 0)
+            if _pool < 50 or _live_keys < 2:
+                low = [f"key#{i} rem={r}" for i, r in enumerate(_pk) if r is not None and r < 50]
+                telegram.push("StatScout key low", f"Odds API pool low: remaining={_pool}cr, live keys={_live_keys}/{len(_pk)}" + (": " + ", ".join(low) if low else "") + " — add another ODDS_API_KEYS entry", priority=5, tags="warning")
         except Exception as e:
             import sys as _sys; print(f"WARN swallowed at main.py:783: {type(e).__name__}", file=_sys.stderr)
     budget = cfg["credit_budget_per_day"]
