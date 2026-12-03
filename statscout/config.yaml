@@ -60,12 +60,12 @@ min_model_prob_totals: 0.66  # 2026-12-03: lowered from 0.72 — user re-enabled
 off_markets: []  # 2026-12-03: EMPTIED per user — h2h and totals re-enabled as game picks for ALL leagues (previous kill-list was set on the pre-correction ledger). History: ncaab totals 5W-5L (-0.62u) after grading fix 84fa0aa (3 mis-graded rows corrected); parlays 0W-29L; h2h all-sports 1W-1L (+0.19u, n=6, 4 pushes); spreads 2W-0L (+1.91u, n=2). Parlays re-enabled too (see ship_parlays bars below).
 edge_overrides:  # per "sport:market" min/max edge on top of global min/max_edge_to_pick. 2026-12-02: ncaab totals edge>=0.12 went 0W-7L; other markets at same edge 4W-1L.
   basketball_ncaab:totals: {min: 0.05, max: 0.12}
-min_parlay_prob: 0.60  # 2026-12-03: 0.55 -> 0.60 on re-enable — combined win prob floor (old 0.25 parlays went 0W-16L)
-max_parlay_edge: 0.08  # 2026-12-03: 0.05 -> 0.08 — combined edge ceiling (leg edges up to 0.20+ built the 0W-29L ledger)
-min_parlay_leg_prob: 0.58  # 2026-12-03: 0.60 -> 0.58 — each leg's own model_prob floor inside build_parlays
-max_parlay_leg_prob: 0.88  # and ceiling — mp>0.85 tail went 0W-9L in the ledger
+min_parlay_prob: 0.42  # 2026-12-03: 0.60 made 3-leg parlays nearly unshippable (needs ~0.84/leg = the 0W-9L tail); 0.42 ≈ 3 legs at ~0.75 each
+max_parlay_edge: 0.08  # combined edge ceiling (leg edges up to 0.20+ built the 0W-29L ledger)
+min_parlay_leg_prob: 0.58  # each leg's own model_prob floor inside build_parlays
+max_parlay_leg_prob: 0.85  # restored from 0.88 — mp>0.85 tail went 0W-9L in the ledger
 min_pick_price: 250
-ship_parlays: true  # 2026-12-03: re-enabled for ALL leagues/markets (h2h+totals back on). Bars: max 3 legs, combined prob>=0.60, combined edge<=0.08, legs non-live singles with edge<=0.12 and mp in [0.58,0.88]. Legs draw from the full post-filter pool (spreads+h2h+totals), not spreads-only.
+ship_parlays: true  # 2026-12-03: re-enabled for ALL leagues/markets (h2h+totals back on). Bars: max 3 legs, combined prob>=0.42, combined edge<=0.08, legs non-live singles with edge<=0.12 and mp in [0.58,0.85]. Legs draw from the full post-filter pool (spreads+h2h+totals).
 my_books:
 - fanduel
 - draftkings
