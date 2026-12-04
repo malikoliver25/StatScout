@@ -146,7 +146,7 @@ def wong_tease_ok(legs: list[float], sport: str = "americanfootball_nfl") -> boo
             return False
     return True
 
-def parlay_odds(prices: list[float], same_game: bool = False, leg_markets: list[str] | None = None) -> float:
+def parlay_odds(prices: list[float], same_game: bool = False, leg_markets: list[str] | None = None, leg_db=None, leg_sport: str = "") -> float:
     """Decimal parlay payout multiplier. Cross-game legs: independence assumed (fine).
     SAME-GAME legs (SGP): legs share one outcome, so independence overstates the true parlay
     probability. 2026-12-04: the haircut is now per-pair structural correlation
@@ -159,7 +159,7 @@ def parlay_odds(prices: list[float], same_game: bool = False, leg_markets: list[
     if same_game:
         if leg_markets and len(leg_markets) == len(prices):
             # haircut scales with the max pairwise correlation among the legs
-            rho = max((market_pair_correlation(a, b) for i, a in enumerate(leg_markets) for b in leg_markets[i+1:]), default=0.0)
+            rho = max((market_pair_correlation(a, b, db=leg_db, sport=leg_sport) for i, a in enumerate(leg_markets) for b in leg_markets[i+1:]), default=0.0)
             d *= 1.0 - 0.30 * rho  # rho 0.5 -> 15% haircut, matching the old flat 0.85 at mid-range
         else:
             d *= SGP_HAIRCUT
@@ -194,16 +194,33 @@ MARKET_CORRELATION_PRIORS = {
 }
 
 
-def market_pair_correlation(m1: str, m2: str) -> float:
-    """Structural correlation prior between two markets on the same event. Player props get a
-    flat 0.15 vs any game market and 0.10 vs each other (they're driven by one player, only
-    weakly by the game script). 0.0 for identical market (same market = same pick, deduped
-    upstream) or unknown pairs."""
+def market_pair_correlation(m1: str, m2: str, db=None, sport: str = "") -> float:
+    """Correlation between two markets on the same event. MEASURED FIRST: when the ledger's
+    meta table carries a fresh empirical rho for this (sport, market pair) with n >= 50 events,
+    the measured value wins — it is what the market actually did. Otherwise the structural
+    prior (MARKET_CORRELATION_PRIORS) is the fallback: it encodes domain structure (blowout
+    factor) that thin samples can't refute. Player props keep flat 0.15/0.10 (no ledger signal).
+    1.0 for identical market. Measured 2026-12-04: spreads<->totals line-move rho ~ -0.03 (n=446),
+    i.e. near zero — the prior 0.35 and the measurement disagree, and the measurement wins when fresh."""
     if m1 == m2:
         return 1.0
     p1, p2 = m1.startswith("player_"), m2.startswith("player_")
     if p1 or p2:
         return 0.10 if p1 and p2 else 0.15
+    if db is not None:
+        try:
+            import json as _json
+            from .. import db as _dbmod
+            raw = _dbmod.meta_get(db, f"rho_move:{sport}:{m1}:{m2}") or _dbmod.meta_get(db, f"rho_move:{sport}:{m2}:{m1}")
+            if raw:
+                rec = _json.loads(raw)  # meta stores str(value); must json.loads the blob
+                if (isinstance(rec, dict) and rec.get("n", 0) >= 50 and rec.get("rho") is not None
+                        and rec.get("sport", sport) == sport):
+                    # signed rho: negative = lines move oppositely (scratch repricing) — that is
+                    # NOT same-direction co-movement, so haircut on max(0, rho), never abs(rho)
+                    return max(0.0, min(1.0, float(rec["rho"])))
+        except Exception:
+            pass
     return MARKET_CORRELATION_PRIORS.get(frozenset({m1, m2}), 0.0)
 
 

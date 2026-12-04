@@ -1637,10 +1637,12 @@ def test_fotmob_fetchers_mark_unavailable_on_error_and_shape():
     assert out.get("1", {}).get("home") == "A" and "_unavailable" not in out
 
 
-def test_fightcanon_normalizes_history_shape():
+def test_fightcanon_shape_contract_live_404():
+    """2026-12-04: the live endpoint /v1/events?upcoming=true 404s (verified via curl), so the
+    fetcher must NOT fold a guessed per-fighter history — it passes the raw payload through and
+    marks _unavailable only on non-dict/missing-events. The combat arm treats missing 'history'
+    as the neutral default. This pins that no guessed schema is baked in."""
     _clear_fetch_cache()
-    """2026-12-04: fightcanon_events must fold per-fighter history into top-level "history"
-    (what the combat-totals arm reads); raw events without it -> _unavailable."""
     import unittest.mock as mock, json as _json
     from statscout.fetch import league_apis as la
     class _R:
@@ -1648,10 +1650,11 @@ def test_fightcanon_normalizes_history_shape():
         def read(self): return self._b
         def __enter__(self): return self
         def __exit__(self, *a): return False
-    payload = {"events": [{"fighters": [{"name": "F1", "history": [{"method": "KO"}, {"method": "decision"}]}]}]}
+    payload = {"events": [{"fighters": [{"name": "F1", "history": [{"method": "KO"}]}]}]}
     with mock.patch("urllib.request.urlopen", lambda *a, **k: _R(_json.dumps(payload).encode())):
         out = la.fightcanon_events()
-    assert len(out.get("history", [])) == 2, f"history not folded: {out}"
+    assert out.get("events") == payload["events"], "valid events payload must pass through untouched"
+    assert "history" not in out or out.get("history") == payload.get("history"), "no guessed fold"
     with mock.patch("urllib.request.urlopen", lambda *a, **k: _R(_json.dumps([1, 2]).encode())):
         assert la.fightcanon_events() == {"_unavailable": True}
 
@@ -1728,3 +1731,45 @@ def test_parlay_haircut_scales_with_market_correlation():
     prop_spr = parlay_odds([-110, -110], same_game=True, leg_markets=["player_points", "spreads"])
     assert spr_tt < spr_tot < prop_spr  # higher rho -> bigger haircut -> lower payout
     assert abs(spr_tt - flat) < 1e-9  # rho 0.5 * 0.30 = 0.15 = legacy flat haircut exactly
+
+
+def test_empirical_market_rho_canonical_outcome_and_consumer_override():
+    """2026-12-04: (a) empirical_market_rho filters to ONE canonical outcome per market
+    (spreads -> favorite/negative point, totals -> Over) so home/away rows never interleave;
+    (b) market_pair_correlation prefers a stored measured rho when n>=50 AND sport matches,
+    using max(0, rho) (signed — never abs); (c) prior wins when n<50 or key absent."""
+    import sqlite3, tempfile, os, json
+    from statscout.engine.calibrate import empirical_market_rho
+    from statscout.engine import odds_math as om
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    import time as _t
+    _now = _t.time()
+    for i in range(12):
+        e = f"e{i}"
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "spreads", "Fav", -110, -3.0, _now - 100))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "spreads", "Dog", -110, 3.0, _now - 100))  # must be ignored by canon filter
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "spreads", "Fav", -110, -3.0 + 1.0 + i * 0.1, _now))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "totals", "Over", -110, 220.0, _now - 100))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "totals", "Under", -110, 220.0, _now - 100))  # ignored
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "totals", "Over", -110, 220.0 + 1.0 + i * 0.1, _now))
+    db.commit()
+    res = empirical_market_rho(db, "spreads", "totals", sport="x")
+    assert res is not None and res[1] == 12
+    assert res[0] > 0.9, f"canonical moves perfectly correlated -> rho~1, got {res}"
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.35  # n=12 < 50 -> prior
+    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": -0.4, "n": 100, "days_back": 30, "sport": "x"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.0  # max(0, -0.4), not abs
+    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": 0.6, "n": 100, "days_back": 30, "sport": "x"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.6  # measured wins
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="y") == 0.35  # sport mismatch -> prior
+    assert om.market_pair_correlation("spreads", "totals") == 0.35  # no db -> prior
+    os.unlink(path)

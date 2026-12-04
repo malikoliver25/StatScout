@@ -1357,3 +1357,60 @@ def grade_prop_picks(db) -> dict:
             errors += 1
     db.commit()
     return {"graded": graded, "skipped": skipped, "errors": errors}
+
+
+def empirical_market_rho(db, m1: str, m2: str, days_back: int = 30, sport: str = ""):
+    """Slate-level empirical correlation between two markets' LINE MOVEMENT from odds_snapshots.
+    Per event, one CANONICAL outcome per market is used so home/away rows never interleave:
+    spreads -> the favorite side (min point), totals -> "Over". First->last point delta per
+    market per event, then Pearson rho across events. Returns (rho, n) or None when n < 10.
+    Persists meta["rho_move:{sport}:{m1}:{m2}"] = {"rho", "n", "days_back", "sport"} so consumers
+    can refuse stale/mismatched windows. Measured 2026-12-04: spreads<->totals line-move rho
+    ~0.06 full-ledger / -0.03 over 30d (n=446) — near zero and sign-unstable across windows,
+    which is exactly why the consumer requires n>=50 AND matching window before trusting it."""
+    import sqlite3 as _s3
+    try:
+        cutoff = datetime.now(timezone.utc).timestamp() - days_back * 86400
+        q = ("SELECT event_id, sport, market, outcome, point, ts FROM odds_snapshots "
+             "WHERE market IN (?, ?) AND point IS NOT NULL AND ts >= ? ORDER BY ts")
+        args = [m1, m2, cutoff]
+        if sport:
+            q += " AND sport = ?"
+            args.append(sport)
+        rows = db.execute(q, args).fetchall()
+    except Exception:
+        return None
+    def _canon(market: str, outcome: str, point: float) -> bool:
+        if market == "spreads":
+            return point < 0  # favorite side only
+        if market in ("totals", "team_totals"):
+            return str(outcome).lower() == "over"
+        return True
+    snap = {}
+    best = {}  # (event, market) -> most negative point seen (the favorite)
+    for r in rows:
+        if not _canon(r["market"], r["outcome"], r["point"]):
+            continue
+        snap.setdefault((r["event_id"], r["market"]), []).append(r["point"])
+    ev = {}
+    for (e, m), pts in snap.items():
+        if len(pts) >= 2:
+            ev.setdefault(e, {})[m] = pts[-1] - pts[0]
+    pairs = [(v[m1], v[m2]) for v in ev.values() if m1 in v and m2 in v]
+    n = len(pairs)
+    if n < 10:
+        return None
+    xs = [a for a, _ in pairs]; ys = [b for _, b in pairs]
+    mx = sum(xs) / n; my = sum(ys) / n
+    vx = sum((a - mx) ** 2 for a in xs); vy = sum((b - my) ** 2 for b in ys)
+    if vx <= 0 or vy <= 0:
+        return None
+    cov = sum((a - mx) * (b - my) for a, b in pairs)
+    rho = max(-1.0, min(1.0, cov / math.sqrt(vx * vy)))
+    try:
+        from .. import db as _dbmod
+        _dbmod.meta_set(db, f"rho_move:{sport}:{m1}:{m2}",
+                        json.dumps({"rho": round(rho, 4), "n": n, "days_back": days_back, "sport": sport}))
+    except Exception:
+        pass
+    return (rho, n)

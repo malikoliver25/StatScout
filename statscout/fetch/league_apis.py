@@ -1993,13 +1993,10 @@ def fightcanon_events():
             return {"_unavailable": True}
         if not isinstance(d, dict) or not isinstance(d.get("events"), list):
             return {"_unavailable": True}
-        hist = []
-        for e in d["events"]:
-            for f in (e.get("fighters") or []):
-                for h in (f.get("history") or f.get("fights") or []):
-                    if isinstance(h, dict):
-                        hist.append(h)
-        d["history"] = hist
+        # 2026-12-04: the /v1/events?upcoming=true endpoint 404s live (verified) — no per-fighter
+        # "history" schema has ever been observed, so do NOT fold a guessed shape. The combat-totals
+        # arm treats a missing "history" as the neutral default prior (mp stays 0.5 unless real
+        # per-fighter data arrives); when the endpoint is live, fold verified keys here.
         return d
     return _cached_json("fightcanon_events", 86400, _fn)
 
