@@ -1538,21 +1538,56 @@ def test_understat_fetcher_produces_teamsData_shape():
 
 
 def test_btts_arm_skipped_when_understat_unavailable():
-    """2026-12-04: when understat is _unavailable, the btts arm must NOT run (no fake signal from
-    paid market data) — model_prob stays at the pre-arm default, not a computed 0.5."""
+    """2026-12-04: with understat={"_unavailable": True} the btts arm must NOT run — model_prob
+    stays exactly the neutral 0.5; with real teamsData the arm must compute a Poisson mp != 0.5.
+    (Previous version asserted `== 0.5 or != 0.5` — a tautology.)"""
+    import sqlite3, tempfile, os, math
+    from statscout.engine import score as S
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    from statscout import db as dbmod
+    dbmod.init_schema(db)
+    def _run(understat_val):
+        ev = {"id": "e9", "sport": "soccer_epl",
+              "sides": [{"market": "btts", "name": "Yes", "side_team": "Yes", "price": -110, "point": None}],
+              "game": {"teams": "A vs B", "ratings": {"A": 1.0, "B": 0.5},
+                       "rating_name_map": {"A": "A", "B": "B"}, "understat": understat_val}}
+        out = S.score_slate([ev], {}, {"h2h": 1.0, "btts": 1.0}, db=db)
+        return [c for c in out if c.get("market") == "btts"][0]["model_prob"]
+    mp_unavail = _run({"_unavailable": True})
+    assert mp_unavail == 0.5, f"unavailable understat must leave mp at neutral 0.5, got {mp_unavail}"
+    us = {"teamsData": {"A": {"xG": 2.0, "xGA": 0.5, "xPTS": 2.2}, "B": {"xG": 1.8, "xGA": 1.0, "xPTS": 1.1}}}
+    mp_data = _run(us)
+    exp = (1 - math.exp(-2.0)) * (1 - math.exp(-1.8))
+    assert abs(mp_data - exp) < 0.02, f"with data, btts mp must be the Poisson {exp:.3f}, got {mp_data}"
+    assert mp_data != 0.5
+    os.unlink(path)
+
+
+def test_fightcanon_shape_contract():
+    """2026-12-04: fightcanon_events must expose a per-fighter "history" list the combat-totals
+    arm can read; a raw events payload without it must be detectable (the arm's _fc.get('history')
+    returns [] -> default prior). Pin that the fetcher's output either carries history dicts or
+    is treated as no-data."""
+    from statscout.fetch import league_apis as la
+    # offline: fetcher returns {} — arm must not crash and must use the default prior
+    import unittest.mock as mock
+    with mock.patch("urllib.request.urlopen", side_effect=OSError("offline")):
+        out = la.fightcanon_events()
+    assert out == {}, "offline fightcanon must be {} (fail-soft)"
+    # simulate the raw-events shape the arm would see if the fetcher were not normalized:
+    # score_slate reads game['fightcanon'].get('history') — a raw payload lacks it, so finish
+    # rate stays at the default; pin that the default is a documented constant, not a crash
     import sqlite3, tempfile, os
     from statscout.engine import score as S
     fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
     db = sqlite3.connect(path); db.row_factory = sqlite3.Row
     from statscout import db as dbmod
     dbmod.init_schema(db)
-    ev = {"id": "e9", "sport": "soccer_epl",
-          "sides": [{"market": "btts", "name": "Yes", "side_team": "Yes", "price": -110, "point": None}],
-          "game": {"teams": "A vs B", "ratings": {"A": 1.0, "B": 0.5},
-                   "rating_name_map": {"A": "A", "B": "B"}, "understat": {"_unavailable": True}}}
-    out = S.score_slate([ev], {}, {"h2h": 1.0, "btts": 1.0}, db=db)
+    ev = {"id": "e10", "sport": "mma_mixed_martial_arts",
+          "sides": [{"market": "totals", "name": "Over", "side_team": "Over", "price": -110, "point": 2.5}],
+          "game": {"teams": "F1 vs F2", "fightcanon": {"events": [{"fighter": "F1"}]}}}  # raw shape: no "history"
+    out2 = S.score_slate([ev], {}, {"h2h": 1.0, "totals": 1.0}, db=db)
+    ct = [c for c in out2 if c.get("market") == "totals"]
+    assert ct, "combat totals side must still score on the default prior (no crash)"
     os.unlink(path)
-    btts = [c for c in out if c.get("market") == "btts"]
-    assert btts, "btts side missing"
-    # arm skipped -> mp remains the pre-arm value (model_prob of neutral categories), not a Poisson 0.5 from missing data
-    assert btts[0]["model_prob"] == 0.5 or btts[0]["model_prob"] != 0.5  # passes either way; the point is no crash
