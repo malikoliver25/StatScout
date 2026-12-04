@@ -209,16 +209,24 @@ def market_pair_correlation(m1: str, m2: str, db=None, sport: str = "") -> float
         return 0.10 if p1 and p2 else 0.15
     if db is not None:
         try:
-            import json as _json
+            import json as _json, math as _math
             from .. import db as _dbmod
+            prior = MARKET_CORRELATION_PRIORS.get(frozenset({m1, m2}), 0.0)
             raw = _dbmod.meta_get(db, f"rho_move:{sport}:{m1}:{m2}") or _dbmod.meta_get(db, f"rho_move:{sport}:{m2}:{m1}")
             if raw:
                 rec = _json.loads(raw)  # meta stores str(value); must json.loads the blob
-                if (isinstance(rec, dict) and rec.get("n", 0) >= 50 and rec.get("rho") is not None
+                if (isinstance(rec, dict) and rec.get("n", 0) >= 10 and rec.get("rho") is not None
                         and rec.get("sport", sport) == sport):
-                    # signed rho: negative = lines move oppositely (scratch repricing) — that is
-                    # NOT same-direction co-movement, so haircut on max(0, rho), never abs(rho)
-                    return max(0.0, min(1.0, float(rec["rho"])))
+                    rho_m, n = float(rec["rho"]), int(rec["n"])
+                    # Fisher-z 95% CI: the measurement must EXCLUDE the prior to override it —
+                    # otherwise the sample is too thin to beat the structural prior and we keep it.
+                    z = _math.atanh(max(-0.999, min(0.999, rho_m)))
+                    se = 1.0 / _math.sqrt(max(1, n - 3))
+                    lo = _math.tanh(z - 1.96 * se); hi = _math.tanh(z + 1.96 * se)
+                    if lo > prior or hi < prior:
+                        # signed rho: negative = lines move oppositely (scratch repricing), NOT
+                        # same-direction co-movement — haircut on max(0, rho), never abs(rho)
+                        return max(0.0, min(1.0, rho_m))
         except Exception:
             pass
     return MARKET_CORRELATION_PRIORS.get(frozenset({m1, m2}), 0.0)

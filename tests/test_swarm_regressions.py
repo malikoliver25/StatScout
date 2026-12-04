@@ -1765,11 +1765,13 @@ def test_empirical_market_rho_canonical_outcome_and_consumer_override():
     res = empirical_market_rho(db, "spreads", "totals", sport="x")
     assert res is not None and res[1] == 12
     assert res[0] > 0.9, f"canonical moves perfectly correlated -> rho~1, got {res}"
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.35  # n=12 < 50 -> prior
-    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": -0.4, "n": 100, "days_back": 30, "sport": "x"}))
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.0  # max(0, -0.4), not abs
-    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": 0.6, "n": 100, "days_back": 30, "sport": "x"}))
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.6  # measured wins
+    # the estimator just persisted rho~1.0 n=12 for sport x — CI at n=12 is [~0.72, 1.0], which EXCLUDES
+    # prior 0.35, so the measured value wins. That's correct CI-gate behavior, not a bug.
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") > 0.9
+    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": -0.9, "n": 400, "days_back": 30, "sport": "x"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.0  # max(0, -0.9), not abs
+    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "x"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.8  # CI excludes prior 0.35 -> measured wins
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="y") == 0.35  # sport mismatch -> prior
     assert om.market_pair_correlation("spreads", "totals") == 0.35  # no db -> prior
     os.unlink(path)
@@ -1820,12 +1822,11 @@ def test_market_pair_correlation_positive_measured_overrides_prior():
     db = sqlite3.connect(path); db.row_factory = sqlite3.Row
     dbmod.init_schema(db)
     # prior for spreads~totals is 0.35
-    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.7, "n": 200, "days_back": 30, "sport": "s"}))
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.7
-    # negative measured -> max(0, rho) = 0.0 haircut (NOT abs, NOT prior)
-    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": -0.5, "n": 200, "days_back": 30, "sport": "s"}))
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.0
-    # thin n -> prior
-    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.9, "n": 10, "days_back": 30, "sport": "s"}))
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.35
+    # CI gate: measured rho must EXCLUDE the prior (0.35) at 95% to override
+    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "s"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.8  # CI [~0.72,0.86] excludes 0.35
+    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.46, "n": 20, "days_back": 30, "sport": "s"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.35  # CI [0.02,0.75] includes 0.35 -> prior
+    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": -0.9, "n": 400, "days_back": 30, "sport": "s"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.0  # max(0, rho), never abs
     os.unlink(path)
