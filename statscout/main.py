@@ -1526,9 +1526,9 @@ def run(cfg, notify=True):
                     if _lu:
                         from statscout.fetch import espn as _e_ab3
                         _ab3 = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (_e_ab3.teams(sport, limit=50) or [])}
-                        for _t in (ev.get("home_team"), ev.get("away_team")):
-                            if _t and _ab3.get(_t) in _lu:
-                                ev.setdefault("game", {}).setdefault("lineup_net_by_team", {})[_t] = _lu[_ab3[_t]]
+                        for _tm in (ev.get("home_team"), ev.get("away_team")):
+                            if _tm and _ab3.get(_tm) in _lu:
+                                ev.setdefault("game", {}).setdefault("lineup_net_by_team", {})[_tm] = _lu[_ab3[_tm]]
                         _hn, _an = ev.get("home_team"), ev.get("away_team")
                         _ln_map = ev["game"].get("lineup_net_by_team", {})
                         if _hn in _ln_map:
@@ -1556,9 +1556,9 @@ def run(cfg, notify=True):
                         _torvik_oe = _la_ext.torvik_offense_tempo() or {}
                         from .fetch import espn as _espn
                         _abbr_by_name = {}
-                        for _t in (_espn.teams(sport, limit=1000) or []):
-                            _dn = (_t.get("team") or {}).get("displayName")
-                            _ab = (_t.get("team") or {}).get("abbreviation")
+                        for _tm in (_espn.teams(sport, limit=1000) or []):
+                            _dn = (_tm.get("team") or {}).get("displayName")
+                            _ab = (_tm.get("team") or {}).get("abbreviation")
                             if _dn and _ab:
                                 _abbr_by_name[_dn] = _ab
                     except Exception:

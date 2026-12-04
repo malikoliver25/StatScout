@@ -1325,3 +1325,14 @@ def test_score_slate_totals_no_nameerror():
     out = S.score_slate([ev], {}, {"h2h": 1.0, "totals": 1.0}, db=db)
     os.unlink(path)
     assert isinstance(out, list)
+
+
+def test_run_no_time_alias_shadowed():
+    """2026-12-04: `for _t in (...)` loops inside run() rebound the `import time as _t` alias to
+    a dict, so the later `_t.monotonic()` deadline check raised AttributeError and killed every
+    run. Pin: no loop/comprehension variable named _t may appear inside run()'s source."""
+    import statscout.main as m
+    import inspect, re
+    src = inspect.getsource(m.run)
+    bad = re.findall(r"for _t in |for _t,|\b_t\s*=\s*\(", src)
+    assert not bad, f"run() shadows the time alias: {bad}"
