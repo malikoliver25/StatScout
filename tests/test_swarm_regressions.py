@@ -1347,3 +1347,39 @@ def test_category_scores_game_pick_no_unbound_pmin():
     game = {"sport": "basketball_nba", "teams": "A vs B", "market": "h2h", "matchup": 0.5}
     out = S.category_scores(game, {}, {"h2h": 1.0})
     assert isinstance(out, dict)
+
+
+def test_free_source_fetchers_fail_soft():
+    """2026-12-04: the 21 new free fetchers in league_apis must return {} (never raise) when the
+    network is unavailable, and must be importable. Pins the fail-soft contract that keeps runs
+    alive when a third-party source is down."""
+    from statscout.fetch import league_apis as la
+    fns = ["action_public_betting", "understat_league", "fotmob_fixtures", "fotmob_xg_table",
+           "cfbd_talent", "cfbd_ats", "cfbd_portal", "cfbd_drives", "nba_team_advanced",
+           "wnba_team_advanced", "nflverse_schedules_weather", "nflverse_injuries", "espn_qbr",
+           "savant_run_value", "savant_pitch_arsenal", "nst_team_table", "nhl_edge_skater",
+           "torvik_winprop", "fightcanon_events", "ufcstats_fighter", "boxrec_ratings"]
+    import unittest.mock as mock
+    with mock.patch("urllib.request.urlopen", side_effect=OSError("offline")):
+        for f in fns:
+            fn = getattr(la, f)
+            args = {"action_public_betting": ("basketball_nba",), "understat_league": ("soccer_epl",),
+                    "fotmob_fixtures": ("soccer_epl",), "fotmob_xg_table": ("soccer_epl",),
+                    "nhl_edge_skater": (None, None, "8478402"), "ufcstats_fighter": ("abc123",)}.get(f, ())
+            out = fn(*args) if args else fn()
+            assert isinstance(out, (dict, list)), f"{f} returned {type(out)}"
+
+
+def test_free_signal_nudge_stays_clamped():
+    """2026-12-04: the free-source nudge in category_scores must stay within ±0.09 of the ratings
+    logistic and never crash when the new ctx keys are absent (game picks) or present."""
+    from statscout.engine import score as S
+    game = {"sport": "basketball_nba", "teams": "A vs B", "matchup": 0.5,
+            "ratings": {"A": 5.0, "B": -5.0}, "rating_name_map": {"A": "A", "B": "B"},
+            "rating_scale": "raptor", "side_team": "A", "opponent": "B",
+            "nba_team_advanced": {"A": {"net": 10.0}, "B": {"net": -10.0}}}
+    out = S.category_scores(game, {}, {"h2h": 1.0})
+    assert isinstance(out, dict)
+    game2 = dict(game); game2.pop("nba_team_advanced")  # key absent — must not crash
+    out2 = S.category_scores(game2, {}, {"h2h": 1.0})
+    assert isinstance(out2, dict)

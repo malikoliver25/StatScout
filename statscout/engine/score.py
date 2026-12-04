@@ -410,6 +410,31 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             if ln_prob is not None:
                 base = 0.7 * base + 0.3 * ln_prob
         _pre_stack = base  # the ratings logistic IS the base — the ±0.20 stack clamp below applies to the SOS/h2h/form adjustments only, not to it
+        # 2026-12-04: free-source confirmation nudge — blends ONE external signal into the
+        # ratings logistic (±0.06 max, clamped). These are confirmations of the model's own
+        # direction, never a parallel bet source (edge gates in picks.py still apply).
+        _free = 0.0
+        _adv = game.get("nba_team_advanced") or {}
+        if _adv:
+            _na = _adv.get(_normalize_team(st)) or {}
+            _nb = _adv.get(_normalize_team(opp)) or {}
+            if _na.get("net") is not None and _nb.get("net") is not None:
+                _free += max(-0.03, min(0.03, (_na["net"] - _nb["net"]) / 20.0))
+        _us = game.get("understat") or {}
+        _ut = (_us.get("teamsData") or {})
+        if _ut:
+            _xa = _ut.get(st, {}).get("xG") or _ut.get(_normalize_team(st), {}).get("xG")
+            _xb = _ut.get(opp, {}).get("xGA") or _ut.get(_normalize_team(opp), {}).get("xGA")
+            if _xa is not None and _xb is not None:
+                _free += max(-0.03, min(0.03, float(_xa) - float(_xb))) * 0.5
+        _tal = game.get("cfbd_talent") or {}
+        if _tal and st in _tal and opp in _tal:
+            _free += max(-0.03, min(0.03, (float(_tal[st]) - float(_tal[opp])) / 10.0))
+        _wp = game.get("torvik_winprop")
+        if _wp:
+            _free += 0.0  # winprop is consumed via event_summary path, not double-counted here
+        if _free:
+            base = max(0.05, min(0.95, base + _free))  # ponytail: simple clamped nudge, no logit round-trip
     # opponent quality (SOS-lite): a team's record is only as good as its opponents.
     # Adjust our matchup score by how far the opponent's win% is above league average.
     standings = game.get("standings") or {}

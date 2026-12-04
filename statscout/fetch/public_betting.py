@@ -90,16 +90,31 @@ def scrape_public_pct(slate_teams: set | None = None) -> dict:
     if _scrape_cache[0] and now - _scrape_cache[0] < SCRAPE_TTL:
         return _scrape_cache[1] or {}
     try:
-        # placeholder endpoint — set PUBLIC_BETTING_URL to a real ticker JSON; never hardcode a
-        # scraping target here because ToS/robots vary per site
-        url = os.environ.get("PUBLIC_BETTING_URL", "")
-        if not url:
-            return {}
-        req = _ur.Request(url, headers={"User-Agent": "statscout/1.0"})
-        with _ur.urlopen(req, timeout=15) as r:
-            raw = json.loads(r.read().decode())
-        clean = _sanitize(raw.get("events", raw) if isinstance(raw, dict) else {}, slate_teams or set())
+        # 2026-12-04: default source is Action Network's free public-betting JSON (no key) —
+        # covers nfl/nba/nhl/mlb/ncaaf/ncaab/wnba/soccer slugs. PUBLIC_BETTING_URL still overrides.
+        # Loud on empty: a failed fetch must NOT silently read as "no public signal" (score.py:369
+        # treats {} as no-data, which would quietly disable the public-fade gate).
+        from .league_apis import action_public_betting as _an, _AN_SLUGS
+        out = {}
+        for slug in sorted(set(_AN_SLUGS.values())):
+            sport = next(s for s, sl in _AN_SLUGS.items() if sl == slug)
+            chunk = _an(sport)
+            if chunk:
+                out.update(chunk)
+            else:
+                import sys as _sys
+                print(f"WARN public_betting: Action Network slug '{slug}' returned empty (site down or shape changed) — public-fade gate inactive for it", file=_sys.stderr)
+        if not out:
+            url = os.environ.get("PUBLIC_BETTING_URL", "")
+            if url:
+                req = _ur.Request(url, headers={"User-Agent": "statscout/1.0"})
+                with _ur.urlopen(req, timeout=15) as r:
+                    raw = json.loads(r.read().decode())
+                out = raw.get("events", raw) if isinstance(raw, dict) else {}
+        clean = _sanitize(out, slate_teams or set())
         _scrape_cache[0], _scrape_cache[1] = now, clean
         return clean
-    except Exception:
+    except Exception as e:
+        import sys as _sys
+        print(f"WARN public_betting scrape failed loudly: {type(e).__name__}: {e} — public-fade gate inactive this run", file=_sys.stderr)
         return {}

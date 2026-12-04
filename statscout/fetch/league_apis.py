@@ -1604,3 +1604,337 @@ def nba_player_per100(season="2026-27"):
     except Exception:
         pass
     return out
+
+
+# ===================== 2026-12-04: free-source expansion (zero Odds-API credits) ============
+# Every fetcher here is keyless HTTP, cached 24h via dbmod.cache_get, and returns {} on ANY
+# failure so the run never breaks on a third-party outage. Consumers read them via ctx keys.
+
+def _cached_json(key, ttl, fn):
+    """24h db-cached JSON fetch; {} on any failure. fn() must return a JSON-decoded object."""
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, key, ttl)
+        if pv is not None:
+            return pv
+    except Exception:
+        pass
+    try:
+        out = fn() or {}
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, key, out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+# --- Action Network public betting (tickets% + money%) --------------------------------------
+_AN_SLUGS = {  # statscout sport -> Action Network slug (verified set: nfl,nba,nhl,mlb,ncaaf,ncaab,wnba,soccer)
+    "americanfootball_nfl": "nfl", "americanfootball_ncaaf": "ncaaf",
+    "basketball_nba": "nba", "basketball_wnba": "wnba", "basketball_ncaab": "ncaab",
+    "baseball_mlb": "mlb", "icehockey_nhl": "nhl",
+    "soccer_epl": "soccer", "soccer_spain_la_liga": "soccer", "soccer_germany_bundesliga": "soccer",
+    "soccer_italy_serie_a": "soccer", "soccer_france_ligue_one": "soccer",
+    "soccer_usa_mls": "soccer", "soccer_uefa_champs_league": "soccer",
+}
+
+def action_public_betting(sport):
+    """Public tickets%/money% per event from Action Network's free public JSON
+    (api.actionnetwork.com/web/v2/scoreboard/publicbetting/{slug}, no key). Returns
+    {event_id-ish label: {"home": pct, "away": pct}} — consumers match by team names via
+    public_betting._sanitize. Cached 30min. {} on failure."""
+    slug = _AN_SLUGS.get(sport)
+    if not slug:
+        return {}
+    def _fn():
+        d = _get(f"https://api.actionnetwork.com/web/v2/scoreboard/publicbetting/{slug}?bookIds=15&periods=event",
+                  headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"}, timeout=15)
+        out = {}
+        for ev in (d.get("events") or d.get("games") or []):
+            label = " vs ".join(t.get("name") or t.get("team") or "" for t in (ev.get("teams") or [])[:2])
+            splits = ev.get("publicBetting") or ev.get("public_betting") or {}
+            for mkt in ("spread", "total", "moneyline", "h2h"):
+                m = splits.get(mkt) or {}
+                sides = m.get("sides") or []
+                if len(sides) == 2 and label:
+                    out[f"{label}:{mkt}"] = {"home": float(sides[0].get("betsPct", 0.5)),
+                                             "away": float(sides[1].get("betsPct", 0.5))}
+        return out
+    return _cached_json(f"an_public:{slug}", 1800, _fn)
+
+
+# --- Understat xG (all 7 soccer leagues, 1 request each) -------------------------------------
+_UNDERSTAT = {"soccer_epl": "EPL", "soccer_spain_la_liga": "La_liga", "soccer_germany_bundesliga": "Bundesliga",
+              "soccer_italy_serie_a": "Serie_A", "soccer_france_ligue_one": "Ligue_1",
+              "soccer_usa_mls": "MLS", "soccer_uefa_champs_league": "UCL"}
+
+def understat_league(sport, season=None):
+    """Understat getLeagueData: per-match xG/xPTS + per-team xG for/against + player npxG.
+    Returns {"matches": [...], "teams": {...}, "players": {...}}. Cached 24h. {} on failure."""
+    lg = _UNDERSTAT.get(sport)
+    if not lg:
+        return {}
+    import datetime as _dt
+    season = season or (_dt.datetime.now(_dt.timezone.utc).year if _dt.datetime.now(_dt.timezone.utc).month >= 7 else _dt.datetime.now(_dt.timezone.utc).year - 1)
+    def _fn():
+        import gzip as _gz, io as _io
+        req = urllib.request.Request(f"https://understat.com/getLeagueData/{lg}/{season}",
+                                     headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            raw = r.read()
+        if raw[:2] == b"\x1f\x8b":
+            raw = _gz.decompress(raw)
+        return json.loads(raw.decode())
+    return _cached_json(f"understat:{lg}:{season}", 86400, _fn)
+
+
+# --- FotMob internal API (fixtures + xG table per league) ------------------------------------
+_FOTMOB_IDS = {"soccer_epl": 47, "soccer_uefa_champs_league": 42, "soccer_spain_la_liga": 87,
+               "soccer_italy_serie_a": 55, "soccer_germany_bundesliga": 54, "soccer_france_ligue_one": 53,
+               "soccer_usa_mls": 130}
+
+def fotmob_fixtures(sport, date=None):
+    """FotMob daily fixtures for a league (api/data/matches?date=YYYYMMDD), no key.
+    Returns {match_id: {home, away, xg_home, xg_away, start_time}}. Cached 6h. {} on failure."""
+    lid = _FOTMOB_IDS.get(sport)
+    if not lid:
+        return {}
+    import datetime as _dt
+    date = date or _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d")
+    def _fn():
+        d = _get(f"https://www.fotmob.com/api/data/matches?date={date}", timeout=15)
+        out = {}
+        for m in (d.get("matches") or []):
+            lg = (m.get("league") or {}).get("id")
+            if lg != lid:
+                continue
+            teams = m.get("teams") or []
+            if len(teams) < 2:
+                continue
+            out[str(m.get("id"))] = {"home": teams[0].get("name", ""), "away": teams[1].get("name", ""),
+                                     "start": m.get("status", {}).get("utcTime")}
+        return out
+    return _cached_json(f"fotmob_fix:{lid}:{date}", 21600, _fn)
+
+
+def fotmob_xg_table(sport):
+    """FotMob xG standings table per league. Returns {team: {xg_for, xg_against, xpts}}. 24h cache."""
+    lid = _FOTMOB_IDS.get(sport)
+    if not lid:
+        return {}
+    def _fn():
+        d = _get(f"https://www.fotmob.com/api/data/leagues?id={lid}&tab=table&type=league&timeZone=UTC", timeout=15)
+        out = {}
+        for t in (d.get("table", {}).get("tables", [{}])[0].get("data", {}).get("teams", []) if d.get("table") else []):
+            out[t.get("name", "")] = {"xg_for": t.get("xgFor"), "xg_against": t.get("xgAgainst"), "xpts": t.get("xPts")}
+        return out
+    return _cached_json(f"fotmob_xg:{lid}", 86400, _fn)
+
+
+# --- CFBD extra endpoints (existing free key) -------------------------------------------------
+def cfbd_talent(year=2026):
+    """247 composite team talent via CFBD /teams/talent. {team: talent}. 24h cache. {} on failure."""
+    def _fn():
+        d = _get(f"https://api.collegefootballdata.com/teams/talent?year={year}",
+                 headers={"Authorization": f"Bearer {CFBD_API_KEY}"}, timeout=20)
+        return {r.get("team"): r.get("talent") for r in (d or []) if r.get("team")}
+    return _cached_json(f"cfbd_talent:{year}", 86400, _fn)
+
+
+def cfbd_ats(year=2026):
+    """ATS records via CFBD /teams/ats. {team: {wins, losses, pushes}}. 24h cache."""
+    def _fn():
+        d = _get(f"https://api.collegefootballdata.com/teams/ats?year={year}",
+                 headers={"Authorization": f"Bearer {CFBD_API_KEY}"}, timeout=20)
+        return {r.get("team"): {"w": r.get("wins"), "l": r.get("losses"), "p": r.get("pushes")} for r in (d or []) if r.get("team")}
+    return _cached_json(f"cfbd_ats:{year}", 86400, _fn)
+
+
+def cfbd_portal(year=2026):
+    """Transfer portal entries/exits via CFBD /players/portal. {team: {in, out}}. 24h cache."""
+    def _fn():
+        d = _get(f"https://api.collegefootballdata.com/players/portal?year={year}",
+                 headers={"Authorization": f"Bearer {CFBD_API_KEY}"}, timeout=20)
+        out = {}
+        for r in (d or []):
+            t = r.get("team") or r.get("fromTeam") or r.get("toTeam")
+            if t:
+                out.setdefault(t, {"in": 0, "out": 0})
+                if r.get("transferType") == "in" or r.get("toTeam") == t and r.get("fromTeam") != t:
+                    out[t]["in"] += 1
+                else:
+                    out[t]["out"] += 1
+        return out
+    return _cached_json(f"cfbd_portal:{year}", 86400, _fn)
+
+
+def cfbd_drives(year=2026, week=None):
+    """CFBD /drives: per-game drive efficiency (EPA, success rate) — NCAAF pace/efficiency context.
+    Returns list of drive dicts. 24h cache."""
+    params = {"year": year}
+    if week:
+        params["week"] = week
+    import urllib.parse as _up
+    def _fn():
+        return _get("https://api.collegefootballdata.com/drives?" + _up.urlencode(params),
+                    headers={"Authorization": f"Bearer {CFBD_API_KEY}"}, timeout=25)
+    return _cached_json(f"cfbd_drives:{year}:{week}", 86400, _fn)
+
+
+# --- NBA / WNBA advanced team stats ------------------------------------------------------------
+def nba_team_advanced(season="2026-27", league="00"):
+    """stats.nba.com leaguedashteamstats MeasureType=Advanced: PACE/OFF_RTG/DEF_RTG per team.
+    {team_abbr: {...}}. 12h cache. {} on failure."""
+    _NBA_H = {"User-Agent": "Mozilla/5.0", "x-nba-stats-origin": "stats", "x-nba-stats-token": "true",
+              "Referer": "https://stats.nba.com/", "Accept": "application/json"}
+    def _fn():
+        d = _get(f"https://stats.nba.com/stats/leaguedashteamstats?LeagueID={league}&Season={season}"
+                 f"&MeasureType=Advanced&PerMode=PerGame&PlayerOrTeam=Team", headers=_NBA_H, timeout=20)
+        rows = (d.get("resultSets") or [{}])[0].get("rowSet", [])
+        hdr = (d.get("resultSets") or [{}])[0].get("headers", [])
+        out = {}
+        for r in rows:
+            rec = dict(zip(hdr, r))
+            ab = rec.get("TEAM_ABBREVIATION")
+            if ab:
+                out[ab] = {"pace": rec.get("PACE"), "off_rtg": rec.get("OFF_RATING"),
+                           "def_rtg": rec.get("DEF_RATING"), "net": rec.get("NET_RATING")}
+        return out
+    return _cached_json(f"nba_adv:{season}:{league}", 43200, _fn)
+
+
+def wnba_team_advanced(season="2026"):
+    """stats.wnba.com mirrors NBA endpoints with LeagueID=10."""
+    return nba_team_advanced(season=season, league="10")
+
+
+# --- nflverse extra releases -------------------------------------------------------------------
+def nflverse_schedules_weather(season=2026):
+    """nflverse schedules CSV.gq: per-game weather (temp/wind/roof) — complements NOAA.
+    {game_id: {temp, wind, roof}}. 24h cache. {} on failure."""
+    def _fn():
+        import csv as _csv, io as _io, gzip as _gz
+        req = urllib.request.Request(f"https://github.com/nflverse/nflverse-data/releases/download/schedules/schedules_{season}.csv.gz",
+                                     headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            rows = list(_csv.DictReader(_io.StringIO(_gz.decompress(r.read()).decode())))
+        return {r.get("game_id"): {"temp": r.get("temp"), "wind": r.get("wind"), "roof": r.get("roof")}
+                for r in rows if r.get("game_id")}
+    return _cached_json(f"nfl_sched_wx:{season}", 86400, _fn)
+
+
+def nflverse_injuries(season=2026):
+    """nflverse injuries CSV: official injury report status per player. 12h cache."""
+    def _fn():
+        import csv as _csv, io as _io, gzip as _gz
+        req = urllib.request.Request(f"https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_{season}.csv",
+                                     headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            rows = list(_csv.DictReader(_io.StringIO(r.read().decode())))
+        return rows
+    return _cached_json(f"nfl_inj:{season}", 43200, _fn)
+
+
+# --- ESPN QBR (NFL QB rating, core API) ---------------------------------------------------------
+def espn_qbr(season=2026, split="reg"):
+    """ESPN core API QBR per QB: {player_name: {qbr, rank}}. 24h cache. {} on failure."""
+    def _fn():
+        d = _get(f"https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/athletes/qbr/{split}?season={season}&limit=100", timeout=20)
+        out = {}
+        for a in (d.get("athletes") or d.get("items") or []):
+            ref = (a.get("athlete") or a.get("$ref") or "")
+            name = a.get("displayName") or ""
+            if ref and ref.startswith("http"):
+                try:
+                    det = _get(ref, timeout=10)
+                    if name:
+                        out[name] = {"qbr": det.get("totalQBR"), "rank": det.get("rank")}
+                except Exception:
+                    pass
+            elif name:
+                out[name] = {"qbr": a.get("totalQBR"), "rank": a.get("rank")}
+        return out
+    return _cached_json(f"espn_qbr:{season}:{split}", 86400, _fn)
+
+
+# --- Baseball Savant run value + pitch arsenal --------------------------------------------------
+def savant_run_value(year=2026, type_="pitcher"):
+    """Savant run-value leaderboard CSV: pitch-level run value. 24h cache."""
+    def _fn():
+        import csv as _csv, io as _io
+        req = urllib.request.Request(f"https://baseballsavant.mlb.com/leaderboard/run-value?type={type_}&year={year}&csv=true",
+                                     headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            rows = list(_csv.DictReader(_io.StringIO(r.read().decode())))
+        return rows
+    return _cached_json(f"savant_rv:{year}:{type_}", 86400, _fn)
+
+
+def savant_pitch_arsenal(year=2026):
+    """Savant pitch-arsenal-stats CSV: whiff/put-away/run value per pitch. 24h cache."""
+    def _fn():
+        import csv as _csv, io as _io
+        req = urllib.request.Request(f"https://baseballsavant.mlb.com/leaderboard/pitch-arsenal-stats?type=pitcher&year={year}&csv=true",
+                                     headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return list(_csv.DictReader(_io.StringIO(r.read().decode())))
+    return _cached_json(f"savant_arsenal:{year}", 86400, _fn)
+
+
+# --- NHL: Natural Stat Trick + NHL EDGE ---------------------------------------------------------
+def nst_team_table(season="20262027"):
+    """Natural Stat Trick team table CSV: situation-split xG/Corsi per team. 24h cache."""
+    def _fn():
+        import csv as _csv, io as _io
+        req = urllib.request.Request(f"https://www.naturalstattrick.com/teamtable.php?season={season}&sit=5v5",
+                                     headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return list(_csv.DictReader(_io.StringIO(r.read().decode())))
+    return _cached_json(f"nst_team:{season}", 86400, _fn)
+
+
+def nhl_edge_skater(season=20262027, game_type=2, player_id=None):
+    """NHL EDGE skater tracking: speed/zone entries/shot velocity. 12h cache."""
+    if player_id is None:
+        return {}
+    def _fn():
+        return _get(f"https://api-web.nhle.com/v1/edge/skater-landing/{season}/{game_type}/{player_id}", timeout=15)
+    return _cached_json(f"nhl_edge:{player_id}", 43200, _fn)
+
+
+# --- Torvik pregame projections (NCAAB) ----------------------------------------------------------
+def torvik_winprop(year=None):
+    """BartTorvik pregame win probability + expected score per game (winprop.php).
+    Feeds the model as ONE signal (never a parallel bet source). 6h cache."""
+    if year is None:
+        import datetime as _dt
+        year = _dt.datetime.now(_dt.timezone.utc).year
+    def _fn():
+        d = _get(f"https://barttorvik.com/winprop.php?year={year}", headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+        return d
+    return _cached_json(f"torvik_wp:{year}", 21600, _fn)
+
+
+# --- Combat: Fight Canon + UFCStats + BoxRec -----------------------------------------------------
+def fightcanon_events():
+    """Fight Canon daily JSON: upcoming events with fighter form + odds history. 24h cache."""
+    def _fn():
+        return _get("https://db.fightcanon.com/v1/events?upcoming=true", timeout=20)
+    return _cached_json("fightcanon_events", 86400, _fn)
+
+
+def ufcstats_fighter(fighter_id):
+    """UFCStats fighter page stats (ht/wt/reach/stance/record). 24h cache."""
+    def _fn():
+        return _get(f"https://www.ufcstats.com/fighter-details/{fighter_id}", timeout=15)
+    return _cached_json(f"ufcstats:{fighter_id}", 86400, _fn)
+
+
+def boxrec_ratings():
+    """BoxRec current ratings (official computer rankings). 24h cache."""
+    def _fn():
+        return _get("https://boxrec.com/en/ratings", headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+    return _cached_json("boxrec_ratings", 86400, _fn)

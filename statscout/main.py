@@ -1170,6 +1170,39 @@ def run(cfg, notify=True):
             ctx["public_betting_pct"] = _map
         except Exception as e:
             import sys as _sys; print(f"WARN swallowed at main.py:1005: {type(e).__name__}", file=_sys.stderr)
+        # 2026-12-04: per-sport free context (all zero-credit, cached 6-24h in fetch_cache).
+        # Each lands in ctx under a sport-qualified key; consumers read ctx.get(...) — never fetch here.
+        try:
+            from statscout.fetch import league_apis as _la
+            if sport == "americanfootball_ncaaf":
+                ctx["cfbd_talent"] = _la.cfbd_talent()
+                ctx["cfbd_ats"] = _la.cfbd_ats()
+                ctx["cfbd_portal"] = _la.cfbd_portal()
+                ctx["cfbd_drives"] = _la.cfbd_drives()
+            elif sport in ("basketball_nba",):
+                ctx["nba_team_advanced"] = _la.nba_team_advanced()
+            elif sport == "basketball_wnba":
+                ctx["nba_team_advanced"] = _la.wnba_team_advanced()
+            elif sport == "basketball_ncaab":
+                ctx["torvik_winprop"] = _la.torvik_winprop()
+            elif sport == "americanfootball_nfl":
+                ctx["nfl_weather"] = _la.nflverse_schedules_weather()
+                ctx["nfl_injuries"] = _la.nflverse_injuries()
+                ctx["espn_qbr"] = _la.espn_qbr()
+            elif sport == "baseball_mlb":
+                ctx["savant_run_value"] = _la.savant_run_value()
+                ctx["savant_arsenal"] = _la.savant_pitch_arsenal()
+            elif sport == "icehockey_nhl":
+                ctx["nst_team"] = _la.nst_team_table()
+            elif sport in ("soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga", "soccer_italy_serie_a", "soccer_france_ligue_one", "soccer_usa_mls", "soccer_uefa_champs_league"):
+                ctx["understat"] = _la.understat_league(sport)
+                ctx["fotmob_fixtures"] = _la.fotmob_fixtures(sport)
+                ctx["fotmob_xg"] = _la.fotmob_xg_table(sport)
+            elif sport in ("mma_mixed_martial_arts", "boxing_boxing"):
+                ctx["fightcanon"] = _la.fightcanon_events()
+                ctx["boxrec_ratings"] = _la.boxrec_ratings() if sport == "boxing_boxing" else {}
+        except Exception as e:
+            import sys as _sys; print(f"WARN swallowed at main.py free-ctx ({sport}): {type(e).__name__}", file=_sys.stderr)
         # paid events carry home_team/away_team; cached/free-schedule events may not — derive before anything reads them
         for ev in events:
             if not ev.get("home_team") and ev.get("bookmakers"):
@@ -1688,6 +1721,13 @@ def run(cfg, notify=True):
                 ev["home_team"], ev["away_team"] = (outs[0]["name"], outs[1]["name"]) if len(outs) >= 2 else (None, None)
             ev["game"]["teams"] = " vs ".join(t for t in (ev.get("home_team"), ev.get("away_team")) if t)
             ev["game"]["standings"] = standings_map.get(sport, {})
+            # 2026-12-04: free-source ctx -> per-game payload (read in score.py, never fetched there)
+            for _fk in ("cfbd_talent", "cfbd_ats", "cfbd_portal", "cfbd_drives", "nba_team_advanced",
+                        "torvik_winprop", "nfl_weather", "nfl_injuries", "espn_qbr", "savant_run_value",
+                        "savant_arsenal", "nst_team", "understat", "fotmob_fixtures", "fotmob_xg",
+                        "fightcanon", "boxrec_ratings"):
+                if ctx.get(_fk):
+                    ev["game"][_fk] = ctx[_fk]
             ev["_teams"] = ev["game"]["teams"]
             _build_sides(ev, cfg)
         if not events:
