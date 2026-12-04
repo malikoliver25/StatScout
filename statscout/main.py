@@ -948,7 +948,10 @@ def run(cfg, notify=True):
         days_left = max((first_of_next - datetime.datetime.now(datetime.timezone.utc).date()).days, 1)
         budget = min(budget, max(3 if remaining > 0 else 0, remaining // days_left))   # reconcile local ledger with server header
     per_run = os.getenv("STATSCOUT_BUDGET_PER_RUN")
-    if per_run is not None:
+    if os.getenv("STATSCOUT_DRY_RUN") == "1":
+        # 2026-12-04: verification mode — zero Odds-API spend (free endpoints + cache only).
+        per_run_allowance = 0
+    elif per_run is not None:
         try:
             per_run_allowance = max(0, int(per_run))
         except ValueError:

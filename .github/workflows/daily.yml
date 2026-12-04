@@ -15,6 +15,10 @@ on:
         description: "'1' = one-shot manual full-slate run: ignore the day-pace cap (still bounded by server remaining + monthly pool). Never set by the scheduled slots."
         required: false
         default: ""
+      dry_run:
+        description: "'1' = verification run with ZERO Odds-API spend (per-run allowance forced to 0; free endpoints + cache only). Never set by the scheduled slots."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -55,6 +59,7 @@ jobs:
         env:
           STATSCOUT_BUDGET_PER_RUN: "260"  # 2026-12-02: was 130 — full 16-league worst case per run = slate 48 + watchlist 49 + live 48 + pinnacle eu 48 + hist 20 + alt 12 + prop_alt 6 + scores 16 ≈ 247; day-level pace (day_remainder) still caps each run at ~116cr/day server-side.
           STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}  # empty for scheduled slots; '1' only from a manual uncap dispatch
+          STATSCOUT_DRY_RUN: ${{ github.event.inputs.dry_run }}  # empty for scheduled slots; '1' only from a manual zero-credit verification dispatch
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
