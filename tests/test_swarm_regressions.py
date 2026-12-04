@@ -1336,3 +1336,14 @@ def test_run_no_time_alias_shadowed():
     src = inspect.getsource(m.run)
     bad = re.findall(r"for _t in |for _t,|\b_t\s*=\s*\(", src)
     assert not bad, f"run() shadows the time alias: {bad}"
+
+
+def test_category_scores_game_pick_no_unbound_pmin():
+    """2026-12-04: the l5min/minutes-trend check in category_scores read `pmin` on ALL paths, but
+    pmin was only assigned inside the prop branch — game picks (no prop_player) hit
+    UnboundLocalError and crashed every run reaching a game side. Pin: a game-pick side_game
+    must score without raising."""
+    from statscout.engine import score as S
+    game = {"sport": "basketball_nba", "teams": "A vs B", "market": "h2h", "matchup": 0.5}
+    out = S.category_scores(game, {}, {"h2h": 1.0})
+    assert isinstance(out, dict)

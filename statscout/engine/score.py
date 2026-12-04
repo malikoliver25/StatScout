@@ -66,7 +66,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     base = game.get("matchup", 0.5)
     _pre_stack = base  # snapshot BEFORE any additive adjustment — the clamp below applies to the delta only
     _hard = False  # 2026-12-04: set True by the prop own-injury hard-zero; bypasses the stack clamp
-    pstats, stat_key, pt, side = {}, "", None, ""  # defined for real inside the prop branch; neutral defaults for game picks
+    pstats, stat_key, pt, side, pmin = {}, "", None, "", None  # defined for real inside the prop branch; neutral defaults for game picks — pmin default None: the l5min check at ~256 reads it on ALL paths
     _pp = str(game.get("prop_player") or "")  # prop_player as str; game picks -> "" so .lower() never crashes
     # player props: baseline = player's season average vs the prop line — the only real
     # signal available for props (watchlist game dicts carry no matchup/context data)
