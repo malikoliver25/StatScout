@@ -1372,11 +1372,12 @@ def empirical_market_rho(db, m1: str, m2: str, days_back: int = 30, sport: str =
     try:
         cutoff = datetime.now(timezone.utc).timestamp() - days_back * 86400
         q = ("SELECT event_id, sport, market, outcome, point, ts FROM odds_snapshots "
-             "WHERE market IN (?, ?) AND point IS NOT NULL AND ts >= ? ORDER BY ts")
+             "WHERE market IN (?, ?) AND point IS NOT NULL AND ts >= ?")
         args = [m1, m2, cutoff]
         if sport:
             q += " AND sport = ?"
             args.append(sport)
+        q += " ORDER BY ts"
         rows = db.execute(q, args).fetchall()
     except Exception:
         return None

@@ -1773,3 +1773,59 @@ def test_empirical_market_rho_canonical_outcome_and_consumer_override():
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="y") == 0.35  # sport mismatch -> prior
     assert om.market_pair_correlation("spreads", "totals") == 0.35  # no db -> prior
     os.unlink(path)
+
+
+def test_empirical_market_rho_partitions_by_sport():
+    """2026-12-04 regression: the sport filter must go BEFORE ORDER BY (appending ' AND sport = ?'
+    after 'ORDER BY ts' made SQLite parse it as part of the ORDER BY expression — every sport
+    returned the pooled rho/n). Pin: per-sport ns sum to the pooled n, and per-sport rhos differ."""
+    import sqlite3, tempfile, os, time
+    from statscout.engine.calibrate import empirical_market_rho
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    _now = time.time()
+    # sport A: 12 events, correlated moves; sport B: 12 events, anti-correlated moves
+    for i in range(12):
+        d = 1.0 + i * 0.1
+        for sport, sign in (("a", 1.0), ("b", -1.0)):
+            e = f"{sport}{i}"
+            db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                       (e, sport, "b", "spreads", "Fav", -110, -3.0, _now - 100))
+            db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                       (e, sport, "b", "spreads", "Fav", -110, -3.0 + d, _now))
+            db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                       (e, sport, "b", "totals", "Over", -110, 220.0, _now - 100))
+            db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                       (e, sport, "b", "totals", "Over", -110, 220.0 + sign * d, _now))
+    db.commit()
+    ra = empirical_market_rho(db, "spreads", "totals", sport="a")
+    rb = empirical_market_rho(db, "spreads", "totals", sport="b")
+    rp = empirical_market_rho(db, "spreads", "totals")
+    assert ra and rb and rp
+    assert ra[1] == 12 and rb[1] == 12, f"sport filter must partition: {ra} {rb}"
+    assert ra[1] + rb[1] == rp[1], f"per-sport ns must sum to pooled n: {ra[1]}+{rb[1]} vs {rp[1]}"
+    assert ra[0] > 0.9 and rb[0] < -0.9, f"per-sport rhos must differ: {ra[0]} vs {rb[0]}"
+    os.unlink(path)
+
+
+def test_market_pair_correlation_positive_measured_overrides_prior():
+    """2026-12-04: a POSITIVE measured rho with n>=50 and matching sport must override the
+    structural prior (the user's ask: measured replaces priors). Negative or thin -> fallback."""
+    import sqlite3, tempfile, os, json
+    from statscout.engine import odds_math as om
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    # prior for spreads~totals is 0.35
+    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.7, "n": 200, "days_back": 30, "sport": "s"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.7
+    # negative measured -> max(0, rho) = 0.0 haircut (NOT abs, NOT prior)
+    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": -0.5, "n": 200, "days_back": 30, "sport": "s"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.0
+    # thin n -> prior
+    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.9, "n": 10, "days_back": 30, "sport": "s"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.35
+    os.unlink(path)
