@@ -290,6 +290,11 @@ def player_season_stats(league_key):
             name, aid, pos = item
             det = _safe(_get, f"{CORE}/{sport}/leagues/{lg}/athletes/{aid}") or {}
             sref = (det.get("statistics") or {}).get("$ref")
+            if sport == "soccer" and sref:
+                # 2026-12-03: the athlete $ref pins to seasons/2026/types/1, which for current
+                # players returns only ~4 appearances (wrong season/type). The un-pinned
+                # league-level statistics/0 returns the real current-season totals.
+                sref = f"{CORE}/{sport}/leagues/{lg}/athletes/{aid}/statistics/0"
             if not sref or not _safe_url(sref):
                 return name, None, pos
             st = _safe(_get, sref.replace("http://", "https://")) or {}
@@ -297,8 +302,11 @@ def player_season_stats(league_key):
             for cat in ((st.get("splits") or {}).get("categories") or []):
                 for x in cat.get("stats") or []:
                     nm, val = x.get("name"), x.get("value")
-                    if nm and isinstance(val, (int, float)) and nm.lower().startswith("avg"):
-                        per[nm] = val
+                    if nm and isinstance(val, (int, float)):
+                        if nm.lower().startswith("avg"):
+                            per[nm] = val
+                        else:
+                            per.setdefault("_tot", {})[nm] = val  # 2026-12-03: soccer core stats carry totals, not avg*
             return name, per, pos
         with ThreadPoolExecutor(max_workers=8) as ex:
             for name, per, pos in ex.map(_fetch_stats, players):
@@ -331,6 +339,28 @@ def player_season_stats(league_key):
                         "SOCCER_SHOTS": per.get("avgShots") or per.get("avgShotsOnGoal"),
                         "XG": per.get("avgExpectedGoals") or per.get("avgXg") or per.get("avgxG"),
                     }
+                    # 2026-12-03: soccer core stats arrive as SEASON TOTALS (totalGoals, shotAssists,
+                    # appearances), not avg* — derive per-game rates here. shotAssists is ESPN's
+                    # assist proxy (goalAssists only exists per-game in boxscores). Without this,
+                    # soccer player_stats was {} and every soccer prop shipped at flat 0.518.
+                    _tot = per.get("_tot") or {}
+                    _apps = _tot.get("appearances") or per.get("avgAppearances")
+                    if _tot and _apps:
+                        _gp = float(_apps)
+                        out[name]["SOCCER_GOALS"] = (_tot.get("totalGoals") or 0) / _gp
+                        out[name]["GOALS"] = out[name]["SOCCER_GOALS"]
+                        out[name]["AST"] = (_tot.get("shotAssists") or 0) / _gp * 0.15  # core has no goalAssists; shotAssists overstates true assists ~6x (McGinn 1.20->0.18 vs ledger-true 0.31). Last-5 boxscore goalAssists remains the sharper per-game source.
+                        out[name]["SHOTS"] = sum((_tot.get(k) or 0) for k in ("shotsOnTarget", "shotsOffTarget", "blockedShots", "leftFootedShots", "rightFootedShots", "shotsHeaded", "freeKickShots", "shotsOnPost")) / _gp
+                        out[name]["SOT"] = (_tot.get("shotsOnTarget") or 0) / _gp  # on-target only; SHOTS above is total attempts
+                        # 2026-12-03: fouls/cards per game for the player_fouls / player_to_receive_card
+                        # markets. CARDS weights a red 2x (a red guarantees the booking market hits).
+                        out[name]["FOULS"] = (_tot.get("foulsCommitted") or 0) / _gp
+                        out[name]["CARDS"] = ((_tot.get("yellowCards") or 0) + 2 * (_tot.get("redCards") or 0)) / _gp
+                        if pos in ("G", "GK") and _tot.get("saves"):
+                            out[name]["SAVES"] = _tot["saves"] / _gp
+                        _mins = (_tot.get("timeEnded") or 0) - (_tot.get("timeStarted") or 0)
+                        if _mins > 0:
+                            out[name]["MIN"] = round((_mins / 60.0) / _gp, 1)
                     # combo props (PRA/PR/PA) = sums of components; compute so score.py's
                     # prop baseline finds them instead of None
                     def _f(x):
@@ -519,21 +549,69 @@ def boxscore_player_stats(league_key, espn_event_id):
         d = _safe(_get, f"{WEB}/{sport}/{lg}/summary?event={espn_event_id}")
         if not d:
             return {}
-        for team in (d.get("boxscore", {}).get("players") or []):
-            stat_block = (team.get("statistics") or [{}])[0]
-            names = stat_block.get("names") or []
-            for a in stat_block.get("athletes", []):
-                ath = a.get("athlete") or {}
-                pname = (ath.get("displayName") or "").lower()
-                if not pname:
-                    continue
-                stats = a.get("stats") or []
-                entry = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
-                entry["_dnp"] = bool(a.get("didNotPlay")) or "DNP" in str(a.get("reason") or "").upper()
-                entry["_pos"] = (ath.get("position") or {}).get("abbreviation") or ""   # 2026-12-03: feeds per-position DvP
-                entry["_starter"] = bool(a.get("starter"))                               # 2026-12-03: starter-only DvP + starter/minutes signals
-                entry["_aid"] = str(ath.get("id") or "")
-                out[pname] = entry
+        players_blocks = (d.get("boxscore", {}).get("players") or [])
+        if players_blocks:
+            for team in players_blocks:
+                stat_block = (team.get("statistics") or [{}])[0]
+                names = stat_block.get("names") or []
+                for a in stat_block.get("athletes", []):
+                    ath = a.get("athlete") or {}
+                    pname = (ath.get("displayName") or "").lower()
+                    if not pname:
+                        continue
+                    stats = a.get("stats") or []
+                    entry = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
+                    entry["_dnp"] = bool(a.get("didNotPlay")) or "DNP" in str(a.get("reason") or "").upper()
+                    entry["_pos"] = (ath.get("position") or {}).get("abbreviation") or ""
+                    entry["_starter"] = bool(a.get("starter"))
+                    entry["_aid"] = str(ath.get("id") or "")
+                    out[pname] = entry
+        elif sport == "soccer":
+            # 2026-12-03: soccer summaries carry per-athlete stats under rosters[].roster[]
+            # (flat list; stats are name/value dicts, not parallel arrays). Without this the
+            # soccer player cache was always {} and every soccer prop shipped at flat 0.518
+            # (12 losses, ids 6-17). Map to the keys score.py's prop lookup reads:
+            # player_goals/player_goal_scorer_anytime -> GOALS/SOCCER_GOALS,
+            # player_shots_on_goal -> SHOTS, player_assists -> AST, player_saves -> SAVES.
+            _SOCCER_MAP = {"totalGoals": "GOALS", "goalAssists": "AST", "shotsOnTarget": "SOT",
+                           "totalShots": "SHOTS", "saves": "SAVES", "foulsCommitted": "FOULS",
+                           "yellowCards": "YELLOW", "redCards": "RED"}
+            for rblock in (d.get("rosters") or []):
+                for a in (rblock.get("roster") or []):
+                    ath = a.get("athlete") or {}
+                    pname = (ath.get("displayName") or "").lower()
+                    if not pname:
+                        continue
+                    entry = {}
+                    for s in (a.get("stats") or []):
+                        nm = s.get("name")
+                        if nm in _SOCCER_MAP:
+                            try:
+                                v = float(s.get("value") or 0)
+                                entry[_SOCCER_MAP[nm]] = v
+                                if nm == "totalGoals":
+                                    entry["SOCCER_GOALS"] = v  # anytime-goalscorer path reads this key
+                            except (TypeError, ValueError):
+                                pass
+                    entry["CARDS"] = entry.get("YELLOW", 0.0) + 2.0 * entry.get("RED", 0.0)
+                    # minutes: starter ~90, subbed out at subbedOut minute, subbed in + (90 - subbedIn)
+                    if a.get("subbedOut"):
+                        try:
+                            entry["MIN"] = float(a["subbedOut"])
+                        except (TypeError, ValueError):
+                            entry["MIN"] = 90.0
+                    elif a.get("subbedIn") is not None:
+                        try:
+                            entry["MIN"] = max(0.0, 90.0 - float(a["subbedIn"]))
+                        except (TypeError, ValueError):
+                            entry["MIN"] = 45.0
+                    else:
+                        entry["MIN"] = 90.0
+                    entry["_dnp"] = not a.get("active", True)
+                    entry["_pos"] = (a.get("position") or {}).get("abbreviation") or ""
+                    entry["_starter"] = bool(a.get("starter"))
+                    entry["_aid"] = str(ath.get("id") or "")
+                    out[pname] = entry
     except Exception:
         pass
     _BOX_CACHE[(league_key, espn_event_id)] = (_t.time(), out)

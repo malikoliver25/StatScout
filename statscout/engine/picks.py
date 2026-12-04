@@ -218,6 +218,12 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob:
             same_game = len(events) < len(combo)
             if same_game:
                 continue  # duplicate-event (SGP) legs are never shipped as parlays — correlation too high to price
+            # 2026-12-04: repeated (sport, market) legs are blocked — 22 of the 29 losing parlays
+            # carried two same-sport totals legs (incl. Under+Over on different games), whose
+            # outcomes share slate-wide pace/injury runs the 0.97 same-sport haircut doesn't price.
+            # Cross-sport same-market pairs (e.g. nba h2h + nhl h2h) share nothing and still build.
+            if len({(c.get("sport", ""), c.get("market", "")) for c in combo}) < len(combo):
+                continue
             p = 1.0
             for c in combo:
                 p *= max(0.01, min(0.99, c.get("model_prob", 0.5)))

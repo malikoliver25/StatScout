@@ -65,7 +65,7 @@ max_parlay_edge: 0.08  # combined edge ceiling (leg edges up to 0.20+ built the 
 min_parlay_leg_prob: 0.58  # each leg's own model_prob floor inside build_parlays
 max_parlay_leg_prob: 0.85  # restored from 0.88 — mp>0.85 tail went 0W-9L in the ledger
 min_pick_price: 250
-ship_parlays: true  # 2026-12-03: re-enabled for ALL leagues/markets (h2h+totals back on). Bars: max 3 legs, combined prob>=0.42, combined edge<=0.08, legs non-live singles with edge<=0.12 and mp in [0.58,0.85]. Legs draw from the full post-filter pool (spreads+h2h+totals).
+ship_parlays: false  # 2026-12-04: OFF — graded parlay ledger is 0W-29L (-29.0u), every parlay a full -1.0u loss, 75% of the total -38.42u. Re-enable only after singles grade positive and the combined-edge bar is re-derived from that pool.
 my_books:
 - fanduel
 - draftkings
@@ -80,10 +80,10 @@ pinnacle_cadence_min: 30
 pinnacle_pregame_min: 10
 pinnacle_region: eu
 props_min_edge: 0.03  # reverted: 0 graded prop picks exist, so raising this was untested; prop model caps ~0.58. Revisit after Dec 1 when props actually ship and grade.
-props_max_edge: 0.12  # edge CEILING: game-pick ledger edge 0.12+ = 35.9% win / -6.89u (n=39); edge>=0.20 = 32% win / -6.9u. Sweet spot edge 0.05-0.12 (50-57% win). 2026-12-02: every prop shipped at edge 0.16-0.20 (mp 0.68-0.77 vs devigged implied 0.51-0.58 on -110..-166 prices) — all in the overconfident tail.
-props_max_raw_edge: 0.12  # same ceiling but vs RAW breakeven_pct(price), not devigged implied — devigging a -160 pair yields 0.50 implied, so devigged edge overstates true edge by the vig. Defaults to props_max_edge.
+props_max_edge: 0.15  # edge CEILING tightened 2026-12-03 from 0.12 after first graded prop ledger (n=30): edge>=0.20 went 2W-11L (-8.58u), 0.15-0.20 went 8W-8L (-1.7u); only <0.15 is profitable. Model overpredicts at the tail.
+props_max_raw_edge: 0.15  # same ceiling but vs RAW breakeven_pct(price), not devigged implied — devigging a -160 pair yields 0.50 implied, so devigged edge overstates true edge by the vig. Defaults to props_max_edge.
 props_min_model_prob: 0.62  # raised 2026-12-02: prop ledger 0 graded, but today's shipped props at mp 0.68-0.77 with raw-implied breakevens 0.62-0.85 are the unproven tail (devigging makes their edge look bigger than it is). Game ledger mp 0.60+ = 53.8% win / +0.49u (n=13); 0.50-0.56 = 42.3% / +5.03u (n=26). Revisit once prop_picks grades n>=30.
-props_off_sports: []  # 2026-12-01: basketball fade REMOVED per user — context wiring (e42e8ea) addresses the Nov 30 failure modes (LaVine DNP voids via prop-player-out filter, Fears direction via MIN bump + variance). Re-fade per league if the graded prop ledger goes negative.
+props_off_sports: []  # 2026-12-04: soccer props stay ON — the 0W-12L ledger rows are pre-fix (flat mp 0.518 from the empty player-stats cache fixed 2026-12-03); under the Poisson override + props_max_edge 0.15 most of that slate would not have shipped. Re-fade per league only on POST-FIX graded rows (n>=20), not pre-fix history.
 max_props_per_player: 1  # one prop per player in the digest — same player's REB 3.5 + REB 2.5 are one correlated bet; keep his best, free the slot for another player. Raise to 2+ if you want combos (PRA + PTS same player) back.
 rank_by: win_prob
 sport_backfill_budget: 30
@@ -137,31 +137,33 @@ watchlist_events:
 # lists only markets verified valid for that sport's event endpoint.
 - event: ''
   label: EPL
-  markets: player_first_goal_scorer
+  # 2026-12-03: expanded to all markets verified valid on the soccer event endpoint
+  # (player_booked/cards/yellow_card, tackles, passes all 422 on EPL — only these carry books)
+  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_epl
 - event: ''
   label: LaLiga
-  markets: player_first_goal_scorer
+  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_spain_la_liga
 - event: ''
   label: Bundesliga
-  markets: player_first_goal_scorer
+  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_germany_bundesliga
 - event: ''
   label: SerieA
-  markets: player_first_goal_scorer
+  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_italy_serie_a
 - event: ''
   label: Ligue1
-  markets: player_first_goal_scorer
+  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_france_ligue_one
 - event: ''
   label: MLS
-  markets: player_first_goal_scorer
+  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_usa_mls
 - event: ''
   label: UCL
-  markets: player_first_goal_scorer
+  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_uefa_champs_league
 weights:
   matchup: 0.35173804513301116

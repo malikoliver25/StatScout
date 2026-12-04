@@ -1107,9 +1107,84 @@ def _soccer_goal_scorers(db, sport, espn_eid, event_id):
     return scorers, assisters
 
 
+def _soccer_player_game_stats(db, sport, espn_eid, event_id):
+    """Per-player single-game stat lines + carded-player set for a finished soccer event.
+    Returns ({player_lower: {totalShots, shotsOnTarget, foulsCommitted, ...}}, {carded names}).
+    None if the event isn't finished / can't be found."""
+    from statscout.fetch import espn as _espn
+    if not espn_eid:
+        outs = [x["outcome"] for x in db.execute("SELECT DISTINCT outcome FROM odds_snapshots WHERE event_id=? AND market='h2h' LIMIT 4", (event_id,)).fetchall()]
+        label = " vs ".join(outs[:2]) if len(outs) >= 2 else ""
+        if not label:
+            ev2 = db.execute("SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (event_id,)).fetchone()
+            label = (ev2["event_label"] if ev2 else "") or ""
+        teams = [t.strip() for t in label.split(" vs ")] if label else []
+        if len(teams) != 2:
+            return None, set()
+        for sb in _map_days(_days_back(7, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {}):
+            for e in sb.get("events", []):
+                comp = (e.get("competitions") or [{}])[0]
+                names = {_normalize_team(c.get("team", {}).get("displayName", "")) for c in comp.get("competitors", [])}
+                if names and names == {_normalize_team(t) for t in teams}:
+                    espn_eid = e.get("id")
+                    break
+            if espn_eid:
+                break
+        if not espn_eid:
+            return None, set()
+    lg = sport.split("_", 1)[1] if sport.startswith("soccer_") else ""
+    sport_slug, league = _espn.SPORT_MAP.get(sport, ("soccer", lg))
+    d = _espn._safe(_espn._get, f"{_espn.WEB}/{sport_slug}/{league}/summary?event={espn_eid}")
+    if not d:
+        return None, set()
+    stats = {}
+    for rblock in (d.get("rosters") or []):
+        for a in (rblock.get("roster") or []):
+            ath = a.get("athlete") or {}
+            pname = (ath.get("displayName") or "").lower()
+            if not pname:
+                continue
+            entry = {}
+            for s in (a.get("stats") or []):
+                nm = s.get("name")
+                if nm in ("totalShots", "shotsOnTarget", "foulsCommitted", "goalAssists", "totalGoals", "saves"):
+                    try:
+                        entry[nm] = float(s.get("value") or 0)
+                    except (TypeError, ValueError):
+                        pass
+            stats[pname] = entry
+    # cards from the scoreboard event details (yellowCard/redCard flags + athletesInvolved)
+    carded = set()
+    found = None
+    for sb in _map_days(_days_back(7, "%Y%m%d"), lambda dd: _espn.scoreboard(sport, dd) or {}):
+        for e in sb.get("events", []):
+            if str(e.get("id")) == str(espn_eid):
+                found = e
+                break
+        if found:
+            break
+    if not found:
+        return None, set()
+    # 2026-12-03: completed guard (mirrors _soccer_goal_scorers) — a live/in-progress match
+    # has partial stats and an incomplete card set; grading it would write a permanent false
+    # loss on every open card Yes. Return None until the event is finished.
+    st = ((found.get("competitions") or [{}])[0].get("status") or {}).get("type") or {}
+    if not st.get("completed"):
+        return None, set()
+    for det in ((found.get("competitions") or [{}])[0].get("details") or []):
+        if det.get("yellowCard") or det.get("redCard"):
+            for a in det.get("athletesInvolved") or []:
+                nm = a.get("displayName")
+                if nm:
+                    carded.add(nm.lower())
+    return stats, carded
+
+
 def _grade_soccer_prop(db, r) -> str:
     """Grade one soccer prop row. Markets: player_goal_scorer_anytime / player_first_goal_scorer
-    (Yes/No via side), player_assists (Over/Under line). Returns 'graded'|'skipped'|'error'."""
+    (Yes/No), player_assists (Over/Under 0.5), player_shots / player_shots_on_target / player_fouls
+    (Over/Under line vs boxscore stat), player_to_receive_card (Yes/No vs any card event).
+    Returns 'graded'|'skipped'|'error'."""
     try:
         import re as _re
         side = r["side"] or ""
@@ -1143,6 +1218,27 @@ def _grade_soccer_prop(db, r) -> str:
                 result = "win" if actual > line else ("push" if actual == line else "loss")
             else:
                 result = "win" if actual < line else ("push" if actual == line else "loss")
+        elif mkt in ("player_shots", "player_shots_on_target", "player_fouls", "player_to_receive_card"):
+            # 2026-12-03: grade from the ESPN summary boxscore roster stats + scoreboard card details.
+            stats, carded = _soccer_player_game_stats(db, sport, espn_eid, r["event_id"])
+            if stats is None:
+                return "skipped"
+            pl = stats.get(player)
+            if mkt == "player_to_receive_card":
+                hit = player in carded
+                is_yes = bool(_re.search(r"\byes\b", side, _re.I))
+                result = ("win" if hit else "loss") if is_yes else ("loss" if hit else "win")
+            else:
+                key = {"player_shots": "totalShots", "player_shots_on_target": "shotsOnTarget", "player_fouls": "foulsCommitted"}[mkt]
+                if pl is None or r["point"] is None:
+                    return "skipped"
+                actual = float(pl.get(key) or 0)
+                line = float(r["point"])
+                direction = "over" if _re.search(r"\bover\b", side, _re.I) else "under"
+                if direction == "over":
+                    result = "win" if actual > line else ("push" if actual == line else "loss")
+                else:
+                    result = "win" if actual < line else ("push" if actual == line else "loss")
         else:
             return "skipped"
         units = compute_units(price, result) if result != "push" else 0.0

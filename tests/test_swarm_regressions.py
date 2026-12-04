@@ -1317,11 +1317,11 @@ def test_score_slate_totals_no_nameerror():
     dbmod.init_schema(db)
     ev = {"id": "e1", "sport": "basketball_nba",
           "sides": [{"market": "totals", "name": "Over", "side_team": "Over", "price": -110, "point": 220.5}],
-          "_devigged": {}, "_raw_keys": set()}
-    game_ctx = {"teams": "A vs B", "ratings": {"A": 105.0, "B": 100.0}, "rating_name_map": {"A": "A", "B": "B"},
-                "pace_by_team": {"A": 102.0, "B": 98.0}}
-    # score_slate expects events as dicts with a per-event game payload merged by callers; pass the
-    # minimal shape main.py builds and ensure no NameError on the totals path.
+          # NO pace_by_team: with pace present the tempo gate at score.py fires and skips both
+          # total_prob call sites — the only lines that read open_point. Ratings-only makes
+          # _gate False so the open_point branch actually executes (the old NameError path).
+          "game": {"teams": "A vs B", "ratings": {"A": 105.0, "B": 100.0},
+                   "rating_name_map": {"A": "A", "B": "B"}}}
     out = S.score_slate([ev], {}, {"h2h": 1.0, "totals": 1.0}, db=db)
     os.unlink(path)
     assert isinstance(out, list)
