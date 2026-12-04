@@ -146,16 +146,23 @@ def wong_tease_ok(legs: list[float], sport: str = "americanfootball_nfl") -> boo
             return False
     return True
 
-def parlay_odds(prices: list[float], same_game: bool = False) -> float:
+def parlay_odds(prices: list[float], same_game: bool = False, leg_markets: list[str] | None = None) -> float:
     """Decimal parlay payout multiplier. Cross-game legs: independence assumed (fine).
-    SAME-GAME legs (SGP): legs share one outcome, so independence overstates the true
-    parlay probability — apply a correlation haircut to the combined decimal odds.
-    SGP_HAIRCUT pulls the combined multiplier down (e.g. 0.85 = 15% haircut on the payout)."""
+    SAME-GAME legs (SGP): legs share one outcome, so independence overstates the true parlay
+    probability. 2026-12-04: the haircut is now per-pair structural correlation
+    (MARKET_CORRELATION_PRIORS) instead of one flat SGP_HAIRCUT — spread+team-total legs
+    (rho 0.5) get a bigger haircut than spread+total (rho 0.35). Falls back to SGP_HAIRCUT
+    when leg_markets isn't given."""
     d = 1.0
     for p in prices:
         d *= american_to_decimal(p)
     if same_game:
-        d *= SGP_HAIRCUT
+        if leg_markets and len(leg_markets) == len(prices):
+            # haircut scales with the max pairwise correlation among the legs
+            rho = max((market_pair_correlation(a, b) for i, a in enumerate(leg_markets) for b in leg_markets[i+1:]), default=0.0)
+            d *= 1.0 - 0.30 * rho  # rho 0.5 -> 15% haircut, matching the old flat 0.85 at mid-range
+        else:
+            d *= SGP_HAIRCUT
     return d
 
 
@@ -169,3 +176,53 @@ def round_robin(legs: list, k: int):
     """All k-combinations of leg indices."""
     from itertools import combinations
     return list(combinations(range(len(legs)), k))
+
+
+# Structural same-game market correlation priors (option b — fixed table, not per-event Pearson:
+# a single event has 2-4 comparable markets, too few to estimate rho). Applied when ranking
+# candidates: two picks whose markets correlate share one underlying outcome factor, so their
+# edges are not independent and the lower-correlated pair is preferred at equal edge.
+# Values are conservative structural priors: margin~total share the scoring-volume factor,
+# team_total~spread same team share the blowout factor, player props weakly tie to game markets.
+MARKET_CORRELATION_PRIORS = {
+    frozenset({"spreads", "totals"}): 0.35,
+    frozenset({"h2h", "spreads"}): 0.55,
+    frozenset({"h2h", "totals"}): 0.35,
+    frozenset({"spreads", "team_totals"}): 0.50,
+    frozenset({"h2h", "team_totals"}): 0.45,
+    frozenset({"totals", "team_totals"}): 0.60,
+}
+
+
+def market_pair_correlation(m1: str, m2: str) -> float:
+    """Structural correlation prior between two markets on the same event. Player props get a
+    flat 0.15 vs any game market and 0.10 vs each other (they're driven by one player, only
+    weakly by the game script). 0.0 for identical market (same market = same pick, deduped
+    upstream) or unknown pairs."""
+    if m1 == m2:
+        return 1.0
+    p1, p2 = m1.startswith("player_"), m2.startswith("player_")
+    if p1 or p2:
+        return 0.10 if p1 and p2 else 0.15
+    return MARKET_CORRELATION_PRIORS.get(frozenset({m1, m2}), 0.0)
+
+
+def correlation_adjusted_edge(cands: list[dict]) -> list[dict]:
+    """Discount each candidate's edge by the max correlation with any OTHER candidate on the
+    SAME event (one pick per event is enforced downstream, but the candidate pool can hold
+    several sides of one game before dedup — and the digest rank should prefer the pick whose
+    edge is least explained by a sibling market's move). Sets c['corr_adj_edge']; returns the
+    list. Edge is scaled by (1 - rho_max) so a 0.6-correlated sibling costs 40% of the edge."""
+    by_ev: dict[str, list[dict]] = {}
+    for c in cands:
+        by_ev.setdefault(c.get("event_id", ""), []).append(c)
+    for ev_cands in by_ev.values():
+        for c in ev_cands:
+            rho_max = 0.0
+            for o in ev_cands:
+                if o is c:
+                    continue
+                rho_max = max(rho_max, market_pair_correlation(c.get("market", "h2h"), o.get("market", "h2h")))
+            c["corr_rho"] = rho_max
+            c["corr_adj_edge"] = c.get("edge", 0.0) * (1.0 - rho_max)
+    return cands

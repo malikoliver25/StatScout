@@ -1684,3 +1684,47 @@ def test_combat_totals_arm_skipped_when_fightcanon_unavailable():
     mp_hist = [c for c in out2 if c.get("market") == "totals"][0]["model_prob"]
     assert mp_hist != 0.5, f"with real history + ratings the arm must compute a Poisson mp, got {mp_hist}"
     os.unlink(path)
+
+
+def test_market_pair_correlation_priors():
+    """2026-12-04: structural same-game market correlation table — spreads~team_totals (blowout
+    factor) highest among game markets, player props weak vs game markets."""
+    from statscout.engine.odds_math import market_pair_correlation as mpc
+    assert mpc("spreads", "team_totals") == 0.50
+    assert mpc("totals", "team_totals") == 0.60
+    assert mpc("h2h", "spreads") == 0.55
+    assert mpc("spreads", "totals") == 0.35
+    assert mpc("player_points", "spreads") == 0.15
+    assert mpc("player_points", "player_rebounds") == 0.10
+    assert mpc("h2h", "h2h") == 1.0
+    assert mpc("spreads", "unknown_market") == 0.0
+
+
+def test_correlation_adjusted_edge_discounts_sibling_markets():
+    """2026-12-04: a pick whose edge is shared with a correlated sibling market on the same event
+    must get a lower corr_adj_edge than an independent pick at the same raw edge."""
+    from statscout.engine.odds_math import correlation_adjusted_edge
+    cands = [
+        {"event_id": "e1", "market": "spreads", "edge": 0.08},
+        {"event_id": "e1", "market": "team_totals", "edge": 0.08},   # rho 0.5 sibling
+        {"event_id": "e2", "market": "h2h", "edge": 0.08},            # no sibling -> rho 0
+    ]
+    out = correlation_adjusted_edge(cands)
+    by_mkt = {c["market"]: c for c in out if c["event_id"] == "e1"}
+    assert by_mkt["spreads"]["corr_rho"] == 0.5
+    assert abs(by_mkt["spreads"]["corr_adj_edge"] - 0.04) < 1e-9
+    h2h = next(c for c in out if c["event_id"] == "e2")
+    assert h2h["corr_rho"] == 0.0 and h2h["corr_adj_edge"] == 0.08
+
+
+def test_parlay_haircut_scales_with_market_correlation():
+    """2026-12-04: same-game parlay haircut is per-pair structural correlation — spread+team-total
+    (rho 0.5) pays less than spread+total (rho 0.35), which pays less than a weakly-correlated
+    prop+spread (rho 0.15). No leg_markets -> flat legacy SGP_HAIRCUT."""
+    from statscout.engine.odds_math import parlay_odds
+    flat = parlay_odds([-110, -110], same_game=True)
+    spr_tt = parlay_odds([-110, -110], same_game=True, leg_markets=["spreads", "team_totals"])
+    spr_tot = parlay_odds([-110, -110], same_game=True, leg_markets=["spreads", "totals"])
+    prop_spr = parlay_odds([-110, -110], same_game=True, leg_markets=["player_points", "spreads"])
+    assert spr_tt < spr_tot < prop_spr  # higher rho -> bigger haircut -> lower payout
+    assert abs(spr_tt - flat) < 1e-9  # rho 0.5 * 0.30 = 0.15 = legacy flat haircut exactly
