@@ -356,6 +356,13 @@ def meta_set(db, key, value):
     db.commit()
 
 
+def meta_delete(db, key):
+    """Remove a meta key — used so a failed/thin measurement doesn't leave a stale value
+    readable forever (e.g. rho_move:* when n < threshold)."""
+    db.execute("DELETE FROM meta WHERE key=?", (key,))
+    db.commit()
+
+
 
 _SHARED_DB = None
 

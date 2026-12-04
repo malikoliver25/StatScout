@@ -1359,6 +1359,14 @@ def grade_prop_picks(db) -> dict:
     return {"graded": graded, "skipped": skipped, "errors": errors}
 
 
+def _del_key(db, sport, m1, m2):
+    try:
+        from .. import db as _dbmod
+        _dbmod.meta_delete(db, f"rho_move:{sport}:{m1}:{m2}")
+    except Exception:
+        pass
+
+
 def empirical_market_rho(db, m1: str, m2: str, days_back: int = 30, sport: str = ""):
     """Slate-level empirical correlation between two markets' LINE MOVEMENT from odds_snapshots.
     Per event, one CANONICAL outcome per market is used so home/away rows never interleave:
@@ -1382,6 +1390,7 @@ def empirical_market_rho(db, m1: str, m2: str, days_back: int = 30, sport: str =
         q += " ORDER BY ts, rowid"  # total order: duplicate ts across books in one poll batch must not make first/last arbitrary
         rows = db.execute(q, args).fetchall()
     except Exception:
+        _del_key(db, sport, m1, m2)
         return None
     # Canonical outcome by IDENTITY, not by point sign: a line that crosses zero (PK/even, live
     # movement) must not drop the event — filtering on point<0 silently discards exactly the
@@ -1425,18 +1434,21 @@ def empirical_market_rho(db, m1: str, m2: str, days_back: int = 30, sport: str =
     pairs = [(v[m1], v[m2]) for v in ev.values() if m1 in v and m2 in v]
     n = len(pairs)
     if n < 10:
+        _del_key(db, sport, m1, m2)  # insufficient data = no measurement exists; drop any stale record
         return None
     xs = [a for a, _ in pairs]; ys = [b for _, b in pairs]
     mx = sum(xs) / n; my = sum(ys) / n
     vx = sum((a - mx) ** 2 for a in xs); vy = sum((b - my) ** 2 for b in ys)
     if vx <= 0 or vy <= 0:
+        _del_key(db, sport, m1, m2)
         return None
     cov = sum((a - mx) * (b - my) for a, b in pairs)
     rho = max(-1.0, min(1.0, cov / math.sqrt(vx * vy)))
     try:
         from .. import db as _dbmod
         _dbmod.meta_set(db, f"rho_move:{sport}:{m1}:{m2}",
-                        json.dumps({"rho": round(rho, 4), "n": n, "days_back": days_back, "sport": sport}))
+                        json.dumps({"rho": round(rho, 4), "n": n, "days_back": days_back, "sport": sport,
+                                    "written_ts": datetime.now(timezone.utc).timestamp()}))
     except Exception:
         pass
     return (rho, n)

@@ -1776,13 +1776,13 @@ def test_empirical_market_rho_canonical_outcome_and_consumer_override():
     # n=200, rho~0.6: CI ~[0.51, 0.68] excludes prior 0.35 -> measured wins
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == round(res[0], 4)
     # negative measured with big n -> max(0, rho) = 0, not abs
-    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": -0.9, "n": 400, "days_back": 30, "sport": "x"}))
+    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": -0.9, "n": 400, "days_back": 30, "sport": "x", "written_ts": __import__("time").time()}))
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.0
     # small n, CI includes prior -> prior wins
-    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": 0.46, "n": 20, "days_back": 30, "sport": "x"}))
+    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": 0.46, "n": 20, "days_back": 30, "sport": "x", "written_ts": __import__("time").time()}))
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.35
     # strong measured with big n -> wins
-    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "x"}))
+    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "x", "written_ts": __import__("time").time()}))
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.8
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="y") == 0.35  # sport mismatch
     assert om.market_pair_correlation("spreads", "totals") == 0.35  # no db -> prior
@@ -1835,11 +1835,11 @@ def test_market_pair_correlation_positive_measured_overrides_prior():
     dbmod.init_schema(db)
     # prior for spreads~totals is 0.35
     # CI gate: measured rho must EXCLUDE the prior (0.35) at 95% to override
-    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "s"}))
+    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "s", "written_ts": __import__("time").time()}))
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.8  # CI [~0.72,0.86] excludes 0.35
-    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.46, "n": 20, "days_back": 30, "sport": "s"}))
+    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.46, "n": 20, "days_back": 30, "sport": "s", "written_ts": __import__("time").time()}))
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.35  # CI [0.02,0.75] includes 0.35 -> prior
-    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": -0.9, "n": 400, "days_back": 30, "sport": "s"}))
+    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": -0.9, "n": 400, "days_back": 30, "sport": "s", "written_ts": __import__("time").time()}))
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.0  # max(0, rho), never abs
     os.unlink(path)
 
@@ -1880,4 +1880,42 @@ def test_empirical_market_rho_keeps_zero_crossing_and_skips_empty_outcome():
     db.commit()
     res = empirical_market_rho(db, "spreads", "totals", sport="x")
     assert res is not None and res[1] == 11, f"all 11 events incl. the zero-crossing PK game must be counted, got {res}"
+    os.unlink(path)
+
+
+def test_rho_move_freshness_and_deletion():
+    """2026-12-04: a stale rho_move record must NOT be ingested (7-day freshness gate), and a
+    thin/failed measurement must meta_delete its key so no stale value survives. Also pins that
+    the fabricated records from the malformed-SQL run (identical n=416 under many sport keys)
+    are refused."""
+    import sqlite3, tempfile, os, json, time
+    from statscout.engine import odds_math as om
+    from statscout.engine.calibrate import empirical_market_rho
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    # stale record (written 30 days ago) with a CI-excluding rho -> must fall back to prior
+    dbmod.meta_set(db, "rho_move:s:spreads:totals",
+                   json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "s", "written_ts": time.time() - 30 * 86400}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.35
+    # fresh record -> measured wins
+    dbmod.meta_set(db, "rho_move:s:spreads:totals",
+                   json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "s", "written_ts": time.time()}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.8
+    # thin measurement deletes the key: put a record, then run estimator with <10 events -> key gone
+    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.8, "n": 400, "sport": "s"}))
+    _now = time.time()
+    for i in range(3):  # only 3 events -> n < 10 -> None + delete
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (f"t{i}", "s", "b", "spreads", "A", -110, -3.0, _now - 100))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (f"t{i}", "s", "b", "spreads", "A", -110, -2.0, _now))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (f"t{i}", "s", "b", "totals", "Over", -110, 220.0, _now - 100))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (f"t{i}", "s", "b", "totals", "Over", -110, 221.0, _now))
+    db.commit()
+    assert empirical_market_rho(db, "spreads", "totals", sport="s") is None
+    assert dbmod.meta_get(db, "rho_move:s:spreads:totals") is None, "thin measurement must delete the stale key"
     os.unlink(path)

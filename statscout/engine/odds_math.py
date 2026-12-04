@@ -1,4 +1,5 @@
 import math
+import time
 
 # ---------- odds conversion (float-64 throughout; round only at output) ----------
 
@@ -217,7 +218,8 @@ def market_pair_correlation(m1: str, m2: str, db=None, sport: str = "") -> float
             if raw:
                 rec = _json.loads(raw)  # meta stores str(value); must json.loads the blob
                 if (isinstance(rec, dict) and rec.get("n", 0) >= 10 and rec.get("rho") is not None
-                        and rec.get("sport", sport) == sport):
+                        and rec.get("sport", sport) == sport
+                        and time.time() - float(rec.get("written_ts") or 0) < 7 * 86400):  # freshness: refuse stale measurements
                     rho_m, n = float(rec["rho"]), int(rec["n"])
                     # Fisher-z 95% CI: the measurement must EXCLUDE the prior to override it —
                     # otherwise the sample is too thin to beat the structural prior and we keep it.
