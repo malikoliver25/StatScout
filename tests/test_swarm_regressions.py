@@ -1303,3 +1303,25 @@ def test_run_entrypoint_names_bound():
                           "_player_last5", "_team_history", "match_espn_event") if n in src}
     missing = [n for n in called if not hasattr(m, n)]
     assert not missing, f"run() calls names not bound at import: {missing}"
+
+
+def test_score_slate_totals_no_nameerror():
+    """2026-12-04: score_slate's totals branch read `open_point` (score.py) without defining it
+    in that scope — NameError crashed every run that reached a totals side. Pin: a totals side
+    with a point must score without raising."""
+    import sqlite3, tempfile, os
+    from statscout.engine import score as S
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    from statscout import db as dbmod
+    dbmod.init_schema(db)
+    ev = {"id": "e1", "sport": "basketball_nba",
+          "sides": [{"market": "totals", "name": "Over", "side_team": "Over", "price": -110, "point": 220.5}],
+          "_devigged": {}, "_raw_keys": set()}
+    game_ctx = {"teams": "A vs B", "ratings": {"A": 105.0, "B": 100.0}, "rating_name_map": {"A": "A", "B": "B"},
+                "pace_by_team": {"A": 102.0, "B": 98.0}}
+    # score_slate expects events as dicts with a per-event game payload merged by callers; pass the
+    # minimal shape main.py builds and ensure no NameError on the totals path.
+    out = S.score_slate([ev], {}, {"h2h": 1.0, "totals": 1.0}, db=db)
+    os.unlink(path)
+    assert isinstance(out, list)

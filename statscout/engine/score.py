@@ -65,6 +65,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # category 1 matchup: style clash etc.; if team ratings are cached, derive a 0-1 matchup score
     base = game.get("matchup", 0.5)
     _pre_stack = base  # snapshot BEFORE any additive adjustment — the clamp below applies to the delta only
+    _hard = False  # 2026-12-04: set True by the prop own-injury hard-zero; bypasses the stack clamp
+    pstats, stat_key, pt, side = {}, "", None, ""  # defined for real inside the prop branch; neutral defaults for game picks
+    _pp = str(game.get("prop_player") or "")  # prop_player as str; game picks -> "" so .lower() never crashes
     # player props: baseline = player's season average vs the prop line — the only real
     # signal available for props (watchlist game dicts carry no matchup/context data)
     if game.get("prop_player"):  # watchlist props AND live in-play player props
@@ -85,6 +88,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                     "batter_hits": "HITS", "batter_total_bases": "TB", "batter_home_runs": "HR",
                     "batter_hits_runs_rbis": "HITS", "pitcher_strikeouts": "K",
                     "player_goal_scorer_anytime": "SOCCER_GOALS", "player_first_goal_scorer": "SOCCER_GOALS",
+                    # 2026-12-03: soccer prop markets verified valid on the Odds API event endpoint.
+                    # player_shots/player_shots_on_target -> SHOTS (season rate, espn.py), player_fouls ->
+                    # FOULS, player_to_receive_card -> CARDS (Yes/No market, Poisson-eligible at 0.5 lines).
+                    "player_shots": "SHOTS", "player_shots_on_target": "SOT",
+                    "player_fouls": "FOULS", "player_to_receive_card": "CARDS",
                     "points": "PTS", "rebounds": "REB", "assists": "AST", "receptions": "REC"}.get(base_mkt, "")
         avg = pstats.get(stat_key) if stat_key else None
         pt = game.get("point")
@@ -103,8 +111,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 # if the line implies heavy minutes (high counting line) but player's MIN is low,
                 # the line is likely set for a starter — scale down expectation
                 league_typical_min = 30.0
-                if pmin < 20 and pt and pt >= 15 and stat_key == "PTS":
-                    diff *= max(0.3, pmin / league_typical_min)
+                if pmin < 20 and pt and pt > (avg or 0) and stat_key in ("PTS", "REB", "AST", "REC"):
+                    # 2026-12-04: line above season avg on a bench player = line set for a starter
+                    # (Bitadze O6.5 REB at 13.1 MIN, avg 4.6 -> lost). Was PTS-only with pt>=15.
+                    _cap = 15.0 if stat_key == "PTS" else max(4.0, (avg or 0) * 1.5)
+                    if pt >= _cap or stat_key != "PTS":
+                        diff *= max(0.3, pmin / league_typical_min)
                 # reverse case (Nov 30 Fears: 37 MIN in a high-scoring game, line set off his season
                 # average — the market underprices starters in pace-up games): bump expectation for
                 # high-minute players on counting stats
@@ -112,243 +124,268 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                     diff = diff * 1.0 + max(0.0, (pmin - 32.0) / 32.0) * 3.0  # +up to +3 PTS-equivalent at 64 MIN
             base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * sign
             # 2026-12-03: Vegas game total -> expected game volume. A high-total game inflates
-            # counting-stat overs; a low-total game suppresses them. game_total is attached at
-            # main.py:1876 but was never read here.
-            _gt = game.get("game_total")
-            if _gt and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS", "PASS_YDS"):
-                base += 0.05 * max(-1.0, min(1.0, (float(_gt) - 220.0) / 20.0)) * (1 if side == "over" else -1)  # 240 total -> +0.05 over, 200 -> -0.05
-            # 2026-12-03: pregame blowout/game-script for NBA (the Dec 2 Bridges loss: -12 favorite's
-            # starter sat in Q4 of a 116-101 game). Big favorite -> expected garbage-time minutes ->
-            # haircut overs on high-minute starters; big dog -> chase script -> bump overs.
-            if sport == "basketball_nba" or sport == "basketball_wnba" or sport == "basketball_ncaab":
-                _gs2 = game.get("game_spread")
-                if _gs2 is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
-                    _pt2 = _normalize_team(game.get("prop_team") or "")
-                    _home_n = _normalize_team(str(game.get("home_team") or ""))
-                    _fav = float(_gs2)  # negative = home favored
-                    _team_fav = (_fav if _pt2 == _home_n else -_fav)  # this prop's team spread (neg = fav)
-                    if _team_fav <= -10:  # big favorite: starter minutes risk in Q4
-                        base -= 0.05 * max(0.0, min(1.0, (-_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
-                    elif _team_fav >= 10:  # big dog: chase script, more possessions/usage
-                        base += 0.04 * max(0.0, min(1.0, (_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
-            # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
-            _usg = pstats.get("usage")
-            if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
-                base += 0.05 * max(-1.0, min(1.0, (_usg - 0.20) / 0.10)) * (1 if side == "over" else -1)  # usg 0.30 -> +0.05 over
-            # NFL: target share — TGT/game vs the REC line directly (a 9-target WR on a 6.5 line
-            # is a strong over; the market prices yards more than volume)
-            _tgt = pstats.get("TGT")
-            if _tgt and stat_key == "REC" and pt is not None and side in ("over", "under"):
-                base += 0.10 * max(-1.0, min(1.0, (_tgt - pt) / 3.0)) * (1 if side == "over" else -1)
-            # NFL red-zone share: RZ_TD/game is the sharpest anytime-TD signal — a goal-line back
-            # with 0.3 RZ TDs/game is a strong anytime-TD play even on a modest target count
-            _rztd = pstats.get("RZ_TD")
-            if _rztd and stat_key == "TD" and side in ("over", "under", "o/u"):
-                base += 0.12 * max(-1.0, min(1.0, (_rztd - 0.15) / 0.25)) * (1 if side in ("over", "o/u") else -1)  # 0.4 RZ TD/g -> +0.12
-        # MLB Baseball Savant: xwOBA vs league avg drives HITS/TB; barrel% drives HR; K% drives pitcher Ks
-        _xw = pstats.get("xwoba")
-        if _xw and stat_key in ("HITS", "TB") and pt is not None and side in ("over", "under"):
-            base += 0.08 * max(-1.0, min(1.0, (_xw - 0.320) / 0.06)) * (1 if side == "over" else -1)  # .350 xwOBA -> +0.04
-        # MLB lineup spot: leadoff/2-hole bat ~0.5-0.7 more PA/game than 8/9 — dominant for HITS/TB
-        _spot = pstats.get("LINEUP_SPOT")
-        if _spot and stat_key in ("HITS", "TB") and side in ("over", "under"):
-            base += 0.08 * max(-1.0, min(1.0, (5.0 - _spot) / 4.0)) * (1 if side == "over" else -1)  # spot 1 -> +0.08, spot 9 -> -0.08
-        _brl = pstats.get("barrel_pct")
-        if _brl and stat_key == "HR" and pt is not None and side in ("over", "under"):
-            base += 0.10 * max(-1.0, min(1.0, (_brl - 8.0) / 10.0)) * (1 if side == "over" else -1)  # 18% barrel -> +0.10
-        _kp = pstats.get("k_pct")
-        if _kp and stat_key == "K" and pt is not None and side in ("over", "under"):
-            base += 0.08 * max(-1.0, min(1.0, (_kp - 24.0) / 8.0)) * (1 if side == "over" else -1)  # 32% K -> +0.08
-        # soccer: xG/game vs the goal-scorer market's implied prob — high-xG forward = sharper anytime goal
-        _xg = pstats.get("XG")
-        if _xg and stat_key == "SOCCER_GOALS" and side in ("over", "under", "o/u"):
-            # anytime-goal scorer markets price ~P(score) directly; xG/game of 0.5+ is an elite rate
-            base += 0.10 * max(-1.0, min(1.0, (_xg - 0.30) / 0.30)) * (1 if side in ("over", "o/u") else -1)
-        # NFL game script: heavy favorite (-7+) tends run-heavy (RB volume up, pass volume down);
-        # big underdog (+7+) is forced to pass — QB/WR volume up, RB down. Uses the event's main spread.
-        _gs = game.get("game_spread")
-        if _gs is not None and stat_key in ("REC", "TD", "RUSH_YDS", "PASS_YDS", "RUSH_ATT"):
-            _fav = -float(_gs)  # home perspective; prop team side resolved below
-            _pt = _normalize_team(game.get("prop_team") or str(game.get("teams", "")).split(" vs ")[0])
-            _is_home = _pt == _normalize_team(str(game.get("home_team") or ""))
-            if _is_home:
-                _script = -_fav  # home fav (spread<0) -> run script for home
-            else:
-                _script = _fav
-            _dir = 1 if stat_key in ("REC", "TD", "PASS_YDS") else -1  # pass-heavy helps pass props, hurts RB
-            base += 0.05 * max(-1.0, min(1.0, _script / 7.0)) * _dir * (1 if side == "over" else -1)
-        # high-variance markets (STL/BLK/3PM): model baseline is less reliable — shrink toward 0.5
-        if stat_key in ("STL", "BLK", "3PM"):
-            base -= (base - 0.5) * 0.3  # shrink 30% toward even-money
-        # weather on props: wind kills passing volume (NFL) and long kicks; cold shrinks ball props (NFL/MLB)
-        _wx = game.get("weather") or {}
-        _wind = _wx.get("wind_mph")
-        if _wind is not None and sport in ("americanfootball_nfl", "americanfootball_ncaaf") and stat_key in ("PASS_YDS", "REC", "REC_YDS", "TD"):
-            if _wind >= 15:
-                base -= 0.06 * (1 if side == "over" else -1)
-            elif _wind >= 10:
-                base -= 0.03 * (1 if side == "over" else -1)
-        _temp = _wx.get("temp")
-        if _temp is not None and _temp < 32 and stat_key in ("REC_YDS", "PASS_YDS", "RUSH_YDS", "HITS", "TB") and sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
-            base -= 0.03 * (1 if side == "over" else -1)  # frozen ball = fewer yards/hits
-        # NHL: per-60 rate vs line (skater stats from api.nhle.com carry TOI + rates)
-        _toi = pstats.get("TOI")
-        if _toi and avg is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "PTS"):
-            _per60 = avg * 60.0 / max(_toi, 1.0)
-            _line_per60 = pt * 60.0 / max(_toi, 1.0)
-            base += 0.08 * max(-1.0, min(1.0, (_per60 - _line_per60) / 2.0)) * (1 if side == "over" else -1)
-        # rest into the prop: back-to-back (0 rest) drags counting stats, 3+ days fresh helps
-        _teams_s = str(game.get("teams", ""))
-        _pt_team = game.get("prop_team") or _teams_s.split(" vs ")[0].strip()
-        _rd = game.get("rest_home_team") if _normalize_team(_pt_team) == _normalize_team(str(game.get("home_team") or "")) else game.get("rest_away_team")
-        if _rd is not None and pt is not None and side in ("over", "under") and stat_key:
-            if _rd == 0:
-                base -= 0.04 * (1 if side == "over" else -1)
-            elif _rd >= 3:
-                base += 0.03 * (1 if side == "over" else -1)
-        # 2026-12-03: schedule density for the prop's team (3-in-4 = fatigue). Attached at
-        # main.py:1886 but unreachable via side_role on prop sides — read directly like rest above.
-        _dn = game.get("density_home_team") if _normalize_team(_pt_team) == _normalize_team(str(game.get("home_team") or "")) else game.get("density_away_team")
-        if _dn is not None and _dn >= 3 and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
+            # 2026-12-03: Poisson P(X>=1) for 0.5-line Over props (anytime goal scorer, O0.5
+            # assists/rebounds). The avg-vs-line term above is a magnitude nudge around 0.5, not
+            # a probability — for a 0.5 line the correct Over prob is 1-exp(-lambda) with
+            # lambda = season per-game rate. Ground truth: 12 soccer prop losses (ids 6-17)
+            # all had true P(>=1) = 0.00-0.49 vs market breakeven 0.25-0.39, shipped at mp 0.518.
+            if side in ("over", "o/u") and pt is not None and 0.4 <= float(pt) <= 0.6 and avg is not None and stat_key in ("PTS", "AST", "REB", "GOALS", "SOCCER_GOALS", "SHOTS", "SOT", "FOULS"):
+                import math as _m
+                _lam = max(0.0, float(avg))
+                base = 1.0 - _m.exp(-_lam)  # true Over-0.5 probability, replaces the flat ~0.5 base
+        # 2026-12-03: Yes/No markets (card, anytime goalscorer) — Poisson P(>=1) on the Yes side,
+        # which has point=NULL and never enters the over/under branch above.
+        # 2026-12-04: SOCCER_GOALS added — ids 6-10 shipped at flat ~0.5 because this sat inside
+        # the pt-is-not-None guard. Dedented so Yes props always get the Poisson base.
+        if side == "yes" and avg is not None and stat_key in ("CARDS", "SOCCER_GOALS"):
+            import math as _m2
+            base = 1.0 - _m2.exp(-max(0.0, float(avg)))
+        # 2026-12-04: Poisson overrides REPLACE the base — re-snapshot so the ±0.20 stack clamp
+        # at the bottom doesn't clip them (3.0-lambda card prop 0.95 -> 0.70).
+        _pre_stack = base
+        # counting-stat overs; a low-total game suppresses them. game_total is attached at
+        # main.py:1876 but was never read here.
+        _gt = game.get("game_total")
+        if _gt and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS", "PASS_YDS"):
+            base += 0.05 * max(-1.0, min(1.0, (float(_gt) - 220.0) / 20.0)) * (1 if side == "over" else -1)  # 240 total -> +0.05 over, 200 -> -0.05
+        # 2026-12-03: pregame blowout/game-script for NBA (the Dec 2 Bridges loss: -12 favorite's
+        # starter sat in Q4 of a 116-101 game). Big favorite -> expected garbage-time minutes ->
+        # haircut overs on high-minute starters; big dog -> chase script -> bump overs.
+        if sport == "basketball_nba" or sport == "basketball_wnba" or sport == "basketball_ncaab":
+            _gs2 = game.get("game_spread")
+            if _gs2 is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
+                _pt2 = _normalize_team(game.get("prop_team") or "")
+                _home_n = _normalize_team(str(game.get("home_team") or ""))
+                _fav = float(_gs2)  # negative = home favored
+                _team_fav = (_fav if _pt2 == _home_n else -_fav)  # this prop's team spread (neg = fav)
+                if _team_fav <= -10:  # big favorite: starter minutes risk in Q4
+                    base -= 0.05 * max(0.0, min(1.0, (-_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
+                elif _team_fav >= 10:  # big dog: chase script, more possessions/usage
+                    base += 0.04 * max(0.0, min(1.0, (_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
+        # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
+        _usg = pstats.get("usage")
+        if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
+            base += 0.05 * max(-1.0, min(1.0, (_usg - 0.20) / 0.10)) * (1 if side == "over" else -1)  # usg 0.30 -> +0.05 over
+        # NFL: target share — TGT/game vs the REC line directly (a 9-target WR on a 6.5 line
+        # is a strong over; the market prices yards more than volume)
+        _tgt = pstats.get("TGT")
+        if _tgt and stat_key == "REC" and pt is not None and side in ("over", "under"):
+            base += 0.10 * max(-1.0, min(1.0, (_tgt - pt) / 3.0)) * (1 if side == "over" else -1)
+        # NFL red-zone share: RZ_TD/game is the sharpest anytime-TD signal — a goal-line back
+        # with 0.3 RZ TDs/game is a strong anytime-TD play even on a modest target count
+        _rztd = pstats.get("RZ_TD")
+        if _rztd and stat_key == "TD" and side in ("over", "under", "o/u"):
+            base += 0.12 * max(-1.0, min(1.0, (_rztd - 0.15) / 0.25)) * (1 if side in ("over", "o/u") else -1)  # 0.4 RZ TD/g -> +0.12
+    # MLB Baseball Savant: xwOBA vs league avg drives HITS/TB; barrel% drives HR; K% drives pitcher Ks
+    _xw = pstats.get("xwoba")
+    if _xw and stat_key in ("HITS", "TB") and pt is not None and side in ("over", "under"):
+        base += 0.08 * max(-1.0, min(1.0, (_xw - 0.320) / 0.06)) * (1 if side == "over" else -1)  # .350 xwOBA -> +0.04
+    # MLB lineup spot: leadoff/2-hole bat ~0.5-0.7 more PA/game than 8/9 — dominant for HITS/TB
+    _spot = pstats.get("LINEUP_SPOT")
+    if _spot and stat_key in ("HITS", "TB") and side in ("over", "under"):
+        base += 0.08 * max(-1.0, min(1.0, (5.0 - _spot) / 4.0)) * (1 if side == "over" else -1)  # spot 1 -> +0.08, spot 9 -> -0.08
+    _brl = pstats.get("barrel_pct")
+    if _brl and stat_key == "HR" and pt is not None and side in ("over", "under"):
+        base += 0.10 * max(-1.0, min(1.0, (_brl - 8.0) / 10.0)) * (1 if side == "over" else -1)  # 18% barrel -> +0.10
+    _kp = pstats.get("k_pct")
+    if _kp and stat_key == "K" and pt is not None and side in ("over", "under"):
+        base += 0.08 * max(-1.0, min(1.0, (_kp - 24.0) / 8.0)) * (1 if side == "over" else -1)  # 32% K -> +0.08
+    # soccer: xG/game vs the goal-scorer market's implied prob — high-xG forward = sharper anytime goal
+    _xg = pstats.get("XG")
+    if _xg and stat_key == "SOCCER_GOALS" and side in ("over", "under", "o/u"):
+        # anytime-goal scorer markets price ~P(score) directly; xG/game of 0.5+ is an elite rate
+        base += 0.10 * max(-1.0, min(1.0, (_xg - 0.30) / 0.30)) * (1 if side in ("over", "o/u") else -1)
+    # NFL game script: heavy favorite (-7+) tends run-heavy (RB volume up, pass volume down);
+    # big underdog (+7+) is forced to pass — QB/WR volume up, RB down. Uses the event's main spread.
+    _gs = game.get("game_spread")
+    if _gs is not None and stat_key in ("REC", "TD", "RUSH_YDS", "PASS_YDS", "RUSH_ATT"):
+        _fav = -float(_gs)  # home perspective; prop team side resolved below
+        _pt = _normalize_team(game.get("prop_team") or str(game.get("teams", "")).split(" vs ")[0])
+        _is_home = _pt == _normalize_team(str(game.get("home_team") or ""))
+        if _is_home:
+            _script = -_fav  # home fav (spread<0) -> run script for home
+        else:
+            _script = _fav
+        _dir = 1 if stat_key in ("REC", "TD", "PASS_YDS") else -1  # pass-heavy helps pass props, hurts RB
+        base += 0.05 * max(-1.0, min(1.0, _script / 7.0)) * _dir * (1 if side == "over" else -1)
+    # high-variance markets (STL/BLK/3PM): model baseline is less reliable — shrink toward 0.5
+    if stat_key in ("STL", "BLK", "3PM"):
+        base -= (base - 0.5) * 0.3  # shrink 30% toward even-money
+    # weather on props: wind kills passing volume (NFL) and long kicks; cold shrinks ball props (NFL/MLB)
+    _wx = game.get("weather") or {}
+    _wind = _wx.get("wind_mph")
+    if _wind is not None and sport in ("americanfootball_nfl", "americanfootball_ncaaf") and stat_key in ("PASS_YDS", "REC", "REC_YDS", "TD"):
+        if _wind >= 15:
+            base -= 0.06 * (1 if side == "over" else -1)
+        elif _wind >= 10:
+            base -= 0.03 * (1 if side == "over" else -1)
+    _temp = _wx.get("temp")
+    if _temp is not None and _temp < 32 and stat_key in ("REC_YDS", "PASS_YDS", "RUSH_YDS", "HITS", "TB") and sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
+        base -= 0.03 * (1 if side == "over" else -1)  # frozen ball = fewer yards/hits
+    # NHL: per-60 rate vs line (skater stats from api.nhle.com carry TOI + rates)
+    _toi = pstats.get("TOI")
+    if _toi and avg is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "PTS"):
+        _per60 = avg * 60.0 / max(_toi, 1.0)
+        _line_per60 = pt * 60.0 / max(_toi, 1.0)
+        base += 0.08 * max(-1.0, min(1.0, (_per60 - _line_per60) / 2.0)) * (1 if side == "over" else -1)
+    # rest into the prop: back-to-back (0 rest) drags counting stats, 3+ days fresh helps
+    _teams_s = str(game.get("teams", ""))
+    _pt_team = game.get("prop_team") or _teams_s.split(" vs ")[0].strip()
+    _rd = game.get("rest_home_team") if _normalize_team(_pt_team) == _normalize_team(str(game.get("home_team") or "")) else game.get("rest_away_team")
+    if _rd is not None and pt is not None and side in ("over", "under") and stat_key:
+        if _rd == 0:
             base -= 0.04 * (1 if side == "over" else -1)
-        # last-5-games form vs season average (heater/slump): blend 60% season + 40% last5
-        last5 = (game.get("player_last5") or {}).get(game.get("prop_player", "").lower()) or {}
-        l5 = last5.get(stat_key) if stat_key else None
-        if l5 is not None and avg is not None and pt is not None and side in ("over", "under") and last5.get("games", 0) >= 3:
-            blended = 0.6 * avg + 0.4 * l5
-            diff = blended - pt
-            base += 0.10 * max(-1.0, min(1.0, diff / 3.0)) * (1 if side == "over" else -1)
-        # 2026-12-03: minutes/role trend — last-5 MIN vs season MIN. A usage jump (trade, teammate
-        # out, coach change) lifts counting-stat overs; a role cut suppresses them. Data already in
-        # player_last5, previously unused for MIN.
-        l5min = last5.get("MIN") if last5 else None
-        if l5min is not None and pmin and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS") and last5.get("games", 0) >= 3:
-            _min_ratio = l5min / max(pmin, 1.0)
-            if _min_ratio > 1.15:      # +15% minutes trend -> more opportunities
-                base += 0.05 * min(1.0, (_min_ratio - 1.15) / 0.3) * (1 if side == "over" else -1)
-            elif _min_ratio < 0.85:    # -15% -> role shrinking
-                base -= 0.05 * min(1.0, (0.85 - _min_ratio) / 0.3) * (1 if side == "over" else -1)
-        # opponent defense vs the prop's stat: a bad defensive team (def_rating > 1.0) inflates
-        # scoring props; a good one suppresses them. Approximated via scoring rate (PTS) since
-        # per-position defense isn't available on free tiers.
-        _opp = _normalize_team(opp) if (opp := game.get("opponent") or "") else ""
-        _opp_hist = ((game.get("team_history") or {}).get(_opp) or (game.get("team_history") or {}).get(opp) or {})
-        dr = _opp_hist.get("def_rating")
-        if dr is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):
-            # dr 0.9 = good defense, 1.1 = bad; shift ±0.05 at the extremes
-            base += 0.05 * max(-1.0, min(1.0, (dr - 1.0) * 5.0)) * (1 if side == "over" else -1)
-        # 2026-12-03: per-position defense (G/F/C) from ESPN boxscores — sharper than all-position
-        # def_rating. Ratio of opponent's allowed stat at the player's position vs league average.
-        _pd = game.get("pos_def") or {}
-        _league = _pd.get("_league") or {}
-        if _opp and _league and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
-            _ppos = ((pstats.get("_pos") or "")[:1].upper()) or "F"
-            if _ppos not in ("G", "F", "C"):
-                _ppos = "F"
-            _opp_slot = (_pd.get(_opp) or {}).get(_ppos) or {}
-            _lg_slot = _league.get(_ppos) or {}
-            _a, _l = _opp_slot.get(stat_key), _lg_slot.get(stat_key)
-            if _a is not None and _l and _l > 0:
-                _ratio = _a / _l
-                base += 0.05 * max(-1.0, min(1.0, (_ratio - 1.0) * 5.0)) * (1 if side == "over" else -1)
-        # hockey goalie matchup: opponent's pts_against vs league avg — a weak opposing goalie
-        # inflates shooter props (SHOTS/GOALS) and goalie-over/under accordingly
-        _pa = _opp_hist.get("pts_against")
-        if _pa is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "SAVES"):
-            base += 0.05 * max(-1.0, min(1.0, (_pa - 3.0) / 1.5)) * (1 if side == "over" else -1)  # NHL avg ~3.0 GA
-        # teammate-out impact: if a starter on the prop's team is Out/IR, the usage shifts to this
-        # player — bump the over side; if THIS player is out, the prop is void/moot (drop upstream)
-        _team_norms = {_normalize_team(t) for t in str(game.get("teams", "")).split(" vs ") if t}
-        team_flags = [f for f in (ctx.get("injury_flags") or []) if _team_norms and _normalize_team(f.split(":")[0]) in _team_norms]
-        if team_flags and pt is not None and side in ("over", "under"):
-            out_w = sum(1 for f in team_flags if any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")))
-            if out_w > 0:
-                base += 0.04 * out_w * (1 if side == "over" else -1)  # capped by final clamp
-        # ponytail: the prop branch previously ignored most of ctx; wire it all in here.
-        # 1) own injury status — prop voids at zero minutes; hard-zero the prob (upstream filter
-        #    also drops these, this is the model-side backstop)
-        _me = _normalize_team(game.get("prop_player", ""))
-        if _me and any(_me in _normalize_team(f.split(":")[-1]) and any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")) for f in (ctx.get("injury_flags") or [])):
-            base = 0.0 if side == "over" else 1.0
-        # 2026-12-03: injury shortComment nuance — "minutes capped/limit" on a playable status
-        # (DTD/Q/GTD) means reduced volume even when the player suits up; shave the over side.
-        _raw = ctx.get("injuries_raw") or []
-        for _ri in _raw:
-            if _me and _normalize_team(_ri.get("athlete", "")) == _me:
-                _sh = str(_ri.get("short", "")).lower()
-                if any(k in _sh for k in ("minutes cap", "minute cap", "capped at", "limit of", "under ", "no more than", "will be limited", "on a minutes")):
-                    base -= 0.05 * (1 if side == "over" else -1)
-                break
-        # 2026-12-03: RotoWire expected starters / may-not-play (second source besides ESPN injuries).
-        # Confirmed starter -> full minutes expected -> bump counting-stat overs; may-not-play -> drop.
-        _es = (ctx.get("expected_starters") or {}).get(_me) if _me else None
-        if _es and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
-            if _es.get("starter"):
-                base += 0.03 * (1 if side == "over" else -1)
-            else:
-                _st = str(_es.get("status") or "").lower()
-                if any(k in _st for k in ("out", "very unlikely", "doubtful")):
-                    base -= 0.08 * (1 if side == "over" else -1)
-                elif any(k in _st for k in ("ques", "uncertain", "50", "75")):
-                    base -= 0.04 * (1 if side == "over" else -1)
-        # 2) game-log variance: a high-variance scorer (big stddev) makes unders riskier — the line
-        #    prices the mean, not the tail. Scale by stddev/avg.
-        _gl = (game.get("player_gamelog") or {}).get(game.get("prop_player", "").lower()) or {}
-        _std = _gl.get("std_" + stat_key) if stat_key else None
-        if _std and avg and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC"):
-            cv = _std / max(avg, 1e-6)  # coefficient of variation
-            base -= 0.05 * max(-1.0, min(1.0, (cv - 0.35) * 3.0)) * (1 if side == "under" else -1)  # high-variance -> under prob down
-        # 3) teammate usage vacuum: base bump per teammate out, PLUS measured per-pair absence
-        #    deltas — if this player historically scores +4 PTS without teammate T and T is Out,
-        #    add that delta (scaled to a prob shift). This is the sharpest prop edge available.
-        _abs = (game.get("absence_delta") or {}).get(game.get("prop_player", "").lower()) or {}
-        _vac = 0.0
-        for f in team_flags:
-            _tm = _normalize_team(f.split(":")[-1].split("(")[0].strip())
-            _vac += 0.02
-            _d = (_abs.get(_tm) or {}).get(stat_key) or {}
-            _delta = _d.get("delta")
-            if _delta and side in ("over", "under") and stat_key:
-                _scale = {"PTS": 4.0, "REB": 3.0, "AST": 3.0, "REC": 2.0, "TD": 0.5, "GOALS": 0.5, "SHOTS": 3.0}.get(stat_key, 3.0)
-                _vac += 0.03 * max(-1.0, min(1.0, _delta / _scale))  # e.g. +4 PTS absence bump -> +0.03 prob
-        if _vac:
-            base += min(_vac, 0.12) * (1 if side == "over" else -1)
-        # 4) opponent pace (basketball): faster game = more possessions = higher counting stats
-        _pace = _opp_hist.get("pace")
-        if _pace is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):
-            base += 0.04 * max(-1.0, min(1.0, (_pace - 100.0) / 10.0)) * (1 if side == "over" else -1)
-        # 5) news sentiment on the player's team: negative headlines (injury/controversy) -> slight down
-        _nh = [n for n in (ctx.get("news_hits") or []) if _me and _me in _normalize_team(str(n[0]))]
-        if _nh:
-            _neg = sum(2 if kind == "out_late" else 1 for _, kind, _ in _nh if kind in ("out", "out_late", "injury", "trade", "controversy"))
-            if _neg:
-                base -= 0.03 * min(_neg, 4) * (1 if side == "over" else -1)
-            # script news (run-heavy, bell-cow, up-tempo): volume props lean over
-            _scr = sum(1 for _, kind, _ in _nh if kind == "script")
-            if _scr and stat_key in ("PTS", "REC", "RUSH_YDS", "REC_YDS", "SHOTS", "GOALS"):
-                base += 0.03 * min(_scr, 2) * (1 if side == "over" else -1)
-        # public fade on props: prop public % is keyed by side ("Over"/"Under") — if >=75% of
-        # tickets are on the OTHER side and our point hasn't moved, the sharp side is ours
-        _ppmap = (ctx.get("public_betting_pct") or {}).get(game.get("event_id")) or {}
-        _pside = "Over" if side == "over" else ("Under" if side == "under" else "")
-        if _pside and _ppmap.get(_pside) is not None:
-            _pub = _ppmap[_pside]
-            if _pub <= 0.25:
-                base += 0.04 * (1 if side == "over" else -1)  # we're on the unpopular side = potential value
-            elif _pub >= 0.75:
-                base -= 0.04 * (1 if side == "over" else -1)  # fading the crowd
-        # live in-play props: adjust by the player's CURRENT game stat vs the line, weighted by
-        # how much of the game is left (a 0 with 2 minutes left in Q4 is a real signal, not noise)
-        live = (game.get("live_stats") or {}).get(game.get("prop_player", "").lower())
-        if live and pt is not None and side in ("over", "under"):
-            cur = live.get(stat_key) if stat_key else None
-            frac_left = live.get("frac_left")  # 1.0 at tip, 0.0 at end
-            if cur is not None and frac_left is not None and frac_left > 0.05:
-                # remaining-need rate: (line - current) / fraction left = pace needed to hit
-                need = (pt - cur) / frac_left
-                # scale by how much of the game remains and how far current is from the line
-                w = min(1.0, frac_left) * 0.20
-                base += w * max(-1.0, min(1.0, -need / 3.0)) * (1 if side == "over" else -1)
+        elif _rd >= 3:
+            base += 0.03 * (1 if side == "over" else -1)
+    # 2026-12-03: schedule density for the prop's team (3-in-4 = fatigue). Attached at
+    # main.py:1886 but unreachable via side_role on prop sides — read directly like rest above.
+    _dn = game.get("density_home_team") if _normalize_team(_pt_team) == _normalize_team(str(game.get("home_team") or "")) else game.get("density_away_team")
+    if _dn is not None and _dn >= 3 and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
+        base -= 0.04 * (1 if side == "over" else -1)
+    # last-5-games form vs season average (heater/slump): blend 60% season + 40% last5
+    last5 = (game.get("player_last5") or {}).get(_pp.lower()) or {}
+    l5 = last5.get(stat_key) if stat_key else None
+    if l5 is not None and avg is not None and pt is not None and side in ("over", "under") and last5.get("games", 0) >= 3:
+        blended = 0.6 * avg + 0.4 * l5
+        diff = blended - pt
+        base += 0.10 * max(-1.0, min(1.0, diff / 3.0)) * (1 if side == "over" else -1)
+    # 2026-12-03: minutes/role trend — last-5 MIN vs season MIN. A usage jump (trade, teammate
+    # out, coach change) lifts counting-stat overs; a role cut suppresses them. Data already in
+    # player_last5, previously unused for MIN.
+    l5min = last5.get("MIN") if last5 else None
+    if l5min is not None and pmin and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS") and last5.get("games", 0) >= 3:
+        _min_ratio = l5min / max(pmin, 1.0)
+        if _min_ratio > 1.15:      # +15% minutes trend -> more opportunities
+            base += 0.05 * min(1.0, (_min_ratio - 1.15) / 0.3) * (1 if side == "over" else -1)
+        elif _min_ratio < 0.85:    # -15% -> role shrinking
+            base -= 0.05 * min(1.0, (0.85 - _min_ratio) / 0.3) * (1 if side == "over" else -1)
+    # opponent defense vs the prop's stat: a bad defensive team (def_rating > 1.0) inflates
+    # scoring props; a good one suppresses them. Approximated via scoring rate (PTS) since
+    # per-position defense isn't available on free tiers.
+    _opp = _normalize_team(opp) if (opp := game.get("opponent") or "") else ""
+    _opp_hist = ((game.get("team_history") or {}).get(_opp) or (game.get("team_history") or {}).get(opp) or {})
+    dr = _opp_hist.get("def_rating")
+    if dr is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):
+        # dr 0.9 = good defense, 1.1 = bad; shift ±0.05 at the extremes
+        base += 0.05 * max(-1.0, min(1.0, (dr - 1.0) * 5.0)) * (1 if side == "over" else -1)
+    # 2026-12-03: per-position defense (G/F/C) from ESPN boxscores — sharper than all-position
+    # def_rating. Ratio of opponent's allowed stat at the player's position vs league average.
+    _pd = game.get("pos_def") or {}
+    _league = _pd.get("_league") or {}
+    if _opp and _league and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
+        _ppos = ((pstats.get("_pos") or "")[:1].upper()) or "F"
+        if _ppos not in ("G", "F", "C"):
+            _ppos = "F"
+        _opp_slot = (_pd.get(_opp) or {}).get(_ppos) or {}
+        _lg_slot = _league.get(_ppos) or {}
+        _a, _l = _opp_slot.get(stat_key), _lg_slot.get(stat_key)
+        if _a is not None and _l and _l > 0:
+            _ratio = _a / _l
+            base += 0.05 * max(-1.0, min(1.0, (_ratio - 1.0) * 5.0)) * (1 if side == "over" else -1)
+    # hockey goalie matchup: opponent's pts_against vs league avg — a weak opposing goalie
+    # inflates shooter props (SHOTS/GOALS) and goalie-over/under accordingly
+    _pa = _opp_hist.get("pts_against")
+    if _pa is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "SAVES"):
+        base += 0.05 * max(-1.0, min(1.0, (_pa - 3.0) / 1.5)) * (1 if side == "over" else -1)  # NHL avg ~3.0 GA
+    # teammate-out impact: if a starter on the prop's team is Out/IR, the usage shifts to this
+    # player — bump the over side; if THIS player is out, the prop is void/moot (drop upstream)
+    _team_norms = {_normalize_team(t) for t in str(game.get("teams", "")).split(" vs ") if t}
+    team_flags = [f for f in (ctx.get("injury_flags") or []) if _team_norms and _normalize_team(f.split(":")[0]) in _team_norms]
+    if team_flags and pt is not None and side in ("over", "under"):
+        out_w = sum(1 for f in team_flags if any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")))
+        if out_w > 0:
+            base += 0.04 * out_w * (1 if side == "over" else -1)  # capped by final clamp
+    # ponytail: the prop branch previously ignored most of ctx; wire it all in here.
+    # 1) own injury status — prop voids at zero minutes; hard-zero the prob (upstream filter
+    #    also drops these, this is the model-side backstop)
+    _me = _normalize_team(_pp)
+    if _me and any(_me in _normalize_team(f.split(":")[-1]) and any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")) for f in (ctx.get("injury_flags") or [])):
+        base = 0.0 if side == "over" else 1.0
+        _hard = True  # 2026-12-04: hard-zero must survive the stack clamp below
+    # 2026-12-03: injury shortComment nuance — "minutes capped/limit" on a playable status
+    # (DTD/Q/GTD) means reduced volume even when the player suits up; shave the over side.
+    _raw = ctx.get("injuries_raw") or []
+    for _ri in _raw:
+        if _me and _normalize_team(_ri.get("athlete", "")) == _me:
+            _sh = str(_ri.get("short", "")).lower()
+            if any(k in _sh for k in ("minutes cap", "minute cap", "capped at", "limit of", "under ", "no more than", "will be limited", "on a minutes")):
+                base -= 0.05 * (1 if side == "over" else -1)
+            break
+    # 2026-12-03: RotoWire expected starters / may-not-play (second source besides ESPN injuries).
+    # Confirmed starter -> full minutes expected -> bump counting-stat overs; may-not-play -> drop.
+    _es = (ctx.get("expected_starters") or {}).get(_me) if _me else None
+    if _es and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
+        if _es.get("starter"):
+            base += 0.03 * (1 if side == "over" else -1)
+        else:
+            _st = str(_es.get("status") or "").lower()
+            if any(k in _st for k in ("out", "very unlikely", "doubtful")):
+                base -= 0.08 * (1 if side == "over" else -1)
+            elif any(k in _st for k in ("ques", "uncertain", "50", "75")):
+                base -= 0.04 * (1 if side == "over" else -1)
+    # 2) game-log variance: a high-variance scorer (big stddev) makes unders riskier — the line
+    #    prices the mean, not the tail. Scale by stddev/avg.
+    _gl = (game.get("player_gamelog") or {}).get(_pp.lower()) or {}
+    _std = _gl.get("std_" + stat_key) if stat_key else None
+    if _std and avg and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC"):
+        cv = _std / max(avg, 1e-6)  # coefficient of variation
+        base -= 0.05 * max(-1.0, min(1.0, (cv - 0.35) * 3.0)) * (1 if side == "under" else -1)  # high-variance -> under prob down
+    # 2026-12-04: return-from-injury — a DNP streak immediately before the player's first
+    # played game means they are rusty / minutes-managed (Morant AST L, Black PTS L in the
+    # ledger). Shave Over on counting stats for the first games back.
+    _dnp_streak = _gl.get("dnp_streak_before") or 0
+    if _dnp_streak >= 1 and pt is not None and side == "over" and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
+        base -= min(0.10, 0.05 * _dnp_streak)
+    #    deltas — if this player historically scores +4 PTS without teammate T and T is Out,
+    #    add that delta (scaled to a prob shift). This is the sharpest prop edge available.
+    _abs = (game.get("absence_delta") or {}).get(_pp.lower()) or {}
+    _vac = 0.0
+    for f in team_flags:
+        _tm = _normalize_team(f.split(":")[-1].split("(")[0].strip())
+        _vac += 0.02
+        _d = (_abs.get(_tm) or {}).get(stat_key) or {}
+        _delta = _d.get("delta")
+        if _delta and side in ("over", "under") and stat_key:
+            _scale = {"PTS": 4.0, "REB": 3.0, "AST": 3.0, "REC": 2.0, "TD": 0.5, "GOALS": 0.5, "SHOTS": 3.0}.get(stat_key, 3.0)
+            _vac += 0.03 * max(-1.0, min(1.0, _delta / _scale))  # e.g. +4 PTS absence bump -> +0.03 prob
+    if _vac:
+        base += min(_vac, 0.12) * (1 if side == "over" else -1)
+    # 4) opponent pace (basketball): faster game = more possessions = higher counting stats
+    _pace = _opp_hist.get("pace")
+    if _pace is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):
+        base += 0.04 * max(-1.0, min(1.0, (_pace - 100.0) / 10.0)) * (1 if side == "over" else -1)
+    # 5) news sentiment on the player's team: negative headlines (injury/controversy) -> slight down
+    _nh = [n for n in (ctx.get("news_hits") or []) if _me and _me in _normalize_team(str(n[0]))]
+    if _nh:
+        _neg = sum(2 if kind == "out_late" else 1 for _, kind, _ in _nh if kind in ("out", "out_late", "injury", "trade", "controversy"))
+        if _neg:
+            base -= 0.03 * min(_neg, 4) * (1 if side == "over" else -1)
+        # script news (run-heavy, bell-cow, up-tempo): volume props lean over
+        _scr = sum(1 for _, kind, _ in _nh if kind == "script")
+        if _scr and stat_key in ("PTS", "REC", "RUSH_YDS", "REC_YDS", "SHOTS", "GOALS"):
+            base += 0.03 * min(_scr, 2) * (1 if side == "over" else -1)
+    # public fade on props: prop public % is keyed by side ("Over"/"Under") — if >=75% of
+    # tickets are on the OTHER side and our point hasn't moved, the sharp side is ours
+    _ppmap = (ctx.get("public_betting_pct") or {}).get(game.get("event_id")) or {}
+    _pside = "Over" if side == "over" else ("Under" if side == "under" else "")
+    if _pside and _ppmap.get(_pside) is not None:
+        _pub = _ppmap[_pside]
+        if _pub <= 0.25:
+            base += 0.04 * (1 if side == "over" else -1)  # we're on the unpopular side = potential value
+        elif _pub >= 0.75:
+            base -= 0.04 * (1 if side == "over" else -1)  # fading the crowd
+    # live in-play props: adjust by the player's CURRENT game stat vs the line, weighted by
+    # how much of the game is left (a 0 with 2 minutes left in Q4 is a real signal, not noise)
+    live = (game.get("live_stats") or {}).get(_pp.lower())
+    if live and pt is not None and side in ("over", "under"):
+        cur = live.get(stat_key) if stat_key else None
+        frac_left = live.get("frac_left")  # 1.0 at tip, 0.0 at end
+        if cur is not None and frac_left is not None and frac_left > 0.05:
+            # remaining-need rate: (line - current) / fraction left = pace needed to hit
+            need = (pt - cur) / frac_left
+            # scale by how much of the game remains and how far current is from the line
+            w = min(1.0, frac_left) * 0.20
+            base += w * max(-1.0, min(1.0, -need / 3.0)) * (1 if side == "over" else -1)
     ratings = game.get("ratings") or {}
     name_map = game.get("rating_name_map") or {}
     st = game.get("side_team") or ""
@@ -446,9 +483,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             pp_diff = (ts_own.get("pp") or 0.2) - (ts_opp.get("pp") or 0.2)
             pk_diff = (ts_own.get("pk") or 0.8) - (ts_opp.get("pk") or 0.8)
             base += 0.03 * max(-1.0, min(1.0, (pp_diff + (0.8 - pk_diff)) / 0.2))
-    # clamp only the additive adjustment STACK delta (SOS+h2h+last10+home/away) to ±0.20 —
-    # the base itself (direct input or ratings logistic) is untouched, and props skip the clamp entirely
-    if not game.get("prop_player"):
+    # clamp only the additive adjustment STACK delta to ±0.20 — the base itself (direct input
+    # or ratings logistic) is untouched. 2026-12-04: props now clamped too — the unclamped stack
+    # let matchup saturate at 1.0 on 6 losing NBA props (ids 19/21/24/27/31/32: avg-line +
+    # game_total + last5 + MIN-trend + def + pos_def + pace + teammate-out all piled up).
+    if not _hard:
         base = _pre_stack + max(-0.20, min(0.20, base - _pre_stack))
     s["matchup"] = max(0.0, min(1.0, base))
 
@@ -469,6 +508,18 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             ctx_score += 0.10
         elif diff <= -2 and rest_days == 0:
             ctx_score -= 0.10
+    # 2026-12-03: venue-specific streak (desperation angle). Pick id 7 lost on TOR's 0-7-1
+    # home skid — a team that has lost N straight AT THIS VENUE is playing for its home crowd
+    # and covers more often. team_history[side_team] carries per-venue streaks when available.
+    _th = (game.get("team_history") or {}).get(game.get("side_team") or "") or {}
+    _vstreak = _th.get("venue_streak") if _th else None
+    if _vstreak is not None and game.get("side_role") in ("home", "away"):
+        _vkey = "home" if game.get("side_role") == "home" else "road"
+        _vs = (_vstreak.get(_vkey) or _vstreak.get("streak") or 0) if isinstance(_vstreak, dict) else _vstreak
+        if isinstance(_vs, int) and _vs <= -4:
+            ctx_score += 0.08  # 4+ straight losses at this venue -> desperation bump for our side
+        elif isinstance(_vs, int) and _vs >= 4:
+            ctx_score -= 0.05  # hot at this venue but market already prices it
     # schedule density: 3 games in 4 days (or 4 in 5) = fatigue, esp. NBA/NHL
     density = game.get("density")
     if density is not None and density >= 3 and sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba"):
@@ -574,7 +625,13 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if any(k in flag_l for k in ("bench", "practice", "ps", "dnp")):
             return 0.25 * sev
         if pos in ("C", "LW", "RW", "D", "QB", "RB", "WR", "TE", "CB", "S", "EDGE", "DT", "LB", "SP", "RP", "CL"):
-            return 1.0 * sev  # exact position abbreviations: skaters, football skill, pitchers
+            # 2026-12-03: NHL-only depth discount. ESPN flags carry no line/role info, so a
+            # top-6 keyword match can't discriminate; unscoped it was a blanket 0.4x cut on
+            # every NFL/NBA skater. Pick id 7 (TOR depth injuries inflating PHI's opp_bonus)
+            # was the NHL case — other sports keep full weight.
+            if sport == "icehockey_nhl" and not any(k in flag_l for k in ("top 6", "top-6", "top six", "star", "first line", "1st line")):
+                return 0.4 * sev
+            return 1.0 * sev
         return 0.5 * sev
 
     import time as _time2
@@ -762,6 +819,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             now = _t3.time()
             open_be = om.breakeven_pct(open_price)
             recent = 0
+            against = 0
             for r in rows:
                 lu = r["last_update"]
                 if not lu or r["price"] is None:
@@ -770,17 +828,26 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                     lu_ts = _dt11.datetime.fromisoformat(str(lu).replace("Z", "+00:00")).timestamp()
                 except Exception:
                     continue
-                # recent update (last 30 min) AND price improved for our side vs open
-                # (American: closer to + = better for a favorite-side bet... for any side, "in our favor"
-                # = implied prob of our side DECREASED = price moved away from even toward longer odds)
+                # recent update (last 30 min) AND price moved toward our side vs open.
+                # SIGN: price moving toward our side = shorter price = breakeven_pct INCREASES
+                # (e.g. -150 -> -170: 0.600 -> 0.630). So be > open_be = in our favor.
+                # (The pre-2026-12-03 code had this inverted: it rewarded be < open_be, i.e.
+                # rewarded the market fading our side.)
                 if now - lu_ts <= 1800:
                     try:
-                        if om.breakeven_pct(r["price"]) < open_be:
+                        if om.breakeven_pct(r["price"]) > open_be:
                             recent += 1
+                        elif om.breakeven_pct(r["price"]) < open_be:
+                            against += 1
                     except Exception:
                         pass
             if recent >= 4:
-                score += 0.06  # steam: >=4 books moved in our favor within 30 min
+                score += 0.06  # steam: >=4 books moved toward our side within 30 min
+            # steam-AGAINST penalty: >=4 books moving away from our side within 30 min =
+            # sharp money fading us (ledger ids 3/13/24: line moved 2-13pt against within
+            # hours of pick, shipped unpenalized pre-fix).
+            if against >= 4:
+                score -= 0.10
         except Exception:
             pass
     # prop steam on the POINT: >=4 books updated within 30 min AND the point moved against our side
@@ -1092,6 +1159,17 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 mp = 0.5 * mp + 0.5 * _ep
             market = side.get("market", "h2h")
             point = side.get("point")
+            # 2026-12-04: the totals anchor_line below reads open_point but it was never defined in
+            # score_slate (only category_scores defines it locally) -> NameError killed every run.
+            # Same lookup as category_scores: earliest snapshot for this event/market/outcome.
+            open_point = None
+            if db is not None and side.get("point") is not None:
+                try:
+                    _op = dbmod.opening_snapshot(db, ev["id"], market, side.get("side_team") or side["name"])
+                    if _op:
+                        open_point = _op["point"]
+                except Exception:
+                    pass
             key = (market, side["name"])
             implied = ev.get("_devigged", {}).get(key, om.breakeven_pct(price))
             cand_raw = key in ev.get("_raw_keys", set())
@@ -1174,8 +1252,43 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 if _rdiff is None or abs(_rdiff) < 1.0:
                     mp = 0.5
                 else:
-                    p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point), anchor_line=float(open_point) if open_point is not None else None)
-                    mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
+                    # 2026-12-03: tempo-vs-line sanity gate. Ground truth from the 5 losing NCAAB
+                    # totals (ESPN boxscores): those games ran ~64 poss/team (~131 combined) at
+                    # ~43% combined FG while lines sat at ~146 — the model's mu assumed ~67.5
+                    # poss/team. If expected total (combined pace x ~1.0 pt/poss) is >8 pts below
+                    # the line, the market is pricing a fast game that isn't there -> neutral, let
+                    # the floor block it. Uses pace_by_team (rescaled adjt) already attached.
+                    _pa2 = (_pace_map.get(_ks[0]) if len(_ks) == 2 else None)
+                    _pb2 = (_pace_map.get(_ks[1]) if len(_ks) == 2 else None)
+                    # Gate only when BOTH pace and BOTH rating keys are present — a name-map
+                    # miss must abstain (fall through to the un-gated total_prob), not default
+                    # to 100 and fire a false block on a ~140 line.
+                    _gate = (_pa2 and _pb2 and len(_ks) == 2 and _ks[0] in _rt and _ks[1] in _rt)
+                    if _gate:
+                        # expected combined total = combined possessions x (avg off_rtg / 100).
+                        # pace_by_team is rescaled to a 100-centred per-team index (100 = league
+                        # avg = ~67.5 adjt = ~135 combined possessions), so combined poss =
+                        # (pa+pb)/100 * 67.5.
+                        _avg_off = (_rt[_ks[0]] + _rt[_ks[1]]) / 2.0
+                        _comb_poss = (_pa2 + _pb2) / 100.0 * 67.5
+                        _exp_total = _comb_poss * (_avg_off / 100.0)
+                        if float(point) - _exp_total > 4.0:  # 4.0 not 8.0: Akron-BSU loss sat at gap 4.2; fastest true win (UConn-Rider) is at -23.9, so 4.0 blocks 4/5 losses, no win comes within 25pts of the threshold
+                            mp = 0.5  # line prices a fast game the tempo data says isn't there
+                        else:
+                            p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point), anchor_line=float(open_point) if open_point is not None else None)
+                            mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
+                    else:
+                        p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point), anchor_line=float(open_point) if open_point is not None else None)
+                        mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
+            # 2026-12-04: corroboration floor — the NCAAB totals losses (ids 3,13,24,43,46)
+            # fired on the ratings-diff branch alone with every category score at neutral 0.5
+            # (no context/roster/market corroboration). A totals/spread mp with zero corroboration
+            # is the ratings prior talking to itself -> neutral, let the pick floor block it.
+            # Extended to spreads: same ratings-only shape as the documented totals losses.
+            if market in ("totals", "spreads") and point is not None and _rdiff is not None and abs(_rdiff) >= 1.0:
+                _cats = scores if isinstance(scores, dict) else {}
+                if _cats and all(float(v) <= 0.5 for v in _cats.values()):
+                    mp = 0.5
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
