@@ -1344,7 +1344,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     else:
                         p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point), anchor_line=float(open_point) if open_point is not None else None)
                         mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
-            elif market in ("btts", "double_chance") and side.get("price") is not None:
+            elif market in ("btts", "double_chance") and side.get("price") is not None and not (game.get("understat") or {}).get("_unavailable"):
                 # 2026-12-04: soccer side markets, consumed via xG. BTTS prob from per-team scoring
                 # rates (Understat teamsData xG/game, fallback FotMob xG table): lambda_h, lambda_a ->
                 # P(both score) = (1-e^-lh)(1-e^-la). double_chance: P(home win or draw) = 1 - P(away win)
@@ -1352,7 +1352,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 # No xG data -> neutral 0.5, floor blocks. Never a parallel bet source: edge gates apply.
                 import math as _m2
                 _us2 = game.get("understat") or {}
-                _td = _us2.get("teamsData") or {}
+                _td = (_us2.get("teamsData") or {}) if not _us2.get("_unavailable") else {}
+                # 2026-12-04: _unavailable means the source served a maintenance page — treat as
+                # NO DATA (skip the arm) rather than neutral 0.5, so paid sides never ship on a guess.
                 # 2026-12-04: st_key/opp_key are category_scores locals — derive keys here like the
                 # totals arm does (_ks from _nm), never reference them directly (NameError kills run).
                 _nm2 = side_game.get("rating_name_map") or {}

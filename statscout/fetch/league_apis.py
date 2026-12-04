@@ -1694,22 +1694,47 @@ _UNDERSTAT = {"soccer_epl": "EPL", "soccer_spain_la_liga": "La_liga", "soccer_ge
               "soccer_usa_mls": "MLS", "soccer_uefa_champs_league": "UCL"}
 
 def understat_league(sport, season=None):
-    """Understat getLeagueData: per-match xG/xPTS + per-team xG for/against + player npxG.
-    Returns {"matches": [...], "teams": {...}, "players": {...}}. Cached 24h. {} on failure."""
+    """Understat getLeagueData. Returns the raw payload PLUS a normalized "teamsData" map:
+    {normalized_team_title: {"xG": xg_for_per_game, "xGA": xg_against_per_game, "xPTS": xpts}}.
+    score.py's btts/double_chance arms read teamsData — this fold guarantees the shape.
+    NOTE 2026-12-04: understat.com currently serves a 'We will come back soon' HTML page instead
+    of the JSON API (probed live) — the fetcher returns {"_unavailable": true} then, and consumers
+    must treat that as no-data, not as 0.5. Cached 24h. {} on failure."""
     lg = _UNDERSTAT.get(sport)
     if not lg:
         return {}
     import datetime as _dt
     season = season or (_dt.datetime.now(_dt.timezone.utc).year if _dt.datetime.now(_dt.timezone.utc).month >= 7 else _dt.datetime.now(_dt.timezone.utc).year - 1)
     def _fn():
-        import gzip as _gz, io as _io
+        import gzip as _gz
         req = urllib.request.Request(f"https://understat.com/getLeagueData/{lg}/{season}",
-                                     headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"})
+                                     headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0 Safari/537.36",
+                                              "Accept": "application/json", "Accept-Encoding": "gzip",
+                                              "X-Requested-With": "XMLHttpRequest",
+                                              "Referer": f"https://understat.com/league/{lg}/{season}"})
         with urllib.request.urlopen(req, timeout=25) as r:
             raw = r.read()
         if raw[:2] == b"\x1f\x8b":
             raw = _gz.decompress(raw)
-        return json.loads(raw.decode())
+        txt = raw.decode(errors="replace")
+        if not txt.lstrip().startswith("{"):
+            return {"_unavailable": True}  # understat serving maintenance page
+        d = json.loads(txt)
+        # fold raw "teams" (title -> history array) into teamsData {normalized: {xG, xGA, xPTS}}
+        from ..engine.calibrate import _normalize_team as _norm
+        td = {}
+        for title, rec in (d.get("teamsData") or d.get("teams") or {}).items():
+            if isinstance(rec, dict) and "history" in rec:
+                hist = rec.get("history") or []
+                n = max(1, len(hist))
+                xg = sum(float(h.get("xG", 0)) for h in hist) / n
+                xga = sum(float(h.get("xGA", 0)) for h in hist) / n
+                xpts = sum(float(h.get("xPTS", 0)) for h in hist) / n
+                td[_norm(title)] = {"xG": round(xg, 3), "xGA": round(xga, 3), "xPTS": round(xpts, 3), "title": title}
+            elif isinstance(rec, dict):
+                td[_norm(title)] = rec
+        d["teamsData"] = td
+        return d
     return _cached_json(f"understat:{lg}:{season}", 86400, _fn)
 
 
@@ -1960,3 +1985,22 @@ def boxrec_ratings():
     def _fn():
         return _get("https://boxrec.com/en/ratings", headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
     return _cached_json("boxrec_ratings", 86400, _fn)
+
+
+def nflverse_depth_qb(season=2026):
+    """nflverse depth_charts CSV: team -> first-listed QB (depth 1) name. Returns
+    {team_abbr: qb_name}. 24h cache. {} on failure. Used to key espn_qbr per game."""
+    def _fn():
+        import csv as _csv, io as _io
+        req = urllib.request.Request(f"https://github.com/nflverse/nflverse-data/releases/download/depth_charts/depth_charts_{season}.csv",
+                                     headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            rows = list(_csv.DictReader(_io.StringIO(r.read().decode())))
+        out = {}
+        for r in rows:
+            if str(r.get("position", "")).upper() == "QB" and int(r.get("depth", 9) or 9) == 1:
+                team = r.get("team") or r.get("club_code") or ""
+                if team and team not in out:
+                    out[team] = r.get("full_name") or r.get("player_name") or ""
+        return out
+    return _cached_json(f"nfl_depth_qb:{season}", 86400, _fn)

@@ -1199,6 +1199,7 @@ def run(cfg, notify=True):
                 ctx["nfl_weather"] = _la.nflverse_schedules_weather()
                 ctx["nfl_injuries"] = _la.nflverse_injuries()
                 ctx["espn_qbr"] = _la.espn_qbr()
+                ctx["nfl_depth_qb"] = _la.nflverse_depth_qb()  # 2026-12-04: team -> starting QB name, for the per-game QBR nudge
             elif sport == "baseball_mlb":
                 ctx["savant_run_value"] = _la.savant_run_value()
                 ctx["savant_arsenal"] = _la.savant_pitch_arsenal()
@@ -1733,11 +1734,18 @@ def run(cfg, notify=True):
             ev["game"]["standings"] = standings_map.get(sport, {})
             # 2026-12-04: free-source ctx -> per-game payload (read in score.py, never fetched there)
             for _fk in ("cfbd_talent", "cfbd_ats", "cfbd_portal", "cfbd_drives", "nba_team_advanced",
-                        "torvik_winprop", "nfl_weather", "nfl_injuries", "espn_qbr", "savant_run_value",
+                        "torvik_winprop", "nfl_weather", "nfl_injuries", "espn_qbr", "nfl_depth_qb", "savant_run_value",
                         "savant_arsenal", "nst_team", "understat", "fotmob_fixtures", "fotmob_xg",
                         "fightcanon", "boxrec_ratings"):
                 if ctx.get(_fk):
                     ev["game"][_fk] = ctx[_fk]
+            # 2026-12-04: NFL starting QBs per event so score.py's espn_qbr nudge keys on real names
+            if sport == "americanfootball_nfl" and ctx.get("nfl_depth_qb"):
+                _abbr2 = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (espn.teams(sport) or [])}
+                for _side_key, _team in (("home_team", ev.get("home_team", "")), ("away_team", ev.get("away_team", ""))):
+                    _qb = ctx["nfl_depth_qb"].get(_abbr2.get(_team, ""), "")
+                    if _qb:
+                        ev["game"][f"qb_{_side_key}"] = _qb
             ev["_teams"] = ev["game"]["teams"]
             _build_sides(ev, cfg)
         if not events:
