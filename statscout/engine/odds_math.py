@@ -196,12 +196,13 @@ MARKET_CORRELATION_PRIORS = {
 
 def market_pair_correlation(m1: str, m2: str, db=None, sport: str = "") -> float:
     """Correlation between two markets on the same event. MEASURED FIRST: when the ledger's
-    meta table carries a fresh empirical rho for this (sport, market pair) with n >= 50 events,
-    the measured value wins — it is what the market actually did. Otherwise the structural
-    prior (MARKET_CORRELATION_PRIORS) is the fallback: it encodes domain structure (blowout
-    factor) that thin samples can't refute. Player props keep flat 0.15/0.10 (no ledger signal).
-    1.0 for identical market. Measured 2026-12-04: spreads<->totals line-move rho ~ -0.03 (n=446),
-    i.e. near zero — the prior 0.35 and the measurement disagree, and the measurement wins when fresh."""
+    meta table carries a fresh empirical rho for this (sport, market pair) whose Fisher-z 95%
+    CI EXCLUDES the structural prior, the measured value wins — a sample too thin to beat the
+    prior statistically keeps the prior (CI gate, not a flat n threshold). Player props keep
+    flat 0.15/0.10. 1.0 for identical market. Honest status 2026-12-04: every per-sport sample
+    (n=15..172) is too thin for its CI to exclude the prior, so the priors are the ACTIVE values
+    today; the measured path activates automatically as odds_snapshots grows (pooled n=416
+    already qualifies)."""
     if m1 == m2:
         return 1.0
     p1, p2 = m1.startswith("player_"), m2.startswith("player_")

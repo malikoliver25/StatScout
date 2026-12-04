@@ -1736,9 +1736,12 @@ def test_parlay_haircut_scales_with_market_correlation():
 def test_empirical_market_rho_canonical_outcome_and_consumer_override():
     """2026-12-04: (a) empirical_market_rho filters to ONE canonical outcome per market
     (spreads -> favorite/negative point, totals -> Over) so home/away rows never interleave;
-    (b) market_pair_correlation prefers a stored measured rho when n>=50 AND sport matches,
-    using max(0, rho) (signed — never abs); (c) prior wins when n<50 or key absent."""
-    import sqlite3, tempfile, os, json
+    (b) the estimator RECOVERS an injected partial correlation from independently drawn per-event
+    moves (rho_true=0.6, not a constructed 1.0 — a fixture with identical deltas would be a
+    tautology that passes any significance test); (c) market_pair_correlation overrides the
+    prior only when the measured rho's Fisher-z 95% CI excludes the prior; negative rho ->
+    max(0, rho), never abs."""
+    import sqlite3, tempfile, os, json, random
     from statscout.engine.calibrate import empirical_market_rho
     from statscout.engine import odds_math as om
     from statscout import db as dbmod
@@ -1747,32 +1750,41 @@ def test_empirical_market_rho_canonical_outcome_and_consumer_override():
     dbmod.init_schema(db)
     import time as _t
     _now = _t.time()
-    for i in range(12):
+    rng = random.Random(42)
+    # inject rho_true = 0.6: total_move = 0.6*spread_move + sqrt(1-0.36)*noise, independently per event
+    n = 200
+    for i in range(n):
         e = f"e{i}"
+        sm = rng.gauss(0, 1.0)                      # independent spread move
+        tm = 0.6 * sm + (1 - 0.36) ** 0.5 * rng.gauss(0, 1.0)  # partially correlated total move
         db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
                    (e, "x", "b", "spreads", "Fav", -110, -3.0, _now - 100))
         db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
-                   (e, "x", "b", "spreads", "Dog", -110, 3.0, _now - 100))  # must be ignored by canon filter
+                   (e, "x", "b", "spreads", "Dog", -110, 3.0, _now - 100))  # ignored by canon filter
         db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
-                   (e, "x", "b", "spreads", "Fav", -110, -3.0 + 1.0 + i * 0.1, _now))
+                   (e, "x", "b", "spreads", "Fav", -110, -3.0 + sm, _now))
         db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
                    (e, "x", "b", "totals", "Over", -110, 220.0, _now - 100))
         db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
                    (e, "x", "b", "totals", "Under", -110, 220.0, _now - 100))  # ignored
         db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
-                   (e, "x", "b", "totals", "Over", -110, 220.0 + 1.0 + i * 0.1, _now))
+                   (e, "x", "b", "totals", "Over", -110, 220.0 + tm, _now))
     db.commit()
     res = empirical_market_rho(db, "spreads", "totals", sport="x")
-    assert res is not None and res[1] == 12
-    assert res[0] > 0.9, f"canonical moves perfectly correlated -> rho~1, got {res}"
-    # the estimator just persisted rho~1.0 n=12 for sport x — CI at n=12 is [~0.72, 1.0], which EXCLUDES
-    # prior 0.35, so the measured value wins. That's correct CI-gate behavior, not a bug.
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") > 0.9
+    assert res is not None and res[1] == n, f"all {n} events must qualify (canon = most-snapshotted outcome)"
+    assert 0.4 < res[0] < 0.8, f"must recover injected rho~0.6, got {res[0]}"
+    # n=200, rho~0.6: CI ~[0.51, 0.68] excludes prior 0.35 -> measured wins
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == round(res[0], 4)
+    # negative measured with big n -> max(0, rho) = 0, not abs
     dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": -0.9, "n": 400, "days_back": 30, "sport": "x"}))
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.0  # max(0, -0.9), not abs
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.0
+    # small n, CI includes prior -> prior wins
+    dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": 0.46, "n": 20, "days_back": 30, "sport": "x"}))
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.35
+    # strong measured with big n -> wins
     dbmod.meta_set(db, "rho_move:x:spreads:totals", json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "x"}))
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.8  # CI excludes prior 0.35 -> measured wins
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="y") == 0.35  # sport mismatch -> prior
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="x") == 0.8
+    assert om.market_pair_correlation("spreads", "totals", db=db, sport="y") == 0.35  # sport mismatch
     assert om.market_pair_correlation("spreads", "totals") == 0.35  # no db -> prior
     os.unlink(path)
 
@@ -1829,4 +1841,43 @@ def test_market_pair_correlation_positive_measured_overrides_prior():
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.35  # CI [0.02,0.75] includes 0.35 -> prior
     dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": -0.9, "n": 400, "days_back": 30, "sport": "s"}))
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.0  # max(0, rho), never abs
+    os.unlink(path)
+
+
+def test_empirical_market_rho_keeps_zero_crossing_and_skips_empty_outcome():
+    """2026-12-04: the canonical-outcome filter keys on outcome IDENTITY, not point sign — an
+    even/PK line (point 0.0) or a line that crossed zero must NOT drop the event (the old
+    point<0 filter silently discarded the biggest movers, biasing rho toward 0). An empty
+    outcome row must be skipped, never pooled."""
+    import sqlite3, tempfile, os, time
+    from statscout.engine.calibrate import empirical_market_rho
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    _now = time.time()
+    # 10 normal events + 1 even-line event (open -0.5 close +0.5, crosses zero) + 1 empty-outcome event
+    for i in range(11):
+        e = f"e{i}"
+        d = 0.5 + i * 0.1
+        open_pt = 0.0 if i == 10 else -3.0   # event 10 opens at PK (even), closes +0.5 -> crosses zero
+        close_pt = 0.5 if i == 10 else -3.0 + d
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "spreads", "Alpha", -110, open_pt, _now - 100))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "spreads", "Beta", -110, -open_pt, _now - 100))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "spreads", "Alpha", -110, close_pt, _now))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "totals", "Over", -110, 220.0, _now - 100))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b", "totals", "Over", -110, 220.0 + d, _now))
+    # empty-outcome rows on event e0 — must be skipped, not pooled into the canonical outcome
+    db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+               ("e0", "x", "b", "spreads", "", -110, 99.0, _now - 50))
+    db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+               ("e0", "x", "b", "totals", "", -110, 999.0, _now - 50))
+    db.commit()
+    res = empirical_market_rho(db, "spreads", "totals", sport="x")
+    assert res is not None and res[1] == 11, f"all 11 events incl. the zero-crossing PK game must be counted, got {res}"
     os.unlink(path)

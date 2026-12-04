@@ -1367,7 +1367,9 @@ def empirical_market_rho(db, m1: str, m2: str, days_back: int = 30, sport: str =
     Persists meta["rho_move:{sport}:{m1}:{m2}"] = {"rho", "n", "days_back", "sport"} so consumers
     can refuse stale/mismatched windows. Measured 2026-12-04: spreads<->totals line-move rho
     ~0.06 full-ledger / -0.03 over 30d (n=446) — near zero and sign-unstable across windows,
-    which is exactly why the consumer requires n>=50 AND matching window before trusting it."""
+    which is exactly why the consumer applies a Fisher-z 95% CI gate (the measured rho must
+    EXCLUDE the structural prior to override it) plus a matching sport key — on the current
+    ledger no per-sport sample clears that CI, so priors hold until the ledger grows."""
     import sqlite3 as _s3
     try:
         cutoff = datetime.now(timezone.utc).timestamp() - days_back * 86400
@@ -1381,18 +1383,41 @@ def empirical_market_rho(db, m1: str, m2: str, days_back: int = 30, sport: str =
         rows = db.execute(q, args).fetchall()
     except Exception:
         return None
-    def _canon(market: str, outcome: str, point: float) -> bool:
-        if market == "spreads":
-            return point < 0  # favorite side only
-        if market in ("totals", "team_totals"):
-            return str(outcome).lower() == "over"
-        return True
-    snap = {}
-    best = {}  # (event, market) -> most negative point seen (the favorite)
+    # Canonical outcome by IDENTITY, not by point sign: a line that crosses zero (PK/even, live
+    # movement) must not drop the event — filtering on point<0 silently discards exactly the
+    # biggest movers and biases rho toward 0. Instead: per (event, market), keep only the
+    # lexicographically-first non-empty outcome name's rows; totals/team_totals always use "Over".
+    def _canon_key(market: str) -> str:
+        return "over" if market in ("totals", "team_totals") else ""
+    # canonical outcome = the one with the MOST snapshots for that (event, market), tie-broken
+    # lexicographically — lexicographic-FIRST alone is arbitrary and breaks when the two sides'
+    # team names order opposite to the snapshot pattern (which side is kept would flip per game)
+    from collections import Counter as _Counter
+    counts = _Counter()
     for r in rows:
-        if not _canon(r["market"], r["outcome"], r["point"]):
+        if r["outcome"]:
+            counts[(r["event_id"], r["market"], str(r["outcome"]))] += 1
+    canon_choice = {}
+    for (e, m, o), c in counts.items():
+        want = _canon_key(m)
+        if want:
+            canon_choice[(e, m)] = "over"  # totals/team_totals always Over
             continue
-        snap.setdefault((r["event_id"], r["market"]), []).append(r["point"])
+        k = (e, m)
+        cur = canon_choice.get(k)
+        if cur is None or c > counts[(e, m, cur)] or (c == counts[(e, m, cur)] and o < cur):
+            canon_choice[k] = o
+    snap = {}
+    for r in rows:
+        if not r["outcome"]:
+            continue
+        k = (r["event_id"], r["market"])
+        if _canon_key(r["market"]):
+            if str(r["outcome"]).lower() != _canon_key(r["market"]):
+                continue
+        elif canon_choice.get(k) != str(r["outcome"]):
+            continue
+        snap.setdefault(k, []).append(r["point"])
     ev = {}
     for (e, m), pts in snap.items():
         if len(pts) >= 2:
