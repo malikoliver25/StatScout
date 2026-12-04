@@ -1379,7 +1379,7 @@ def empirical_market_rho(db, m1: str, m2: str, days_back: int = 30, sport: str =
         if sport:
             q += " AND sport = ?"
             args.append(sport)
-        q += " ORDER BY ts"
+        q += " ORDER BY ts, rowid"  # total order: duplicate ts across books in one poll batch must not make first/last arbitrary
         rows = db.execute(q, args).fetchall()
     except Exception:
         return None
@@ -1407,17 +1407,17 @@ def empirical_market_rho(db, m1: str, m2: str, days_back: int = 30, sport: str =
         cur = canon_choice.get(k)
         if cur is None or c > counts[(e, m, cur)] or (c == counts[(e, m, cur)] and o < cur):
             canon_choice[k] = o
-    snap = {}
-    for r in rows:
+    def _keep(r) -> bool:
         if not r["outcome"]:
-            continue
+            return False
         k = (r["event_id"], r["market"])
         if _canon_key(r["market"]):
-            if str(r["outcome"]).lower() != _canon_key(r["market"]):
-                continue
-        elif canon_choice.get(k) != str(r["outcome"]):
-            continue
-        snap.setdefault(k, []).append(r["point"])
+            return str(r["outcome"]).lower() == _canon_key(r["market"])
+        return canon_choice.get(k) == str(r["outcome"])
+    snap = {}
+    for r in rows:
+        if _keep(r):
+            snap.setdefault((r["event_id"], r["market"]), []).append(r["point"])
     ev = {}
     for (e, m), pts in snap.items():
         if len(pts) >= 2:
