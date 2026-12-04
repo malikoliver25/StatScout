@@ -165,11 +165,19 @@ def _player_last5(sport, team_names=None, n=5):
             _p = sum(_num(g, "PTS") for g in recent) / len(recent)
             _r = sum(_num(g, "REB") for g in recent) / len(recent)
             _a = sum(_num(g, "AST") for g in recent) / len(recent)
+            _sh = sum(_num(g, "SHOTS") for g in recent) / len(recent)
+            _sot = sum(_num(g, "SOT") for g in recent) / len(recent)
+            _g = sum(_num(g, "GOALS") for g in recent) / len(recent)
+            _f = sum(_num(g, "FOULS") for g in recent) / len(recent)
+            _c = sum(_num(g, "CARDS") for g in recent) / len(recent)
             out[pname] = {
                 "PTS": round(_p, 2),
                 "REB": round(_r, 2),
                 "AST": round(_a, 2),
                 "MIN": round(sum(_num(g, "MIN") for g in recent) / len(recent), 1),
+                # 2026-12-03: soccer last-5 keys so the form blend feeds player_shots/goals/fouls/cards
+                "SHOTS": round(_sh, 2), "SOT": round(_sot, 2), "GOALS": round(_g, 2), "SOCCER_GOALS": round(_g, 2),
+                "FOULS": round(_f, 2), "CARDS": round(_c, 2),
                 "PR": round(_p + _r, 2),    # 2026-12-03: composite markets scored as None before — the 60/40 blend never fired for PR/PRA/PA props
                 "PRA": round(_p + _r + _a, 2),
                 "PA": round(_p + _a, 2),
@@ -190,7 +198,7 @@ def _player_gamelog(sport, n=10):
     import math as _m
     from statscout.fetch import espn as _e
     from .engine.calibrate import _normalize_team
-    cache_key = f"player_gamelog:{sport}:{n}"
+    cache_key = f"player_gamelog:{sport}:{n}:v2"  # v2: 2026-12-04 added dnp_streak_before; old cached payloads lack it
     try:
         pv = dbmod.cache_get(None, cache_key, 21600)
         if pv is not None:
@@ -215,16 +223,21 @@ def _player_gamelog(sport, n=10):
         with ThreadPoolExecutor(max_workers=8) as ex:
             boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, ev_ids[:40]))
         seen = {}
+        dnp_head = {}   # running consecutive _dnp count, newest-first
+        ret_streak = {} # streak captured at the player's most recent played game = return-from-injury signal
         for box in boxes:
             for pname, pstat in box.items():
                 if pstat.get("_dnp"):
+                    dnp_head[pname] = dnp_head.get(pname, 0) + 1
                     continue
+                if pname not in ret_streak:
+                    ret_streak[pname] = dnp_head.get(pname, 0)  # first (newest) played game: capture, don't pop
                 seen.setdefault(pname, []).append(pstat)
         for pname, glist in seen.items():
             recent = glist[:n]
             if len(recent) < 3:
                 continue
-            entry = {"games": len(recent)}
+            entry = {"games": len(recent), "dnp_streak_before": ret_streak.get(pname, 0)}
             for sk in ("PTS", "REB", "AST", "MIN"):
                 vals = [float(g.get(sk) or 0) for g in recent]
                 entry[f"log_{sk}"] = [round(v, 1) for v in vals]
@@ -540,9 +553,24 @@ def _team_history(sport, days_back=60, last_n=10):
                     streak += sgn
                 else:
                     break
+        # 2026-12-03: per-venue streak (home/road signed run) — desperation angle that cost
+        # pick id 7 (TOR 0-7-1 at home). Same walk, filtered to games at that venue.
+        venue_streak = {"home": 0, "road": 0}
+        for vk in ("home", "road"):
+            vg = [g for g in gs if (g[3] if vk == "home" else not g[3])]
+            if vg:
+                sgn = 1 if vg[0][2] else -1
+                n = 0
+                for g in vg:
+                    if (1 if g[2] else -1) == sgn:
+                        n += sgn
+                    else:
+                        break
+                venue_streak[vk] = n
         out[team] = {
             "last10_win_pct": wins / len(last) if last else None,
             "streak": streak,
+            "venue_streak": venue_streak,
             "h2h": h2h,
             "home_win_pct": (sum(1 for g in home if g[2]) / len(home)) if home else None,
             "away_win_pct": (sum(1 for g in away if g[2]) / len(away)) if away else None,
@@ -709,6 +737,99 @@ def public_fade_ok(c, pb_map, threshold=0.80):
             return False
     return True
 
+
+def _pos_defense(sport, n=10):
+    """2026-12-03: per-position (G/F/C) points/rebounds/assists ALLOWED by each team over its last
+    n games, derived from the same ESPN boxscores _player_gamelog already fetches (zero extra HTTP).
+    Returns {team_norm: {"G": {"PTS": x, "REB": y, "AST": z, "n": k}, "F": {...}, "C": {...}},
+             "_league": {"G": {...}, ...}} — ratios vs league per-position average in the consumer.
+    Cached 6h. Only basketball leagues have _pos in boxscores; others return {}."""
+    from statscout.fetch import espn as _e
+    from .engine.calibrate import _normalize_team
+    cache_key = f"pos_def:{sport}:{n}"
+    try:
+        pv = dbmod.cache_get(None, cache_key, 21600)
+        if pv is not None:
+            return pv
+    except Exception:
+        pass
+    import datetime as _dt
+    out = {}
+    league = {}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        evs = []  # (event_id, [(team_name, opponent_name)])
+        for off in range(0, 15):
+            d = (_dt.date.today() - _dt.timedelta(days=off)).strftime("%Y%m%d")
+            sb = _e.scoreboard(sport, d) or {}
+            for ev in sb.get("events", []):
+                comp = (ev.get("competitions") or [{}])[0]
+                st = comp.get("status") or {}
+                if (st.get("type") or {}).get("state") != "post":
+                    continue
+                teams = [(c.get("team") or {}).get("displayName") or "" for c in comp.get("competitors", [])]
+                if len(teams) >= 2:
+                    evs.append((ev.get("id"), teams[:2]))
+            if len(evs) >= 40:
+                break
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, [e[0] for e in evs[:40]]))
+        # boxscore_player_stats is keyed by player only — need team attribution, so re-fetch raw summary per event is too costly;
+        # instead use the team blocks: we lost team mapping above, so rebuild per-event team->players via scoreboard competitors order
+        # ponytail: boxscore_player_stats flattens teams; for per-TEAM defense we need the opponent side. Use a light raw fetch of summary per event ONLY for team blocks.
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            raws = list(ex.map(lambda eid: _e._safe(_e._get, f"{_e.WEB}/{_e.SPORT_MAP[sport][0]}/{_e.SPORT_MAP[sport][1]}/summary?event={eid}") or {}, [e[0] for e in evs[:40]]))
+        for (eid, teams), raw in zip(evs[:40], raws):
+            blocks = (raw.get("boxscore", {}).get("players") or [])
+            if len(blocks) < 2 or len(teams) < 2:
+                continue
+            # 2026-12-03: key each block by its OWN team identity from the payload — live probe
+            # showed summary blocks are [away, home] while scoreboard competitors are [home, away],
+            # so index-matching inverts every team's defensive profile (own stats, not opponent's).
+            block_teams = [_normalize_team((b.get("team") or {}).get("displayName") or "") for b in blocks[:2]]
+            for bi, block in enumerate(blocks[:2]):
+                def_team = block_teams[bi]
+                # 2026-12-03: POLARITY — a team's defense is what the OPPONENT scored. Sum the
+                # other block's players (blocks[1-bi]) into def_team, not this block's own.
+                opp_block = blocks[1 - bi] if len(blocks) > 1 - bi else block
+                if not def_team:
+                    continue
+                stat_block = (opp_block.get("statistics") or [{}])[0]
+                names = stat_block.get("names") or []
+                for a in stat_block.get("athletes", []):
+                    ath = a.get("athlete") or {}
+                    if a.get("didNotPlay"):
+                        continue
+                    pos = ((ath.get("position") or {}).get("abbreviation") or "")[:1].upper()
+                    if pos not in ("G", "F", "C"):
+                        pos = "F"
+                    stats = a.get("stats") or []
+                    st = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
+                    try:
+                        pts, reb, ast = float(st.get("PTS") or 0), float(st.get("REB") or 0), float(st.get("AST") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    slot = out.setdefault(def_team, {}).setdefault(pos, {"PTS": 0.0, "REB": 0.0, "AST": 0.0, "n": 0})
+                    slot["PTS"] += pts; slot["REB"] += reb; slot["AST"] += ast; slot["n"] += 1
+                    lslot = league.setdefault(pos, {"PTS": 0.0, "REB": 0.0, "AST": 0.0, "n": 0})
+                    lslot["PTS"] += pts; lslot["REB"] += reb; lslot["AST"] += ast; lslot["n"] += 1
+        # normalize to per-game-per-player averages
+        for t, positions in out.items():
+            for pos, s in positions.items():
+                if s["n"]:
+                    s["PTS"] = round(s["PTS"] / s["n"], 2); s["REB"] = round(s["REB"] / s["n"], 2); s["AST"] = round(s["AST"] / s["n"], 2)
+        for pos, s in league.items():
+            if s["n"]:
+                s["PTS"] = round(s["PTS"] / s["n"], 2); s["REB"] = round(s["REB"] / s["n"], 2); s["AST"] = round(s["AST"] / s["n"], 2)
+        out["_league"] = league
+        if out:
+            try:
+                dbmod.cache_set(None, cache_key, out)
+            except Exception:
+                pass
+    except Exception as e:
+        import sys as _sys; print(f"WARN swallowed at main.py:_pos_defense: {type(e).__name__}", file=_sys.stderr)
+    return out
 
 def run(cfg, notify=True):
     import time as _t
@@ -2001,7 +2122,7 @@ def run(cfg, notify=True):
             sc = score.score_slate([ev], _ctx_by_sport.get(w["sport"], ctx), prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
             # stamp the ESPN event id so grade_prop_picks can boxscore-grade these props without a
             # scoreboard scan (2026-12-02: 8 shipped props had empty espn_event_id and never graded)
-            _w_espn = w_espn_id or ""
+            _w_espn = w_espn_id or ("" if not w.get("event") else (match_espn_event(w["sport"], w["event"])[0] or ""))  # 2026-12-04: fallback so no prop ships with an empty espn_event_id (3 LaVine rows shipped empty and never graded)
             for c in sc:
                 c["side_team"] = c.get("prop_player", "")
                 c["espn_event_id"] = _w_espn or ""
@@ -2254,11 +2375,11 @@ def run(cfg, notify=True):
         pool = [c for c in cands if c["edge"] >= min_edge]
         n_mp = sum(1 for c in pool if c.get("model_prob", 0) >= (min_mp or 0))
         if n_edge == 0:
-            failures.append(f"no pick cleared min_edge={min_edge} ({len(cands)} cands, all below edge) — nothing shipped")
+            failures.append(f"SLATE PRESENT, NOTHING SHIPPED: no pick cleared min_edge={min_edge} ({len(cands)} cands, all below edge)")
         elif n_mp == 0:
-            failures.append(f"no pick cleared min_model_prob={min_mp} ({n_edge} passed edge, 0 passed prob floor) — nothing shipped")
+            failures.append(f"SLATE PRESENT, NOTHING SHIPPED: no pick cleared min_model_prob={min_mp} ({n_edge} passed edge, 0 passed prob floor)")
         else:
-            failures.append(f"no pick survived price/stale filters ({n_mp} passed edge+prob) — nothing shipped")
+            failures.append(f"SLATE PRESENT, NOTHING SHIPPED: no pick survived price/stale filters ({n_mp} passed edge+prob)")
     # Alternate lines for top FINAL picks (after selection/filtering)
     alt_cap = cfg.get("alt_lines_cap", 0)
     # thin-pool guard: alt lines are CLV decoration — never let them compete with slate/watchlist when the day's pace remainder is under 30cr
@@ -2811,96 +2932,3 @@ def main():
 if __name__ == "__main__":
     main()
 
-
-def _pos_defense(sport, n=10):
-    """2026-12-03: per-position (G/F/C) points/rebounds/assists ALLOWED by each team over its last
-    n games, derived from the same ESPN boxscores _player_gamelog already fetches (zero extra HTTP).
-    Returns {team_norm: {"G": {"PTS": x, "REB": y, "AST": z, "n": k}, "F": {...}, "C": {...}},
-             "_league": {"G": {...}, ...}} — ratios vs league per-position average in the consumer.
-    Cached 6h. Only basketball leagues have _pos in boxscores; others return {}."""
-    from statscout.fetch import espn as _e
-    from .engine.calibrate import _normalize_team
-    cache_key = f"pos_def:{sport}:{n}"
-    try:
-        pv = dbmod.cache_get(None, cache_key, 21600)
-        if pv is not None:
-            return pv
-    except Exception:
-        pass
-    import datetime as _dt
-    out = {}
-    league = {}
-    try:
-        from concurrent.futures import ThreadPoolExecutor
-        evs = []  # (event_id, [(team_name, opponent_name)])
-        for off in range(0, 15):
-            d = (_dt.date.today() - _dt.timedelta(days=off)).strftime("%Y%m%d")
-            sb = _e.scoreboard(sport, d) or {}
-            for ev in sb.get("events", []):
-                comp = (ev.get("competitions") or [{}])[0]
-                st = comp.get("status") or {}
-                if (st.get("type") or {}).get("state") != "post":
-                    continue
-                teams = [(c.get("team") or {}).get("displayName") or "" for c in comp.get("competitors", [])]
-                if len(teams) >= 2:
-                    evs.append((ev.get("id"), teams[:2]))
-            if len(evs) >= 40:
-                break
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, [e[0] for e in evs[:40]]))
-        # boxscore_player_stats is keyed by player only — need team attribution, so re-fetch raw summary per event is too costly;
-        # instead use the team blocks: we lost team mapping above, so rebuild per-event team->players via scoreboard competitors order
-        # ponytail: boxscore_player_stats flattens teams; for per-TEAM defense we need the opponent side. Use a light raw fetch of summary per event ONLY for team blocks.
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            raws = list(ex.map(lambda eid: _e._safe(_e._get, f"{_e.WEB}/{_e.SPORT_MAP[sport][0]}/{_e.SPORT_MAP[sport][1]}/summary?event={eid}") or {}, [e[0] for e in evs[:40]]))
-        for (eid, teams), raw in zip(evs[:40], raws):
-            blocks = (raw.get("boxscore", {}).get("players") or [])
-            if len(blocks) < 2 or len(teams) < 2:
-                continue
-            # 2026-12-03: key each block by its OWN team identity from the payload — live probe
-            # showed summary blocks are [away, home] while scoreboard competitors are [home, away],
-            # so index-matching inverts every team's defensive profile (own stats, not opponent's).
-            block_teams = [_normalize_team((b.get("team") or {}).get("displayName") or "") for b in blocks[:2]]
-            for bi, block in enumerate(blocks[:2]):
-                def_team = block_teams[bi]
-                # 2026-12-03: POLARITY — a team's defense is what the OPPONENT scored. Sum the
-                # other block's players (blocks[1-bi]) into def_team, not this block's own.
-                opp_block = blocks[1 - bi] if len(blocks) > 1 - bi else block
-                if not def_team:
-                    continue
-                stat_block = (opp_block.get("statistics") or [{}])[0]
-                names = stat_block.get("names") or []
-                for a in stat_block.get("athletes", []):
-                    ath = a.get("athlete") or {}
-                    if a.get("didNotPlay"):
-                        continue
-                    pos = ((ath.get("position") or {}).get("abbreviation") or "")[:1].upper()
-                    if pos not in ("G", "F", "C"):
-                        pos = "F"
-                    stats = a.get("stats") or []
-                    st = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
-                    try:
-                        pts, reb, ast = float(st.get("PTS") or 0), float(st.get("REB") or 0), float(st.get("AST") or 0)
-                    except (TypeError, ValueError):
-                        continue
-                    slot = out.setdefault(def_team, {}).setdefault(pos, {"PTS": 0.0, "REB": 0.0, "AST": 0.0, "n": 0})
-                    slot["PTS"] += pts; slot["REB"] += reb; slot["AST"] += ast; slot["n"] += 1
-                    lslot = league.setdefault(pos, {"PTS": 0.0, "REB": 0.0, "AST": 0.0, "n": 0})
-                    lslot["PTS"] += pts; lslot["REB"] += reb; lslot["AST"] += ast; lslot["n"] += 1
-        # normalize to per-game-per-player averages
-        for t, positions in out.items():
-            for pos, s in positions.items():
-                if s["n"]:
-                    s["PTS"] = round(s["PTS"] / s["n"], 2); s["REB"] = round(s["REB"] / s["n"], 2); s["AST"] = round(s["AST"] / s["n"], 2)
-        for pos, s in league.items():
-            if s["n"]:
-                s["PTS"] = round(s["PTS"] / s["n"], 2); s["REB"] = round(s["REB"] / s["n"], 2); s["AST"] = round(s["AST"] / s["n"], 2)
-        out["_league"] = league
-        if out:
-            try:
-                dbmod.cache_set(None, cache_key, out)
-            except Exception:
-                pass
-    except Exception as e:
-        import sys as _sys; print(f"WARN swallowed at main.py:_pos_defense: {type(e).__name__}", file=_sys.stderr)
-    return out

@@ -151,8 +151,8 @@ def test_parlay_never_has_live_legs():
     from statscout.engine import picks
     pool = [
         {"event_id": "e1", "side": "A", "price": -110, "model_prob": 0.6, "market": "h2h", "event_label": "A vs B", "sport": "basketball_nba"},
-        {"event_id": "e2", "side": "C", "price": -110, "model_prob": 0.6, "market": "h2h", "event_label": "C vs D", "sport": "basketball_nba"},
-        {"event_id": "e3", "side": "E", "price": -150, "model_prob": 0.9, "market": "h2h", "event_label": "E vs F", "sport": "basketball_nba", "live": True},
+        {"event_id": "e2", "side": "C", "price": -110, "model_prob": 0.6, "market": "h2h", "event_label": "C vs D", "sport": "basketball_ncaab"},
+        {"event_id": "e3", "side": "E", "price": -150, "model_prob": 0.9, "market": "h2h", "event_label": "E vs F", "sport": "icehockey_nhl", "live": True},
     ]
     parlays = picks.build_parlays(pool, max_legs=3, min_prob=0.25)
     assert parlays, "pregame-only parlays should still build"
@@ -428,7 +428,7 @@ def test_parlay_same_sport_haircut():
     from statscout.engine import picks
     pool = [
         {"event_id": "e1", "sport": "basketball_nba", "side": "A", "market": "h2h", "price": -110, "model_prob": 0.60, "event_label": "A vs B"},
-        {"event_id": "e2", "sport": "basketball_nba", "side": "C", "market": "h2h", "price": -110, "model_prob": 0.60, "event_label": "C vs D"},
+        {"event_id": "e2", "sport": "basketball_nba", "side": "C", "market": "totals", "price": -110, "model_prob": 0.60, "event_label": "C vs D"},
         {"event_id": "e3", "sport": "icehockey_nhl", "side": "E", "market": "h2h", "price": -110, "model_prob": 0.60, "event_label": "E vs F"},
     ]
     out = picks.build_parlays(pool, max_legs=2, top_n=10, min_prob=0.0)
@@ -1290,3 +1290,16 @@ def test_calibration_per_market_family():
     to = C.calibrate(db, 0.80, market="totals")
     os.unlink(path)
     assert sp != to, f"per-family calibration must differ: spreads={sp} vs totals={to}"
+
+
+def test_run_entrypoint_names_bound():
+    """2026-12-04: the Dec 4 00:30Z run crashed with NameError: _pos_defense because the def
+    sat below `if __name__ == "__main__": main()`, so it was unbound when run() executed.
+    Pin the entry path: every name run() calls at module level must be bound at import time."""
+    import statscout.main as m
+    import inspect
+    src = inspect.getsource(m.run)
+    called = {n for n in ("_pos_defense", "_player_gamelog", "_teammate_absence_delta",
+                          "_player_last5", "_team_history", "match_espn_event") if n in src}
+    missing = [n for n in called if not hasattr(m, n)]
+    assert not missing, f"run() calls names not bound at import: {missing}"
