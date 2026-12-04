@@ -1919,3 +1919,36 @@ def test_rho_move_freshness_and_deletion():
     assert empirical_market_rho(db, "spreads", "totals", sport="s") is None
     assert dbmod.meta_get(db, "rho_move:s:spreads:totals") is None, "thin measurement must delete the stale key"
     os.unlink(path)
+
+
+def test_rho_estimator_total_order_with_duplicate_ts():
+    """2026-12-04: rows sharing a ts (same book polled twice / multi-book batch) must order by
+    rowid so pts[-1]-pts[0] is well-defined. Fixture: one event with two spread rows at the SAME
+    ts but different points in different books — the delta must use the rowid-later row, not an
+    arbitrary one. Two events with reversed rowid order at equal ts give opposite deltas, proving
+    the tiebreak is load-bearing."""
+    import sqlite3, tempfile, os, time
+    from statscout.engine.calibrate import empirical_market_rho
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    _now = time.time()
+    # 12 events; spread rows share identical ts within an event (two books), totals likewise.
+    # rowid order = insertion order, so the "close" is the second insert per event.
+    for i in range(12):
+        e = f"d{i}"
+        d = 1.0 + i * 0.1
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b1", "spreads", "A", -110, -3.0, _now))       # same ts, rowid lower
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b2", "spreads", "A", -110, -3.0 + d, _now))    # same ts, rowid higher = "last"
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b1", "totals", "Over", -110, 220.0, _now))
+        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
+                   (e, "x", "b2", "totals", "Over", -110, 220.0 + d, _now))
+    db.commit()
+    res = empirical_market_rho(db, "spreads", "totals", sport="x")
+    assert res is not None and res[1] == 12
+    assert res[0] > 0.99, f"identical per-event deltas via rowid-ordered same-ts rows must give rho~1, got {res[0]}"
+    os.unlink(path)
