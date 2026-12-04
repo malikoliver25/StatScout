@@ -1642,10 +1642,12 @@ _AN_SLUGS = {  # statscout sport -> Action Network slug (verified set: nfl,nba,n
 }
 
 def action_public_betting(sport):
-    """Public tickets%/money% per event from Action Network's free public JSON
-    (api.actionnetwork.com/web/v2/scoreboard/publicbetting/{slug}, no key). Returns
-    {event_id-ish label: {"home": pct, "away": pct}} — consumers match by team names via
-    public_betting._sanitize. Cached 30min. {} on failure."""
+    """Public tickets%/money% per game from Action Network's free public JSON (no key).
+    VERIFIED schema 2026-12-04 (live probe): {games: [{teams: [{full_name}], markets: {bookId:
+    {event: {moneyline|spread|total: [{side: home|away|over|under, bet_info: {tickets: {percent},
+    money: {percent}}]}}}]}} — book 15 carries bet_info, others don't. Returns
+    {"home vs away:market": {"home": tickets_pct, "away": tickets_pct, "home_money": pct,
+    "away_money": pct}}. Cached 30min. {} on failure."""
     slug = _AN_SLUGS.get(sport)
     if not slug:
         return {}
@@ -1653,15 +1655,35 @@ def action_public_betting(sport):
         d = _get(f"https://api.actionnetwork.com/web/v2/scoreboard/publicbetting/{slug}?bookIds=15&periods=event",
                   headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"}, timeout=15)
         out = {}
-        for ev in (d.get("events") or d.get("games") or []):
-            label = " vs ".join(t.get("name") or t.get("team") or "" for t in (ev.get("teams") or [])[:2])
-            splits = ev.get("publicBetting") or ev.get("public_betting") or {}
-            for mkt in ("spread", "total", "moneyline", "h2h"):
-                m = splits.get(mkt) or {}
-                sides = m.get("sides") or []
-                if len(sides) == 2 and label:
-                    out[f"{label}:{mkt}"] = {"home": float(sides[0].get("betsPct", 0.5)),
-                                             "away": float(sides[1].get("betsPct", 0.5))}
+        for g in (d.get("games") or []):
+            teams = g.get("teams") or []
+            if len(teams) < 2:
+                continue
+            label = f"{teams[0].get('full_name', '')} vs {teams[1].get('full_name', '')}"  # teams[0]=home (verified against home_team_id), label matches main.py's "home vs away" join
+            for book, mkts in (g.get("markets") or {}).items():
+                for mkt, rows in (mkts.get("event") or {}).items():
+                    if mkt not in ("moneyline", "spread", "total", "h2h"):
+                        continue
+                    home = away = None
+                    for r in rows:
+                        bi = (r.get("bet_info") or {})
+                        tp = ((bi.get("tickets") or {}).get("percent"))
+                        mp = ((bi.get("money") or {}).get("percent"))
+                        if tp is None:
+                            continue
+                        side = str(r.get("side", "")).lower()
+                        if side == "home":
+                            home = (float(tp) / 100.0, float(mp or 0) / 100.0)
+                        elif side == "away":
+                            away = (float(tp) / 100.0, float(mp or 0) / 100.0)
+                        elif side in ("over", "under"):  # totals: store as home=over/away=under
+                            if side == "over":
+                                home = (float(tp) / 100.0, float(mp or 0) / 100.0)
+                            else:
+                                away = (float(tp) / 100.0, float(mp or 0) / 100.0)
+                    if home and away:
+                        out[f"{label}:{mkt}"] = {"home": home[0], "away": away[0],
+                                                 "home_money": home[1], "away_money": away[1]}
         return out
     return _cached_json(f"an_public:{slug}", 1800, _fn)
 

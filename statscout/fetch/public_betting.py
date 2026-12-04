@@ -66,9 +66,11 @@ def _sanitize(map_raw: dict, slate_teams: set) -> dict:
             continue
         if not (0.9 <= h + a <= 1.1):
             continue
-        # slate-membership gate: row must mention at least one team in today's slate (when provided)
+        # slate-membership gate: row must mention at least one team in today's slate (when provided).
+        # 2026-12-04: Action Network rows are keyed "Home vs Away:market" — team names live in the
+        # KEY, not the value blob, so check both (the old blob-only check zeroed every Action row).
         if slate_teams:
-            _blob = json.dumps(ep).lower()
+            _blob = (str(eid) + " " + json.dumps(ep)).lower()
             if not any(str(t).lower() in _blob for t in slate_teams):
                 continue
         out[eid] = {"home": h, "away": a}

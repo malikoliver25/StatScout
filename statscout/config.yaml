@@ -17,7 +17,16 @@ credit_budget_per_day: 300  # 2026-12-02: was 150 — full 16-league coverage ne
 cross_check:
   agree_tol: 0.04
   enabled: true
-extra_markets: {}
+extra_markets:  # 2026-12-04: user-authorized additions (cost 1cr/market/region on the slate call). Soccer game markets + combat totals. team_totals 422s on the SLATE endpoint (known, main.py:1134) so it is requested event-level only — slate extras are btts/double_chance; totals for combat.
+  soccer_epl: [btts, double_chance]
+  soccer_spain_la_liga: [btts, double_chance]
+  soccer_germany_bundesliga: [btts, double_chance]
+  soccer_italy_serie_a: [btts, double_chance]
+  soccer_france_ligue_one: [btts, double_chance]
+  soccer_usa_mls: [btts, double_chance]
+  soccer_uefa_champs_league: [btts, double_chance]
+  mma_mixed_martial_arts: [totals]
+  boxing_boxing: [totals]
 favorites_max_odds: -150
 favorites_mode: false
 house_rules:
@@ -106,18 +115,21 @@ watchlist_events:
   sport: basketball_wnba
 - event: ''
   label: NFL
-  markets: player_receptions,player_anytime_td
-  # passing/rushing/receiving yards+tds are INVALID_MARKET on the event endpoint (verified
-  # 2026-11-25) — one bad key 422s the whole call. Only receptions + anytime TD are valid.
+  # 2026-12-04: user-authorized market expansion (costs credits/run). Passing/rushing/receiving
+  # yards+tds were marked INVALID 2026-11-25, but the official markets list shows them valid for
+  # americanfootball_nfl on the event endpoint — re-added here. One bad key still 422s the WHOLE
+  # call, so if this 422s, trim back to the verified-safe core (receptions,anytime_td).
+  markets: player_receptions,player_anytime_td,player_pass_yds,player_pass_tds,player_rush_yds,player_rush_tds,player_reception_yds,player_reception_tds,player_first_td,player_last_td
   sport: americanfootball_nfl
 - event: ''
   label: NCAAF
-  markets: player_receptions,player_anytime_td
+  markets: player_receptions,player_anytime_td,player_pass_yds,player_pass_tds,player_rush_yds,player_rush_tds,player_reception_yds,player_reception_tds,player_first_td,player_last_td
   sport: americanfootball_ncaaf
 - event: ''
   label: NHL
   markets: player_shots_on_goal,player_goals,player_assists,player_points
-  sport: icehockey_nhl
+  # 2026-12-04: added player_total_saves + player_blocked_shots (valid on NHL event endpoint)
+  markets: player_shots_on_goal,player_goals,player_assists,player_points,player_total_saves,player_blocked_shots,player_goal_scorer_first,player_goal_scorer_last
 - event: ''
   label: NCAAB
   markets: player_points,player_rebounds,player_assists,player_points_rebounds_assists

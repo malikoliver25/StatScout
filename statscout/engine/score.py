@@ -430,9 +430,44 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         _tal = game.get("cfbd_talent") or {}
         if _tal and st in _tal and opp in _tal:
             _free += max(-0.03, min(0.03, (float(_tal[st]) - float(_tal[opp])) / 10.0))
-        _wp = game.get("torvik_winprop")
-        if _wp:
-            _free += 0.0  # winprop is consumed via event_summary path, not double-counted here
+        _wp = game.get("torvik_winprop") or {}
+        if isinstance(_wp, dict):
+            _wlist = _wp.get("games") or _wp.get("events") or []
+            _teams_l = f"{st} vs {opp}"
+            _hit = next((w for w in _wlist if _teams_l.lower() in str(w.get("matchup", w.get("teams", ""))).lower()
+                         or (str(w.get("home", "")).lower() in st.lower() and str(w.get("away", "")).lower() in opp.lower())), None)
+            if _hit:
+                _p = _hit.get("win_prob") or _hit.get("home_win_prob") or _hit.get("prob")
+                if _p is not None:
+                    _free += max(-0.03, min(0.03, (float(_p) - 0.5) * 0.06))
+        # NCAAF: ATS + portal + drives as one blended confirmation
+        _ats = game.get("cfbd_ats") or {}
+        if _ats and st in _ats and opp in _ats:
+            _aw = (_ats[st].get("w") or 0) - (_ats[st].get("l") or 0)
+            _bw = (_ats[opp].get("w") or 0) - (_ats[opp].get("l") or 0)
+            _free += max(-0.02, min(0.02, (_aw - _bw) * 0.01))
+        _por = game.get("cfbd_portal") or {}
+        if _por and st in _por and opp in _por:
+            _pdelta = (_por[st].get("in", 0) - _por[st].get("out", 0)) - (_por[opp].get("in", 0) - _por[opp].get("out", 0))
+            _free += max(-0.02, min(0.02, _pdelta * 0.01))
+        # NFL: QBR diff between THIS game's two starters (game.qb_home_team/qb_away_team from
+        # main.py's starter attach), not max-min over the league (that's a constant, not a signal).
+        _qbr = game.get("espn_qbr") or {}
+        if _qbr:
+            _qh = _qbr.get(str(game.get("qb_home_team") or game.get("goalie_home_team") or "")) or {}
+            _qa = _qbr.get(str(game.get("qb_away_team") or game.get("goalie_away_team") or "")) or {}
+            if _qh.get("qbr") is not None and _qa.get("qbr") is not None:
+                _free += max(-0.02, min(0.02, (float(_qh["qbr"]) - float(_qa["qbr"])) / 100.0))
+        # soccer: FotMob xG table differential
+        _fxg = game.get("fotmob_xg") or {}
+        if _fxg:
+            _fa = _fxg.get(st) or _fxg.get(_normalize_team(st))
+            _fb = _fxg.get(opp) or _fxg.get(_normalize_team(opp))
+            if _fa and _fb and _fa.get("xg_for") is not None and _fb.get("xg_against") is not None:
+                _free += max(-0.02, min(0.02, (float(_fa["xg_for"]) - float(_fb["xg_against"])) * 0.02))
+        # combat: Fight Canon / BoxRec presence confirms the matchup exists in the source
+        if game.get("fightcanon") or game.get("boxrec_ratings"):
+            _free += 0.005
         if _free:
             base = max(0.05, min(0.95, base + _free))  # ponytail: simple clamped nudge, no logit round-trip
     # opponent quality (SOS-lite): a team's record is only as good as its opponents.
@@ -1204,6 +1239,10 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             _rdiff = None
             _rt = side_game.get("ratings") or {}
             _nm = side_game.get("rating_name_map") or {}
+            # 2026-12-04: hoisted from the totals arm — _teams/_ks must bind on EVERY market
+            # (btts/double_chance arms derive _k0/_k1 from them); previously UnboundLocalError.
+            _teams = [t for t in str(side_game.get("teams", "")).split(" vs ") if t]
+            _ks = [_nm.get(t, t) for t in _teams]
             if market == "totals":
                 # totals sides are named Over/Under — use the EVENT's two teams.
                 # ROOT FIX: the totals edge is NOT off_rtg_A - off_rtg_B (that's the SPREAD signal —
@@ -1305,6 +1344,62 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     else:
                         p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point), anchor_line=float(open_point) if open_point is not None else None)
                         mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
+            elif market in ("btts", "double_chance") and side.get("price") is not None:
+                # 2026-12-04: soccer side markets, consumed via xG. BTTS prob from per-team scoring
+                # rates (Understat teamsData xG/game, fallback FotMob xG table): lambda_h, lambda_a ->
+                # P(both score) = (1-e^-lh)(1-e^-la). double_chance: P(home win or draw) = 1 - P(away win)
+                # approximated from xPTS diff via Bradley-Terry: P(away win) = 1/(1+10^(xpts_h-xpts_a)/400-ish).
+                # No xG data -> neutral 0.5, floor blocks. Never a parallel bet source: edge gates apply.
+                import math as _m2
+                _us2 = game.get("understat") or {}
+                _td = _us2.get("teamsData") or {}
+                # 2026-12-04: st_key/opp_key are category_scores locals — derive keys here like the
+                # totals arm does (_ks from _nm), never reference them directly (NameError kills run).
+                _nm2 = side_game.get("rating_name_map") or {}
+                _k0 = _nm2.get(_ks[0], _ks[0]) if len(_ks) == 2 else (side_game.get("side_team") or "")
+                _k1 = _nm2.get(_ks[1], _ks[1]) if len(_ks) == 2 else (side_game.get("opponent") or "")
+                _lh = (_td.get(_k0) or {}).get("xG") or (_td.get(_normalize_team(_k0)) or {}).get("xG")
+                _la = (_td.get(_k1) or {}).get("xG") or (_td.get(_normalize_team(_k1)) or {}).get("xG")
+                _fxg2 = game.get("fotmob_xg") or {}
+                if _lh is None:
+                    _fa = _fxg2.get(_k0) or _fxg2.get(_normalize_team(_k0)) or {}
+                    _lh = _fa.get("xg_for")
+                if _la is None:
+                    _fb = _fxg2.get(_k1) or _fxg2.get(_normalize_team(_k1)) or {}
+                    _la = _fb.get("xg_for")
+                if market == "btts" and _lh is not None and _la is not None:
+                    mp = (1 - _m2.exp(-float(_lh))) * (1 - _m2.exp(-float(_la)))
+                    if "no" in str(side.get("name", "")).lower():
+                        mp = 1.0 - mp
+                elif market == "double_chance":
+                    _xh = (_td.get(_k0) or {}).get("xPTS") or (_td.get(_normalize_team(_k0)) or {}).get("xPTS")
+                    _xa2 = (_td.get(_k1) or {}).get("xPTS") or (_td.get(_normalize_team(_k1)) or {}).get("xPTS")
+                    if _xh is not None and _xa2 is not None:
+                        _paway = 1.0 / (1.0 + 10 ** ((float(_xh) - float(_xa2)) / 3.0))  # BT-ish on xPTS diff
+                        _p = 1.0 - _paway if "home" in str(side.get("name", "")).lower() or "1" in str(side.get("name", "")) else _paway
+                        mp = _p
+                    else:
+                        mp = 0.5
+                else:
+                    mp = 0.5
+            elif market == "totals" and game.get("sport", "").startswith(("mma", "boxing")) and point is not None:
+                # 2026-12-04: combat rounds totals. No round-level xG — model expected rounds from
+                # fight style proxy: finish rate of both fighters (Fight Canon history) x avg rounds.
+                # Conservative: exp rounds = 1.5 + 2*finish_rate_avg; Poisson P(over line).
+                import math as _m3
+                _fc = game.get("fightcanon") or {}
+                _fr = 0.5  # default finish rate if no data
+                mp = 0.5
+                if isinstance(_fc, dict):
+                    _hist = _fc.get("history") or []
+                    if _hist:
+                        _fin = sum(1 for h in _hist if str(h.get("method", "")).lower() not in ("decision", "u-dec", "s-dec", ""))
+                        _fr = _fin / len(_hist)
+                _exp_rounds = 1.5 + 2.0 * _fr
+                _lam = _exp_rounds
+                _k = int(float(point))
+                _p_over = 1.0 - sum(_m3.exp(-_lam) * _lam ** i / _m3.factorial(i) for i in range(0, _k + 1))
+                mp = _p_over if "over" in str(side.get("name", "")).lower() else 1.0 - _p_over
             # 2026-12-04: corroboration floor — the NCAAB totals losses (ids 3,13,24,43,46)
             # fired on the ratings-diff branch alone with every category score at neutral 0.5
             # (no context/roster/market corroboration). A totals/spread mp with zero corroboration

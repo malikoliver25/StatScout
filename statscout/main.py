@@ -1166,7 +1166,17 @@ def run(cfg, notify=True):
             from statscout.fetch import public_betting as _pb
             _map = _pb.load_public_pct()
             _slate_names = {t for ev in events for t in (ev.get("home_team"), ev.get("away_team")) if t}
-            _map.update(_pb.scrape_public_pct(_slate_names))
+            _scraped = _pb.scrape_public_pct(_slate_names)
+            # 2026-12-04: Action Network rows are keyed "home vs away:market" — rekey onto the
+            # slate's Odds-API event ids (consumers look up by event_id: public_fade_ok, score.py:369)
+            for ev in events:
+                _label = f"{ev.get('home_team','')} vs {ev.get('away_team','')}"
+                for _mkt in ("moneyline", "h2h", "spread", "total"):
+                    _row = _scraped.get(f"{_label}:{_mkt}")
+                    if _row and ev.get("id"):
+                        _scraped.setdefault(ev["id"], {}).update(_row)
+                        _scraped[ev["id"]]["market"] = _mkt
+            _map.update(_scraped)
             ctx["public_betting_pct"] = _map
         except Exception as e:
             import sys as _sys; print(f"WARN swallowed at main.py:1005: {type(e).__name__}", file=_sys.stderr)
