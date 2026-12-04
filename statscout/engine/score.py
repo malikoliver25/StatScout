@@ -458,15 +458,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _qa = _qbr.get(str(game.get("qb_away_team") or game.get("goalie_away_team") or "")) or {}
             if _qh.get("qbr") is not None and _qa.get("qbr") is not None:
                 _free += max(-0.02, min(0.02, (float(_qh["qbr"]) - float(_qa["qbr"])) / 100.0))
-        # soccer: FotMob xG table differential
+        # soccer: FotMob xG table differential (skip when the source marked itself unavailable)
         _fxg = game.get("fotmob_xg") or {}
-        if _fxg:
+        if _fxg and not _fxg.get("_unavailable"):
             _fa = _fxg.get(st) or _fxg.get(_normalize_team(st))
             _fb = _fxg.get(opp) or _fxg.get(_normalize_team(opp))
             if _fa and _fb and _fa.get("xg_for") is not None and _fb.get("xg_against") is not None:
                 _free += max(-0.02, min(0.02, (float(_fa["xg_for"]) - float(_fb["xg_against"])) * 0.02))
         # combat: Fight Canon / BoxRec presence confirms the matchup exists in the source
-        if game.get("fightcanon") or game.get("boxrec_ratings"):
+        _fc0 = game.get("fightcanon") or {}
+        if (_fc0 and not _fc0.get("_unavailable")) or game.get("boxrec_ratings"):
             _free += 0.005
         if _free:
             base = max(0.05, min(0.95, base + _free))  # ponytail: simple clamped nudge, no logit round-trip
@@ -1308,7 +1309,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                                             str(side.get("side_team") or "").lower() == (side_game.get("teams", "").split(" vs ")[0] if side_game.get("teams") else "").lower())
                     if "under" in str(side.get("name", "")).lower():
                         mp = 1.0 - mp
-            elif market == "totals" and point is not None:  # exact match — "total" substring also hits player_total_* props, which must keep their player baseline
+            elif market == "totals" and point is not None and not str(game.get("sport", "")).startswith(("mma", "boxing")):  # exact match — "total" substring also hits player_total_* props, which must keep their player baseline. Combat sports fall through to the rounds-Poisson arm below (was dead code, shadowed by this arm).
                 # totals: market implied is P(total > line) for Over. Anchor mu to the market's
                 # implied total, then let the strength diff adjust: with no _rdiff there is no
                 # opinion -> neutral (previously league-mean mu made every no-rating NHL total
@@ -1384,7 +1385,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                         mp = 0.5
                 else:
                     mp = 0.5
-            elif market == "totals" and game.get("sport", "").startswith(("mma", "boxing")) and point is not None:
+            elif market == "totals" and game.get("sport", "").startswith(("mma", "boxing")) and point is not None and not (game.get("fightcanon") or {}).get("_unavailable"):
                 # 2026-12-04: combat rounds totals. No round-level xG — model expected rounds from
                 # fight style proxy: finish rate of both fighters (Fight Canon history) x avg rounds.
                 # Conservative: exp rounds = 1.5 + 2*finish_rate_avg; Poisson P(over line).

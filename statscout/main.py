@@ -1212,6 +1212,10 @@ def run(cfg, notify=True):
             elif sport in ("mma_mixed_martial_arts", "boxing_boxing"):
                 ctx["fightcanon"] = _la.fightcanon_events()
                 ctx["boxrec_ratings"] = _la.boxrec_ratings() if sport == "boxing_boxing" else {}
+            # 2026-12-04: drop _unavailable markers here so they never reach the game payload —
+            # one guard at the source beats guards in every score.py arm
+            for _k in [k for k, v in ctx.items() if isinstance(v, dict) and v.get("_unavailable")]:
+                del ctx[_k]
         except Exception as e:
             import sys as _sys; print(f"WARN swallowed at main.py free-ctx ({sport}): {type(e).__name__}", file=_sys.stderr)
         # paid events carry home_team/away_team; cached/free-schedule events may not — derive before anything reads them

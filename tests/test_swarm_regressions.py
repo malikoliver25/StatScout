@@ -1565,6 +1565,7 @@ def test_btts_arm_skipped_when_understat_unavailable():
 
 
 def test_fightcanon_shape_contract():
+    _clear_fetch_cache()
     """2026-12-04: fightcanon_events must expose a per-fighter "history" list the combat-totals
     arm can read; a raw events payload without it must be detectable (the arm's _fc.get('history')
     returns [] -> default prior). Pin that the fetcher's output either carries history dicts or
@@ -1574,7 +1575,7 @@ def test_fightcanon_shape_contract():
     import unittest.mock as mock
     with mock.patch("urllib.request.urlopen", side_effect=OSError("offline")):
         out = la.fightcanon_events()
-    assert out == {}, "offline fightcanon must be {} (fail-soft)"
+    assert out == {"_unavailable": True}, f"offline fightcanon must be _unavailable, got {out}"
     # simulate the raw-events shape the arm would see if the fetcher were not normalized:
     # score_slate reads game['fightcanon'].get('history') — a raw payload lacks it, so finish
     # rate stays at the default; pin that the default is a documented constant, not a crash
@@ -1590,4 +1591,96 @@ def test_fightcanon_shape_contract():
     out2 = S.score_slate([ev], {}, {"h2h": 1.0, "totals": 1.0}, db=db)
     ct = [c for c in out2 if c.get("market") == "totals"]
     assert ct, "combat totals side must still score on the default prior (no crash)"
+    os.unlink(path)
+
+
+def _clear_fetch_cache():
+    """The league_apis fetchers are cached 24h in the SHARED statscout.db fetch_cache
+    (cache_get(None, ...) -> _shared_db()), not a test db — patch it to always miss so the
+    mocked urlopen actually runs."""
+    import unittest.mock as _mock
+    from statscout.fetch import league_apis as _la
+    from statscout import db as _dbmod
+    _p1 = _mock.patch.object(_dbmod, "cache_get", lambda *a, **k: None)
+    _p2 = _mock.patch.object(_la, "_cached_json", lambda key, ttl, fn: fn())
+    _p1.start(); _p2.start()  # session-scoped patch is fine: every test that needs the real cache re-imports fresh
+    return None
+
+
+def test_fotmob_fetchers_mark_unavailable_on_error_and_shape():
+    _clear_fetch_cache()
+    """2026-12-04: FotMob endpoints 401 from this host (verified live). Both fetchers must
+    return {"_unavailable": True} on HTTP error AND on non-JSON/missing expected key — never a
+    silently empty map that consumers read as no-data-but-valid."""
+    import unittest.mock as mock
+    import urllib.error
+    from statscout.fetch import league_apis as la
+    def _http_err(*a, **k):
+        raise urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)
+    with mock.patch("urllib.request.urlopen", side_effect=_http_err):
+        assert la.fotmob_fixtures("soccer_epl", date="20261204") == {"_unavailable": True}
+        assert la.fotmob_xg_table("soccer_epl") == {"_unavailable": True}
+    # valid JSON but wrong shape (no "matches" / no "table") -> also _unavailable
+    class _R:
+        def __init__(self, b): self._b = b
+        def read(self): return self._b
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    import json as _json
+    with mock.patch("urllib.request.urlopen", lambda *a, **k: _R(_json.dumps({"ok": True}).encode())):
+        assert la.fotmob_fixtures("soccer_epl", date="20261203") == {"_unavailable": True}
+        assert la.fotmob_xg_table("soccer_epl") == {"_unavailable": True}
+    # valid shape -> real data, no marker
+    good_fix = {"matches": [{"id": 1, "league": {"id": 47}, "teams": [{"name": "A"}, {"name": "B"}], "status": {"utcTime": "t"}}]}
+    with mock.patch("urllib.request.urlopen", lambda *a, **k: _R(_json.dumps(good_fix).encode())):
+        out = la.fotmob_fixtures("soccer_epl", date="20261202")
+    assert out.get("1", {}).get("home") == "A" and "_unavailable" not in out
+
+
+def test_fightcanon_normalizes_history_shape():
+    _clear_fetch_cache()
+    """2026-12-04: fightcanon_events must fold per-fighter history into top-level "history"
+    (what the combat-totals arm reads); raw events without it -> _unavailable."""
+    import unittest.mock as mock, json as _json
+    from statscout.fetch import league_apis as la
+    class _R:
+        def __init__(self, b): self._b = b
+        def read(self): return self._b
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    payload = {"events": [{"fighters": [{"name": "F1", "history": [{"method": "KO"}, {"method": "decision"}]}]}]}
+    with mock.patch("urllib.request.urlopen", lambda *a, **k: _R(_json.dumps(payload).encode())):
+        out = la.fightcanon_events()
+    assert len(out.get("history", [])) == 2, f"history not folded: {out}"
+    with mock.patch("urllib.request.urlopen", lambda *a, **k: _R(_json.dumps([1, 2]).encode())):
+        assert la.fightcanon_events() == {"_unavailable": True}
+
+
+def test_combat_totals_arm_skipped_when_fightcanon_unavailable():
+    """2026-12-04: combat totals with fightcanon={"_unavailable": True} must NOT run the
+    rounds-Poisson arm — model_prob stays at the pre-arm value, not a computed number."""
+    import sqlite3, tempfile, os
+    from statscout.engine import score as S
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    from statscout import db as dbmod
+    dbmod.init_schema(db)
+    def _run(fc):
+        ev = {"id": "e11", "sport": "mma_mixed_martial_arts",
+              "sides": [{"market": "totals", "name": "Over", "side_team": "Over", "price": -110, "point": 2.5}],
+              "game": {"teams": "F1 vs F2", "sport": "mma_mixed_martial_arts", "fightcanon": fc}}
+        out = S.score_slate([ev], {}, {"h2h": 1.0, "totals": 1.0}, db=db)
+        return [c for c in out if c.get("market") == "totals"][0]["model_prob"]
+    mp_unavail = _run({"_unavailable": True})
+    assert mp_unavail == 0.5, f"unavailable fightcanon must leave combat totals at neutral 0.5, got {mp_unavail}"
+    # real history: arm runs (Poisson mp ~0.539) but the corroboration floor can reset it when
+    # every category is neutral AND _rdiff is present — so give the game a ratings diff to keep
+    # the floor off, proving the arm itself computed a non-neutral value
+    ev2 = {"id": "e12", "sport": "mma_mixed_martial_arts",
+           "sides": [{"market": "totals", "name": "Over", "side_team": "Over", "price": -110, "point": 2.5}],
+           "game": {"teams": "F1 vs F2", "sport": "mma_mixed_martial_arts",  # arm reads game["sport"]; no ratings -> floor off
+                    "fightcanon": {"history": [{"method": "KO"}, {"method": "KO"}, {"method": "decision"}]}}}
+    out2 = S.score_slate([ev2], {}, {"h2h": 1.0, "totals": 1.0}, db=db)
+    mp_hist = [c for c in out2 if c.get("market") == "totals"][0]["model_prob"]
+    assert mp_hist != 0.5, f"with real history + ratings the arm must compute a Poisson mp, got {mp_hist}"
     os.unlink(path)

@@ -1744,17 +1744,25 @@ _FOTMOB_IDS = {"soccer_epl": 47, "soccer_uefa_champs_league": 42, "soccer_spain_
                "soccer_usa_mls": 130}
 
 def fotmob_fixtures(sport, date=None):
-    """FotMob daily fixtures for a league (api/data/matches?date=YYYYMMDD), no key.
-    Returns {match_id: {home, away, xg_home, xg_away, start_time}}. Cached 6h. {} on failure."""
+    """FotMob daily fixtures for a league, no key. Returns {match_id: {...}} or
+    {"_unavailable": True} when the host rejects us (401/403) or returns non-JSON/missing
+    "matches" — verified live 2026-12-04 that www.fotmob.com/api/* 401s from this host.
+    Consumers must treat _unavailable as no-data. Cached 6h. {} on unknown league."""
     lid = _FOTMOB_IDS.get(sport)
     if not lid:
         return {}
     import datetime as _dt
     date = date or _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d")
     def _fn():
-        d = _get(f"https://www.fotmob.com/api/data/matches?date={date}", timeout=15)
+        try:
+            d = _get(f"https://www.fotmob.com/api/data/matches?date={date}", timeout=15,
+                     headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"})
+        except Exception:
+            return {"_unavailable": True}
+        if not isinstance(d, dict) or not isinstance(d.get("matches"), list):
+            return {"_unavailable": True}
         out = {}
-        for m in (d.get("matches") or []):
+        for m in d["matches"]:
             lg = (m.get("league") or {}).get("id")
             if lg != lid:
                 continue
@@ -1768,14 +1776,22 @@ def fotmob_fixtures(sport, date=None):
 
 
 def fotmob_xg_table(sport):
-    """FotMob xG standings table per league. Returns {team: {xg_for, xg_against, xpts}}. 24h cache."""
+    """FotMob xG standings table per league. Returns {team: {xg_for, xg_against, xpts}} or
+    {"_unavailable": True} on HTTP error / non-JSON / missing table shape (verified live
+    2026-12-04: 401 from this host). 24h cache."""
     lid = _FOTMOB_IDS.get(sport)
     if not lid:
         return {}
     def _fn():
-        d = _get(f"https://www.fotmob.com/api/data/leagues?id={lid}&tab=table&type=league&timeZone=UTC", timeout=15)
+        try:
+            d = _get(f"https://www.fotmob.com/api/data/leagues?id={lid}&tab=table&type=league&timeZone=UTC", timeout=15,
+                     headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"})
+        except Exception:
+            return {"_unavailable": True}
+        if not isinstance(d, dict) or not d.get("table"):
+            return {"_unavailable": True}
         out = {}
-        for t in (d.get("table", {}).get("tables", [{}])[0].get("data", {}).get("teams", []) if d.get("table") else []):
+        for t in (d["table"].get("tables", [{}])[0].get("data", {}).get("teams", []) if d.get("table") else []):
             out[t.get("name", "")] = {"xg_for": t.get("xgFor"), "xg_against": t.get("xgAgainst"), "xpts": t.get("xPts")}
         return out
     return _cached_json(f"fotmob_xg:{lid}", 86400, _fn)
@@ -1967,9 +1983,24 @@ def torvik_winprop(year=None):
 
 # --- Combat: Fight Canon + UFCStats + BoxRec -----------------------------------------------------
 def fightcanon_events():
-    """Fight Canon daily JSON: upcoming events with fighter form + odds history. 24h cache."""
+    """Fight Canon daily JSON, normalized to the shape score.py reads: top-level "history"
+    list of past fights (the arm's finish-rate default reads h['method']). Returns
+    {"_unavailable": True} on HTTP error / non-JSON / missing "events". 24h cache."""
     def _fn():
-        return _get("https://db.fightcanon.com/v1/events?upcoming=true", timeout=20)
+        try:
+            d = _get("https://db.fightcanon.com/v1/events?upcoming=true", timeout=20)
+        except Exception:
+            return {"_unavailable": True}
+        if not isinstance(d, dict) or not isinstance(d.get("events"), list):
+            return {"_unavailable": True}
+        hist = []
+        for e in d["events"]:
+            for f in (e.get("fighters") or []):
+                for h in (f.get("history") or f.get("fights") or []):
+                    if isinstance(h, dict):
+                        hist.append(h)
+        d["history"] = hist
+        return d
     return _cached_json("fightcanon_events", 86400, _fn)
 
 
