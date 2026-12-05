@@ -1458,6 +1458,8 @@ def run(cfg, notify=True):
             # 2026-12-04: prefetch event_details for the whole slate in one threaded batch — a serial
             # per-event call costs ~4s each (15-game slate ≈ 60s+). Bounded by slate size, 6h cached.
             _event_details_batch = {}
+            from statscout.fetch import espn as _e  # 2026-12-05: was referenced inside the try at :1466 without a local import -> NameError swallowed, batch silently empty
+
             _eids = [ev.get("id") for ev in events if ev.get("id")]
             if _eids:
                 try:
@@ -1631,6 +1633,9 @@ def run(cfg, notify=True):
                     coords = espn.city_coords(city)
                     if coords:
                         lat, lon = coords
+                    else:  # 2026-12-05: lat/lon were only bound inside `if coords:` — the travel block below used them unconditionally -> UnboundLocalError swallowed the whole rest/travel pass
+                        lat, lon = 0.0, 0.0
+                    if coords:
                         fc = _ctx.noaa_forecast(lat, lon)
                         m = re.search(r"\d+ mph", str(fc.get("windSpeed", "")))
                         wind_mph = int(m.group(1)) if m else 0
@@ -1667,7 +1672,7 @@ def run(cfg, notify=True):
                                 if abs(tz_shift) >= 2:
                                     ev.setdefault("game", {})[f"tz_shift_{side_key}"] = tz_shift
                         ng = next_map.get(team)
-                        if ng:
+                        if ng and len(ng) >= 3:  # 2026-12-05: IndexError when a next-game record was shorter than 3 — swallowed the rest of the travel loop
                             ev.setdefault("game", {})[f"next_game_{side_key}"] = ng[0]        # date
                             ev.setdefault("game", {})[f"next_opp_{side_key}"] = ng[1]          # opponent name
                             ev.setdefault("game", {})[f"days_until_next_{side_key}"] = ng[2]   # int days
