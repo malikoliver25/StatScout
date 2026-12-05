@@ -414,6 +414,11 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
             )
             graded += 1
         except Exception:
+            # 2026-12-05: log row id + traceback — a bare counter can't distinguish "ESP match
+            # failed" from "boxscore parse failed" from "SQL key missing"
+            import sys as _sys, traceback as _tb
+            print(f"WARN grade_prop_picks id={r['id']}:", file=_sys.stderr)
+            _tb.print_exc(file=_sys.stderr)
             errors += 1
             continue
     db.commit()
