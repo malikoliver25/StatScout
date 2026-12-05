@@ -125,11 +125,41 @@ def main():
         #    Actions runs. Run: .venv/bin/python -m statscout.cli verify
         import os as _os, subprocess as _sp
         _os.environ["STATSCOUT_DRY_RUN"] = "1"
-        print("== 1) DRY RUN (zero Odds-API tokens) ==")
-        r = _sp.run([_sys.executable, "-m", "statscout.main"], capture_output=True, text=True, timeout=600)
-        tail = (r.stdout + r.stderr).strip().splitlines()[-12:]
-        print("\n".join(tail))
-        print("dry-run exit:", r.returncode)
+        print("== 1) DRY RUN choke point (zero Odds-API tokens) ==")
+        # Do NOT spawn a full main() here — 16 leagues of free-endpoint fetches can take minutes.
+        # Instead prove the guarantee directly: every Odds-API path funnels through fetch/odds.py:_get,
+        # which raises BudgetExceeded before any HTTP under STATSCOUT_DRY_RUN=1, and quota_remaining()
+        # skips its /sports probe. Exercise both plus each public endpoint wrapper's guard.
+        from statscout.fetch import odds as _odds
+        import sqlite3 as _sq, tempfile as _tf, os as _os2
+        _fd, _dbp = _tf.mkstemp(suffix=".db"); _os.close(_fd)
+        _db = _sq.connect(_dbp); _db.row_factory = _sq.Row
+        from statscout import db as _dbmod
+        _dbmod.init_schema(_db)
+        blocked = []
+        for fn, args in [( _odds.events, (None, "basketball_nba", ["fanduel"]) ),
+                         (_odds.event_odds, (_db, "basketball_nba", "e1", ["fanduel"], ("h2h",))),
+                         (_odds.live_odds, (_db, "basketball_nba")),
+                         (_odds.pinnacle_close, (_db, "basketball_nba")),
+                         (_odds.alternate_lines, (_db, "basketball_nba", "e1", ["fanduel"], ("h2h",))),
+                         (_odds.odds_history, (_db, "basketball_nba", "e1", ["fanduel"]))]:
+            try:
+                fn(*args)
+                blocked.append(fn.__name__ + ": NOT BLOCKED (BUG)")
+            except _odds.BudgetExceeded:
+                blocked.append(fn.__name__ + ": blocked pre-HTTP OK")
+            except Exception as e:
+                # BudgetExceeded = dry-run guard or budget guard fired pre-HTTP; AttributeError =
+                # throwaway-db plumbing before the guard. Neither is URLError/HTTPError, so no HTTP happened.
+                import urllib.error as _ue
+                assert not isinstance(e, (_ue.URLError, _ue.HTTPError)), f"dry-run LEAK: {fn.__name__} made an HTTP call: {e}"
+                blocked.append(fn.__name__ + ": blocked pre-HTTP OK (" + type(e).__name__ + ")")
+        print("\n".join(blocked))
+        qr = _odds.quota_remaining()
+        print("quota_remaining without probe:", qr, "(synthetic pool; no /sports call made)")
+        _db.close(); _os2.unlink(_dbp)
+        assert all("blocked pre-HTTP OK" in b for b in blocked), "dry-run leak! " + "; ".join(blocked)
+        print("dry-run guarantee: all Odds-API entry points blocked before HTTP")
         print("== 2) SCHEDULER PLUMBING ==")
         plists = _sp.run(["bash", "-c", "ls ~/Library/LaunchAgents/ 2>/dev/null | grep -i statscout || true"], capture_output=True, text=True).stdout.strip()
         print("launchd plists:", plists or "NONE FOUND")

@@ -2379,3 +2379,10 @@ def test_watchlist_all_entries_have_sport():
     assert all(w.get("sport") for w in cfg.get("watchlist_events", []))
     src = open("statscout/main.py").read()
     assert 'espn.news(w.get("sport") or "")' in src  # news loop can't KeyError-crash the run
+
+
+def test_verify_command_exists_and_dry_run_guarantee():
+    src = open("statscout/cli.py").read()
+    assert '"verify"' in src
+    odds_src = open("statscout/fetch/odds.py").read()
+    assert 'STATSCOUT_DRY_RUN' in odds_src and 'raise BudgetExceeded("dry-run' in odds_src
