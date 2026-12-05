@@ -16,3 +16,4 @@ QUOTA-RUNBOOK.md
 .wrangler/
 logs/.slot-fire.lock
 graphify-out/
+statscout.db.bak-*
