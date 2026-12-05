@@ -262,14 +262,12 @@ def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
 
 
 def pinnacle_close(
-    db, sport, bookmakers="pinnacle", markets=("h2h", "spreads", "totals"), budget=15, credits=3, props=False
+    db, sport, bookmakers="pinnacle", markets=("h2h", "spreads", "totals"), budget=15, credits=None, props=False
 ):
     """Separate eu call for the fixed CLV reference. Called on cadence (30-min in game windows +
     <=10 min pre-game), never per-slate-only. Budget-guarded like every other call: 1 credit per
     market per region -> 3 here; returns None (not error) when the daily cap is hit; picks missing
     a Pinnacle close get clv_excluded."""
-    if _over_budget(db, credits, budget):
-        return None
     _mkts = list(markets)
     if props:
         # 2026-12-05: prop CLV reference — without player_* markets here, prop_picks never gets a
@@ -279,6 +277,12 @@ def pinnacle_close(
                               "player_points_rebounds", "player_points_rebounds_assists",
                               "player_blocks", "player_steals", "player_threes_made",
                               "player_pass_attempts", "player_rush_attempts") if m not in _mkts]
+    # 2026-12-05: Odds API bills 1 credit per market per region (regions=eu here), so credits must
+    # scale with the market list — a hardcoded 3 undercounted props=True calls 13 markets as 3 and
+    # silently exhausted the daily budget while budget guards reported false headroom
+    credits = credits if credits is not None else len(_mkts)
+    if _over_budget(db, credits, budget):
+        return None
     body, _ = _get(
         f"/sports/{sport}/odds/",
         {"bookmakers": bookmakers, "markets": ",".join(_mkts), "regions": "eu"},

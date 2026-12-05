@@ -2324,3 +2324,12 @@ def test_prop_clv_includes_player_markets():
 def test_empty_player_props_not_logged():
     src = open("statscout/main.py").read()
     assert 'if not (p.get("prop_player") or "").strip():' in src
+
+
+def test_pinnacle_close_credits_scale_with_markets():
+    import inspect
+    from statscout.fetch import odds
+    src = inspect.getsource(odds.pinnacle_close)
+    assert "credits = credits if credits is not None else len(_mkts)" in src
+    sig = inspect.signature(odds.pinnacle_close)
+    assert sig.parameters["credits"].default is None  # None -> len(markets); 3-market default bills 3
