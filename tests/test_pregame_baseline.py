@@ -39,3 +39,21 @@ def test_build_sides_writes_pregame_baseline():
     main._build_sides(ev, cfg)
     assert main._pregame_baseline.get("evt1", {}).get("game_spread") == -3.5
     assert main._pregame_baseline.get("evt1", {}).get("game_total") == 220.5
+
+
+def test_event_details_batch_imports_espn():
+    """2026-12-05: the batch try block referenced _e with no local import -> NameError swallowed, batch empty."""
+    src = inspect.getsource(main.run)
+    assert "from statscout.fetch import espn as _e" in src, "run() must import espn as _e before the event_details batch"
+
+
+def test_travel_block_binds_lat_lon_without_coords():
+    """2026-12-05: lat/lon were bound only inside `if coords:` -> UnboundLocalError swallowed the rest/travel pass."""
+    src = inspect.getsource(main.run)
+    assert "lat, lon = 0.0, 0.0" in src, "run() must bind lat/lon when coords is missing"
+
+
+def test_next_game_record_guarded():
+    """2026-12-05: ng[2] IndexError on a short next-game record swallowed the travel loop tail."""
+    src = inspect.getsource(main.run)
+    assert "len(ng) >= 3" in src, "run() must guard next-game record length before indexing"
