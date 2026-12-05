@@ -89,7 +89,10 @@ jobs:
           name: statscout-db-latest-artifact   # fixed name: local sync script pulls this exact artifact every run
           path: statscout-backup-*.db
           retention-days: 7
-          if-no-files-found: error
+          # 2026-12-05: warn not error — upload-artifact@v4 dedupes paths already uploaded under the
+          # run-id artifact above, so this second upload can legitimately find zero NEW files and
+          # `error` was failing successful runs (all real work had completed) at the last step
+          if-no-files-found: warn
       - name: Liveness check — fail + Telegram alert if no DB write in 26h (schedule may be disabled, e.g. 60d inactivity)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
