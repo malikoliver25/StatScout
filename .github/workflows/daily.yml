@@ -97,9 +97,13 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           python3 -c "
           import sqlite3, time, os
+          if os.environ.get('DRY_RUN') == '1':
+              print('liveness check skipped: dry_run=1 (zero-token run writes no ledger rows by design)')
+              raise SystemExit(0)
           db = sqlite3.connect('statscout.db')
           row = db.execute('SELECT MAX(ts) FROM (SELECT ts FROM picks UNION ALL SELECT ts FROM credit_log UNION ALL SELECT ts FROM odds_snapshots)').fetchone()
           newest = row[0] or 0
