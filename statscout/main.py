@@ -18,6 +18,8 @@ from .engine import odds_math as om
 from .notify import telegram
 from . import llm
 
+_pregame_baseline = {}  # module-level: event_id -> {game_spread, game_total} pregame close (written by _build_sides, read by the live-trigger path at :2177)
+
 def load_config(path=None):
     if path is None:
         import os as _os
@@ -381,6 +383,7 @@ def _build_sides(ev, cfg):
     list, so live team picks AND live player props both reach score_slate. player_* markets are
     admitted only on events flagged ev['live']."""
     ev.setdefault("sides", [])
+    global _pregame_baseline
     for bm in ev.get("bookmakers", []):
         bkey = bm["key"]
         if bkey.startswith("espn-"):
@@ -978,6 +981,8 @@ def run(cfg, notify=True):
     backfill = cfg.get("backfill_results", True)
     cands = []
     failures = []
+    global _pregame_baseline
+    _pregame_baseline = {}  # reset per run; _build_sides (via `global`) writes pregame spread/total here for the live trigger
     if backfill:
         try:
             res = dbmod.backfill_mlb_results(db)
@@ -1308,7 +1313,7 @@ def run(cfg, notify=True):
         try:
             from statscout.fetch import public_betting as _pb
             _map = _pb.load_public_pct()
-            _pregame_baseline = {}  # 2026-12-04: event_id -> {game_spread, game_total} pregame close, for live trigger
+            _pregame_baseline.clear()  # 2026-12-04: event_id -> {game_spread, game_total} pregame close (module-level dict; clear, don't rebind — run() holds `global`)
             _slate_names = {t for ev in events for t in (ev.get("home_team"), ev.get("away_team")) if t}
             _scraped = _pb.scrape_public_pct(_slate_names)
             # 2026-12-04: Action Network rows are keyed "home vs away:market" — rekey onto the
