@@ -41,9 +41,13 @@ export default {
       return new Response(JSON.stringify(rows, null, 1), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (u.pathname === "/file") {
+      // 2026-12-05: this endpoint reads PRIVATE repo files with the worker's GITHUB_PAT — it must
+      // never be publicly reachable. Require the DEBUG_SECRET wrangler secret as a bearer token.
+      const auth = request.headers.get("Authorization") || "";
+      if (!env.DEBUG_SECRET || auth !== `Bearer ${env.DEBUG_SECRET}`) return new Response("unauthorized", { status: 401 });
       const repo = env.REPO || "malikoliver25/StatScout";
       const path = u.searchParams.get("path") || "";
-      if (!/^[\w./-]+$/.test(path)) return new Response("bad path", { status: 400 });
+      if (!/^[\w./-]+$/.test(path) || path.includes("..")) return new Response("bad path", { status: 400 });
       const r = await fetch(`https://api.github.com/repos/${repo}/contents/${path}?ref=main`, { headers: { "Authorization": `Bearer ${env.GITHUB_PAT}`, "Accept": "application/vnd.github.raw", "X-GitHub-Api-Version": "2026-03-10", "User-Agent": "statscout-slot-dispatcher" } });
       const t = await r.text();
       return new Response(t, { status: r.status, headers: { "Content-Type": "text/plain" } });
