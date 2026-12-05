@@ -2231,6 +2231,45 @@ def ufcstats_fighter(fighter_id):
     return _cached_json(f"ufcstats:{fighter_id}", 86400, _fn)
 
 
+_UFCTATS_META_CACHE = {}
+def ufcstats_fighter_meta(name):
+    """2026-12-05: parse a UFCStats fighter page into {stance, reach_in, height_in, weight_lb}.
+    Looks the fighter up via the site search endpoint, then scrapes the detail page.
+    24h cache. {} on any failure. name: display name as the Odds API shows it."""
+    import time as _t, re as _re
+    key = name.strip().lower()
+    cached = _UFCTATS_META_CACHE.get(key)
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    out = {}
+    def _fn():
+        try:
+            q = urllib.parse.quote(name)
+            s = _get(f"https://www.ufcstats.com/statistics/fighters?char=all&page=all&search={q}", timeout=15)
+            m = _re.search(r'/fighter-details/([0-9a-f]+)"[^>]*>\s*' + _re.escape(name), str(s), _re.I) or _re.search(r'/fighter-details/([0-9a-f]+)', str(s))
+            if not m:
+                return {}
+            fid = m.group(1)
+            html = _get(f"https://www.ufcstats.com/fighter-details/{fid}", timeout=15)
+            if not html:
+                return {}
+            txt = str(html)
+            def _fld(label):
+                mm = _re.search(label + r'[^0-9]{0,40}(\d+(?:\.\d+)?)', txt, _re.I)
+                return float(mm.group(1)) if mm else None
+            stance = _re.search(r'Stance[^<]*</span>\s*<span[^>]*>\s*([A-Za-z]+)', txt, _re.I)
+            out["stance"] = stance.group(1).strip().lower() if stance else None
+            out["reach_in"] = _fld(r'Reach')
+            out["height_in"] = _fld(r'Height')
+            out["weight_lb"] = _fld(r'Weight')
+        except Exception:
+            return {}
+        return out
+    out = _cached_json(f"ufcmeta:{key}", 86400, _fn)
+    _UFCTATS_META_CACHE[key] = (_t.time(), out)
+    return out
+
+
 def boxrec_ratings():
     """BoxRec current ratings (official computer rankings). 24h cache."""
     def _fn():
