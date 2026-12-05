@@ -73,8 +73,13 @@ def _get(path, params, timeout=30):
     remaining=0 (or 401/402/429), then the pointer advances — so N x 500-credit keys
     last the whole month instead of round-robining and spreading the burn.
     Operates on a COPY of the key list: a paid-endpoint 402 must never shrink the
-    module-level pool. Raises BudgetExceeded only when every key is spent."""
+    module-level pool. Raises BudgetExceeded only when every key is spent.
+    2026-12-05: under STATSCOUT_DRY_RUN=1 EVERY call raises BudgetExceeded before any HTTP —
+    one choke point, so a dry run burns zero Odds-API tokens no matter which endpoint is hit."""
     global _KEY_IDX
+    import os as _os
+    if _os.getenv("STATSCOUT_DRY_RUN") == "1":
+        raise BudgetExceeded("dry-run: Odds-API calls disabled (STATSCOUT_DRY_RUN=1)")
     keys = list(_KEYS) or [ODDS_API_KEY]
     if not keys:
         raise BudgetExceeded("no Odds API keys configured")
@@ -140,6 +145,13 @@ def quota_remaining():
     total spendable pool) and records per-key remaining for the low-key alert. Also records the
     summed used for MONTHLY_CAP. If EVERY probe failed (transient network), returns None so the
     run falls back to local-ledger pacing instead of treating the pool as 0."""
+    import os as _os
+    if _os.getenv("STATSCOUT_DRY_RUN") == "1":
+        # 2026-12-05: verification mode — the /sports probe itself costs nothing against the
+        # monthly pool but DOES count against x-requests-remaining per key; skip it entirely so a
+        # dry run burns zero tokens. Return a synthetic "healthy pool" so pacing math proceeds.
+        _REMAINING_POOL[0] = 500 * len(_KEYS or [ODDS_API_KEY])
+        return _REMAINING_POOL[0]
     total = 0
     used_total = 0
     ok = 0

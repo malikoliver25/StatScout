@@ -2761,7 +2761,9 @@ def run(cfg, notify=True):
     for w in cfg.get("watchlist_events", []):
         teams = [t.strip() for t in w.get("label", "").split(" vs ") if t.strip() and "vs" not in t.lower()]
         inj = [f for f in last_ctx.get("injury_flags", []) if any(t in f for t in teams)]
-        news = [a.get("headline") or a.get("title", "") for a in (espn.news(w["sport"]) or [])[:10] if any(t in (a.get("headline") or a.get("title") or "") for t in teams)]
+        # 2026-12-05: w.get("sport") — a watchlist entry missing its sport key must not crash the
+        # whole run (NHL entry shipped without sport: KeyError killed the 00:30Z slot)
+        news = [a.get("headline") or a.get("title", "") for a in (espn.news(w.get("sport") or "") or [])[:10] if w.get("sport") and any(t in (a.get("headline") or a.get("title") or "") for t in teams)]
         parts = []
         if inj:
             parts.append("injuries: " + "; ".join(inj[:4]))

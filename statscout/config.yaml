@@ -128,8 +128,10 @@ watchlist_events:
   sport: americanfootball_ncaaf
 - event: ''
   label: NHL
-  markets: player_shots_on_goal,player_goals,player_assists,player_points
-  # 2026-12-04: added player_total_saves + player_blocked_shots (valid on NHL event endpoint)
+  # 2026-12-05: duplicate `markets:` key dropped `sport: icehockey_nhl` (YAML keeps the last
+  # markets but the sport line was consumed by the first markets key's block) — crash at
+  # main.py news loop (KeyError 'sport'). Restored; single markets key only.
+  sport: icehockey_nhl
   markets: player_shots_on_goal,player_goals,player_assists,player_points,player_total_saves,player_blocked_shots,player_goal_scorer_first,player_goal_scorer_last
 - event: ''
   label: NCAAB

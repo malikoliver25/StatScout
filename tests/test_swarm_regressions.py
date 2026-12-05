@@ -2356,3 +2356,26 @@ def test_grade_prop_picks_scans_pick_date_and_dnp_loss():
     src = open("statscout/engine/calibrate.py").read()
     assert '"SELECT id, ts, event_id, sport, side, market, price, point, espn_event_id, player FROM prop_picks' in src
     assert "PICK's date" in src and "player absent from the boxscore" in src
+
+
+def test_dry_run_blocks_all_odds_api_calls():
+    import os
+    os.environ["STATSCOUT_DRY_RUN"] = "1"
+    try:
+        from statscout.fetch import odds
+        try:
+            odds._get("/sports/", {})
+            raise SystemExit("dry run must block _get")
+        except odds.BudgetExceeded:
+            pass
+        assert odds.quota_remaining() == 500 * len(odds._KEYS or [odds.ODDS_API_KEY])  # no probe
+    finally:
+        del os.environ["STATSCOUT_DRY_RUN"]
+
+
+def test_watchlist_all_entries_have_sport():
+    import yaml
+    cfg = yaml.safe_load(open("statscout/config.yaml"))
+    assert all(w.get("sport") for w in cfg.get("watchlist_events", []))
+    src = open("statscout/main.py").read()
+    assert 'espn.news(w.get("sport") or "")' in src  # news loop can't KeyError-crash the run

@@ -1,4 +1,5 @@
 import argparse
+import sys as _sys
 import json
 
 from .main import load_config, run
@@ -10,7 +11,7 @@ from .notify import telegram
 
 def main():
     ap = argparse.ArgumentParser(prog="statscout")
-    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "backtest", "compare-models", "tune-weights", "backfill-model-version", "backfill-sport", "grade"])
+    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "backtest", "compare-models", "tune-weights", "backfill-model-version", "backfill-sport", "grade", "verify"])
     ap.add_argument("--config", default=None)  # None -> load_config anchors to the repo-root config.yaml
     ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
     ap.add_argument("--k", type=int, default=2)
@@ -116,6 +117,29 @@ def main():
         budget = cfg.get("sport_backfill_budget", 30)
         n = calibrate.backfill_sport(db, budget=budget)
         print(f"tagged {n} picks with sport")
+    elif args.cmd == "verify":
+        # 2026-12-05: zero-token verification that scheduled picks will run — no Odds-API spend.
+        # 1) DRY RUN end-to-end: STATSCOUT_DRY_RUN=1 makes every Odds-API call raise before HTTP
+        #    (choke point in fetch/odds.py:_get), so run() exercises the full pipeline on free
+        #    endpoints + cache only. 2) scheduler plumbing: launchd plists + slot-fire + recent
+        #    Actions runs. Run: .venv/bin/python -m statscout.cli verify
+        import os as _os, subprocess as _sp
+        _os.environ["STATSCOUT_DRY_RUN"] = "1"
+        print("== 1) DRY RUN (zero Odds-API tokens) ==")
+        r = _sp.run([_sys.executable, "-m", "statscout.main"], capture_output=True, text=True, timeout=600)
+        tail = (r.stdout + r.stderr).strip().splitlines()[-12:]
+        print("\n".join(tail))
+        print("dry-run exit:", r.returncode)
+        print("== 2) SCHEDULER PLUMBING ==")
+        plists = _sp.run(["bash", "-c", "ls ~/Library/LaunchAgents/ 2>/dev/null | grep -i statscout || true"], capture_output=True, text=True).stdout.strip()
+        print("launchd plists:", plists or "NONE FOUND")
+        for pl in plists.splitlines():
+            _sp.run(["bash", "-c", f"grep -l . ~/Library/LaunchAgents/{pl} >/dev/null && plutil -lint ~/Library/LaunchAgents/{pl}"], capture_output=True, text=True)
+        slot_log = _sp.run(["bash", "-c", "tail -5 ~/statscout/logs/slot-fire.log 2>/dev/null || echo 'no slot log'"], capture_output=True, text=True).stdout.strip()
+        print("recent slot fires:", slot_log)
+        runs = _sp.run(["bash", "-c", "gh api 'repos/malikoliver25/StatScout/actions/runs?per_page=5' --jq '.workflow_runs[] | [.created_at, .status, .conclusion, .event] | @tsv' 2>/dev/null || echo 'gh not authed'"], capture_output=True, text=True).stdout.strip()
+        print("recent Actions runs:\n" + runs)
+        print("verify done — if dry-run exit is 0 and slot fires/Actions runs appear at 15:30Z/19:00Z/00:30Z, scheduled picks are live")
     elif args.cmd == "grade":
         # grade every shipped-but-ungraded bet: picks (singles+parlays) and prop_picks.
         # Rule: anything pushed to Telegram was taken, so it MUST settle in the ledger.
