@@ -2333,3 +2333,20 @@ def test_pinnacle_close_credits_scale_with_markets():
     assert "credits = credits if credits is not None else len(_mkts)" in src
     sig = inspect.signature(odds.pinnacle_close)
     assert sig.parameters["credits"].default is None  # None -> len(markets); 3-market default bills 3
+
+
+def test_min_at_pick_column_and_writer():
+    import sqlite3, tempfile, os
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db); dbmod.migrate(db)
+    cols = [r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
+    assert "min_at_pick" in cols
+    dbmod.log_prop_pick(db, {"ts": 1.0, "event_id": "e", "sport": "basketball_nba", "side": "X Over",
+                             "market": "player_points", "player": "Test Player", "min_at_pick": 5.0})
+    row = db.execute("SELECT min_at_pick, player FROM prop_picks").fetchone()
+    assert row["min_at_pick"] == 5.0 and row["player"] == "Test Player"
+    os.unlink(path)
+    src = open("statscout/main.py").read()
+    assert '"min_at_pick"' in src

@@ -3193,6 +3193,9 @@ def run(cfg, notify=True):
             "stake": kelly_stake_prop,
             "espn_event_id": p.get("espn_event_id") or "",
             "player": p.get("prop_player") or "",
+            # 2026-12-05: season MIN at pick time — makes bench-minutes losses auditable from the
+            # ledger alone (the minutes scaling in score.py is score-time-only)
+            "min_at_pick": ((p.get("player_stats") or {}).get((p.get("prop_player") or "").lower()) or {}).get("MIN"),
         })
     dbmod.commit(db)
     # Cache-only slots (run_share==0) stay quiet on the NOISE only: no fetch-warnings, no "no picks",
