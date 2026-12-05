@@ -485,6 +485,50 @@ def _rest_days(sport, days_back=4):
         import sys as _sys; print(f"WARN swallowed at main.py:449: {type(e).__name__}", file=_sys.stderr)
     return result
 
+def _prev_game_margin(sport, days_back=3):
+    """2026-12-05: map team displayName -> (margin_signed_from_team_perspective, opponent, date_offset)
+    for the most recent FINAL game in the last `days_back` days. Positive margin = team won by that many.
+    Cached 6h. Used for letdown (big emotional win -> flat next game) detection."""
+    import time as _t
+    cached = getattr(_prev_game_margin, "_cache", {}).get(sport)
+    if cached and _t.time() - cached[0] < 21600:
+        return cached[1]
+    import datetime as _dt
+    from statscout.fetch import espn as _e
+    out = {}
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    try:
+        for offset in range(1, days_back + 1):
+            d = (today - _dt.timedelta(days=offset)).strftime("%Y%m%d")
+            sb = _e.scoreboard(sport, d) or {}
+            for ev in sb.get("events", []):
+                st = ((ev.get("competitions") or [{}])[0].get("status") or {}).get("type") or {}
+                if st.get("state") not in ("post", "final"):
+                    continue
+                for comp in ev.get("competitions", []):
+                    cs = comp.get("competitors", [])
+                    if len(cs) < 2:
+                        continue
+                    scores = []
+                    for c in cs:
+                        try:
+                            scores.append((c.get("team", {}).get("displayName", ""), float(c.get("score") or 0), c.get("homeAway")))
+                        except (TypeError, ValueError):
+                            scores.append((c.get("team", {}).get("displayName", ""), 0.0, c.get("homeAway")))
+                    if len(scores) < 2 or not all(s[0] for s in scores):
+                        continue
+                    (n1, s1, _), (n2, s2, _) = scores[0], scores[1]
+                    if n1 in out or n2 in out:
+                        continue
+                    out[n1] = (s1 - s2, n2, offset)
+                    out[n2] = (s2 - s1, n1, offset)
+    except Exception as e:
+        import sys as _sys; print(f"WARN swallowed prev_game_margin: {type(e).__name__}", file=_sys.stderr)
+    if not hasattr(_prev_game_margin, "_cache"):
+        _prev_game_margin._cache = {}
+    _prev_game_margin._cache[sport] = (_t.time(), out)
+    return out
+
 
 # 2026-12-04: static US game-relevant holidays -> (month, day). Free, no API.
 _US_HOLIDAYS = {
@@ -1361,6 +1405,18 @@ def run(cfg, notify=True):
             elif sport in ("mma_mixed_martial_arts", "boxing_boxing"):
                 ctx["fightcanon"] = _la.fightcanon_events()
                 ctx["boxrec_ratings"] = _la.boxrec_ratings() if sport == "boxing_boxing" else {}
+                # 2026-12-05: per-fighter physical meta (stance/reach/height) for MMA h2h nudges.
+                # Fighters are the h2h outcome names for mma; cap lookups to the slate to bound HTTP.
+                _fc_meta = {}
+                if sport == "mma_mixed_martial_arts":
+                    try:
+                        for ev in events:
+                            for t in (ev.get("home_team"), ev.get("away_team")):
+                                if t and t not in _fc_meta:
+                                    _fc_meta[t] = _la.ufcstats_fighter_meta(t)
+                        ctx["ufc_meta"] = _fc_meta
+                    except Exception as e:
+                        import sys as _sys; print(f"WARN swallowed ufc meta: {type(e).__name__}", file=_sys.stderr)
             # 2026-12-04: drop _unavailable markers here so they never reach the game payload —
             # one guard at the source beats guards in every score.py arm
             for _k in [k for k, v in ctx.items() if isinstance(v, dict) and v.get("_unavailable")]:
@@ -1627,6 +1683,21 @@ def run(cfg, notify=True):
                 cities = espn.team_cities(sport)  # 1 HTTP call, 24h cached
                 rest_map, density_map, last_city_map = _rest_days(sport)
                 next_map = _next_games(sport, only_teams=slate_teams)  # cap HTTP fan-out to today's slate only
+                prev_map = _prev_game_margin(sport) if sport in ("americanfootball_nfl", "americanfootball_ncaaf") else {}
+                for ev in events:
+                    g = ev.setdefault("game", {})
+                    for side_key, team in (("home_team", ev.get("home_team", "")), ("away_team", ev.get("away_team", ""))):
+                        pm = prev_map.get(team)
+                        if pm and len(pm) >= 3:
+                            g[f"prev_margin_{side_key}"] = pm[0]   # signed, + = won by this much
+                            g[f"prev_opp_{side_key}"] = pm[1]
+                            # letdown: won last game by >=14 (NFL) — emotional high, flatter today
+                            if pm[0] >= 14:
+                                g[f"letdown_{side_key}"] = True
+                            # sandwich: next game within 3 days AND prev game was a loss by >=10
+                            ng2 = next_map.get(team)
+                            if ng2 and len(ng2) >= 3 and ng2[2] <= 3 and pm[0] <= -10:
+                                g[f"sandwich_{side_key}"] = True
                 for ev in events:
                     home = ev.get("home_team", "")
                     city = cities.get(home, "")
@@ -1721,6 +1792,22 @@ def run(cfg, notify=True):
                             imp = g
                             break
                     ev.setdefault("game", {})["umpire_impact"] = imp
+                # 2026-12-05: bullpen fatigue — yesterday's relief IP/appearances per team (free ESPN
+                # boxscores). A taxed pen drags late innings -> totals under; fresh pen -> over lean.
+                try:
+                    import datetime as _dt3
+                    _y = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).date().isoformat()
+                    _bp = espn.yesterday_bullpen_usage(sport, _y) or {}
+                    for ev in events:
+                        ht, at = ev.get("home_team", ""), ev.get("away_team", "")
+                        g = ev.setdefault("game", {})
+                        from .engine.calibrate import _normalize_team as _nt3
+                        for side_key, team in (("home_team", ht), ("away_team", at)):
+                            rec = _bp.get(_nt3(team)) or _bp.get(team.lower()) or {}
+                            if rec:
+                                g[f"bullpen_fatigue_{side_key}"] = {"relief_ip": rec.get("relief_ip", 0.0), "relief_app": rec.get("relief_app", 0)}
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed bullpen fatigue: {type(e).__name__}", file=_sys.stderr)
                 # 2026-12-04: venue surface (grass) + HP umpire name from ESPN summary (free)
                 for ev in events:
                     _ed = _event_details_batch.get(ev.get("id")) or (_e.event_details(sport, ev.get("id")) if ev.get("id") else {})
@@ -2036,7 +2123,7 @@ def run(cfg, notify=True):
             for _fk in ("cfbd_talent", "cfbd_ats", "cfbd_portal", "cfbd_drives", "nba_team_advanced",
                         "torvik_winprop", "nfl_weather", "nfl_injuries", "espn_qbr", "nfl_depth_qb", "savant_run_value",
                         "savant_arsenal", "nst_team", "understat", "fotmob_fixtures", "fotmob_xg",
-                        "fightcanon", "boxrec_ratings"):
+                        "fightcanon", "boxrec_ratings", "ufc_meta"):
                 if ctx.get(_fk):
                     ev["game"][_fk] = ctx[_fk]
             # 2026-12-04: NFL starting QBs per event so score.py's espn_qbr nudge keys on real names
