@@ -840,7 +840,9 @@ def _player_h2h(sport, n=25):
                 break
         with ThreadPoolExecutor(max_workers=8) as ex:
             boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, [e[0] for e in evs[:60]]))
-        for (eid, abbr_map, home, away), box in zip(evs[:60], boxes):
+        _box_by_id = {e[0]: b for e, b in zip(evs[:60], boxes)}
+        for (eid, abbr_map, home, away) in evs[:60]:
+            box = _box_by_id.get(eid, {})
             for pname, pstat in box.items():
                 if pstat.get("_dnp"):
                     continue
