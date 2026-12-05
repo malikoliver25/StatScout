@@ -2307,3 +2307,20 @@ def test_max_props_per_event_cap():
     import yaml
     cfg = yaml.safe_load(open("statscout/config.yaml"))
     assert cfg.get("max_props_per_event") == 2
+
+
+def test_props_family_sql_parens():
+    src = open("statscout/engine/calibrate.py").read()
+    assert "AND (market LIKE 'player_%' OR market LIKE 'prop_%')" in src
+
+
+def test_prop_clv_includes_player_markets():
+    src = open("statscout/fetch/odds.py").read()
+    assert "player_points" in src and "props=False" in src
+    src2 = open("statscout/main.py").read()
+    assert "pinnacle_close(db, psport, budget=budget, props=True)" in src2
+
+
+def test_empty_player_props_not_logged():
+    src = open("statscout/main.py").read()
+    assert 'if not (p.get("prop_player") or "").strip():' in src

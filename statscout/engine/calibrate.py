@@ -70,7 +70,7 @@ def prob_scores(db, ledger: str = "picks", family: str = "", limit: int = 1000) 
     elif family == "totals":
         fam_pred = " AND market IN ('totals','team_totals')"
     elif family == "props":
-        fam_pred = " AND market LIKE 'player_%' OR market LIKE 'prop_%'"
+        fam_pred = " AND (market LIKE 'player_%' OR market LIKE 'prop_%')"  # 2026-12-05: parens — bare OR bound loose and widened the props family scope
     elif family == "parlay":
         fam_pred = " AND market='parlay'"
     try:

@@ -2227,7 +2227,9 @@ def run(cfg, notify=True):
         except Exception as e:
             if notify:
                 telegram.push("StatScout fetch error", _redact(f"pinnacle_close {sport}: {e}"), priority=4, tags="warning")
-    # Pinnacle close for prop sports too (props can be evaluated for CLV)
+    # Pinnacle close for prop sports too (props can be evaluated for CLV). 2026-12-05: props=True
+    # adds player_* markets — without them prop_picks never gets a Pinnacle close and prop CLV
+    # stays NULL (verified: 0 pinnacle player% snapshots in odds_snapshots)
     for w in cfg.get("watchlist_events", []):
         psport = w.get("sport")
         if psport and psport not in todays:
@@ -2235,7 +2237,7 @@ def run(cfg, notify=True):
                 if not _pin_due(psport):
                     continue
                 before = dbmod.daily_credits(db)
-                odds_api.pinnacle_close(db, psport, budget=budget)
+                odds_api.pinnacle_close(db, psport, budget=budget, props=True)
                 if dbmod.daily_credits(db) > before:
                     dbmod.meta_set(db, f"pin_last:{psport}", str(pin_now))
                     dbmod.meta_set(db, f"pin_day:{psport}", pin_day)
@@ -3169,6 +3171,11 @@ def run(cfg, notify=True):
         kelly_stake_prop = kelly_cfg_prop * (p_win_prop * b_prop - q_loss_prop) / b_prop if b_prop > 0 else 0.0
         kelly_stake_prop = max(0.0, min(kelly_stake_prop, kelly_max_prop))
         kelly_stake_prop = min(kelly_stake_prop, cap_pct_prop) * stake_multiplier  # drawdown halves prop stakes too, like main picks at :1624
+        if not (p.get("prop_player") or "").strip():
+            # 2026-12-05: a prop row without a player name can never be graded against a boxscore
+            # (grade keys on espn_event_id + player) — skip logging rather than store an
+            # ungradeable row that skews the ledger
+            continue
         dbmod.log_prop_pick(db, {
             "ts": time.time(),
             "event_id": p["event_id"],

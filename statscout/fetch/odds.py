@@ -262,7 +262,7 @@ def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
 
 
 def pinnacle_close(
-    db, sport, bookmakers="pinnacle", markets=("h2h", "spreads", "totals"), budget=15, credits=3
+    db, sport, bookmakers="pinnacle", markets=("h2h", "spreads", "totals"), budget=15, credits=3, props=False
 ):
     """Separate eu call for the fixed CLV reference. Called on cadence (30-min in game windows +
     <=10 min pre-game), never per-slate-only. Budget-guarded like every other call: 1 credit per
@@ -270,11 +270,20 @@ def pinnacle_close(
     a Pinnacle close get clv_excluded."""
     if _over_budget(db, credits, budget):
         return None
+    _mkts = list(markets)
+    if props:
+        # 2026-12-05: prop CLV reference — without player_* markets here, prop_picks never gets a
+        # Pinnacle close and clv_delta stays NULL forever (verified: 0 pinnacle player% snapshots).
+        # Odds-API serves player markets on the slate odds endpoint; cost is 1cr/market/region.
+        _mkts += [m for m in ("player_points", "player_rebounds", "player_assists",
+                              "player_points_rebounds", "player_points_rebounds_assists",
+                              "player_blocks", "player_steals", "player_threes_made",
+                              "player_pass_attempts", "player_rush_attempts") if m not in _mkts]
     body, _ = _get(
         f"/sports/{sport}/odds/",
-        {"bookmakers": bookmakers, "markets": ",".join(markets), "regions": "eu"},
+        {"bookmakers": bookmakers, "markets": ",".join(_mkts), "regions": "eu"},
     )
-    _spend(db, sport, "eu:" + ",".join(markets), credits)   # log AFTER the response: a 422/429 no longer burns credits
+    _spend(db, sport, "eu:" + ",".join(_mkts), credits)   # log AFTER the response: a 422/429 no longer burns credits
     import json
 
     data = json.loads(body)
