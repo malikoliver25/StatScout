@@ -518,13 +518,35 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _nb = _adv.get(_normalize_team(opp)) or {}
             if _na.get("net") is not None and _nb.get("net") is not None:
                 _free += max(-0.03, min(0.03, (_na["net"] - _nb["net"]) / 20.0))
+        # 2026-12-05: NBA/NCAAB clutch net rating diff (stats.nba.com leaguedashteamclutch, gp>=5)
+        _cl = game.get("nba_clutch") or {}
+        if _cl:
+            _ca = _cl.get(st) or _cl.get(_normalize_team(st)) or {}
+            _cb = _cl.get(opp) or _cl.get(_normalize_team(opp)) or {}
+            if _ca.get("clutch_net") is not None and _cb.get("clutch_net") is not None:
+                _free += max(-0.02, min(0.02, (float(_ca["clutch_net"]) - float(_cb["clutch_net"])) / 30.0))
         _us = game.get("understat") or {}
         _ut = (_us.get("teamsData") or {})
+        # 2026-12-05: StatsBomb open-data xG proxy (goals-based) as an extra UCL signal when present
+        _sb = game.get("sb_open_xg") or {}
+        if _sb:
+            _sa = _sb.get(_normalize_team(st)) or {}
+            _sb2 = _sb.get(_normalize_team(opp)) or {}
+            if _sa.get("goals_for_pg") is not None and _sb2.get("goals_against_pg") is not None:
+                _free += max(-0.02, min(0.02, (float(_sa["goals_for_pg"]) - float(_sb2["goals_against_pg"])) * 0.5))
+        _fd = game.get("fd_stats") or {}  # 2026-12-05: hoisted above the _of guard — was assigned 14 lines below, NameError on every soccer pick
         if _ut:
             _xa = _ut.get(st, {}).get("xG") or _ut.get(_normalize_team(st), {}).get("xG")
             _xb = _ut.get(opp, {}).get("xGA") or _ut.get(_normalize_team(opp), {}).get("xGA")
             if _xa is not None and _xb is not None:
                 _free += max(-0.03, min(0.03, float(_xa) - float(_xb))) * 0.5
+        # 2026-12-05: REAL season xG from football-data.co.uk HxG/AxG columns (free CSV, live-verified
+        # in every league file) — stronger than the goals proxy above. xg_for - opp xg_against edge.
+        _fa = _fd.get(_normalize_team(st)) or {}
+        _fb = _fd.get(_normalize_team(opp)) or {}
+        _xga = _fa.get("xg_for_pg"); _xgb = _fb.get("xg_against_pg")
+        if _xga is not None and _xgb is not None:
+            _free += max(-0.03, min(0.03, (float(_xga) - float(_xgb)) * 0.05))
         _tal = game.get("cfbd_talent") or {}
         if _tal and st in _tal and opp in _tal:
             _free += max(-0.03, min(0.03, (float(_tal[st]) - float(_tal[opp])) / 10.0))
@@ -556,6 +578,31 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _qa = _qbr.get(str(game.get("qb_away_team") or game.get("goalie_away_team") or "")) or {}
             if _qh.get("qbr") is not None and _qa.get("qbr") is not None:
                 _free += max(-0.02, min(0.02, (float(_qh["qbr"]) - float(_qa["qbr"])) / 100.0))
+        # 2026-12-05: NFL pbp matchup — QB pass EPA diff (last 4 wks) + def pass EPA allowed diff.
+        # One pass over the shared nflverse pbp; zero extra downloads.
+        _pbp = game.get("nfl_pbp_matchup") or {}
+        if _pbp and sport == "americanfootball_nfl":
+            _qe = _pbp.get("qb_pass_epa") or {}
+            _de = _pbp.get("def_pass_epa_allowed") or {}
+            _qh2 = _qe.get(str(game.get("qb_home_team") or "")) 
+            _qa2 = _qe.get(str(game.get("qb_away_team") or ""))
+            if _qh2 is not None and _qa2 is not None:
+                _free += max(-0.02, min(0.02, (float(_qh2) - float(_qa2)) * 2.0))  # EPA/play diff, scaled
+            _amap = game.get("nfl_abbr_map") or {}
+            _dh = _de.get(_normalize_team(st)) if st else None
+            _da = _de.get(_normalize_team(opp)) if opp else None
+            # 2026-12-05: pbp def map is keyed by abbr (KC/LV); resolve via the abbr->name map first
+            if _dh is None and st and _amap:
+                for _ab, _nm in _amap.items():
+                    if _nm == _normalize_team(st):
+                        _dh = _de.get(_ab); break
+            if _da is None and opp and _amap:
+                for _ab, _nm in _amap.items():
+                    if _nm == _normalize_team(opp):
+                        _da = _de.get(_ab); break
+            if _dh is not None and _da is not None:
+                # def pass EPA allowed: + = good defense. Our O vs their D: higher theirs = better for us.
+                _free += max(-0.015, min(0.015, (float(_da) - float(_dh)) * 3.0))
         # soccer: FotMob xG table differential (skip when the source marked itself unavailable)
         _fxg = game.get("fotmob_xg") or {}
         if _fxg and not _fxg.get("_unavailable"):
@@ -795,8 +842,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # coast, cover suffers. Small penalty on the side. NFL/NCAAF only.
     if game.get("letdown") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
         ctx_score -= 0.04
-    # 2026-12-05: sandwich spot — tough game before AND after (prev loss >=10, next within 3d):
-    # short week, banged up, motivation low -> small penalty.
+    # 2026-12-05: short-week spot — prev game was a loss >=10 AND next game is <=3d out:
+    # banged up on a quick turnaround -> small penalty. (Not the classic "sandwich game";
+    # flag name kept for continuity with main.py.)
     if game.get("sandwich") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
         ctx_score -= 0.05
 
@@ -1651,6 +1699,37 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                         mp = 0.5
                 else:
                     mp = 0.5
+            elif market in ("totals_corners", "team_totals_corners", "corners_totals", "alternate_totals_corners", "bookings", "totals_cards", "cards_totals") and side.get("price") is not None:
+                # 2026-12-05: soccer corners/cards markets. Odds API v4's own docs list NO corners/bookings
+                # key (verified against the-odds-api.com/sports-odds-data/betting-markets.html) — bookmakers
+                # expose them under book-specific keys, so we consume them via the FREE football-data.co.uk
+                # season averages (ctx fd_stats): expected corners = (cf_h + ca_a)/2 etc. Poisson-ish
+                # tail on the line; cards via combined yellow+red rate. Missing data -> neutral 0.5.
+                import math as _m4
+                _fd = game.get("fd_stats") or {}
+                _k0l = _normalize_team(_k0); _k1l = _normalize_team(_k1)
+                _rh = _fd.get(_k0l) or _fd.get(_k0.lower()) or {}
+                _ra = _fd.get(_k1l) or _fd.get(_k1.lower()) or {}
+                if "corner" in market:
+                    if market.startswith("team"):  # team corners: single side's expected corners
+                        _exp = (_rh.get("corners_for_pg") if "home" in str(side.get("name", "")).lower() or _k0 == (side_game.get("side_team") or "") else _ra.get("corners_for_pg")) or 0.0
+                    else:  # match totals corners
+                        _exp = ((_rh.get("corners_for_pg") or 0) + (_ra.get("corners_against_pg") or 0)) / 2.0 + ((_ra.get("corners_for_pg") or 0) + (_rh.get("corners_against_pg") or 0)) / 2.0
+                    if point is not None and _exp:
+                        _lam = float(_exp)
+                        # P(over) ~ 1 - CDF(Poisson(lam), line); use normal approx for speed
+                        _z = (float(point) - _lam) / max(_lam ** 0.5, 0.5)
+                        mp = 0.5 * (1 - _m4.erf(_z / 2 ** 0.5)) if "over" in str(side.get("name", "")).lower() else 1 - 0.5 * (1 - _m4.erf(_z / 2 ** 0.5))
+                    else:
+                        mp = 0.5
+                else:  # cards/bookings
+                    _exp = ((_rh.get("cards_for_pg") or 0) + (_ra.get("cards_against_pg") or 0)) / 2.0 + ((_ra.get("cards_for_pg") or 0) + (_rh.get("cards_against_pg") or 0)) / 2.0
+                    if point is not None and _exp:
+                        _lam = float(_exp)
+                        _z = (float(point) - _lam) / max(_lam ** 0.5, 0.5)
+                        mp = 0.5 * (1 - _m4.erf(_z / 2 ** 0.5)) if "over" in str(side.get("name", "")).lower() else 1 - 0.5 * (1 - _m4.erf(_z / 2 ** 0.5))
+                    else:
+                        mp = 0.5  # player card props keep their existing baseline arms elsewhere
             elif market == "totals" and game.get("sport", "").startswith(("mma", "boxing")) and point is not None and not (game.get("fightcanon") or {}).get("_unavailable"):
                 # 2026-12-04: combat rounds totals. No round-level xG — model expected rounds from
                 # fight style proxy: finish rate of both fighters (Fight Canon history) x avg rounds.

@@ -534,6 +534,7 @@ def city_coords(city: str):
 
 
 _BOX_CACHE = {}
+_EVENT_DETAIL_CACHE = {}  # 2026-12-05: was referenced but never defined — NameError swallowed on every event_details/inactives call
 
 
 def boxscore_player_stats(league_key, espn_event_id):
@@ -620,41 +621,6 @@ def boxscore_player_stats(league_key, espn_event_id):
     return out
 
 
-_EVENT_DETAIL_CACHE = {}
-def event_details(league_key, espn_event_id):
-    """2026-12-04: per-event venue + officials from the free site summary endpoint.
-    Returns {"venue_id": str, "venue_name": str, "grass": bool|None, "indoor": bool|None,
-             "referee": str|None, "umpire_hp": str|None}. Cached 6h. {} on failure."""
-    import time as _t
-    cached = _EVENT_DETAIL_CACHE.get((league_key, espn_event_id))
-    if cached and _t.time() - cached[0] < 21600:
-        return cached[1]
-    sport, lg = SPORT_MAP[league_key]
-    out = {}
-    try:
-        d = _safe(_get, f"{WEB}/{sport}/{lg}/summary?event={espn_event_id}", timeout=10)
-        if d:
-            gi = d.get("gameInfo") or {}
-            v = gi.get("venue") or {}
-            if isinstance(v, dict) and (v.get("id") or v.get("fullName")):
-                out["venue_id"] = str(v.get("id") or v.get("fullName"))
-                out["venue_name"] = v.get("fullName")
-                out["grass"] = v.get("grass")
-                out["indoor"] = v.get("indoor")
-            offs = gi.get("officials") or []
-            for o in offs:
-                pos = ((o.get("position") or {}).get("name") or "").lower()
-                if pos == "referee" and o.get("fullName"):
-                    out["referee"] = o["fullName"]; break
-                if pos in ("home plate", "home plate umpire") and o.get("fullName"):
-                    out["umpire_hp"] = o["fullName"]
-    except Exception:
-        pass
-    _EVENT_DETAIL_CACHE[(league_key, espn_event_id)] = (_t.time(), out)
-    return out
-
-
-_EVENT_DETAIL_CACHE = {}
 def event_details(league_key, espn_event_id):
     """2026-12-04: per-event venue + officials from the free site summary endpoint.
     Returns {"venue_id", "venue_name", "grass", "referee", "umpire_hp"}. Cached 6h. {} on failure.
@@ -686,12 +652,59 @@ def event_details(league_key, espn_event_id):
     return out
 
 
+def event_inactives(league_key, espn_event_id):
+    """2026-12-05: per-event injury list for this game, from the league injuries endpoint filtered to the
+    event's teams (live-verified 2026-12-05: site summary carries no per-game inactives).
+    Cached 30min. Returns ["Name (POS): STATUS", ...]. [] on failure."""
+    import time as _t
+    key = (league_key, espn_event_id)
+    cached = _EVENT_DETAIL_CACHE.get(("inactives",) + key)
+    if cached and _t.time() - cached[0] < 1800:
+        return cached[1]
+    sport, lg = SPORT_MAP[league_key]
+    out = []
+    try:
+        # 2026-12-05 live-verified: the site summary payload carries NO per-game inactives/injuries
+        # (NFL tested); the league injuries endpoint is the only free source — filter it to THIS
+        # event's teams via one scoreboard lookup. Cached 30min.
+        _sb = _safe(_get, f"{SITE}/{sport}/{lg}/scoreboard") or {}
+        _mine = next((e for e in _sb.get("events") or [] if str(e.get("id")) == str(espn_event_id)), None)
+        if _mine is None:
+            return []  # scoreboard fetched without a dates param — non-today events miss here; without
+                       # this guard the empty _teams set short-circuits and the WHOLE league injury
+                       # list would be returned as this game's scratches
+        _teams = set()
+        if _mine:
+            for _c in ((_mine.get("competitions") or [{}])[0].get("competitors") or []):
+                _ab = ((_c.get("team") or {}).get("abbreviation") or "").lower()
+                _dn = ((_c.get("team") or {}).get("displayName") or "").lower()
+                if _ab: _teams.add(_ab)
+                if _dn: _teams.add(_dn)
+        for i in injuries(league_key) or []:
+            _tm = (i.get("team") or "").lower()
+            if _teams and not any(t and (t in _tm or _tm in t) for t in _teams):
+                continue
+            ath = i.get("athlete") or ""
+            pos = (i.get("position") or "").upper()
+            st = (i.get("status") or "").upper()
+            # 2026-12-05 live-verified: the injuries payload marks nearly everyone ACTIVE — only keep
+            # actionable statuses; ACTIVE/DAY-TO-DAY noise would swamp the LLM context
+            # keep QUESTIONABLE* — it is the game-time-decision signal; only drop clean statuses
+            if ath and st and not st.startswith(("ACTIVE", "PROBABLE")): 
+                out.append(f"{ath} ({pos}): {st}" if pos else f"{ath}: {st}")
+    except Exception:
+        pass
+    _EVENT_DETAIL_CACHE[("inactives",) + key] = (_t.time(), out)
+    return out
+
+
 _YESTERDAY_BULLPEN_CACHE = {}
 def yesterday_bullpen_usage(league_key, date_iso):
     """2026-12-05: MLB bullpen fatigue. For each team's YESTERDAY game, sum relief-pitcher
     innings + appearances from the free summary endpoint's boxscore pitching block.
-    Returns {team_abbr_lower: {"relief_ip": float, "relief_app": int, "game_id": str}}.
-    Cached 24h per date. {} on failure. Only meaningful for baseball_mlb."""
+    Returns {team_displayName: {"relief_ip": float, "relief_app": int, "game_id": str}} keyed by
+    DISPLAY NAME (matches ev home/away team names). Innings "X.Y" parsed as X + Y/3 (2.1 = 2 1/3).
+    Cached 24h per date. {} on failure."""
     import time as _t
     cached = _YESTERDAY_BULLPEN_CACHE.get((league_key, date_iso))
     if cached and _t.time() - cached[0] < 86400:
@@ -709,18 +722,20 @@ def yesterday_bullpen_usage(league_key, date_iso):
             if not d:
                 continue
             for team in (d.get("boxscore") or {}).get("teams") or []:
+                _tname = (team.get("team") or {}).get("displayName") or ""
                 _tabbr = ((team.get("team") or {}).get("abbreviation") or "").lower()
-                if not _tabbr:
+                if not _tname and not _tabbr:
                     continue
-                rec = out.setdefault(_tabbr, {"relief_ip": 0.0, "relief_app": 0, "game_id": str(eid)})
-                for pblock in (team.get("statistics") or []):
-                    pass
+                _key = _tname or _tabbr
+                rec = out.setdefault(_key, {"relief_ip": 0.0, "relief_app": 0, "game_id": str(eid)})
+                if _tabbr and _tname and _tabbr != _key:
+                    out[_tabbr] = rec  # alias abbr -> same record so both lookups hit
                 # pitching athletes live under boxscore.players[].statistics where the
                 # position is P/REL; the summary payload nests them per team in
                 # boxscore.players[].statistics with names[] — walk athletes directly.
                 for pteam in (d.get("boxscore") or {}).get("players") or []:
                     if ((pteam.get("team") or {}).get("abbreviation") or "").lower() != _tabbr:
-                        continue
+                        continue  # strict abbr match — the _tabbr-empty fallback double-counted both teams' players into one record
                     stat_block = (pteam.get("statistics") or [{}])[0]
                     names = stat_block.get("names") or []
                     for a in stat_block.get("athletes") or []:
@@ -733,7 +748,12 @@ def yesterday_bullpen_usage(league_key, date_iso):
                         starter = bool(a.get("starter"))
                         ip_raw = entry.get("IP") or entry.get("inningsPitched") or "0"
                         try:
-                            ip = float(str(ip_raw).replace("+", ""))  # "2.1" = 2 1/3 -> keep decimal-ish; rough is fine for fatigue
+                            _ips = str(ip_raw).strip()
+                            if "." in _ips and _ips.split(".", 1)[1].isdigit():  # baseball notation: "2.1" = 2 1/3, "2.2" = 2 2/3
+                                _w, _f = _ips.split(".", 1)
+                                ip = float(_w or 0) + int(_f) / 3.0
+                            else:
+                                ip = float(_ips)
                         except (TypeError, ValueError):
                             ip = 0.0
                         if not starter:

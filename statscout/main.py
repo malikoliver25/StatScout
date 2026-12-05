@@ -384,7 +384,7 @@ def _build_sides(ev, cfg):
     admitted only on events flagged ev['live']."""
     ev.setdefault("sides", [])
     global _pregame_baseline
-    for bm in ev.get("bookmakers", []):
+    for bm in ev.get("bookmakers", []) + ev.get("extra_bookmakers", []):  # 2026-12-05: extra_bookmakers = event-level corners/cards fetch
         bkey = bm["key"]
         if bkey.startswith("espn-"):
             bkey = bkey[len("espn-"):]
@@ -394,8 +394,9 @@ def _build_sides(ev, cfg):
         for m in bm.get("markets", []):
             is_prop = m["key"].startswith("player_")
             _extra = set(cfg.get("extra_markets", {}).get(ev.get("sport") or ev.get("sport_key") or "", ()))
-            if m["key"] not in ("h2h", "spreads", "totals", "team_totals") and m["key"] not in _extra and not (is_prop and ev.get("live")):
-                continue  # v1 scope: ML/spread/total/team-total + config extra_markets (period markets) + in-play player props only
+            _corner_keys = ("totals_corners", "corners_totals", "team_totals_corners", "alternate_totals_corners", "bookings", "totals_cards", "cards_totals")
+            if m["key"] not in ("h2h", "spreads", "totals", "team_totals") and m["key"] not in _extra and m["key"] not in _corner_keys and not (is_prop and ev.get("live")):
+                continue  # v1 scope: ML/spread/total/team-total + config extra_markets + 2026-12-05 corners/cards keys + in-play player props only
             if m["key"] == "spreads":
                 for _o in m.get("outcomes", []):
                     if ev.get("home_team") and _o.get("name") == ev.get("home_team") and _o.get("point") is not None:
@@ -1350,6 +1351,26 @@ def run(cfg, notify=True):
                 failures.append(_redact(f"events {sport}: {type(e).__name__} code={code} (odds-api) body={body!r} — no fallback (full-slates-only)"))
                 if not events:
                     continue
+        # 2026-12-05: soccer corners/cards game markets are book-specific keys that 422 the SLATE
+        # call (one bad key kills all) — fetch them EVENT-LEVEL only, per event, budget-guarded.
+        # Keys tried per book; whatever the book accepts comes back, 422 on one key is caught per-event.
+        if sport.startswith("soccer_") and events:
+            _corner_keys = ("totals_corners", "corners_totals", "team_totals_corners", "alternate_totals_corners",
+                            "bookings", "totals_cards", "cards_totals")
+            _spent0 = dbmod.daily_credits_us(db)
+            for _ev in events:
+                if dbmod.daily_credits_us(db) - _spent0 >= 3:  # cap: 3cr per soccer league per run for extras
+                    break
+                try:
+                    _ed = odds_api.event_odds(db, sport, _ev.get("id"), cfg["bookmakers"], _corner_keys, budget=budget, credits=len(_corner_keys))
+                    if _ed:
+                        for _bm in (_ed.get("bookmakers") or []):
+                            _ev.setdefault("extra_bookmakers", []).append(_bm)
+                        dbmod.daily_credits_us(db)  # touch; event_odds already debited
+                except odds_api.BudgetExceeded:
+                    break
+                except Exception as _e:
+                    pass  # one event's 422 must not kill the slate — skip silently, slate markets already fetched
         ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
                "public_betting_pct": {}, **{k: v for k, v in ctx.items() if k == "cfbd_line_moves"}}  # keep NCAAF line-movement moves across the reset
         # Load public betting % from local file for RLM detection; sanitized scrape (opt-in via
@@ -1402,6 +1423,8 @@ def run(cfg, notify=True):
                 ctx["understat"] = _la.understat_league(sport)
                 ctx["fotmob_fixtures"] = _la.fotmob_fixtures(sport)
                 ctx["fotmob_xg"] = _la.fotmob_xg_table(sport)
+                # 2026-12-05: FREE corners/cards season averages from football-data.co.uk CSVs (no key).
+                ctx["fd_stats"] = _la.football_data_season_stats(sport)
             elif sport in ("mma_mixed_martial_arts", "boxing_boxing"):
                 ctx["fightcanon"] = _la.fightcanon_events()
                 ctx["boxrec_ratings"] = _la.boxrec_ratings() if sport == "boxing_boxing" else {}

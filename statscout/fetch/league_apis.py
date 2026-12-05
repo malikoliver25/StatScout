@@ -330,6 +330,7 @@ def nhl_team_goalies(season_id=None):
 
 
 _SKATER_CACHE = {}
+_EDGE_TOP_CACHE = {}  # 2026-12-05: NHL EDGE top-10 leaderboards per-process cache
 
 
 def nhl_skater_stats(season_id=None):
@@ -1278,6 +1279,7 @@ def moneypuck_goalie_gsax(season=2026):
 
 
 _NFL_EPA_CACHE = {}
+_NFL_SNAP_CACHE = {}
 
 
 def nfl_team_epa(season=2026):
@@ -1299,12 +1301,9 @@ def nfl_team_epa(season=2026):
     except Exception:
         pass
     try:
-        url = f"https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.csv.gz"
-        req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
-        with urllib.request.urlopen(req, timeout=90) as r:
-            raw = _gz.decompress(r.read()).decode(errors="replace")
+        rows = _nfl_pbp_rows(season)  # 2026-12-05: shared single download of the pbp gz (was 3-4x per run)
         off, deff, plays = {}, {}, {}
-        for row in _csv.DictReader(_io.StringIO(raw)):
+        for row in rows:  # 2026-12-05: shared rows
             if row.get("play_type") not in ("pass", "run"):
                 continue
             epa = row.get("epa")
@@ -1366,12 +1365,9 @@ def nfl_fourth_down(season=2026):
         pass
     out = {}
     try:
-        url = f"https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.csv.gz"
-        req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            raw = _gz.decompress(r.read()).decode(errors="replace")
+        rows = _nfl_pbp_rows(season)  # 2026-12-05: shared single download of the pbp gz (was 3-4x per run)
         agg = {}
-        for row in _csv.DictReader(_io.StringIO(raw)):
+        for row in rows:  # 2026-12-05: shared rows
             if row.get("down") != "4":
                 continue
             team = (row.get("posteam") or "").strip()
@@ -1422,13 +1418,10 @@ def nfl_player_receiving(season=2026):
     except Exception:
         pass
     try:
-        url = f"https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.csv.gz"
-        req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
-        with urllib.request.urlopen(req, timeout=90) as r:
-            raw = _gz.decompress(r.read()).decode(errors="replace")
+        rows = _nfl_pbp_rows(season)  # 2026-12-05: shared single download of the pbp gz (was 3-4x per run)
         agg = {}
         games = {}
-        for row in _csv.DictReader(_io.StringIO(raw)):
+        for row in rows:  # 2026-12-05: shared rows
             if row.get("play_type") not in ("pass", "run"):
                 continue
             # rusher on run plays, receiver on pass plays
@@ -2182,6 +2175,49 @@ def nst_team_table(season="20262027"):
     return _cached_json(f"nst_team:{season}", 86400, _fn)
 
 
+def nhl_edge_skater_top(season=20262027, game_type=2):
+    """2026-12-05: NHL EDGE team leaders (free api-web.nhle.com/v1/edge/team-landing, no key).
+    Live-verified 2026-12-05: leaders = {category: {team: {...}}} for shotAttemptsOver90,
+    burstsOver22, distancePer60, highDangerSOG, offensiveZoneTime, neutralZoneTime,
+    defensiveZoneTime. (The skater-*-top-10 slugs 404 — team-landing is the working payload.)
+    Returns {category: {team_abbrev: {"value": ..., "rank": i+1}}}. 12h cached. {} on failure."""
+    import time as _t
+    key = f"nhl_edge_top:v2:{season}:{game_type}"  # v2: parser-shape fix — old v1 payload had null values cached
+    cached = _EDGE_TOP_CACHE.get(key)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, key, 43200)
+        if pv:
+            _EDGE_TOP_CACHE[key] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        d = _get(f"https://api-web.nhle.com/v1/edge/team-landing/{season}/{game_type}", timeout=20) or {}
+        for cat, leader in (d.get("leaders") or {}).items():
+            # 2026-12-05 live-verified shape: each category is ONE leader object
+            # {"team": {"abbrev": "TOR", "commonName": {...}}, "attempts": 34} — NOT a per-team dict
+            if not isinstance(leader, dict) or not isinstance(leader.get("team"), dict):
+                continue
+            _abbr = (leader["team"].get("abbrev") or "").upper()
+            _val = leader.get("attempts", leader.get("value"))
+            if _abbr and _val is not None:
+                out[cat] = {_abbr: {"value": _val, "rank": 1, "name": ((leader["team"].get("commonName") or {}).get("default") or _abbr)}}
+        _EDGE_TOP_CACHE[key] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            if out:
+                _dbmod.cache_set(None, key, out)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return out
+
+
 def nhl_edge_skater(season=20262027, game_type=2, player_id=None):
     """NHL EDGE skater tracking: speed/zone entries/shot velocity. 12h cache."""
     if player_id is None:
@@ -2246,7 +2282,7 @@ def ufcstats_fighter_meta(name):
         try:
             q = urllib.parse.quote(name)
             s = _get(f"https://www.ufcstats.com/statistics/fighters?char=all&page=all&search={q}", timeout=15)
-            m = _re.search(r'/fighter-details/([0-9a-f]+)"[^>]*>\s*' + _re.escape(name), str(s), _re.I) or _re.search(r'/fighter-details/([0-9a-f]+)', str(s))
+            m = _re.search(r'/fighter-details/([0-9a-f]+)"[^>]*>\s*' + _re.escape(name), str(s), _re.I)  # 2026-12-05: NAME-ANCHORED only — the old fallback could bind any fighter's id on a miss
             if not m:
                 return {}
             fid = m.group(1)
@@ -2294,3 +2330,468 @@ def nflverse_depth_qb(season=2026):
                     out[team] = r.get("full_name") or r.get("player_name") or ""
         return out
     return _cached_json(f"nfl_depth_qb:{season}", 86400, _fn)
+
+
+# --- 2026-12-05: football-data.co.uk free CSVs — corners/cards season averages (no key) ---
+_FD_LEAGUES = {  # statscout sport -> football-data.co.uk division code
+    "soccer_epl": "E0", "soccer_spain_la_liga": "SP1", "soccer_germany_bundesliga": "D1",
+    "soccer_italy_serie_a": "I1", "soccer_france_ligue_one": "F1",
+    # 2026-12-05: UCL maps to football-data.co.uk's EC.csv (extra competitions incl. Champions
+    # League — live-verified 200 on 2627 with HxG/AxG columns). MLS has no file (MLS1/MLS/USA 404).
+    "soccer_usa_mls": None, "soccer_uefa_champs_league": "EC",
+}
+
+_FD_TEAM_ALIASES = {  # football-data name -> likely Odds API/ESPN name fragment handled by _normalize_team consumers
+    "Man United": "Manchester United", "Man City": "Manchester City", "Nott'm Forest": "Nottingham",
+    "Tottenham": "Tottenham", "Wolves": "Wolverhampton", "Newcastle": "Newcastle",
+    "West Ham": "West Ham", "Brighton": "Brighton", "Leeds": "Leeds", "Leicester": "Leicester",
+    "Norwich": "Norwich", "Sheffield United": "Sheffield United", "West Brom": "West Brom",
+    "Ath Bilbao": "Athletic Bilbao", "Ath Madrid": "Atletico Madrid", "Real Madrid": "Real Madrid",
+    "Barcelona": "Barcelona", "Sociedad": "Real Sociedad", "Betis": "Real Betis", "Valencia": "Valencia",
+    "Dortmund": "Dortmund", "Leverkusen": "Leverkusen", "RB Leipzig": "RB Leipzig",
+    "Bayern Munich": "Bayern Munich", "Ein Frankfurt": "Eintracht Frankfurt",
+    "Inter": "Inter", "Milan": "Milan", "Juventus": "Juventus", "Napoli": "Napoli", "Roma": "Roma",
+    "Lazio": "Lazio", "Atalanta": "Atalanta", "Fiorentina": "Fiorentina", "Torino": "Torino",
+    "Paris SG": "Paris Saint-Germain", "Marseille": "Marseille", "Monaco": "Monaco", "Lyon": "Lyon",
+    "Lille": "Lille", "Nice": "Nice", "Rennes": "Rennes",
+}
+
+_FD_CACHE = {}
+
+
+def football_data_season_stats(sport, season=None):
+    """2026-12-05: football-data.co.uk {season}/{div}.csv — FREE, no key, covers HC/AC (corners),
+    HY/AY/HR/AR (cards) AND HxG/AxG (expected goals) per match. Returns
+    {normalized_team_lower: {"corners_for_pg": float, "corners_against_pg": float,
+     "cards_for_pg": float, "cards_against_pg": float, "xg_for_pg": float, "xg_against_pg": float, "games": int}}
+    for the CURRENT season (real xG, not a proxy — verified HxG/AxG columns live 2026-12-05)
+    (rows up to today). 24h cache. {} on failure/unknown league. ponytail: one CSV per league,
+    summed in one pass — no per-match calls."""
+    div = _FD_LEAGUES.get(sport)
+    if not div:
+        return {}
+    import datetime as _dt, time as _t, csv as _csv, io as _io
+    now = _dt.datetime.now(_dt.timezone.utc)
+    season = season or (f"{now.year % 100}{(now.year + 1) % 100}" if now.month >= 7 else f"{(now.year - 1) % 100}{now.year % 100}")
+    key = (sport, season)
+    cached = _FD_CACHE.get(key)
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    out = {}
+
+    def _fn():
+        try:
+            url = f"https://www.football-data.co.uk/mmz4281/{season}/{div}.csv"
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                text = r.read().decode("utf-8", "replace")
+            rows = list(_csv.DictReader(_io.StringIO(text)))
+            today = now.strftime("%d/%m/%Y")
+            agg = {}
+            for row in rows:
+                d = (row.get("Date") or "").strip()
+                # 2026-12-05: skip UNPLAYED fixtures — their HC/AC/HY/AY cells are empty and would
+                # parse as 0.0, dragging season averages down. Require a final score.
+                if not (row.get("FTHG") or "").strip() or not (row.get("FTAG") or "").strip():
+                    continue
+                if d:
+                    try:
+                        dd, mm, yy = d.split("/")
+                        if _dt.date(int(yy), int(mm), int(dd)) > now.date():
+                            continue
+                    except Exception:
+                        continue
+                home = _FD_TEAM_ALIASES.get((row.get("HomeTeam") or "").strip(), (row.get("HomeTeam") or "").strip())
+                away = _FD_TEAM_ALIASES.get((row.get("AwayTeam") or "").strip(), (row.get("AwayTeam") or "").strip())
+                try:
+                    hc, ac = float(row.get("HC") or 0), float(row.get("AC") or 0)
+                    hy, ay, hr, ar = float(row.get("HY") or 0), float(row.get("AY") or 0), float(row.get("HR") or 0), float(row.get("AR") or 0)
+                except (TypeError, ValueError):
+                    continue
+                for team, cf, ca, yf, ya, rf, ra in ((home, hc, ac, hy, ay, hr, ar), (away, ac, hc, ay, hy, ar, hr)):
+                    # 2026-12-05: key through the SAME normalizer score.py uses, so the fd_stats
+                    # lookup (_normalize_team(team)) hits — plain .lower() missed "Man City" etc.
+                    from ..engine.calibrate import _normalize_team as _nt
+                    k = _nt(team)
+                    if not k:
+                        continue
+                    a = agg.setdefault(k, {"cf": 0.0, "ca": 0.0, "yf": 0.0, "ya": 0.0, "rf": 0.0, "ra": 0.0, "xgf": 0.0, "xga": 0.0, "n": 0})
+                    a["cf"] += cf; a["ca"] += ca; a["yf"] += yf; a["ya"] += ya; a["rf"] += rf; a["ra"] += ra; a["n"] += 1
+                    # 2026-12-05: HxG/AxG columns are present in every football-data CSV (verified 2627 E0) —
+                    # accumulate real xG alongside corners/cards
+                    try:
+                        a["xgf"] += float(row.get("HxG") or 0) if team == home else float(row.get("AxG") or 0)
+                        a["xga"] += float(row.get("AxG") or 0) if team == home else float(row.get("HxG") or 0)
+                    except (TypeError, ValueError):
+                        pass
+            for k, a in agg.items():
+                if a["n"]:
+                    out[k] = {"corners_for_pg": round(a["cf"] / a["n"], 3), "corners_against_pg": round(a["ca"] / a["n"], 3),
+                              "cards_for_pg": round((a["yf"] + a["rf"]) / a["n"], 3), "cards_against_pg": round((a["ya"] + a["ra"]) / a["n"], 3),
+                              "xg_for_pg": round(a["xgf"] / a["n"], 3), "xg_against_pg": round(a["xga"] / a["n"], 3),
+                              "games": a["n"]}
+        except Exception:
+            pass
+        return out
+
+    out = _cached_json(f"fd_season_{sport}_{season}", 86400, _fn)
+    _FD_CACHE[key] = (_t.time(), out)
+    return out
+
+
+# --- 2026-12-05: one-pass nflverse pbp aggregator — QB pass EPA, WR target share, def pass EPA allowed ---
+_NFL_PBP_AGG_CACHE = {}
+
+
+def _nfl_pbp_rows(season=2026):
+    """2026-12-05: download + gunzip the nflverse pbp release ONCE per season per process, return
+    the parsed row list. Shared by all pbp-derived fetchers so the ~11MB gz is never re-downloaded.
+    Memoized per-process only (single-shot, no 12h TTL — ~10M dicts is GB-scale RSS; the db-level
+    per-aggregate cache_set already provides the 12h persistence). ponytail: per-process single-shot."""
+    import csv as _csv, io as _io, gzip as _gz
+    if season in _NFL_PBP_AGG_CACHE:
+        return _NFL_PBP_AGG_CACHE[season]
+    url = f"https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.csv.gz"
+    req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        raw = _gz.decompress(r.read()).decode(errors="replace")
+    rows = list(_csv.DictReader(_io.StringIO(raw)))
+    _NFL_PBP_AGG_CACHE[season] = rows
+    return rows
+
+
+def nfl_pbp_matchup(season=2026):
+    """2026-12-05: ONE pass over the shared nflverse pbp rows returning three things the
+    existing fetchers each re-download for:
+      - qb_pass_epa: {qb_name: pass EPA/play} (play_type == 'pass', passer_player_name)
+      - wr_target_share: {receiver_name: targets / team_pass_att} (last 4 weeks window if
+        week column present, else season)
+      - def_pass_epa_allowed: {team_abbr: -EPA/play on pass plays} (+ = good pass D)
+    Cached 12h in db under nfl_pbp_matchup:{season}. {} on failure."""
+    import time as _t
+    key = f"nfl_pbp_matchup:{season}"
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, key, 43200)
+        if pv:
+            return pv
+    except Exception:
+        pass
+    try:
+        rows = _nfl_pbp_rows(season)
+    except Exception:
+        return {}
+    qb_epa, qb_n = {}, {}
+    wr_tgt, team_pa = {}, {}
+    def_epa, def_n = {}, {}
+    import datetime as _dt
+    cutoff_week = None
+    try:
+        max_week = max(int(r.get("week") or 0) for r in rows if (r.get("week") or "").isdigit())
+        cutoff_week = max(1, max_week - 3)  # last 4 weeks
+    except Exception:
+        cutoff_week = None
+    for row in rows:
+        if row.get("play_type") != "pass":
+            continue
+        try:
+            epa = float(row.get("epa") or 0)
+        except ValueError:
+            continue
+        wk = row.get("week") or ""
+        recent = cutoff_week is None or (wk.isdigit() and int(wk) >= cutoff_week)
+        passer = (row.get("passer_player_name") or "").strip()
+        receiver = (row.get("receiver_player_name") or "").strip()
+        poss = (row.get("posteam") or "").strip()
+        deff = (row.get("defteam") or "").strip()
+        if passer and recent:
+            qb_epa[passer] = qb_epa.get(passer, 0.0) + epa
+            qb_n[passer] = qb_n.get(passer, 0) + 1
+        if receiver and recent:
+            wr_tgt[receiver] = wr_tgt.get(receiver, 0) + 1
+        if poss and recent:
+            team_pa[poss] = team_pa.get(poss, 0) + 1
+        if deff:
+            def_epa[deff] = def_epa.get(deff, 0.0) + epa
+            def_n[deff] = def_n.get(deff, 0) + 1
+    out = {
+        "qb_pass_epa": {k: round(qb_epa[k] / qb_n[k], 4) for k in qb_epa if qb_n[k] >= 20},
+        "wr_target_share": {k: 0.0 for k in wr_tgt},  # filled by the receiver->team pass below
+        "def_pass_epa_allowed": {k: round(-def_epa[k] / def_n[k], 4) for k in def_epa if def_n[k]},
+    }
+    # wr_target_share needs receiver->team; do a second cheap pass only if wr_tgt non-empty
+    if wr_tgt:
+        rteam = {}
+        for row in rows:
+            rc = (row.get("receiver_player_name") or "").strip()
+            if rc and rc not in rteam:
+                rteam[rc] = (row.get("posteam") or "").strip()
+        for k in out["wr_target_share"]:
+            t = rteam.get(k, "")
+            pa = team_pa.get(t, 0)
+            out["wr_target_share"][k] = round(wr_tgt[k] / pa, 3) if pa else 0.0
+    try:
+        from .. import db as _dbmod
+        if out.get("qb_pass_epa") or out.get("def_pass_epa_allowed"):
+            _dbmod.cache_set(None, key, out)
+    except Exception:
+        pass
+    return out
+
+
+def nfl_snap_counts(season=2026, weeks=None):
+    """2026-12-05: nflverse snap_counts release (free, no key) — per player-game snap counts.
+    Returns {player_name_lower: {"off_snap_pct": x, "def_snap_pct": y, "games": n}} averaged over
+    the season (or `weeks` window if given, e.g. last 4). Used for usage/injury-return fade:
+    a returning WR at 55% snap share is not a full-time player yet. Cached 12h. {} on failure."""
+    import time as _t, csv as _csv, io as _io, gzip as _gz
+    key = f"{season}:{','.join(map(str, weeks)) if weeks else 'season'}"
+    cached = _NFL_SNAP_CACHE.get(key)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"nfl_snaps:{key}", 43200)
+        if pv:
+            _NFL_SNAP_CACHE[key] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        wk = set(map(int, weeks)) if weeks else None
+        url = f"https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_{season}.csv.gz"
+        req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=90) as r:
+            raw = _gz.decompress(r.read()).decode(errors="replace")
+        agg = {}
+        for row in _csv.DictReader(_io.StringIO(raw)):
+            if wk and row.get("week") and int(row["week"]) not in wk:
+                continue
+            nm = (row.get("player") or "").strip().lower()
+            if not nm:
+                continue
+            a = agg.setdefault(nm, {"off": 0.0, "def": 0.0, "n": 0})
+            try:
+                if row.get("offense_pct") not in (None, ""):
+                    a["off"] += float(row["offense_pct"]); a["n"] += 1
+                if row.get("defense_pct") not in (None, ""):  # independent — a two-way player has both
+                    a["def"] += float(row["defense_pct"])
+            except Exception:
+                pass
+        for nm, a in agg.items():
+            if a["n"]:
+                out[nm] = {"off_snap_pct": round(a["off"] / a["n"], 1), "def_snap_pct": round(a["def"] / a["n"], 1) if a["def"] else 0.0, "games": a["n"]}
+        _NFL_SNAP_CACHE[key] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            if out:
+                _dbmod.cache_set(None, f"nfl_snaps:{key}", out)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return out
+
+
+
+
+
+# --- 2026-12-05: NBA clutch + team lineup data from stats.nba.com (free, existing _NBA_HEADERS) ---
+def nba_clutch_team(season=None, league="00"):
+    """2026-12-05: stats.nba.com leaguedashteamclutch — clutch (last 5 min, close games) net rating,
+    off/def rating per team. Free, no key, same headers as nba_team_rosters. Returns
+    {team_abbr: {"clutch_net": x, "clutch_off": x, "clutch_def": y, "gp": n}} for gp >= 5.
+    Cached 12h. {} on failure. LeagueID 00=NBA, 10=NCAAB (NCAAB via stats.nba.com college endpoint)."""
+    season = season or _nba_season_year()
+    def _fn():
+        d = _get(f"https://stats.nba.com/stats/leaguedashteamclutch?Season={season}&LeagueID={league}&SeasonType=Regular+Season&PerMode=PerGame&CloseGames=Y&LastNGames=0&MeasureType=Advanced&Month=0", headers=_NBA_HEADERS, timeout=25) or {}
+        rows = ((d.get("resultSets") or [{}])[0].get("rowSet") or [])
+        hdr = ((d.get("resultSets") or [{}])[0].get("headers") or [])
+        if not rows or not hdr:
+            return {}
+        i_abbr = hdr.index("TEAM_ABBREVIATION") if "TEAM_ABBREVIATION" in hdr else 1
+        def _col(names, default=None):
+            for n in names:
+                if n in hdr:
+                    return hdr.index(n)
+            return default
+        i_net = _col(["NET_RATING", "NET_RTG"])
+        i_off = _col(["OFF_RATING", "OFF_RTG"])
+        i_def = _col(["DEF_RATING", "DEF_RTG"])
+        i_gp = _col(["GP"])
+        out = {}
+        for r in rows:
+            try:
+                gp = int(r[i_gp]) if i_gp is not None and r[i_gp] not in (None, "") else 0
+            except (TypeError, ValueError):
+                gp = 0
+            if gp < 5:
+                continue
+            ab = (r[i_abbr] or "").strip()
+            if not ab:
+                continue
+            out[ab] = {
+                "clutch_net": round(float(r[i_net]), 2) if i_net is not None and r[i_net] not in (None, "") else None,
+                "clutch_off": round(float(r[i_off]), 2) if i_off is not None and r[i_off] not in (None, "") else None,
+                "clutch_def": round(float(r[i_def]), 2) if i_def is not None and r[i_def] not in (None, "") else None,
+                "gp": gp,
+            }
+        return out
+    return _cached_json(f"nba_clutch_team:{league}:{season}", 43200, _fn)
+
+
+# --- 2026-12-05: bestfightodds closing-line archive (MMA CLV) — free public CSV on GitHub ---
+_BFO_CACHE = {}
+
+
+def bestfightodds_closing(since_days=30):
+    """2026-12-05: UFC closing-line archive from nlbair/ufc-data (free, no key, live-verified
+    2026-12-05: raw.githubusercontent.com/nlbair/ufc-data/main/data/ufc_all_fights_wide.csv
+    returns 200 with f1_close_low/high, f2_close_low/high, f1/f2_close_prob_novig columns).
+    Returns {"event_date": [{event, date, f1, f2, f1_close, f2_close}, ...]} filtered to the
+    last `since_days`. [] on failure. Used for MMA CLV backfill in main.py."""
+    import time as _t
+    cached = _BFO_CACHE.get("bfo")
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    def _fn():
+        import csv as _csv, io as _io, datetime as _dt
+        url = "https://raw.githubusercontent.com/nlbair/ufc-data/main/data/ufc_all_fights_wide.csv"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            txt = r.read().decode("utf-8", "replace")
+        cutoff = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=since_days)).date()
+        out = []
+        for row in _csv.DictReader(_io.StringIO(txt)):
+            if row.get("has_odds") not in ("1", "True", "true"):
+                continue
+            d = (row.get("date") or row.get("event_date") or "")[:10]
+            try:
+                if _dt.date.fromisoformat(d) < cutoff:
+                    continue
+            except ValueError:
+                continue
+            def _f(v):
+                try:
+                    return float(v)
+                except (TypeError, ValueError):
+                    return None
+            f1c = _f(row.get("f1_close_low") or row.get("f1_close_high"))
+            f2c = _f(row.get("f2_close_low") or row.get("f2_close_high"))
+            if f1c is None and f2c is None:
+                continue
+            out.append({
+                "event": (row.get("event") or row.get("event_name") or ""),
+                "date": d,
+                "f1": (row.get("f1_name") or row.get("fighter_1") or ""),
+                "f2": (row.get("f2_name") or row.get("fighter_2") or ""),
+                "f1_close": f1c, "f2_close": f2c,
+            })
+        return out
+    out = _cached_json("bfo_closing_odds", 86400, _fn) or []
+    _BFO_CACHE["bfo"] = (_t.time(), out)
+    return out
+
+
+# --- 2026-12-05: StatsBomb open-data xG (free GitHub repo, no key) — for UCL etc. ---
+_SB_CACHE = {}
+
+
+def statsbomb_open_xg(sport, season=None):
+    """2026-12-05: StatsBomb open-data (github.com/statsbomb/open-data) — free, no key, CC BY-NC.
+    Only covers specific competitions/seasons (open-data repo, latest ~2025). For UCL the repo
+    has Champions League seasons. Returns {normalized_team: {"goals_for_pg": x, "goals_against_pg": y}} (goals proxy — matches file carries no xG)
+    for the mapped competition season, or {} when the competition/season isn't in open data.
+    24h cache."""
+    import time as _t
+    comp_map = {"soccer_uefa_champs_league": ("Champions League", None)}
+    if sport not in comp_map:
+        return {}
+    cached = _SB_CACHE.get(sport)
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+
+    def _fn():
+        import json as _json
+        # competitions.json lists available competition+season ids
+        try:
+            comps = _get("https://raw.githubusercontent.com/statsbomb/open-data/master/data/competitions.json", timeout=20)
+        except Exception:
+            return {}
+        target = None
+        for c in comps or []:
+            if (c.get("competition_name") or "") == comp_map[sport][0]:
+                target = c  # last (most recent) matching season
+        if not target:
+            return {}
+        comp_id, season_id = target.get("competition_id"), target.get("season_id")
+        try:
+            matches = _get(f"https://raw.githubusercontent.com/statsbomb/open-data/master/data/matches/{comp_id}/{season_id}.json", timeout=25)
+        except Exception:
+            return {}
+        from ..engine.calibrate import _normalize_team as _nt
+        agg = {}
+        for m in matches or []:
+            if (m.get("match_status") or "") not in ("Played", "Match Finished", "Finished"):
+                # open-data match_status is usually absent for played; accept missing too
+                pass
+            home = ((m.get("home_team") or {}).get("team_name") or "").strip()
+            away = ((m.get("away_team") or {}).get("team_name") or "").strip()
+            if not home or not away:
+                continue
+            # xG lives in per-match events files only for select matches; the matches file itself
+            # does NOT carry xG. Without events, approximate from shots on target/shots if present —
+            # open-data matches carry only score. So this source alone gives SCORE-based xG proxy:
+            try:
+                hs, as_ = int(m.get("home_score") or 0), int(m.get("away_score") or 0)
+            except (TypeError, ValueError):
+                continue
+            # proxy: goals scored as xG proxy (open-data lacks shot-level xG in matches file)
+            for team, gf, ga in ((home, hs, as_), (away, as_, hs)):
+                k = _nt(team)
+                if not k:
+                    continue
+                a = agg.setdefault(k, {"gf": 0.0, "ga": 0.0, "n": 0})
+                a["gf"] += gf; a["ga"] += ga; a["n"] += 1
+        return {k: {"goals_for_pg": round(a["gf"] / a["n"], 3), "goals_against_pg": round(a["ga"] / a["n"], 3), "games": a["n"]} for k, a in agg.items() if a["n"]}  # goals, NOT xG — open-data matches file carries no shot xG
+
+    out = _cached_json(f"sb_open_xg:{sport}", 86400, _fn)
+    _SB_CACHE[sport] = (_t.time(), out)
+    return out
+
+
+# --- 2026-12-05: CFB TXT free CSVs — NCAAF fallback when the CFBD key 401s ---
+def cfbtxt_ratings(year=2026):
+    """2026-12-05: cfbtxt.com publishes free CSVs of the current college football season
+    (no key, no auth) — ratings + schedule. Returns {"ratings": {team: {…}}, "schedule": [rows]}.
+    Used as a CFBD-key-free fallback for SP+/Elo when CFBD 401s. 12h cache. {} on failure."""
+    def _fn():
+        import csv as _csv, io as _io
+        out = {"ratings": {}, "schedule": []}
+        try:
+            req = urllib.request.Request(f"https://cfbtxt.com/data/{year}/ratings.csv", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                rows = list(_csv.DictReader(_io.StringIO(r.read().decode("utf-8", "replace"))))
+            for row in rows:
+                team = (row.get("Team") or row.get("team") or "").strip()
+                if not team:
+                    continue
+                rec = {}
+                for k, v in row.items():
+                    if k and k != "Team":
+                        try:
+                            rec[k.lower()] = float(v)
+                        except (TypeError, ValueError):
+                            rec[k.lower()] = v
+                out["ratings"][team] = rec
+        except Exception:
+            pass
+        try:
+            req = urllib.request.Request(f"https://cfbtxt.com/data/{year}/schedule.csv", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                out["schedule"] = list(_csv.DictReader(_io.StringIO(r.read().decode("utf-8", "replace"))))
+        except Exception:
+            pass
+        return out
+    return _cached_json(f"cfbtxt:{year}", 43200, _fn)
