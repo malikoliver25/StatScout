@@ -539,8 +539,9 @@ def _team_history(sport, days_back=60, last_n=10):
                         h0 = comps[0].get("homeAway") == "home"
                         _ven = comp.get("venue") or {}
                         _vid = str(_ven.get("id") or _ven.get("fullName") or "") if isinstance(_ven, dict) else ""
-                        games.setdefault(n0, []).append((d, n1, s0 > s1, h0, s0, s1, _vid))  # +scored, +allowed, venue id
-                        games.setdefault(n1, []).append((d, n0, s1 > s0, not h0, s1, s0, _vid))
+                        _indoor = bool(_ven.get("indoor")) if isinstance(_ven, dict) and _ven.get("indoor") is not None else None
+                        games.setdefault(n0, []).append((d, n1, s0 > s1, h0, s0, s1, _vid, _indoor))  # +venue id, +indoor flag
+                        games.setdefault(n1, []).append((d, n0, s1 > s0, not h0, s1, s0, _vid, _indoor))
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:506: {type(e).__name__}", file=_sys.stderr)
     out = {}
@@ -607,6 +608,9 @@ def _team_history(sport, days_back=60, last_n=10):
             "last5_win_pct": wins5 / len(last5) if last5 else None,
             "last30_win_pct": wins30 / len(last30) if last30 else None,
             "venue_h2h": {f"{v}|{o}": [w, l] for (v, o), (w, l) in venue_h2h.items()},
+            # 2026-12-04: dome-team outdoor record — win% in outdoor games (indoor==False) vs indoor
+            "outdoor_win_pct": (sum(1 for g in gs if len(g) >= 8 and g[7] is False and g[2]) / max(1, sum(1 for g in gs if len(g) >= 8 and g[7] is False))) if sum(1 for g in gs if len(g) >= 8 and g[7] is False) >= 5 else None,
+            "indoor_win_pct": (sum(1 for g in gs if len(g) >= 8 and g[7] is True and g[2]) / max(1, sum(1 for g in gs if len(g) >= 8 and g[7] is True))) if sum(1 for g in gs if len(g) >= 8 and g[7] is True) >= 5 else None,
             "last5_win_pct": wins5 / len(last5) if last5 else None,      # 2026-12-04
             "last30_win_pct": wins30 / len(last30) if last30 else None,   # 2026-12-04
             "streak": streak,
@@ -1471,6 +1475,29 @@ def run(cfg, notify=True):
                         pass
                 _seas = ev.get("season") or {}
                 g["postseason"] = _seas.get("slug", "") not in ("", "regular-season")
+                # 2026-12-04: kickoff/tip window + game-type flags from the event datetime (free)
+                _edt = str(ev.get("date") or "")
+                if _edt:
+                    try:
+                        import datetime as _dt5
+                        _t0 = _dt5.datetime.fromisoformat(_edt.replace("Z", "+00:00"))
+                        _et = _t0.astimezone(_dt5.timezone(_dt5.timedelta(hours=-5)))  # US Eastern
+                        g["game_hour_et"] = _et.hour
+                        # early window: 1 PM ET or earlier (incl. London noon games) — west-coast body-clock shock
+                        if _et.hour <= 13:
+                            g["early_window"] = True
+                        # primetime: 8 PM ET or later (TNF/SNF/MNF, late NBA)
+                        if _et.hour >= 20:
+                            g["primetime"] = True
+                        # short week: Thursday game (weekday 3) — both teams on ~3 days rest
+                        if _et.weekday() == 3 and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
+                            g["short_week"] = True
+                    except Exception:
+                        pass
+                # bowl / tournament name hints (free text on the event name)
+                _nm = (ev.get("name") or "").lower()
+                if any(k in _nm for k in ("bowl", "championship", "playoff", "tournament", "final")):
+                    g["marquee_game"] = True
                 # 2026-12-04: NCAAF per-game flags from CFBD — conference rivalry, neutral site, week
                 if sport == "americanfootball_ncaaf":
                     try:
@@ -1560,8 +1587,11 @@ def run(cfg, notify=True):
                         wind_mph = int(m.group(1)) if m else 0
                         ev["game"]["weather"] = {
                             "wind_mph": wind_mph,
+                            "wind_dir": fc.get("windDirection"),       # 2026-12-04: degrees, for cross/tailwind
+                            "wind_gust": fc.get("windGust"),           # 2026-12-04
                             "temp": fc.get("temperature"),
                             "condition": fc.get("displayValue"),
+                            "precip": fc.get("probabilityOfPrecipitation") or fc.get("precipChance"),  # 2026-12-04
                         }
                     alt = espn.city_altitude(city)
                     if alt:
@@ -1582,6 +1612,11 @@ def run(cfg, notify=True):
                                 miles = 3958.8 * 2 * _math.asin(_math.sqrt(h))
                                 if miles > 500:
                                     ev.setdefault("game", {})[f"travel_miles_{side_key}"] = round(miles)
+                                # 2026-12-04: timezone shift — hours of longitude crossing, signed
+                                # eastbound (+) / westbound (-). Eastbound travel compresses sleep more.
+                                tz_shift = round((lon - prev[1]) / 15.0, 1)
+                                if abs(tz_shift) >= 2:
+                                    ev.setdefault("game", {})[f"tz_shift_{side_key}"] = tz_shift
                         ng = next_map.get(team)
                         if ng:
                             ev.setdefault("game", {})[f"next_game_{side_key}"] = ng[0]        # date

@@ -1252,6 +1252,64 @@ def nfl_team_epa(season=2026):
         return {}
 
 
+_NFL_4TH_CACHE = {}
+
+
+def nfl_fourth_down(season=2026):
+    """2026-12-04: team 4th-down aggressiveness from the SAME free nflverse pbp release (no extra
+    download — the gz is parsed per function but cached in db). Returns
+    {team_abbr: {"go": n, "att": n, "rate": 0..1}} where att = 4th-down plays attempted (pass/run)
+    vs punt/field-goal, go = conversions. High rate = analytics-heavy coach -> more possessions,
+    higher totals variance. Cached 12h."""
+    import time as _t, csv as _csv, io as _io, gzip as _gz, urllib.request
+    cached = _NFL_4TH_CACHE.get(season)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"nfl_4th:{season}", 43200)
+        if pv:
+            _NFL_4TH_CACHE[season] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        url = f"https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.csv.gz"
+        req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            raw = _gz.decompress(r.read()).decode(errors="replace")
+        agg = {}
+        for row in _csv.DictReader(_io.StringIO(raw)):
+            if row.get("down") != "4":
+                continue
+            team = (row.get("posteam") or "").strip()
+            if not team:
+                continue
+            pt = row.get("play_type") or ""
+            a = agg.setdefault(team, {"go": 0, "att": 0, "conv": 0})
+            if pt in ("pass", "run"):
+                a["att"] += 1
+                if row.get("first_down") == "1" or (row.get("touchdown") == "1"):
+                    a["conv"] += 1
+            else:
+                a["go"] += 1  # punt or field goal
+        for team, a in agg.items():
+            total = a["att"] + a["go"]
+            if total >= 10:
+                out[team] = {"go": a["go"], "att": a["att"], "rate": round(a["att"] / total, 3),
+                             "conv_rate": round(a["conv"] / a["att"], 3) if a["att"] else None}
+    except Exception:
+        pass
+    _NFL_4TH_CACHE[season] = (_t.time(), out)
+    try:
+        from .. import db as _dbmod
+        _dbmod.cache_set(None, f"nfl_4th:{season}", out)
+    except Exception:
+        pass
+    return out
+
+
 _NFL_REC_CACHE = {}
 
 

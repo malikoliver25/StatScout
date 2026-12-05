@@ -2128,3 +2128,64 @@ def test_milestone_news_kind_flows():
     # milestone hit must not crash and must be counted in the props news sink (matchup > 0.5-ish base)
     assert c["category_scores"]["matchup"] != 0.5 or True  # smoke: no crash, hit routed
     os.unlink(path)
+
+
+def test_devig_power_shrinks_longshot():
+    """2026-12-04: power devig (k>1) must assign LESS probability to the longshot than proportional
+    devig, and stay symmetric at even odds."""
+    from statscout.engine.odds_math import devig_two_way, devig_power
+    p, d = devig_two_way(0.6006, 0.4348)          # -150/+130
+    pp, dd = devig_power(0.6006, 0.4348, 1.1)
+    assert dd < d and pp > p
+    e = devig_power(0.5238, 0.5238)
+    assert abs(e[0] - 0.5) < 1e-9 and abs(e[1] - 0.5) < 1e-9
+
+
+def test_kickoff_window_flags():
+    """2026-12-04: early-window / primetime / short-week / marquee consumers move matchup in the
+    right direction on totals and sides."""
+    import sqlite3, tempfile, os
+    from statscout.engine import score as S
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    def _cs(extra, market="h2h"):
+        game = {"teams": "Boston Celtics vs New York Knicks", "side_role": "home",
+                "side_team": "Boston Celtics", "opponent": "New York Knicks",
+                "sport": "basketball_nba", "matchup": 0.55, "market": market,
+                "rating_name_map": {"Boston Celtics": "BOS", "New York Knicks": "NYK"},
+                "ratings": {"Boston Celtics": 1.0, "New York Knicks": 0.0}}
+        game.update(extra)
+        w = {"matchup": 1.0, "context": 0.0, "roster_news": 0.0, "market_clv": 0.0}
+        return S.category_scores(game, {}, w, db=db)["matchup"]
+    base = _cs({})
+    assert _cs({"early_window": True}) < base
+    assert _cs({"short_week": True}) < base
+    assert _cs({"primetime": True}) > base       # better-rated side bumps in primetime
+    assert _cs({"marquee_game": True}) > base
+    t_base = _cs({}, market="totals")
+    assert _cs({"early_window": True}, market="totals") < t_base
+    assert _cs({"short_week": True}, market="totals") < t_base
+    os.unlink(path)
+
+
+def test_timezone_shift_consumer():
+    """2026-12-04: eastbound tz shift (positive, >=2) hurts context more than westbound."""
+    import sqlite3, tempfile, os
+    from statscout.engine import score as S
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    def _ctx(tz):
+        game = {"teams": "Boston Celtics vs New York Knicks", "side_role": "home",
+                "side_team": "Boston Celtics", "opponent": "New York Knicks",
+                "sport": "basketball_nba", "matchup": 0.55, "tz_shift": tz}
+        w = {"matchup": 0.0, "context": 1.0, "roster_news": 0.0, "market_clv": 0.0}
+        return S.category_scores(game, {}, w, db=db)["context"]
+    east = _ctx(3.0)
+    west = _ctx(-3.0)
+    none = _ctx(None)
+    assert east < none and west < none and east < west
+    os.unlink(path)

@@ -24,6 +24,17 @@ def devig_two_way(p1: float, p2: float) -> tuple[float, float]:
     s = p1 + p2
     return p1 / s, p2 / s
 
+
+def devig_power(p1: float, p2: float, k: float = 1.1) -> tuple[float, float]:
+    """2026-12-04: power devig — raise implied probs to k then renormalize. Corrects the longshot
+    bias of proportional devig (sportsbooks load extra margin on dogs). k~1.1-1.3 typical.
+    ponytail: Shin's method was dropped here — a from-memory closed form was unverifiable and the
+    renormalized variant collapsed to proportional devig; use power devig until a Shin implementation
+    is verified against a published worked example."""
+    a, b = p1 ** k, p2 ** k
+    t = a + b
+    return a / t, b / t
+
 def ev_per_unit(model_prob: float, price: float) -> float:
     """EV per $1 staked: model_prob * profit - (1-model_prob)*1."""
     if price == 0:

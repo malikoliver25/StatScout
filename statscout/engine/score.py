@@ -589,9 +589,31 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # 2026-12-04: holiday game — slightly lower scoring (tighter defenses, starters sat late)
     if game.get("holiday") and game.get("market") in ("totals", "team_totals"):
         base -= 0.01
+    # 2026-12-04: kickoff window — early 1PM ET games slightly lower scoring/physical (body-clock shock),
+    # especially for west-coast teams; short-week Thursday slightly lower totals feel
+    if game.get("early_window"):
+        base -= 0.01
+    if game.get("short_week"):
+        base -= 0.01
+    # primetime games: stars play more minutes (rotation tightening under the lights) — tiny matchup bump
+    # for the better-rated side; handled via postseason-style check below
+    if game.get("primetime"):
+        _rd2 = (game.get("ratings") or {})
+        _r_own2 = _rd2.get(st); _r_opp2 = _rd2.get(opp)
+        if isinstance(_r_own2, (int, float)) and isinstance(_r_opp2, (int, float)) and _r_own2 > _r_opp2:
+            base += 0.01
+    if game.get("marquee_game"):
+        base += 0.01  # bowl/championship/tournament: stars get the ball more
+    # 2026-12-04: dome-team-on-outdoor — a team built for a dome playing on grass/snow loses a bit
+    if game.get("surface_grass") is not None and st_h.get("indoor_win_pct") is not None and st_h.get("outdoor_win_pct") is not None:
+        base -= 0.03 * max(0.0, (st_h["indoor_win_pct"] - st_h["outdoor_win_pct"]))  # dome gap -> down on the road
     # 2026-12-04: grass surface slows scoring slightly on totals (real signal from gameInfo.venue.grass)
     if game.get("surface_grass") is True and game.get("market") in ("totals", "team_totals"):
         base -= 0.01
+    if game.get("early_window") and game.get("market") in ("totals", "team_totals"):
+        base -= 0.01  # sluggish early-window start suppresses totals slightly
+    if game.get("short_week") and game.get("market") in ("totals", "team_totals"):
+        base -= 0.01  # Thursday short-rest: lower execution, lower scoring
     # 2026-12-04: surface — grass slows MLB/NFL totals slightly (fewer long runs/passes); nudge
     # only on totals, directionless tiny. Indoor already handled via weather block.
     _grass = game.get("surface_grass")
@@ -666,6 +688,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     if opp_density is not None and opp_density >= 3 and sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba"):
         ctx_score += 0.06  # opponent on a heavy schedule helps us
     # travel fatigue: real distance from last game's city to this venue (haversine, >500mi only)
+    # 2026-12-04: timezone shift — eastbound (positive) compresses sleep; |shift|>=2 hurts a bit
+    _tz = game.get("tz_shift") or game.get("tz_shift_home_team") or game.get("tz_shift_away_team")
+    if _tz is not None and abs(_tz) >= 2:
+        ctx_score -= 0.02 * min(abs(_tz), 3) * (1 if _tz > 0 else 0.5)  # eastbound worse than westbound
     tm = game.get("travel_miles")
     if tm and tm >= 1500:
         ctx_score -= 0.10  # cross-country+ trip
@@ -1256,6 +1282,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["team_history"] = game.get("team_history") or {}
             side_game["venue_id"] = game.get("venue_id")  # 2026-12-04: stadium-H2H nudge keys on this
             side_game["surface_grass"] = game.get("surface_grass")
+            side_game["tz_shift"] = game.get("tz_shift") or game.get(f"tz_shift_{side.get('side_role', '')}_team")
+            for _gk in ("early_window", "primetime", "short_week", "marquee_game", "game_hour_et"):
+                side_game[_gk] = game.get(_gk)
             side_game["referee"] = game.get("referee")
             side_game["neutral_site"] = game.get("neutral_site", False)
             side_game["postseason"] = game.get("postseason", False)
