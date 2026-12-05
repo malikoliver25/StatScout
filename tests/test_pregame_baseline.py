@@ -57,3 +57,35 @@ def test_next_game_record_guarded():
     """2026-12-05: ng[2] IndexError on a short next-game record swallowed the travel loop tail."""
     src = inspect.getsource(main.run)
     assert "len(ng) >= 3" in src, "run() must guard next-game record length before indexing"
+
+
+# --- 2026-12-05 feature tests ---
+
+def test_bullpen_fatigue_attached_and_scored():
+    """MLB bullpen fatigue: espn helper exists, main attaches per-side flags, score.py drags totals."""
+    from statscout.fetch import espn
+    assert callable(getattr(espn, "yesterday_bullpen_usage", None)), "espn.yesterday_bullpen_usage missing"
+    src = inspect.getsource(main.run)
+    assert 'bullpen_fatigue_{side_key}' in src and 'yesterday_bullpen_usage' in src, 'run() must attach bullpen fatigue'
+    ssrc = inspect.getsource(__import__("statscout.engine.score", fromlist=["category_scores"]))
+    assert 'game.get("bullpen_fatigue")' in ssrc, "score.py must consume bullpen_fatigue"
+
+
+def test_mma_physical_matchup_nudge():
+    """MMA southpaw/reach nudge present in the matchup category."""
+    from statscout.engine import score as _s
+    src = inspect.getsource(_s)
+    assert 'sport.startswith("mma")' in src and '"southpaw"' in src and "reach_in" in src, "score.py must have the MMA stance/reach nudge"
+    from statscout.fetch import league_apis
+    assert callable(getattr(league_apis, "ufcstats_fighter_meta", None)), "league_apis.ufcstats_fighter_meta missing"
+    assert '"ufc_meta"' in inspect.getsource(main.run), "run() must copy ufc_meta into game payloads"
+
+
+def test_letdown_sandwich_flags_and_nudge():
+    """NFL letdown/sandwich: prev-margin helper + flags + context penalty."""
+    assert callable(getattr(main, "_prev_game_margin", None)), "main._prev_game_margin missing"
+    src = inspect.getsource(main.run)
+    assert 'letdown_{side_key}' in src and 'sandwich_{side_key}' in src, 'run() must attach letdown/sandwich flags'
+    from statscout.engine import score as _s
+    ssrc = inspect.getsource(_s)
+    assert 'game.get("letdown")' in ssrc and 'game.get("sandwich")' in ssrc, "score.py must consume letdown/sandwich"
