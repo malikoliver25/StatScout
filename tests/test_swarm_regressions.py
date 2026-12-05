@@ -2350,3 +2350,9 @@ def test_min_at_pick_column_and_writer():
     os.unlink(path)
     src = open("statscout/main.py").read()
     assert '"min_at_pick"' in src
+
+
+def test_grade_prop_picks_scans_pick_date_and_dnp_loss():
+    src = open("statscout/engine/calibrate.py").read()
+    assert '"SELECT id, ts, event_id, sport, side, market, price, point, espn_event_id, player FROM prop_picks' in src
+    assert "PICK's date" in src and "player absent from the boxscore" in src

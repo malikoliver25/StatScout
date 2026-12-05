@@ -1308,7 +1308,7 @@ def grade_prop_picks(db) -> dict:
     Returns {graded, skipped, errors}."""
     graded = skipped = errors = 0
     rows = db.execute(
-        "SELECT id, event_id, sport, side, market, price, point, espn_event_id, player FROM prop_picks WHERE result IS NULL"
+        "SELECT id, ts, event_id, sport, side, market, price, point, espn_event_id, player FROM prop_picks WHERE result IS NULL"
     ).fetchall()
     for r in rows:
         try:
@@ -1336,6 +1336,16 @@ def grade_prop_picks(db) -> dict:
             # prefer the columns stored at log time (espn_event_id + player) — exact, no scoreboard scan
             espn_eid = (r["espn_event_id"] if "espn_event_id" in r.keys() else "") or ""
             player = (r["player"] if "player" in r.keys() else "") or ""
+            # 2026-12-05: legacy rows shipped before the writer stamped espn_event_id/player (empty
+            # columns) can never grade — recover them: match the odds event to ESPN by id and parse
+            # the player from the "Player Over/Under" side string
+            if not espn_eid or not player:
+                try:
+                    from ..main import match_espn_event as _mev
+                    if not espn_eid:
+                        espn_eid = _mev(r["sport"], r["event_id"])[0] or ""
+                except Exception:
+                    pass
             if not player:
                 m = _re.match(r"(.+?)\s+(Over|Under)", side)
                 if not m:
@@ -1357,7 +1367,11 @@ def grade_prop_picks(db) -> dict:
                     skipped += 1
                     continue
                 from statscout.fetch import espn as _espn
-                for sb in _map_days(_days_back(7, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {}):
+                # 2026-12-05: scan around the PICK's date (±3d for reschedules), not the last 7 days —
+                # legacy rows from Nov 30 never match a Dec scoreboard and skip forever
+                _pdate = __import__("datetime").datetime.utcfromtimestamp(r["ts"]).strftime("%Y%m%d")
+                _win = _map_days([_pdate] + _days_back(3, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {})
+                for sb in _win:
                     for e in sb.get("events", []):
                         comp = (e.get("competitions") or [{}])[0]
                         names = {c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])}
@@ -1373,6 +1387,18 @@ def grade_prop_picks(db) -> dict:
             _pk = str(player).strip().lower().rstrip('.')
             pstats = stats.get(_pk) or stats.get(_pk + '.')
             if not pstats:
+                # 2026-12-05: player absent from the boxscore = DNP/inactive -> the prop resolves
+                # at 0 for the stat: Over loses, Under wins. Grading as a loss is correct (the
+                # pick was shipped while the player was not confirmed out — the writer filter only
+                # catches explicit Out/IR flags). Never skip: an ungraded row poisons the ledger.
+                _stat_key = (r["market"] or "").replace("player_", "").upper()
+                _val = 0.0
+                _pt = r["point"]
+                if _pt is not None and direction:
+                    res = "win" if (direction == "under") else "loss"
+                    db.execute("UPDATE prop_picks SET result=? WHERE id=?", (res, r["id"]))
+                    graded += 1
+                    continue
                 skipped += 1
                 continue
             if pstats.get("_dnp"):
