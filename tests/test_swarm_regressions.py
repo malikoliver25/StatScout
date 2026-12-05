@@ -2386,3 +2386,14 @@ def test_verify_command_exists_and_dry_run_guarantee():
     assert '"verify"' in src
     odds_src = open("statscout/fetch/odds.py").read()
     assert 'STATSCOUT_DRY_RUN' in odds_src and 'raise BudgetExceeded("dry-run' in odds_src
+
+
+def test_dry_run_blocks_bypass_helpers():
+    import os
+    os.environ["STATSCOUT_DRY_RUN"] = "1"
+    try:
+        from statscout import main as _m
+        assert _m._free_event_today("basketball_nba") is None
+        assert _m.match_espn_event("basketball_nba", "e1") == (None, None)
+    finally:
+        del os.environ["STATSCOUT_DRY_RUN"]

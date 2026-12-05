@@ -50,9 +50,15 @@ def _free_event_today(sport):
     /events endpoint (schedule only, no credits). Used to auto-fill blank watchlist
     event ids when the paid slate call was budget-skipped and the cache is stale."""
     import json as _json
+    import os as _os
     import urllib.request as _ur, urllib.parse as _up
     from statscout.secrets import odds_api_keys as _keys
     from statscout.fetch import odds as _odds
+    if _os.getenv("STATSCOUT_DRY_RUN") == "1":
+        # 2026-12-05: this helper bypasses the _get choke point with its own urlopen — honor the
+        # dry-run flag here too so a dry run makes ZERO Odds-API calls (the /events schedule
+        # endpoint still counts against x-requests-remaining per key)
+        return None
     keys = _keys() or [_odds.ODDS_API_KEY]
     now = datetime.datetime.now(datetime.timezone.utc)
     for key in keys:
@@ -723,6 +729,12 @@ def match_espn_event(sport, odds_event_id):
     _k = (sport, odds_event_id)
     if _k in _MATCH_ESPN_MEMO:
         return _MATCH_ESPN_MEMO[_k]
+    import os as _os
+    if _os.getenv("STATSCOUT_DRY_RUN") == "1":
+        # 2026-12-05: raw urlopen bypasses the _get choke point — honor dry-run (the /events
+        # schedule call counts against x-requests-remaining per key)
+        _MATCH_ESPN_MEMO[_k] = (None, None)
+        return None, None
     import urllib.request, urllib.parse, json
     from statscout.secrets import odds_api_keys
     from statscout.fetch import espn as _e

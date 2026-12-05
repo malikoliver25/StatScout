@@ -155,6 +155,10 @@ def main():
                 assert not isinstance(e, (_ue.URLError, _ue.HTTPError)), f"dry-run LEAK: {fn.__name__} made an HTTP call: {e}"
                 blocked.append(fn.__name__ + ": blocked pre-HTTP OK (" + type(e).__name__ + ")")
         print("\n".join(blocked))
+        from statscout import main as _main
+        assert _main._free_event_today("basketball_nba") is None, "dry-run leak: _free_event_today"
+        assert _main.match_espn_event("basketball_nba", "e1") == (None, None), "dry-run leak: match_espn_event"
+        print("bypass helpers (_free_event_today, match_espn_event): blocked OK")
         qr = _odds.quota_remaining()
         print("quota_remaining without probe:", qr, "(synthetic pool; no /sports call made)")
         _db.close(); _os2.unlink(_dbp)
