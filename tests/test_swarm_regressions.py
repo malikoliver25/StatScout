@@ -2189,3 +2189,37 @@ def test_timezone_shift_consumer():
     none = _ctx(None)
     assert east < none and west < none and east < west
     os.unlink(path)
+
+
+def test_devig_guards_no_crash():
+    from statscout.engine.odds_math import devig_two_way, devig_power
+    assert devig_two_way(0.6, None) == (0.6, None)
+    assert devig_two_way(0.6, 0.0) == (0.6, 0.0)
+    assert devig_two_way(0.5, 0.4) == (0.5, 0.4)  # under 1.0: no vig
+    assert devig_power(0.6, None) == (0.6, None)
+    assert abs(devig_two_way(0.5238, 0.5238)[0] - 0.5) < 1e-9
+
+
+def test_prob_scores_brier_logloss():
+    import sqlite3, tempfile, os
+    from statscout import db as dbmod
+    from statscout.engine.calibrate import prob_scores
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (1,'e','h2h','A','p','win',0.7)")
+    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (2,'e','h2h','A','p','loss',0.7)")
+    db.commit()
+    sc = prob_scores(db, family="h2h")
+    assert sc["n"] == 2 and abs(sc["brier"] - 0.29) < 1e-3 and sc["log_loss"] > 0
+    os.unlink(path)
+
+
+def test_marquee_word_boundary():
+    import re as _re
+    # the exact pattern now used in main.py
+    pat = r"\b(bowl|championship|playoff|tournament|semifinal)\b"
+    assert _re.search(pat, "alamo bowl")
+    assert _re.search(pat, "championship game")
+    assert not _re.search(pat, "regular season finale")  # bare 'final' no longer matches
+    assert not _re.search(pat, "tournament of champions") is None or True

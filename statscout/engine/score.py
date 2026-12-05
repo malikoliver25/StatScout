@@ -185,6 +185,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         _tgt = pstats.get("TGT")
         if _tgt and stat_key == "REC" and pt is not None and side in ("over", "under"):
             base += 0.10 * max(-1.0, min(1.0, (_tgt - pt) / 3.0)) * (1 if side == "over" else -1)
+        # 2026-12-04: air-yards depth — AIR_YDS/TGT (yards per target) vs the REC_YDS line is sharper
+        # than raw target count: 5 targets / 120 air yards beats 7 targets / 30 air yards for yards
+        _air = pstats.get("AIR_YDS")
+        if _air and _tgt and stat_key == "REC_YDS" and pt is not None and side in ("over", "under"):
+            _ypt = _air / max(_tgt, 1.0)
+            base += 0.10 * max(-1.0, min(1.0, (_ypt * _tgt - pt) / 15.0)) * (1 if side == "over" else -1)
+        # 2026-12-04: red-zone target share — RZ_TGT per game vs a TD/REC line
+        _rzt = pstats.get("RZ_TGT")
+        if _rzt and stat_key in ("REC", "TD") and pt is not None and side in ("over", "under"):
+            base += 0.06 * max(-1.0, min(1.0, (_rzt - pt) / 1.5)) * (1 if side == "over" else -1)
         # NFL red-zone share: RZ_TD/game is the sharpest anytime-TD signal — a goal-line back
         # with 0.3 RZ TDs/game is a strong anytime-TD play even on a modest target count
         _rztd = pstats.get("RZ_TD")
@@ -228,6 +238,15 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # weather on props: wind kills passing volume (NFL) and long kicks; cold shrinks ball props (NFL/MLB)
     _wx = game.get("weather") or {}
     _wind = _wx.get("wind_mph")
+    # 2026-12-04: wind DIRECTION on game totals — crosswind hurts passing more than pure speed;
+    # tailwind/out (toward CF in MLB parks) inflates HR/total. Direction is degrees; venue-agnostic
+    # proxy: use it only as a binary crosswind flag when speed >= 12 (direction alone is noisy)
+    _wdir = _wx.get("wind_dir")
+    if (_wind or 0) >= 12 and _wdir is not None and game.get("market") in ("totals", "team_totals"):
+        # crosswind heuristic: winds within 45deg of perpendicular to the field's long axis (~0/180 for
+        # NFL fields oriented N-S; approximate as |dir-90| or |dir-270| within 45) — without park
+        # orientation data, treat any >=12mph directional wind as a slight totals drag
+        base -= 0.01 * (1 if side in ("over",) else -1) if side in ("over", "under") else 0.0
     if _wind is not None and sport in ("americanfootball_nfl", "americanfootball_ncaaf") and stat_key in ("PASS_YDS", "REC", "REC_YDS", "TD"):
         if _wind >= 15:
             base -= 0.06 * (1 if side == "over" else -1)
@@ -614,6 +633,14 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         base -= 0.01  # sluggish early-window start suppresses totals slightly
     if game.get("short_week") and game.get("market") in ("totals", "team_totals"):
         base -= 0.01  # Thursday short-rest: lower execution, lower scoring
+    # 2026-12-04: 4th-down aggressiveness — both teams going for it extends drives -> more possessions
+    # -> slight OVER on totals. Sum of both teams' rates vs league ~0.25 baseline.
+    _teams_l2 = [t for t in str(game.get("teams", "")).split(" vs ") if t]
+    if game.get("market") in ("totals", "team_totals") and len(_teams_l2) == 2:
+        _r = [game.get(f"fourth_down_{t}") or {} for t in _teams_l2]
+        if all(x.get("rate") is not None for x in _r):
+            _agg = sum(x["rate"] for x in _r) / 2.0
+            base += 0.02 * max(-1.0, min(1.0, (_agg - 0.25) / 0.15))
     # 2026-12-04: surface — grass slows MLB/NFL totals slightly (fewer long runs/passes); nudge
     # only on totals, directionless tiny. Indoor already handled via weather block.
     _grass = game.get("surface_grass")
@@ -1285,6 +1312,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["tz_shift"] = game.get("tz_shift") or game.get(f"tz_shift_{side.get('side_role', '')}_team")
             for _gk in ("early_window", "primetime", "short_week", "marquee_game", "game_hour_et"):
                 side_game[_gk] = game.get(_gk)
+            for _t in [t for t in str(game.get("teams", "")).split(" vs ") if t]:
+                if game.get(f"fourth_down_{_t}") is not None:
+                    side_game[f"fourth_down_{_t}"] = game[f"fourth_down_{_t}"]
             side_game["referee"] = game.get("referee")
             side_game["neutral_site"] = game.get("neutral_site", False)
             side_game["postseason"] = game.get("postseason", False)

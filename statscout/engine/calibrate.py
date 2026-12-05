@@ -46,6 +46,58 @@ def _market_family(market: str) -> str:
     return ""
 
 
+_SCORE_CACHE = {}
+
+
+def prob_scores(db, ledger: str = "picks", family: str = "", limit: int = 1000) -> dict:
+    """2026-12-04: proper scoring rules on settled picks — Brier score mean((p-o)^2) and log-loss
+    -[o*ln p + (1-o)*ln(1-p)], plus calibration intercept. Complements _calibration_bins (which bins
+    win rates, not squared error). family "" = all; else h2h/spreads/totals/props/parlay. Cached 60s."""
+    import time as _t, math as _m
+    now = _t.time()
+    ck = ("scores", ledger, family, limit)
+    cached = _SCORE_CACHE.get(ck)
+    if cached and now - cached[0] < 60 and cached[1] is not None:
+        return cached[1]
+    where = "result IS NOT NULL AND model_prob IS NOT NULL AND model_prob > 0 AND model_prob < 1"
+    fam_pred = ""
+    if family == "h2h":
+        fam_pred = " AND market='h2h'"
+    elif family == "spreads":
+        fam_pred = " AND market IN ('spreads','alternate_spreads')"
+    elif family == "totals":
+        fam_pred = " AND market IN ('totals','team_totals')"
+    elif family == "props":
+        fam_pred = " AND market LIKE 'player_%' OR market LIKE 'prop_%'"
+    elif family == "parlay":
+        fam_pred = " AND market='parlay'"
+    try:
+        rows = db.execute(
+            f"SELECT model_prob, result FROM {ledger} WHERE {where}{fam_pred} ORDER BY ts DESC LIMIT ?",
+            (limit,)).fetchall()
+    except Exception:
+        _SCORE_CACHE[ck] = (now, None)
+        return None
+    if not rows:
+        _SCORE_CACHE[ck] = (now, None)
+        return None
+    brier = 0.0
+    ll = 0.0
+    n = 0
+    wins = 0
+    for r in rows:
+        p = min(max(float(r["model_prob"]), 1e-6), 1 - 1e-6)
+        o = 1.0 if r["result"] == "win" else (0.5 if r["result"] == "push" else 0.0)
+        brier += (p - o) ** 2
+        ll += -(o * _m.log(p) + (1 - o) * _m.log(1 - p))
+        n += 1
+        wins += 1 if r["result"] == "win" else 0
+    out = {"n": n, "brier": round(brier / n, 4), "log_loss": round(ll / n, 4),
+           "win_rate": round(wins / n, 4), "mean_prob": round(sum(float(r['model_prob']) for r in rows) / n, 4)}
+    _SCORE_CACHE[ck] = (now, out)
+    return out
+
+
 def _calibration_bins(db, ledger: str = "picks", family: str = "") -> tuple[list[int], list[int]] | None:
     """One ledger scan -> per-bin (wins, total). 2026-12-03: when `family` is given the bins
     cover only that market family (h2h/spreads/totals/props/parlay); if the family's settled

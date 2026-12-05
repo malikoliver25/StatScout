@@ -1496,8 +1496,21 @@ def run(cfg, notify=True):
                         pass
                 # bowl / tournament name hints (free text on the event name)
                 _nm = (ev.get("name") or "").lower()
-                if any(k in _nm for k in ("bowl", "championship", "playoff", "tournament", "final")):
+                if _re.search(r"\b(bowl|championship|playoff|tournament|semifinal)\b", _nm):
                     g["marquee_game"] = True
+                # 2026-12-04: 4th-down aggressiveness index per team (nflverse pbp, shared gz, 12h cached)
+                if sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
+                    try:
+                        if not hasattr(_team_history, "_4th_map") or _team_history._4th_map[0] != sport:
+                            _team_history._4th_map = (sport, _la.nfl_fourth_down(2026) if sport == "americanfootball_nfl" else _la.cfbd_team_stats(2026) and {})
+                        _4th = _team_history._4th_map[1] or {}
+                        _abbr = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (espn.teams(sport) or [])}
+                        for _tm in (ev.get("home_team", ""), ev.get("away_team", "")):
+                            _a = _abbr.get(_tm, "")
+                            if _a in _4th:
+                                g[f"fourth_down_{_tm}"] = _4th[_a]
+                    except Exception as e:
+                        import sys as _sys; print(f"WARN swallowed 4th_down: {type(e).__name__}", file=_sys.stderr)
                 # 2026-12-04: NCAAF per-game flags from CFBD — conference rivalry, neutral site, week
                 if sport == "americanfootball_ncaaf":
                     try:

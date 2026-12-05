@@ -19,9 +19,24 @@ def american_to_implied(price: float) -> float:
 def breakeven_pct(price: float) -> float:
     return american_to_implied(price)
 
+def _devig_guard(p1, p2):
+    """2026-12-04: reject non-finite / non-positive inputs; devig of a one-sided market is undefined."""
+    import math as _m
+    if p1 is None or p2 is None or not (_m.isfinite(p1) and _m.isfinite(p2)) or p1 <= 0 or p2 <= 0:
+        return None
+    return p1, p2
+
+
 def devig_two_way(p1: float, p2: float) -> tuple[float, float]:
-    """Strip the overround from two implied probs."""
+    """Strip the overround from two implied probs. 2026-12-04: returns (p1, p2) unchanged when the
+    overround is <= 1 (no vig to strip) or inputs are invalid (guarded, never ZeroDivision)."""
+    g = _devig_guard(p1, p2)
+    if g is None:
+        return p1, p2
+    p1, p2 = g
     s = p1 + p2
+    if s <= 1.0:
+        return p1, p2
     return p1 / s, p2 / s
 
 
@@ -31,8 +46,14 @@ def devig_power(p1: float, p2: float, k: float = 1.1) -> tuple[float, float]:
     ponytail: Shin's method was dropped here — a from-memory closed form was unverifiable and the
     renormalized variant collapsed to proportional devig; use power devig until a Shin implementation
     is verified against a published worked example."""
+    g = _devig_guard(p1, p2)
+    if g is None:
+        return p1, p2
+    p1, p2 = g
     a, b = p1 ** k, p2 ** k
     t = a + b
+    if t <= 0:
+        return p1, p2
     return a / t, b / t
 
 def ev_per_unit(model_prob: float, price: float) -> float:
