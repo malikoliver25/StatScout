@@ -565,6 +565,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # surface split: indoor vs outdoor performance (grass/turf proxy via ESPN venue.indoor)
     if st_h.get("surface_win_pct") is not None:
         base += 0.03 * (st_h["surface_win_pct"] - 0.5) * 2
+    # 2026-12-04: holiday game — slightly lower scoring (tighter defenses, starters sat late)
+    if game.get("holiday") and game.get("market") in ("totals", "team_totals"):
+        base -= 0.01
     # 2026-12-04: surface — grass slows MLB/NFL totals slightly (fewer long runs/passes); nudge
     # only on totals, directionless tiny. Indoor already handled via weather block.
     _grass = game.get("surface_grass")
@@ -1233,6 +1236,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["neutral_site"] = game.get("neutral_site", False)
             side_game["postseason"] = game.get("postseason", False)
             side_game["cfbd_conference_game"] = game.get("cfbd_conference_game", False)  # 2026-12-04
+            side_game["holiday"] = game.get("holiday")  # 2026-12-04
             side_game["pos_def"] = game.get("pos_def") or {}   # 2026-12-03: per-position (G/F/C) DvP
             side_game["lineup_net"] = game.get("lineup_net")
             side_game["lineup_net_opp"] = game.get("lineup_net_opp")

@@ -475,6 +475,14 @@ def _rest_days(sport, days_back=4):
     return result
 
 
+# 2026-12-04: static US game-relevant holidays -> (month, day). Free, no API.
+_US_HOLIDAYS = {
+ (11, 4, 4): "Thanksgiving", (11, 26): "Thanksgiving",  # 4th Thu Nov (2026: Nov 26)
+ (12, 25): "Christmas", (12, 24): "Christmas Eve", (1, 1): "New Year",
+ (7, 4): "July 4", (9, 1): "Labor Day", (2, 1): "Super Bowl",
+}
+
+
 def _team_history(sport, days_back=60, last_n=10):
     """Walk ESPN scoreboards back `days_back` days (parallel, 8 workers — 60 days ≈ 8 rounds,
     measured ~5s at 120 days) and build per-team history:
@@ -1342,6 +1350,18 @@ def run(cfg, notify=True):
                 # 2026-12-04: tournament/postseason + neutral-site flags from ESPN scoreboard (free)
                 _comp0 = (ev.get("competitions") or [{}])[0]
                 g["neutral_site"] = bool(_comp0.get("neutralSite"))
+                # 2026-12-04: US holiday flag from the event date (static map, free) — holiday games
+                # (Thanksgiving, Christmas, bowls) play tighter/lower-scoring in NFL/NBA
+                _edate = str(ev.get("date") or "")[:10]
+                if _edate:
+                    import datetime as _dt4
+                    try:
+                        _d = _dt4.date.fromisoformat(_edate)
+                        _h = _US_HOLIDAYS.get((_d.month, _d.day))
+                        if _h:
+                            g["holiday"] = _h
+                    except Exception:
+                        pass
                 _seas = ev.get("season") or {}
                 g["postseason"] = _seas.get("slug", "") not in ("", "regular-season")
                 # 2026-12-04: NCAAF per-game flags from CFBD — conference rivalry, neutral site, week
