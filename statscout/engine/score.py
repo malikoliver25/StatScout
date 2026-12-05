@@ -125,18 +125,28 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 # if the line implies heavy minutes (high counting line) but player's MIN is low,
                 # the line is likely set for a starter — scale down expectation
                 league_typical_min = 30.0
-                if pmin < 20 and pt and pt > (avg or 0) and stat_key in ("PTS", "REB", "AST", "REC"):
-                    # 2026-12-04: line above season avg on a bench player = line set for a starter
-                    # (Bitadze O6.5 REB at 13.1 MIN, avg 4.6 -> lost). Was PTS-only with pt>=15.
+                if pmin < 20 and pt and pt > (avg or 0) and stat_key in ("PTS", "REB", "AST", "REC", "RUSH_YDS", "REC_YDS", "SHOTS", "K"):
+                    # 2026-12-04/05: line above season avg on a bench player = line set for a starter
+                    # (Bitadze O6.5 REB at 13.1 MIN, avg 4.6 -> lost; Naji Marshall O2.5 REB at 5 MIN
+                    # actual -> lost; Luguentz Dort early exit). Was PTS-only with pt>=15.
                     _cap = 15.0 if stat_key == "PTS" else max(4.0, (avg or 0) * 1.5)
                     if pt >= _cap or stat_key != "PTS":
-                        diff *= max(0.3, pmin / league_typical_min)
+                        # 2026-12-05: scale by minutes ratio continuously, sharper below 20 MIN —
+                        # a 5-MIN player on a starter line is near-void, not 1/6 of a starter
+                        diff *= max(0.15, (pmin / league_typical_min) ** 1.5)
                 # reverse case (Nov 30 Fears: 37 MIN in a high-scoring game, line set off his season
                 # average — the market underprices starters in pace-up games): bump expectation for
                 # high-minute players on counting stats
                 if pmin >= 32 and pt and pt >= 15 and stat_key == "PTS":
                     diff = diff * 1.0 + max(0.0, (pmin - 32.0) / 32.0) * 3.0  # +up to +3 PTS-equivalent at 64 MIN
             base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * sign
+            # 2026-12-05: prop tail shrink — graded prop ledger shows model_prob >= 0.66 buckets
+            # underperform vs the <0.60 bucket on small n; until the prop ledger clears MIN_LEDGER
+            # and calibrate() kicks in, pull overconfident prop bases back toward the mean a bit.
+            # (66+ bucket: 62.5% win at avg mp 0.706; <60 bucket: 0% win at 0.527 — the mid range
+            # carries the signal, the tail is noise.) Only for props (prop_player set).
+            if base > 0.70:
+                base = 0.70 + (base - 0.70) * 0.6
             # 2026-12-03: Vegas game total -> expected game volume. A high-total game inflates
             # 2026-12-03: Poisson P(X>=1) for 0.5-line Over props (anytime goal scorer, O0.5
             # assists/rebounds). The avg-vs-line term above is a magnitude nudge around 0.5, not

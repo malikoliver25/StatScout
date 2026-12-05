@@ -94,6 +94,7 @@ props_max_raw_edge: 0.15  # same ceiling but vs RAW breakeven_pct(price), not de
 props_min_model_prob: 0.62  # raised 2026-12-02: prop ledger 0 graded, but today's shipped props at mp 0.68-0.77 with raw-implied breakevens 0.62-0.85 are the unproven tail (devigging makes their edge look bigger than it is). Game ledger mp 0.60+ = 53.8% win / +0.49u (n=13); 0.50-0.56 = 42.3% / +5.03u (n=26). Revisit once prop_picks grades n>=30.
 props_off_sports: []  # 2026-12-04: soccer props stay ON — the 0W-12L ledger rows are pre-fix (flat mp 0.518 from the empty player-stats cache fixed 2026-12-03); under the Poisson override + props_max_edge 0.15 most of that slate would not have shipped. Re-fade per league only on POST-FIX graded rows (n>=20), not pre-fix history.
 max_props_per_player: 1  # one prop per player in the digest — same player's REB 3.5 + REB 2.5 are one correlated bet; keep his best, free the slot for another player. Raise to 2+ if you want combos (PRA + PTS same player) back.
+max_props_per_event: 2  # 2026-12-05: at most 2 props per GAME in the digest — same-game props are correlated through game script/pace/injuries (one blowout voids a slate of overs). 0 disables. Set 1 to be strict.
 rank_by: win_prob
 sport_backfill_budget: 30
 steam_lag_min: 120

@@ -2285,3 +2285,25 @@ def test_nfl_officials_shape():
     assert isinstance(o, dict)
     for v in list(o.values())[:3]:
         assert isinstance(v, list) and all(set(x.keys()) == {"name", "position"} for x in v)
+
+
+def test_bench_minutes_drag_sharpens_below_20():
+    src = open("statscout/engine/score.py").read()
+    assert "(pmin / league_typical_min) ** 1.5" in src  # convex: 5 MIN drags harder than linear
+
+
+def test_prop_tail_shrink_caps_overconfidence():
+    from statscout.engine import score as _sc
+    g = {"teams": "Home Team vs Away Team", "sport": "basketball_nba", "prop_player": "Test Player",
+         "player_stats": {"test player": {"MIN": 34.0, "PTS": 25.0}}, "market_key": "player_points",
+         "point": 20.0, "side": "over", "prop_side": "Over", "side_team": "Home Team"}
+    out = _sc.category_scores(g, {"news_hits": []}, {"player_points": 1.0})
+    assert out["matchup"] <= 0.82, f"overconfident prop base must be shrunk, got {out['matchup']}"
+
+
+def test_max_props_per_event_cap():
+    src = open("statscout/main.py").read()
+    assert "max_props_per_event" in src and "_seen_events" in src
+    import yaml
+    cfg = yaml.safe_load(open("statscout/config.yaml"))
+    assert cfg.get("max_props_per_event") == 2

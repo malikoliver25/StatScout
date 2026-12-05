@@ -2937,8 +2937,12 @@ def run(cfg, notify=True):
     # Per-player cap: one prop per player by default — Ja Morant REB 3.5 and REB 2.5 are the SAME
     # bet (correlated), so keep only his best and free the slot for another player's prop.
     _per_player = cfg.get("max_props_per_player", 1)
+    # 2026-12-05: per-EVENT cap — props in the same game are correlated through game script,
+    # pace and injuries (one blowout voids a whole slate of overs). Default 2; 0 disables.
+    _per_event = cfg.get("max_props_per_event", 2)
     _ranked = sorted(prop_cands, key=_prop_key, reverse=True)
     _seen_players = {}
+    _seen_events = {}
     _picked = []
     for p in _ranked:
         _pn = (p.get("prop_player") or p.get("side") or "").lower()
@@ -2946,6 +2950,11 @@ def run(cfg, notify=True):
             if _seen_players.get(_pn, 0) >= _per_player:
                 continue
             _seen_players[_pn] = _seen_players.get(_pn, 0) + 1
+        if _per_event:
+            _ev = p.get("event_id") or ""
+            if _seen_events.get(_ev, 0) >= _per_event:
+                continue
+            _seen_events[_ev] = _seen_events.get(_ev, 0) + 1
         _picked.append(p)
         if len(_picked) >= 10:
             break
