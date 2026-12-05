@@ -617,6 +617,21 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     h2h = (st_h.get("h2h") or {}).get(_normalize_team(opp))
     if h2h and sum(h2h) >= 3:  # min 3 meetings to count
         base += 0.10 * ((h2h[0] - h2h[1]) / sum(h2h))  # H2H win-rate diff in [-1,1] -> up to ±0.10
+    # 2026-12-05: MMA physical matchup — southpaw vs orthodox is a real stylistic edge, and a
+    # reach advantage (>3in) compounds it for strikers. Only when both fighters' meta resolved.
+    if sport.startswith("mma") and (game.get("market_key") or game.get("market", "")) in ("h2h",):
+        _um = game.get("ufc_meta") or {}
+        _me = _um.get(st) or _um.get(st.lower()) or {}
+        _oe = _um.get(opp) or _um.get(opp.lower()) or {}
+        if _me and _oe:
+            _stance_edge = 0.0
+            if (_me.get("stance") == "southpaw") != (_oe.get("stance") == "southpaw"):
+                _stance_edge = 0.03 if _me.get("stance") == "southpaw" else -0.03  # southpaw advantage vs orthodox
+            _r1, _r2 = _me.get("reach_in"), _oe.get("reach_in")
+            _reach_edge = 0.0
+            if _r1 is not None and _r2 is not None and abs(_r1 - _r2) >= 3:
+                _reach_edge = 0.03 if _r1 > _r2 else -0.03
+            base += _stance_edge + _reach_edge
     if st_h.get("last10_win_pct") is not None and (st_h.get("games_seen") or 0) >= 5:
         base += 0.06 * (st_h["last10_win_pct"] - 0.5) * 2  # last-10 form vs .500 -> ±0.06
     # 2026-12-04: last-5 recency nudge (heavier than L10 — recent form matters more late-season)
@@ -776,6 +791,15 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if opp_rec.get("win_pct", 0.5) >= 0.60:
             ctx_score -= 0.04
 
+    # 2026-12-05: letdown spot — team won its last game by >=14 (emotional high): starters may
+    # coast, cover suffers. Small penalty on the side. NFL/NCAAF only.
+    if game.get("letdown") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
+        ctx_score -= 0.04
+    # 2026-12-05: sandwich spot — tough game before AND after (prev loss >=10, next within 3d):
+    # short week, banged up, motivation low -> small penalty.
+    if game.get("sandwich") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
+        ctx_score -= 0.05
+
     # weather factor, sport-specific (gap fix 5)
     wx = game.get("weather") or {}
     if wx.get("wind_mph") is not None:
@@ -828,6 +852,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 ctx_score += 0.03  # ump leans toward this side
             else:
                 ctx_score -= 0.03
+    # 2026-12-05: bullpen fatigue — a pen that threw >=6 relief IP or 4+ appearances yesterday
+    # is taxed in late innings -> totals drag. Only applies to MLB totals/team_totals.
+    _bf = game.get("bullpen_fatigue")
+    if _bf and sport == "baseball_mlb":
+        _rip = float(_bf.get("relief_ip") or 0.0)
+        _rapp = int(_bf.get("relief_app") or 0)
+        _mkt_bf = game.get("market_key") or game.get("market", "")
+        if _mkt_bf in ("totals", "team_totals"):
+            _fat = min(1.0, max(0.0, (_rip - 4.0) / 4.0) * 0.7 + min(1.0, max(0.0, (_rapp - 3) / 2.0)) * 0.3)
+            if _fat >= 0.5:
+                ctx_score -= 0.06 * _fat  # tired pen -> under lean on this side's total contribution
     s["context"] = max(0.0, min(1.0, ctx_score))
 
     # category 3 roster/news: weighted injuries + <6h news flags (gap fix 3)
@@ -1366,6 +1401,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["away_team"] = ev.get("away_team") or game.get("away_team") or ""
             side_game["umpire_impact"] = game.get("umpire_impact") or ev.get("game", {}).get("umpire_impact")
             side_game["umpire_bias"] = game.get("umpire_bias") or ev.get("game", {}).get("umpire_bias")
+            side_game["bullpen_fatigue"] = game.get("bullpen_fatigue_home_team") if side.get("side_role") == "home" else game.get("bullpen_fatigue_away_team")
             side_game["side_role"] = side.get("side_role", "")
             side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
             side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")
@@ -1419,6 +1455,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 side_game["travel_miles"] = game.get("travel_miles_home_team")
                 side_game["next_opp"] = game.get("next_opp_home_team")
                 side_game["days_until_next"] = game.get("days_until_next_home_team")
+                side_game["letdown"] = game.get("letdown_home_team")
+                side_game["sandwich"] = game.get("sandwich_home_team")
+                side_game["prev_margin"] = game.get("prev_margin_home_team")
             elif role == "away":
                 side_game["rest_days"] = game.get("rest_away_team")
                 side_game["opp_rest_days"] = game.get("rest_home_team")
@@ -1427,6 +1466,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 side_game["travel_miles"] = game.get("travel_miles_away_team")
                 side_game["next_opp"] = game.get("next_opp_away_team")
                 side_game["days_until_next"] = game.get("days_until_next_away_team")
+                side_game["letdown"] = game.get("letdown_away_team")
+                side_game["sandwich"] = game.get("sandwich_away_team")
+                side_game["prev_margin"] = game.get("prev_margin_away_team")
             side_game["goalie_home_team"] = game.get("goalie_home_team")
             side_game["goalie_away_team"] = game.get("goalie_away_team")
             side_game["team_strength_home_team"] = game.get("team_strength_home_team")
