@@ -1728,7 +1728,9 @@ def run(cfg, notify=True):
             if not fresh:
                 continue
             _coach_hit = bool(COACH_RE.search(title))
-            _ms_hit = bool(MILESTONE_RE.search(title))
+            # 2026-12-04: suppress defensive-stat false positives ("300 points allowed") — a milestone
+            # chase needs a career-ish context word unless the number is comma-qualified (10,000)
+            _ms_hit = bool(MILESTONE_RE.search(title)) and not (re.search(r"\b(allowed|gave up|conceded|surrendered)\b", title, re.I) and not re.search(r"\b(career|franchise|club|all-time|record|chasing|milestone)\b", title, re.I))
             if OUT_RE.search(title) or _coach_hit or _ms_hit:
                 tl = title.lower()
                 # timing tier: a "ruled out" headline <1h old is a late scratch (sharp, market hasn't
