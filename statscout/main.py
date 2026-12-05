@@ -525,8 +525,11 @@ def _team_history(sport, days_back=60, last_n=10):
                         if not n0 or not n1:
                             continue
                         h0 = comps[0].get("homeAway") == "home"
-                        games.setdefault(n0, []).append((d, n1, s0 > s1, h0, s0, s1))  # +scored, +allowed for defensive rating
-                        games.setdefault(n1, []).append((d, n0, s1 > s0, not h0, s1, s0))
+                        _ven = comp.get("venue") or {}
+                        _vid = str(_ven.get("id") or _ven.get("fullName") or "") if isinstance(_ven, dict) else ""
+                        _indoor = bool(_ven.get("indoor")) if isinstance(_ven, dict) else None
+                        games.setdefault(n0, []).append((d, n1, s0 > s1, h0, s0, s1, _vid, _indoor))  # +scored, +allowed, venue id, indoor
+                        games.setdefault(n1, []).append((d, n0, s1 > s0, not h0, s1, s0, _vid, _indoor))
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:506: {type(e).__name__}", file=_sys.stderr)
     out = {}
@@ -536,6 +539,10 @@ def _team_history(sport, days_back=60, last_n=10):
     for team, gs in games.items():
         last = gs[:last_n]
         wins = sum(1 for g in last if g[2])
+        last5 = gs[:5]
+        last30 = gs[:30]
+        wins5 = sum(1 for g in last5 if g[2])
+        wins30 = sum(1 for g in last30 if g[2])
         home = [g for g in gs if g[3]]
         away = [g for g in gs if not g[3]]
         h2h = {}
@@ -567,11 +574,26 @@ def _team_history(sport, days_back=60, last_n=10):
                     else:
                         break
                 venue_streak[vk] = n
+        # 2026-12-04: per-venue H2H (record at THIS stadium) + surface split (indoor vs outdoor)
+        venue_h2h = {}
+        surf_w = surf_n = 0
+        for g in gs:
+            if len(g) >= 7 and g[6]:
+                key = (g[6], g[1])
+                w, l = venue_h2h.get(key, (0, 0))
+                venue_h2h[key] = (w + (1 if g[2] else 0), l + (0 if g[2] else 1))
+            if len(g) >= 8 and g[7] is not None:
+                surf_n += 1
+                surf_w += 1 if g[2] else 0
         out[team] = {
             "last10_win_pct": wins / len(last) if last else None,
+            "last5_win_pct": wins5 / len(last5) if last5 else None,      # 2026-12-04
+            "last30_win_pct": wins30 / len(last30) if last30 else None,   # 2026-12-04
             "streak": streak,
             "venue_streak": venue_streak,
             "h2h": h2h,
+            "venue_h2h": {f"{v}|{o}": [w, l] for (v, o), (w, l) in venue_h2h.items()},
+            "surface_win_pct": (surf_w / surf_n) if surf_n >= 5 else None,
             "home_win_pct": (sum(1 for g in home if g[2]) / len(home)) if home else None,
             "away_win_pct": (sum(1 for g in away if g[2]) / len(away)) if away else None,
             "games_seen": len(gs),
@@ -1310,6 +1332,38 @@ def run(cfg, notify=True):
                 g = ev.setdefault("game", {})
                 # canonical shape: team_history keyed by the RAW slate team name
                 g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
+                # 2026-12-04: venue id for the stadium-H2H nudge in score.py
+                _v = ((ev.get("competitions") or [{}])[0].get("venue") or {})
+                if isinstance(_v, dict) and (_v.get("id") or _v.get("fullName")):
+                    g["venue_id"] = str(_v.get("id") or _v.get("fullName"))
+                # 2026-12-04: per-event details from ESPN summary — surface + referee (NFL refs affect
+                # penalty-heavy unders/overs; MLB grass affects totals slightly). One extra call per
+                # event, cached 6h.
+                # 2026-12-04: tournament/postseason + neutral-site flags from ESPN scoreboard (free)
+                _comp0 = (ev.get("competitions") or [{}])[0]
+                g["neutral_site"] = bool(_comp0.get("neutralSite"))
+                _seas = ev.get("season") or {}
+                g["postseason"] = _seas.get("slug", "") not in ("", "regular-season")
+                # 2026-12-04: NCAAF per-game flags from CFBD — conference rivalry, neutral site, week
+                if sport == "americanfootball_ncaaf":
+                    try:
+                        _cg = _la.cfbd_games()
+                        from .engine.calibrate import _normalize_team as _nt3
+                        _ht, _at = _normalize_team(ev.get("home_team", "")), _normalize_team(ev.get("away_team", ""))
+                        for _gid, _gf in (_cg or {}).items():
+                            if _normalize_team(_gf.get("homeTeam", "")) == _ht and _normalize_team(_gf.get("awayTeam", "")) == _at:
+                                g["cfbd_conference_game"] = bool(_gf.get("conferenceGame"))
+                                g["neutral_site"] = bool(_gf.get("neutralSite"))
+                                g["cfbd_week"] = _gf.get("week")
+                                break
+                    except Exception as e:
+                        import sys as _sys; print(f"WARN swallowed cfbd_games: {type(e).__name__}", file=_sys.stderr)
+                _ed = _e.event_details(sport, ev.get("id")) if ev.get("id") else {}
+                if _ed:
+                    if _ed.get("grass") is not None:
+                        g["surface_grass"] = _ed["grass"]
+                    if _ed.get("referee"):
+                        g["referee"] = _ed["referee"]
                 # attach ESPN advanced pace per team so the prop pace signal fires on slate events too
                 _adv_sp = team_adv.get(sport) or {}
                 for t in slate_teams:
@@ -1451,6 +1505,13 @@ def run(cfg, notify=True):
                             imp = g
                             break
                     ev.setdefault("game", {})["umpire_impact"] = imp
+                # 2026-12-04: venue surface (grass) + HP umpire name from ESPN summary (free)
+                for ev in events:
+                    _ed = _e.event_details(sport, ev.get("id")) if ev.get("id") else {}
+                    if _ed:
+                        ev.setdefault("game", {})["surface_grass"] = _ed.get("grass")
+                        if _ed.get("umpire_hp"):
+                            ev.setdefault("game", {})["umpire_hp"] = _ed["umpire_hp"]
                 # statcast pitcher xwOBA (free savant CSV): attach probable starters' xwOBA so the
                 # matchup can weigh pitching quality, not just umpire
                 try:
@@ -1512,6 +1573,9 @@ def run(cfg, notify=True):
         from email.utils import parsedate_to_datetime as _pdt
         # availability events (penalize the team). Whole-word keywords keep trailing \b; stems (trad/waiv) intentionally have none.
         OUT_KW = ("out", "injured", "injury", "surgery", "ir", "ir-lt", "suspended", "questionable", "doubtful", "ruled out", "load management", "rest", "day-to-day", "gtd", "traded", "waived", "10-day", "hardship", "called up", "g league")
+        # 2026-12-04: coaching/front-office changes — a distinct hit kind so score.py can weight a
+        # midseason HC/GM change differently from a player absence (scheme + motivation shift)
+        COACH_RE = _re.compile(r"\b(fired|let go|dismissed|parted ways|mutual departure|resigned as (head )?coach|hired as (head )?coach|named interim|new head coach|general manager (fired|hired|departed)|gm (fired|hired)|front office|coaching change|offensive coordinator (hired|fired)|defensive coordinator (hired|fired))\b", _re.I)
         STEMS = ("trad", "waiv", "g[- ]?league")
         OUT_RE = _re.compile(r"\b(?:" + "|".join(_re.escape(k) + r"\b" for k in OUT_KW) + "|" + "|".join(STEMS) + r")", _re.I)
         now = _dt3.datetime.now(_dt3.timezone.utc)
@@ -1534,12 +1598,15 @@ def run(cfg, notify=True):
                     fresh = False
             if not fresh:
                 continue
-            if OUT_RE.search(title):
+            _coach_hit = bool(COACH_RE.search(title))
+            if OUT_RE.search(title) or _coach_hit:
                 tl = title.lower()
                 # timing tier: a "ruled out" headline <1h old is a late scratch (sharp, market hasn't
                 # fully repriced) — weight it as "out_late"; 1-6h old stays plain "out"
                 _age_h = (now.timestamp() - pub_ts) / 3600.0 if pub_ts else 99
                 _kind = "out_late" if _age_h < 1.0 else "out"
+                if _coach_hit and not OUT_RE.search(title):
+                    _kind = "coach_change"
                 for ev in events:
                     # match full team name OR its nickname as a whole word — a Lakers post
                     # must not attach to a Clippers event, but 'Lakers' should match 'Los Angeles Lakers'

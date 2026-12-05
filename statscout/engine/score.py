@@ -42,6 +42,20 @@ def load_team_ratings(csv_path="data/raptor.csv"):
 
 
 CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]
+# 2026-12-04: static division maps — same-division opponents are rivals (ESPN standings v2 exposes
+# conferences only, so divisions are pinned here; abbr -> division). Rivalry nudge in matchup.
+_DIVISIONS = {
+ "basketball_nba": {"BOS":"Atlantic","BKN":"Atlantic","NYK":"Atlantic","PHI":"Atlantic","TOR":"Atlantic","CHI":"Central","CLE":"Central","DET":"Central","IND":"Central","MIL":"Central","ATL":"Southeast","CHA":"Southeast","MIA":"Southeast","ORL":"Southeast","WAS":"Southeast","DEN":"Northwest","MIN":"Northwest","OKC":"Northwest","POR":"Northwest","UTA":"Northwest","GSW":"Pacific","LAC":"Pacific","LAL":"Pacific","PHX":"Pacific","SAC":"Pacific","DAL":"Southwest","HOU":"Southwest","MEM":"Southwest","NOP":"Southwest","SAS":"Southwest"},
+ "americanfootball_nfl": {"BUF":"AFC East","MIA":"AFC East","NE":"AFC East","NYJ":"AFC East","BAL":"AFC North","CIN":"AFC North","CLE":"AFC North","PIT":"AFC North","HOU":"AFC South","IND":"AFC South","JAX":"AFC South","TEN":"AFC South","DEN":"AFC West","KC":"AFC West","LV":"AFC West","LAC":"AFC West","DAL":"NFC East","NYG":"NFC East","PHI":"NFC East","WAS":"NFC East","CHI":"NFC North","DET":"NFC North","GB":"NFC North","MIN":"NFC North","ATL":"NFC South","CAR":"NFC South","NO":"NFC South","TB":"NFC South","ARI":"NFC West","LAR":"NFC West","SF":"NFC West","SEA":"NFC West"},
+ "icehockey_nhl": {"BOS":"Atlantic","BUF":"Atlantic","DET":"Atlantic","FLA":"Atlantic","MTL":"Atlantic","OTT":"Atlantic","TBL":"Atlantic","TOR":"Atlantic","CAR":"Metropolitan","CBJ":"Metropolitan","NJD":"Metropolitan","NYI":"Metropolitan","NYR":"Metropolitan","PHI":"Metropolitan","PIT":"Metropolitan","WSH":"Metropolitan","CHI":"Central","COL":"Central","DAL":"Central","MIN":"Central","NSH":"Central","STL":"Central","UTA":"Central","WPG":"Central","ANA":"Pacific","CGY":"Pacific","EDM":"Pacific","LAK":"Pacific","SJS":"Pacific","SEA":"Pacific","VAN":"Pacific","VGK":"Pacific"},
+ "baseball_mlb": {"BAL":"AL East","BOS":"AL East","NYY":"AL East","TB":"AL East","TOR":"AL East","CWS":"AL Central","CLE":"AL Central","DET":"AL Central","KC":"AL Central","MIN":"AL Central","HOU":"AL West","LAA":"AL West","OAK":"AL West","SEA":"AL West","TEX":"AL West","ATL":"NL East","MIA":"NL East","NYM":"NL East","PHI":"NL East","WSN":"NL East","CHC":"NL Central","CIN":"NL Central","MIL":"NL Central","PIT":"NL Central","STL":"NL Central","ARI":"NL West","COL":"NL West","LAD":"NL West","SD":"NL West","SF":"NL West"},
+}
+def _abbr(name):
+    """Best-effort team abbreviation from a display name (last token upper) or name_map value."""
+    import re as _re
+    m = _re.search(r"\(([A-Z]{2,4})\)", str(name))
+    if m: return m.group(1)
+    return str(name).split()[-1].upper() if name else ""
 
 
 # ---- gap fix 2: rest/travel context weights ----
@@ -521,6 +535,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         base += 0.10 * ((h2h[0] - h2h[1]) / sum(h2h))  # H2H win-rate diff in [-1,1] -> up to ±0.10
     if st_h.get("last10_win_pct") is not None and (st_h.get("games_seen") or 0) >= 5:
         base += 0.06 * (st_h["last10_win_pct"] - 0.5) * 2  # last-10 form vs .500 -> ±0.06
+    # 2026-12-04: last-5 recency nudge (heavier than L10 — recent form matters more late-season)
+    if st_h.get("last5_win_pct") is not None:
+        base += 0.04 * (st_h["last5_win_pct"] - 0.5) * 2
+    if st_h.get("last30_win_pct") is not None:
+        base += 0.02 * (st_h["last30_win_pct"] - 0.5) * 2  # season body of work, small
     # opponent's last-10 form (opp slumping = easier matchup, opp hot = harder)
     opp_h = hist.get(opp) or {}
     if opp_h.get("last10_win_pct") is not None and (opp_h.get("games_seen") or 0) >= 5:
@@ -529,10 +548,41 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     if st_h.get("streak"):
         base += max(-0.04, min(0.04, st_h["streak"] * 0.008))  # ±5 streak = ±0.04 cap
     role = game.get("side_role", "")
+    # 2026-12-04: neutral site removes the home-advantage component; postseason favors the better seed
+    if game.get("neutral_site"):
+        role = ""  # no home edge on a neutral floor
     if role == "home" and st_h.get("home_win_pct") is not None:
         base += 0.04 * (st_h["home_win_pct"] - 0.5) * 2
     elif role == "away" and st_h.get("away_win_pct") is not None:
         base += 0.04 * (st_h["away_win_pct"] - 0.5) * 2
+    # 2026-12-04: stadium-specific H2H — record at THIS venue vs this opponent (min 3 games)
+    _vh = st_h.get("venue_h2h") or {}
+    _ven = game.get("venue_id") or game.get("venue", {}).get("id") if isinstance(game.get("venue"), dict) else game.get("venue_id")
+    if _ven:
+        _rec = _vh.get(f"{_ven}|{_normalize_team(opp)}")  # main.py keys venue_h2h with the normalized opponent
+        if _rec and len(_rec) == 2 and sum(_rec) >= 3:
+            base += 0.06 * ((_rec[0] - _rec[1]) / sum(_rec))  # venue H2H win-rate diff -> ±0.06
+    # surface split: indoor vs outdoor performance (grass/turf proxy via ESPN venue.indoor)
+    if st_h.get("surface_win_pct") is not None:
+        base += 0.03 * (st_h["surface_win_pct"] - 0.5) * 2
+    # 2026-12-04: surface — grass slows MLB/NFL totals slightly (fewer long runs/passes); nudge
+    # only on totals, directionless tiny. Indoor already handled via weather block.
+    _grass = game.get("surface_grass")
+    if _grass is True and game.get("market") in ("totals", "team_totals"):
+        base -= 0.01
+    # 2026-12-04: rivalry (same division) — small intensity/foul-trouble nudge, directionless
+    _dm = _DIVISIONS.get(sport) or {}
+    _sa, _oa = _abbr(st_key or st), _abbr(opp_key or opp)
+    if _sa in _dm and _dm.get(_oa) == _dm[_sa]:
+        base += 0.02
+    if game.get("cfbd_conference_game"):  # 2026-12-04: CFBD conference game = rivalry nudge (NCAAF)
+        base += 0.02
+    # 2026-12-04: postseason (tournament/playoff games) — small nudge toward the better-rated side
+    if game.get("postseason"):
+        _rd = (game.get("ratings") or {})
+        _r_own = _rd.get(st); _r_opp = _rd.get(opp)  # ratings keyed by raw display name
+        if isinstance(_r_own, (int, float)) and isinstance(_r_opp, (int, float)) and _r_own > _r_opp:
+            base += 0.02
     # NHL team strength (matchup): goal-diff/60 + shot-diff/60 + special teams, ours vs theirs.
     # +1.0 gd edge ~ +0.05, +10 cfd ~ +0.04, PP/PK edge ~ ±0.03 — part of the ±0.20 stack clamp.
     if sport == "icehockey_nhl":
@@ -651,19 +701,24 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             age_h = max(0.0, (_now - entry[2]) / 3600.0)
             return 0.5 ** (age_h / 3.0)
         return 1.0  # legacy 2-tuple entries (injuries have no timestamp) keep full weight
-    news_hits = [(e[0], e[1], _news_w(e)) for e in ctx.get("news_hits", []) if len(e) >= 2 and e[0] in ev_teams and e[1] == "out"]
+    news_hits = [(e[0], e[1], _news_w(e)) for e in ctx.get("news_hits", []) if len(e) >= 2 and e[0] in ev_teams and e[1] in ("out", "coach_change")]
     # For props side_team is a player name, so match news against the EVENT's two teams, not the player.
     ev_team_list = [t.strip() for t in ev_teams.split(" vs ") if t]
+    own_name, opp_name = side_team, ""
     if ev_team_list:
         # ev_team_list[0] is home; attribute by the side's actual role, not always index 0
         role = game.get("side_role", "")
         own_name = ev_team_list[0] if role == "home" else (ev_team_list[1] if role == "away" else side_team)
         opp_name = next((t for t in ev_team_list if t != own_name), "")  # never double-count own team as opponent
-        own_news = sum(w for t, _, w in news_hits if t == own_name)
-        opp_news = sum(w for t, _, w in news_hits if t == opp_name) if opp_name else 0
+        own_news = sum(w for t, k, w in news_hits if k == "out" and t == own_name)
+        opp_news = sum(w for t, k, w in news_hits if k == "out" and t == opp_name) if opp_name else 0
     else:
-        own_news = sum(w for t, _, w in news_hits if t == side_team)
-        opp_news = sum(w for t, _, w in news_hits if t != side_team)
+        own_news = sum(w for t, k, w in news_hits if k == "out" and t == side_team)
+        opp_news = sum(w for t, k, w in news_hits if k == "out" and t != side_team)
+    # 2026-12-04: a coach/GM change on OUR team is a small negative (scheme churn); on the opponent, small positive
+    _coach_own = sum(w for t, k, w in news_hits if k == "coach_change" and t == own_name)
+    _coach_opp = sum(w for t, k, w in news_hits if k == "coach_change" and t == opp_name) if opp_name else 0.0
+    _coach_delta = 0.03 * (_coach_opp - _coach_own)  # ±0.03, inside the stack clamp
     # Flag format: "Team: Player (POS) STATUS"
     import re as _re
     def _injury_weight(flag: str) -> float:
@@ -728,7 +783,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     opp_w = sum(_injury_weight(f) * _injury_recency(f) for f in opp)
     own_pen = 0.35 * (1 - math.exp(-own_w / 3.0))      # sub-linear: distinguishes 5 vs 9 weighted injuries
     opp_bonus = 0.25 * (1 - math.exp(-opp_w / 3.0))    # opponent absences help us
-    adj = own_pen - opp_bonus + 0.05 * (own_news - opp_news)  # s = 0.5 - adj, so own out lowers score, opp out raises it
+    adj = own_pen - opp_bonus + 0.05 * (own_news - opp_news) + _coach_delta  # s = 0.5 - adj, so own out lowers score, opp out raises it
     s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
     # NHL goalie matchup: our starter's season SV% vs opponent's. >0.010 diff = ~25-40c ML edge.
     role = game.get("side_role", "")
@@ -1172,6 +1227,12 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["rating_scale"] = game.get("rating_scale", "")
             side_game["slate_teams"] = game.get("slate_teams") or []
             side_game["team_history"] = game.get("team_history") or {}
+            side_game["venue_id"] = game.get("venue_id")  # 2026-12-04: stadium-H2H nudge keys on this
+            side_game["surface_grass"] = game.get("surface_grass")
+            side_game["referee"] = game.get("referee")
+            side_game["neutral_site"] = game.get("neutral_site", False)
+            side_game["postseason"] = game.get("postseason", False)
+            side_game["cfbd_conference_game"] = game.get("cfbd_conference_game", False)  # 2026-12-04
             side_game["pos_def"] = game.get("pos_def") or {}   # 2026-12-03: per-position (G/F/C) DvP
             side_game["lineup_net"] = game.get("lineup_net")
             side_game["lineup_net_opp"] = game.get("lineup_net_opp")

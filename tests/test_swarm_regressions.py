@@ -1952,3 +1952,102 @@ def test_rho_estimator_total_order_with_duplicate_ts():
     assert res is not None and res[1] == 12
     assert res[0] > 0.99, f"identical per-event deltas via rowid-ordered same-ts rows must give rho~1, got {res[0]}"
     os.unlink(path)
+
+
+def test_venue_h2h_and_surface_consumers():
+    """2026-12-04: team_history now carries venue_h2h (record at a specific stadium vs opponent)
+    and surface_win_pct; score.py consumes both as small clamped nudges. Pin the wiring with a
+    synthetic game payload."""
+    import sqlite3, tempfile, os
+    from statscout.engine import score as S
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    from statscout import db as dbmod
+    dbmod.init_schema(db)
+    def _run(extra):
+        game = {"teams": "A vs B", "side_role": "home", "side_team": "A", "opponent": "B", "ratings": {"A": 1.0, "B": 0.0},
+                "rating_name_map": {"A": "A", "B": "B"},
+                "team_history": {"A": {"h2h": {}, "last10_win_pct": 0.5, "venue_h2h": extra.get("venue_h2h", {}),
+                                        "surface_win_pct": extra.get("surface_win_pct")}},
+                "venue_id": "v1"}
+        ev = {"id": "v1e", "sport": "basketball_nba",
+              "sides": [{"market": "h2h", "name": "A", "side_team": "A", "price": -150, "point": None}],
+              "game": game}
+        out = S.score_slate([ev], {}, {"h2h": 1.0}, db=db)
+        return [c for c in out if c.get("market") == "h2h"][0]["category_scores"]["matchup"]
+    base = _run({})
+    # strong venue H2H at this stadium vs this opponent (4-0) must move matchup up vs neutral
+    with_v = _run({"venue_h2h": {"v1|b": [4, 0]}})
+    assert with_v > base, f"venue H2H 4-0 must raise matchup: {with_v} vs {base}"
+    # bad surface split (0-5 outdoor) must lower it
+    with_s = _run({"surface_win_pct": 0.0})
+    assert with_s < base, f"surface 0% must lower matchup: {with_s} vs {base}"
+    os.unlink(path)
+
+
+def test_rivalry_nudge():
+    """2026-12-04: same-division matchup gets a small +nudge vs a cross-division one."""
+    import sqlite3, tempfile, os
+    from statscout.engine import score as S
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    def _cs(opp, abbr):
+        game = {"teams": f"Boston Celtics vs {opp}", "side_role": "home", "side_team": "Boston Celtics",
+                "opponent": opp, "sport": "basketball_nba", "matchup": 0.55,
+                "rating_name_map": {"Boston Celtics": "BOS", opp: abbr}}
+        w = {"matchup": 1.0, "context": 0.0, "roster_news": 0.0, "market_clv": 0.0}
+        return S.category_scores(game, {}, w, db=db)["matchup"]
+    rival = _cs("New York Knicks", "NYK")       # both Atlantic
+    cross = _cs("Golden State Warriors", "GSW") # Pacific
+    assert rival > cross, f"rivalry nudge must raise same-division: {rival} vs {cross}"
+    os.unlink(path)
+
+
+def test_neutral_site_and_postseason():
+    """2026-12-04: neutral site strips the home split nudge; postseason favors the higher-rated side."""
+    import sqlite3, tempfile, os
+    from statscout.engine import score as S
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    def _cs(**extra):
+        game = {"teams": "Boston Celtics vs New York Knicks", "side_role": "home",
+                "side_team": "Boston Celtics", "opponent": "New York Knicks",
+                "sport": "basketball_nba", "matchup": 0.55,
+                "rating_name_map": {"Boston Celtics": "BOS", "New York Knicks": "NYK"},
+                "ratings": {"Boston Celtics": 1.0, "New York Knicks": 0.0},
+                "team_history": {"Boston Celtics": {"home_win_pct": 0.8, "away_win_pct": 0.4}}}
+        game.update(extra)
+        w = {"matchup": 1.0, "context": 0.0, "roster_news": 0.0, "market_clv": 0.0}
+        return S.category_scores(game, {}, w, db=db)["matchup"]
+    home = _cs()
+    neutral = _cs(neutral_site=True)
+    assert neutral < home, f"neutral site must drop home-edge nudge: {neutral} vs {home}"
+    post = _cs(postseason=True)
+    assert post > home, f"postseason must favor higher-rated side: {post} vs {home}"
+    os.unlink(path)
+
+
+def test_last5_last30_team_splits():
+    """2026-12-04: team_history now carries last5_win_pct / last30_win_pct; score.py nudges on both."""
+    import sqlite3, tempfile, os
+    from statscout.engine import score as S
+    from statscout import db as dbmod
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    def _cs(hist_extra):
+        game = {"teams": "Boston Celtics vs New York Knicks", "side_role": "home",
+                "side_team": "Boston Celtics", "opponent": "New York Knicks",
+                "sport": "basketball_nba", "matchup": 0.55,
+                "rating_name_map": {"Boston Celtics": "BOS", "New York Knicks": "NYK"},
+                "team_history": {"Boston Celtics": {"games_seen": 20, **hist_extra}}}
+        w = {"matchup": 1.0, "context": 0.0, "roster_news": 0.0, "market_clv": 0.0}
+        return S.category_scores(game, {}, w, db=db)["matchup"]
+    base = _cs({"last10_win_pct": 0.5})
+    hot5 = _cs({"last10_win_pct": 0.5, "last5_win_pct": 1.0, "last30_win_pct": 0.6})
+    assert hot5 > base, f"hot L5 must raise matchup: {hot5} vs {base}"
+    os.unlink(path)
