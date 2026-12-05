@@ -552,6 +552,7 @@ def boxscore_player_stats(league_key, espn_event_id):
         players_blocks = (d.get("boxscore", {}).get("players") or [])
         if players_blocks:
             for team in players_blocks:
+                _tabbr = ((team.get("team") or {}).get("abbreviation") or "").lower()  # 2026-12-04: player-H2H attribution
                 stat_block = (team.get("statistics") or [{}])[0]
                 names = stat_block.get("names") or []
                 for a in stat_block.get("athletes", []):
@@ -565,6 +566,7 @@ def boxscore_player_stats(league_key, espn_event_id):
                     entry["_pos"] = (ath.get("position") or {}).get("abbreviation") or ""
                     entry["_starter"] = bool(a.get("starter"))
                     entry["_aid"] = str(ath.get("id") or "")
+                    entry["_team"] = _tabbr
                     out[pname] = entry
         elif sport == "soccer":
             # 2026-12-03: soccer summaries carry per-athlete stats under rosters[].roster[]
@@ -645,6 +647,38 @@ def event_details(league_key, espn_event_id):
                 if pos == "referee" and o.get("fullName"):
                     out["referee"] = o["fullName"]; break
                 if pos in ("home plate", "home plate umpire") and o.get("fullName"):
+                    out["umpire_hp"] = o["fullName"]
+    except Exception:
+        pass
+    _EVENT_DETAIL_CACHE[(league_key, espn_event_id)] = (_t.time(), out)
+    return out
+
+
+_EVENT_DETAIL_CACHE = {}
+def event_details(league_key, espn_event_id):
+    """2026-12-04: per-event venue + officials from the free site summary endpoint.
+    Returns {"venue_id", "venue_name", "grass", "referee", "umpire_hp"}. Cached 6h. {} on failure.
+    NOTE: venue.indoor is absent on live payloads — grass is the real surface signal."""
+    import time as _t
+    cached = _EVENT_DETAIL_CACHE.get((league_key, espn_event_id))
+    if cached and _t.time() - cached[0] < 21600:
+        return cached[1]
+    sport, lg = SPORT_MAP[league_key]
+    out = {}
+    try:
+        d = _safe(_get, f"{WEB}/{sport}/{lg}/summary?event={espn_event_id}", timeout=10)
+        if d:
+            gi = d.get("gameInfo") or {}
+            v = gi.get("venue") or {}
+            if isinstance(v, dict) and (v.get("id") or v.get("fullName")):
+                out["venue_id"] = str(v.get("id") or v.get("fullName"))
+                out["venue_name"] = v.get("fullName")
+                out["grass"] = v.get("grass")
+            for o in gi.get("officials") or []:
+                pos = ((o.get("position") or {}).get("name") or "").lower()
+                if pos == "referee" and o.get("fullName"):
+                    out["referee"] = o["fullName"]; break
+                if "home plate" in pos and o.get("fullName"):
                     out["umpire_hp"] = o["fullName"]
     except Exception:
         pass

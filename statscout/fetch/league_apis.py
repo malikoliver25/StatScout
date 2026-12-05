@@ -425,6 +425,44 @@ def cfbd_games(year=2026, season_type="regular"):
     return out
 
 
+_CFBD_GAMES_CACHE = {}
+def cfbd_games(year=2026, season_type="regular"):
+    """2026-12-04: CFBD /games — per-game flags {game_id: {"week", "conferenceGame", "neutralSite",
+    "seasonType", "homeTeam", "awayTeam"}}. Free with CFBD key, cached 12h. NCAAF rivalry/neutral/week."""
+    import time as _t
+    from .. import db as _dbmod
+    ck = (year, season_type)
+    try:
+        pv = _dbmod.cache_get(None, f"cfbd_games:{year}:{season_type}", 43200)
+        if pv is not None:
+            return pv
+    except Exception:
+        pass
+    cached = _CFBD_GAMES_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    out = {}
+    try:
+        from ..secrets import CFBD_API_KEY
+        if not CFBD_API_KEY:
+            return {}
+        d = _get(f"https://api.collegefootballdata.com/games?year={year}&seasonType={season_type}",
+                 headers={"Authorization": f"Bearer {CFBD_API_KEY}"})
+        for g in d or []:
+            if g.get("id"):
+                out[str(g["id"])] = {"week": g.get("week"), "conferenceGame": g.get("conferenceGame"),
+                                     "neutralSite": g.get("neutralSite"), "seasonType": g.get("seasonType"),
+                                     "homeTeam": g.get("homeTeam"), "awayTeam": g.get("awayTeam")}
+    except Exception:
+        pass
+    _CFBD_GAMES_CACHE[ck] = (_t.time(), out)
+    try:
+        _dbmod.cache_set(None, f"cfbd_games:{year}:{season_type}", out)
+    except Exception:
+        pass
+    return out
+
+
 def cfbd_sp_ratings(year=2026):
     """{team: {"off": float, "def": float}} from the same /ratings/sp call as cfbd_sp_defense.
     Shares its 12h cache — one HTTP call per run feeds both. Returns {} without a key."""

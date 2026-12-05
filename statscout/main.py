@@ -483,6 +483,10 @@ _US_HOLIDAYS = {
 }
 
 
+# 2026-12-04: static US game-relevant holidays (free, no API)
+_US_HOLIDAYS = {(11, 26): "Thanksgiving", (12, 24): "Christmas Eve", (12, 25): "Christmas", (1, 1): "New Year", (7, 4): "July 4"}
+
+
 def _team_history(sport, days_back=60, last_n=10):
     """Walk ESPN scoreboards back `days_back` days (parallel, 8 workers — 60 days ≈ 8 rounds,
     measured ~5s at 120 days) and build per-team history:
@@ -535,9 +539,8 @@ def _team_history(sport, days_back=60, last_n=10):
                         h0 = comps[0].get("homeAway") == "home"
                         _ven = comp.get("venue") or {}
                         _vid = str(_ven.get("id") or _ven.get("fullName") or "") if isinstance(_ven, dict) else ""
-                        _indoor = bool(_ven.get("indoor")) if isinstance(_ven, dict) else None
-                        games.setdefault(n0, []).append((d, n1, s0 > s1, h0, s0, s1, _vid, _indoor))  # +scored, +allowed, venue id, indoor
-                        games.setdefault(n1, []).append((d, n0, s1 > s0, not h0, s1, s0, _vid, _indoor))
+                        games.setdefault(n0, []).append((d, n1, s0 > s1, h0, s0, s1, _vid))  # +scored, +allowed, venue id
+                        games.setdefault(n1, []).append((d, n0, s1 > s0, not h0, s1, s0, _vid))
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:506: {type(e).__name__}", file=_sys.stderr)
     out = {}
@@ -547,6 +550,9 @@ def _team_history(sport, days_back=60, last_n=10):
     for team, gs in games.items():
         last = gs[:last_n]
         wins = sum(1 for g in last if g[2])
+        last5, last30 = gs[:5], gs[:30]
+        wins5 = sum(1 for g in last5 if g[2])
+        wins30 = sum(1 for g in last30 if g[2])
         last5 = gs[:5]
         last30 = gs[:30]
         wins5 = sum(1 for g in last5 if g[2])
@@ -584,24 +590,29 @@ def _team_history(sport, days_back=60, last_n=10):
                 venue_streak[vk] = n
         # 2026-12-04: per-venue H2H (record at THIS stadium) + surface split (indoor vs outdoor)
         venue_h2h = {}
-        surf_w = surf_n = 0
         for g in gs:
             if len(g) >= 7 and g[6]:
                 key = (g[6], g[1])
                 w, l = venue_h2h.get(key, (0, 0))
                 venue_h2h[key] = (w + (1 if g[2] else 0), l + (0 if g[2] else 1))
-            if len(g) >= 8 and g[7] is not None:
-                surf_n += 1
-                surf_w += 1 if g[2] else 0
+        # 2026-12-04: per-venue H2H (record at THIS stadium vs this opponent)
+        venue_h2h = {}
+        for g in gs:
+            if len(g) >= 7 and g[6]:
+                key = (g[6], g[1])
+                w, l = venue_h2h.get(key, (0, 0))
+                venue_h2h[key] = (w + (1 if g[2] else 0), l + (0 if g[2] else 1))
         out[team] = {
             "last10_win_pct": wins / len(last) if last else None,
+            "last5_win_pct": wins5 / len(last5) if last5 else None,
+            "last30_win_pct": wins30 / len(last30) if last30 else None,
+            "venue_h2h": {f"{v}|{o}": [w, l] for (v, o), (w, l) in venue_h2h.items()},
             "last5_win_pct": wins5 / len(last5) if last5 else None,      # 2026-12-04
             "last30_win_pct": wins30 / len(last30) if last30 else None,   # 2026-12-04
             "streak": streak,
             "venue_streak": venue_streak,
             "h2h": h2h,
             "venue_h2h": {f"{v}|{o}": [w, l] for (v, o), (w, l) in venue_h2h.items()},
-            "surface_win_pct": (surf_w / surf_n) if surf_n >= 5 else None,
             "home_win_pct": (sum(1 for g in home if g[2]) / len(home)) if home else None,
             "away_win_pct": (sum(1 for g in away if g[2]) / len(away)) if away else None,
             "games_seen": len(gs),
@@ -768,6 +779,84 @@ def public_fade_ok(c, pb_map, threshold=0.80):
     return True
 
 
+def _player_h2h(sport, n=25):
+    """2026-12-04: {player_lower: {opp_norm: {stat: avg, 'games': k}}} — player's per-game averages
+    vs EACH opponent, from the same ESPN boxscores _player_gamelog already fetches (zero extra HTTP;
+    scoreboard competitors give abbr->team, boxscore _team attributes the player). Cached 12h.
+    Props-only consumer: player H2H vs the specific opponent in today's slate."""
+    from statscout.fetch import espn as _e
+    from .engine.calibrate import _normalize_team
+    cache_key = f"player_h2h:{sport}:{n}"
+    try:
+        pv = dbmod.cache_get(None, cache_key, 43200)
+        if pv is not None:
+            return pv
+    except Exception:
+        pass
+    import datetime as _dt
+    out = {}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        evs = []  # (event_id, {abbr_lower: norm_team}, home_norm, away_norm)
+        for off in range(0, 30):
+            d = (_dt.date.today() - _dt.timedelta(days=off)).strftime("%Y%m%d")
+            sb = _e.scoreboard(sport, d) or {}
+            for ev in sb.get("events", []):
+                comp = (ev.get("competitions") or [{}])[0]
+                st = comp.get("status") or {}
+                if (st.get("type") or {}).get("state") != "post":
+                    continue
+                comps = comp.get("competitors") or []
+                if len(comps) < 2:
+                    continue
+                abbr_map, norms = {}, []
+                for c in comps[:2]:
+                    ab = ((c.get("team") or {}).get("abbreviation") or "").lower()
+                    nm = _normalize_team((c.get("team") or {}).get("displayName") or "")
+                    if ab and nm:
+                        abbr_map[ab] = nm
+                        norms.append(nm)
+                if len(norms) == 2:
+                    evs.append((ev.get("id"), abbr_map, norms[0], norms[1]))
+            if len(evs) >= 60:
+                break
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, [e[0] for e in evs[:60]]))
+        for (eid, abbr_map, home, away), box in zip(evs[:60], boxes):
+            for pname, pstat in box.items():
+                if pstat.get("_dnp"):
+                    continue
+                own = abbr_map.get((pstat.get("_team") or "").lower())
+                if not own:
+                    continue
+                opp = away if own == home else home
+                if not opp:
+                    continue
+                bucket = out.setdefault(pname, {}).setdefault(opp, {"games": 0})
+                bucket["games"] += 1
+                for sk in ("PTS", "REB", "AST", "MIN"):
+                    try:
+                        bucket[sk] = bucket.get(sk, 0.0) + float(pstat.get(sk) or 0)
+                    except (TypeError, ValueError):
+                        pass
+        for pname, opps in out.items():
+            for opp, b in opps.items():
+                g = b.get("games", 0)
+                if g >= 2:
+                    for sk in ("PTS", "REB", "AST", "MIN"):
+                        if sk in b:
+                            b[sk] = round(b[sk] / g, 1)
+        out = {p: {o: b for o, b in opps.items() if b.get("games", 0) >= 2} for p, opps in out.items()}
+        out = {p: o for p, o in out.items() if o}
+    except Exception as e:
+        import sys as _sys; print(f"WARN swallowed at player_h2h: {type(e).__name__}", file=_sys.stderr)
+    try:
+        dbmod.cache_set(None, cache_key, out)
+    except Exception:
+        pass
+    return out
+
+
 def _pos_defense(sport, n=10):
     """2026-12-03: per-position (G/F/C) points/rebounds/assists ALLOWED by each team over its last
     n games, derived from the same ESPN boxscores _player_gamelog already fetches (zero extra HTTP).
@@ -907,6 +996,10 @@ def run(cfg, notify=True):
     for w0 in cfg.get("watchlist_events", []):
         if w0.get("sport") and w0["sport"] not in _gamelog_by_sport:
             _gamelog_by_sport[w0["sport"]] = _player_gamelog(w0["sport"])  # per-game lines + stddev, 6h cached
+    _h2h_by_sport = {}
+    for w0 in cfg.get("watchlist_events", []):
+        if w0.get("sport") and w0["sport"] not in _h2h_by_sport:
+            _h2h_by_sport[w0["sport"]] = _player_h2h(w0["sport"])  # 2026-12-04: player-vs-opponent splits, 12h cached
     _absence_by_sport = {}
     for w0 in cfg.get("watchlist_events", []):
         if w0.get("sport") and w0["sport"] not in _absence_by_sport:
@@ -1336,10 +1429,24 @@ def run(cfg, notify=True):
                         _ext_src = "espn_adv"
                 except Exception:
                     _ext_def = {}
+            # 2026-12-04: prefetch event_details for the whole slate in one threaded batch — a serial
+            # per-event call costs ~4s each (15-game slate ≈ 60s+). Bounded by slate size, 6h cached.
+            _event_details_batch = {}
+            _eids = [ev.get("id") for ev in events if ev.get("id")]
+            if _eids:
+                try:
+                    from concurrent.futures import ThreadPoolExecutor as _TPE
+                    with _TPE(max_workers=8) as _ex:
+                        for _eid, _r in zip(_eids, _ex.map(lambda _i: _e.event_details(sport, _i), _eids)):
+                            if _r:
+                                _event_details_batch[_eid] = _r
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed event_details batch: {type(e).__name__}", file=_sys.stderr)
             for ev in events:
                 g = ev.setdefault("game", {})
                 # canonical shape: team_history keyed by the RAW slate team name
                 g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
+                g["player_h2h"] = _h2h_by_sport.get(sport, {})  # 2026-12-04: player-vs-opponent splits
                 # 2026-12-04: venue id for the stadium-H2H nudge in score.py
                 _v = ((ev.get("competitions") or [{}])[0].get("venue") or {})
                 if isinstance(_v, dict) and (_v.get("id") or _v.get("fullName")):
@@ -1378,7 +1485,7 @@ def run(cfg, notify=True):
                                 break
                     except Exception as e:
                         import sys as _sys; print(f"WARN swallowed cfbd_games: {type(e).__name__}", file=_sys.stderr)
-                _ed = _e.event_details(sport, ev.get("id")) if ev.get("id") else {}
+                _ed = _event_details_batch.get(ev.get("id")) or {}
                 if _ed:
                     if _ed.get("grass") is not None:
                         g["surface_grass"] = _ed["grass"]
@@ -1527,7 +1634,7 @@ def run(cfg, notify=True):
                     ev.setdefault("game", {})["umpire_impact"] = imp
                 # 2026-12-04: venue surface (grass) + HP umpire name from ESPN summary (free)
                 for ev in events:
-                    _ed = _e.event_details(sport, ev.get("id")) if ev.get("id") else {}
+                    _ed = _event_details_batch.get(ev.get("id")) or (_e.event_details(sport, ev.get("id")) if ev.get("id") else {})
                     if _ed:
                         ev.setdefault("game", {})["surface_grass"] = _ed.get("grass")
                         if _ed.get("umpire_hp"):
@@ -1597,6 +1704,8 @@ def run(cfg, notify=True):
         # midseason HC/GM change differently from a player absence (scheme + motivation shift)
         COACH_RE = _re.compile(r"\b(fired|let go|dismissed|parted ways|mutual departure|resigned as (head )?coach|hired as (head )?coach|named interim|new head coach|general manager (fired|hired|departed)|gm (fired|hired)|front office|coaching change|offensive coordinator (hired|fired)|defensive coordinator (hired|fired))\b", _re.I)
         STEMS = ("trad", "waiv", "g[- ]?league")
+        # 2026-12-04: milestone chasing — props-only consumer (teammates feed the chaser)
+        MILESTONE_RE = _re.compile(r"\b(milestone|all-time|career high|franchise record|chasing|record[- ]?book|\d{1,3},\d{3} (points|yards|rebounds|assists|goals|touchdowns)|\d{3,4} (points|yards|rebounds|assists|goals|touchdowns) (club|career|franchise)|500th win|1,?000th win|100th (career )?win|longest win streak|double-double streak|triple-double streak|consecutive games with)\b", _re.I)
         OUT_RE = _re.compile(r"\b(?:" + "|".join(_re.escape(k) + r"\b" for k in OUT_KW) + "|" + "|".join(STEMS) + r")", _re.I)
         now = _dt3.datetime.now(_dt3.timezone.utc)
         for a in news_items:
@@ -1619,7 +1728,8 @@ def run(cfg, notify=True):
             if not fresh:
                 continue
             _coach_hit = bool(COACH_RE.search(title))
-            if OUT_RE.search(title) or _coach_hit:
+            _ms_hit = bool(MILESTONE_RE.search(title))
+            if OUT_RE.search(title) or _coach_hit or _ms_hit:
                 tl = title.lower()
                 # timing tier: a "ruled out" headline <1h old is a late scratch (sharp, market hasn't
                 # fully repriced) — weight it as "out_late"; 1-6h old stays plain "out"
@@ -1627,6 +1737,8 @@ def run(cfg, notify=True):
                 _kind = "out_late" if _age_h < 1.0 else "out"
                 if _coach_hit and not OUT_RE.search(title):
                     _kind = "coach_change"
+                elif _ms_hit and not OUT_RE.search(title):
+                    _kind = "milestone"
                 for ev in events:
                     # match full team name OR its nickname as a whole word — a Lakers post
                     # must not attach to a Clippers event, but 'Lakers' should match 'Los Angeles Lakers'

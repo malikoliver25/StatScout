@@ -339,6 +339,23 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 base -= 0.04 * (1 if side == "over" else -1)
     # 2) game-log variance: a high-variance scorer (big stddev) makes unders riskier — the line
     #    prices the mean, not the tail. Scale by stddev/avg.
+    # 2026-12-04: player H2H vs THIS opponent (min 3 meetings) — nudge toward the historical split
+    _ph = ((game.get("player_h2h") or {}).get(_pp.lower()) or {})
+    # for prop sides, game["opponent"] resolves to a team (side_team is the player) — derive the real
+    # opponent from the event's two teams, excluding the prop's team
+    _teams_l = [t for t in str(game.get("teams", "")).split(" vs ") if t]
+    _pt = _normalize_team(game.get("prop_team") or (_teams_l[0] if _teams_l else ""))
+    _opp_raw = next((t for t in _teams_l if _normalize_team(t) != _pt), game.get("opponent") or "")
+    _opp_n = _normalize_team(_opp_raw)
+    _h2h_rec = _ph.get(_opp_n) or _ph.get((game.get("opponent") or "").lower()) or {}
+    if _h2h_rec.get("games", 0) >= 3 and stat_key and stat_key in _h2h_rec:
+        _h2h_avg = _h2h_rec.get(stat_key)
+        _gl0 = (game.get("player_gamelog") or {}).get(_pp.lower()) or {}
+        _log0 = _gl0.get("log_" + stat_key) or []
+        _season_avg = (sum(float(x) for x in _log0) / len(_log0)) if _log0 else None
+        if isinstance(_h2h_avg, (int, float)) and _season_avg:
+            _h2h_delta = (_h2h_avg - _season_avg) / max(_season_avg, 1e-6)
+            base += 0.05 * max(-1.0, min(1.0, _h2h_delta)) * (1 if side == "over" else -1)
     _gl = (game.get("player_gamelog") or {}).get(_pp.lower()) or {}
     _std = _gl.get("std_" + stat_key) if stat_key else None
     if _std and avg and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC"):
@@ -372,6 +389,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _nh = [n for n in (ctx.get("news_hits") or []) if _me and _me in _normalize_team(str(n[0]))]
     if _nh:
         _neg = sum(2 if kind == "out_late" else 1 for _, kind, _ in _nh if kind in ("out", "out_late", "injury", "trade", "controversy"))
+        # 2026-12-04: milestone-chasing headline on the player's team — teammates feed the chaser
+        _ms = sum(1 for _, kind, _ in _nh if kind == "milestone")
+        if _ms and stat_key in ("PTS", "REB", "AST", "REC", "RUSH_YDS", "REC_YDS", "SHOTS", "GOALS"):
+            base += 0.02 * min(_ms, 2) * (1 if side == "over" else -1)
         if _neg:
             base -= 0.03 * min(_neg, 4) * (1 if side == "over" else -1)
         # script news (run-heavy, bell-cow, up-tempo): volume props lean over
@@ -540,6 +561,8 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         base += 0.04 * (st_h["last5_win_pct"] - 0.5) * 2
     if st_h.get("last30_win_pct") is not None:
         base += 0.02 * (st_h["last30_win_pct"] - 0.5) * 2  # season body of work, small
+    if st_h.get("last30_win_pct") is not None:
+        base += 0.02 * (st_h["last30_win_pct"] - 0.5) * 2  # season body of work, small
     # opponent's last-10 form (opp slumping = easier matchup, opp hot = harder)
     opp_h = hist.get(opp) or {}
     if opp_h.get("last10_win_pct") is not None and (opp_h.get("games_seen") or 0) >= 5:
@@ -563,10 +586,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if _rec and len(_rec) == 2 and sum(_rec) >= 3:
             base += 0.06 * ((_rec[0] - _rec[1]) / sum(_rec))  # venue H2H win-rate diff -> ±0.06
     # surface split: indoor vs outdoor performance (grass/turf proxy via ESPN venue.indoor)
-    if st_h.get("surface_win_pct") is not None:
-        base += 0.03 * (st_h["surface_win_pct"] - 0.5) * 2
     # 2026-12-04: holiday game — slightly lower scoring (tighter defenses, starters sat late)
     if game.get("holiday") and game.get("market") in ("totals", "team_totals"):
+        base -= 0.01
+    # 2026-12-04: grass surface slows scoring slightly on totals (real signal from gameInfo.venue.grass)
+    if game.get("surface_grass") is True and game.get("market") in ("totals", "team_totals"):
         base -= 0.01
     # 2026-12-04: surface — grass slows MLB/NFL totals slightly (fewer long runs/passes); nudge
     # only on totals, directionless tiny. Indoor already handled via weather block.
@@ -704,7 +728,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             age_h = max(0.0, (_now - entry[2]) / 3600.0)
             return 0.5 ** (age_h / 3.0)
         return 1.0  # legacy 2-tuple entries (injuries have no timestamp) keep full weight
-    news_hits = [(e[0], e[1], _news_w(e)) for e in ctx.get("news_hits", []) if len(e) >= 2 and e[0] in ev_teams and e[1] in ("out", "coach_change")]
+    news_hits = [(e[0], e[1], _news_w(e)) for e in ctx.get("news_hits", []) if len(e) >= 2 and e[0] in ev_teams and e[1] in ("out", "coach_change", "milestone")]
     # For props side_team is a player name, so match news against the EVENT's two teams, not the player.
     ev_team_list = [t.strip() for t in ev_teams.split(" vs ") if t]
     own_name, opp_name = side_team, ""
@@ -1237,6 +1261,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["postseason"] = game.get("postseason", False)
             side_game["cfbd_conference_game"] = game.get("cfbd_conference_game", False)  # 2026-12-04
             side_game["holiday"] = game.get("holiday")  # 2026-12-04
+            side_game["surface_grass"] = game.get("surface_grass")
+            side_game["referee"] = game.get("referee")
+            side_game["player_h2h"] = game.get("player_h2h") or {}  # 2026-12-04
             side_game["pos_def"] = game.get("pos_def") or {}   # 2026-12-03: per-position (G/F/C) DvP
             side_game["lineup_net"] = game.get("lineup_net")
             side_game["lineup_net_opp"] = game.get("lineup_net_opp")
