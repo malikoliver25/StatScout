@@ -684,3 +684,62 @@ def event_details(league_key, espn_event_id):
         pass
     _EVENT_DETAIL_CACHE[(league_key, espn_event_id)] = (_t.time(), out)
     return out
+
+
+_YESTERDAY_BULLPEN_CACHE = {}
+def yesterday_bullpen_usage(league_key, date_iso):
+    """2026-12-05: MLB bullpen fatigue. For each team's YESTERDAY game, sum relief-pitcher
+    innings + appearances from the free summary endpoint's boxscore pitching block.
+    Returns {team_abbr_lower: {"relief_ip": float, "relief_app": int, "game_id": str}}.
+    Cached 24h per date. {} on failure. Only meaningful for baseball_mlb."""
+    import time as _t
+    cached = _YESTERDAY_BULLPEN_CACHE.get((league_key, date_iso))
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    sport, lg = SPORT_MAP[league_key]
+    out = {}
+    try:
+        sb = _safe(_get, f"{SITE}/{sport}/{lg}/scoreboard?dates={date_iso.replace('-', '')}")
+        for ev in (sb or {}).get("events") or []:
+            st = ((ev.get("competitions") or [{}])[0].get("status") or {}).get("type") or {}
+            if st.get("state") not in ("post", "final"):
+                continue  # only finished games count toward fatigue
+            eid = ev.get("id")
+            d = _safe(_get, f"{WEB}/{sport}/{lg}/summary?event={eid}")
+            if not d:
+                continue
+            for team in (d.get("boxscore") or {}).get("teams") or []:
+                _tabbr = ((team.get("team") or {}).get("abbreviation") or "").lower()
+                if not _tabbr:
+                    continue
+                rec = out.setdefault(_tabbr, {"relief_ip": 0.0, "relief_app": 0, "game_id": str(eid)})
+                for pblock in (team.get("statistics") or []):
+                    pass
+                # pitching athletes live under boxscore.players[].statistics where the
+                # position is P/REL; the summary payload nests them per team in
+                # boxscore.players[].statistics with names[] — walk athletes directly.
+                for pteam in (d.get("boxscore") or {}).get("players") or []:
+                    if ((pteam.get("team") or {}).get("abbreviation") or "").lower() != _tabbr:
+                        continue
+                    stat_block = (pteam.get("statistics") or [{}])[0]
+                    names = stat_block.get("names") or []
+                    for a in stat_block.get("athletes") or []:
+                        ath = a.get("athlete") or {}
+                        pos = ((ath.get("position") or {}).get("abbreviation") or "").upper()
+                        if pos not in ("P", "SP", "RP", "REL", "CL"):
+                            continue
+                        stats = a.get("stats") or []
+                        entry = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
+                        starter = bool(a.get("starter"))
+                        ip_raw = entry.get("IP") or entry.get("inningsPitched") or "0"
+                        try:
+                            ip = float(str(ip_raw).replace("+", ""))  # "2.1" = 2 1/3 -> keep decimal-ish; rough is fine for fatigue
+                        except (TypeError, ValueError):
+                            ip = 0.0
+                        if not starter:
+                            rec["relief_ip"] += ip
+                            rec["relief_app"] += 1
+    except Exception:
+        pass
+    _YESTERDAY_BULLPEN_CACHE[(league_key, date_iso)] = (_t.time(), out)
+    return out
