@@ -133,6 +133,47 @@ def mlb_umpire_season_bias(season=2026):
     return out
 
 
+_OFFICIALS_CACHE = {}
+
+
+def nfl_officials(season=2026):
+    """2026-12-05: NFL officiating crew per game from nflverse's FREE officials.csv release
+    (no key) — {game_key: [{"name":..., "position":...}]}. Referee (position 'R') bias tables are
+    not free, but crew identity lets the model flag games with an unusual crew. Cached 24h."""
+    import time as _t, csv as _csv, io as _io
+    ck = season
+    cached = _OFFICIALS_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"nfl_officials:{season}", 86400)
+        if pv:
+            _OFFICIALS_CACHE[ck] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        u = f"https://github.com/nflverse/nflverse-data/releases/download/officials/officials.csv"
+        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+        data = urllib.request.urlopen(req, timeout=60).read().decode("utf-8-sig")
+        for row in _csv.DictReader(_io.StringIO(data)):
+            if str(row.get("season")) == str(season) and row.get("game_key"):
+                out.setdefault(str(row["game_key"]), []).append(
+                    {"name": (row.get("official_name") or "").strip(), "position": (row.get("position") or "").strip()})
+    except Exception as e:
+        import sys as _sys
+        print(f"WARN nfl_officials {season}: {type(e).__name__}", file=_sys.stderr)
+    _OFFICIALS_CACHE[ck] = (_t.time(), out)
+    try:
+        from .. import db as _dbmod
+        _dbmod.cache_set(None, f"nfl_officials:{season}", out)
+    except Exception:
+        pass
+    return out
+
+
 _UMPIRE_CACHE = {}
 
 
@@ -145,19 +186,24 @@ def mlb_umpire_impact(date):
     if cached and _t.time() - cached[0] < 86400:
         return cached[1]
     out = {}
-    try:
-        d = _get(f"https://www.umpscorecards.com/api/games?season=2026")
-        for g in d.get("rows", []):
-            if str(g.get("date", ""))[:10] == date and g.get("umpire") and g.get("game_pk"):
-                out[str(g["game_pk"])] = {
-                    "umpire": g["umpire"],
-                    "run_impact": g.get("total_run_impact") or g.get("total_run_impact_mean") or 0.0,
-                    "accuracy": g.get("overall_accuracy"),
-                    "home_team": g.get("home_team", ""),
-                    "away_team": g.get("away_team", ""),
-                }
-    except Exception:
-        pass
+    # 2026-12-05: derive the season from the requested date (Jan rollover safe); try that season,
+    # then the adjacent one — the games endpoint can lag at the year boundary
+    _y = int(str(date)[:4])
+    for _season in (_y, _y + 1):
+        try:
+            d = _get(f"https://www.umpscorecards.com/api/games?season={_season}")
+            for g in d.get("rows", []):
+                if str(g.get("date", ""))[:10] == date and g.get("umpire") and g.get("game_pk"):
+                    out[str(g["game_pk"])] = {
+                        "umpire": g.get("umpire"),
+                        "run_impact": g.get("total_run_impact") or g.get("total_run_impact_mean") or 0.0,
+                        "accuracy": g.get("overall_accuracy"),
+                        "home_team": g.get("home_team", ""),
+                        "away_team": g.get("away_team", ""),
+                    }
+        except Exception as e:
+            import sys as _sys
+            print(f"WARN umpire_impact season={_season}: {type(e).__name__}", file=_sys.stderr)
     _UMPIRE_CACHE[date] = (_t.time(), out)
     return out
 

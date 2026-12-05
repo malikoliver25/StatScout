@@ -2262,3 +2262,26 @@ def test_umpire_season_bias_cached_shape():
     assert isinstance(b, dict)
     for v in list(b.values())[:5]:
         assert set(v.keys()) == {"run_impact", "favor", "accuracy", "n"}
+
+
+def test_gust_drag_overs_only():
+    # 2026-12-05: gust-spread drag must hit overs only; unders must NOT lose the same magnitude
+    src = open("statscout/engine/score.py").read()
+    assert "if side == \"over\":\n            base -= 0.015" in src
+
+
+def test_live_trigger_guards_nonfloat_point():
+    from statscout.engine import score as _sc
+    g = {"teams": "Home Team vs Away Team", "home_team": "Home Team", "away_team": "Away Team",
+         "live": True, "pregame_spread": -9.0, "market_key": "spreads", "market": "spreads",
+         "sport": "basketball_nba", "point": "bad", "side_team": "Home Team"}
+    out = _sc.category_scores(g, {"news_hits": []}, {"spreads": 1.0})  # must not raise
+    assert 0.0 <= out["matchup"] <= 1.0
+
+
+def test_nfl_officials_shape():
+    from statscout.fetch.league_apis import nfl_officials
+    o = nfl_officials(2026)
+    assert isinstance(o, dict)
+    for v in list(o.values())[:3]:
+        assert isinstance(v, list) and all(set(x.keys()) == {"name", "position"} for x in v)

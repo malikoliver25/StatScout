@@ -1535,6 +1535,19 @@ def run(cfg, notify=True):
                         g["surface_grass"] = _ed["grass"]
                     if _ed.get("referee"):
                         g["referee"] = _ed["referee"]
+                    # 2026-12-05: full officiating crew from nflverse officials.csv (free) — game_key
+                    # match via ESPN game id when present
+                    try:
+                        _offs = _la.nfl_officials(int(str(ev.get("date") or "2026-01-01")[:4])) if sport == "americanfootball_nfl" else {}
+                        _ek = str(ev.get("id") or "")
+                        _crew = _offs.get(_ek) or next((v for k, v in _offs.items() if _ek and _ek.endswith(k[-5:])), None)
+                        if _crew:
+                            g["referee_crew"] = _crew
+                            _ref = next((o for o in _crew if o.get("position") == "Referee"), None)
+                            if _ref and not g.get("referee"):
+                                g["referee"] = _ref["name"]
+                    except Exception as e:
+                        import sys as _sys; print(f"WARN swallowed officials: {type(e).__name__}", file=_sys.stderr)
                 # attach ESPN advanced pace per team so the prop pace signal fires on slate events too
                 _adv_sp = team_adv.get(sport) or {}
                 for t in slate_teams:

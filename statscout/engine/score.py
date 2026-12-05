@@ -229,9 +229,22 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # no baseline -> no trigger (never compare live price to nothing).
     _mkt_live = game.get("market_key") or game.get("market", "")
     _side_team_live = game.get("side_team") or ""
-    if game.get("live") and _mkt_live in ("spreads", "alternate_spreads") and game.get("point") is not None and game.get("pregame_spread") is not None:
-        _pre = float(game["pregame_spread"])
-        _live_pt = float(game["point"])
+    _live_pt_val = None
+    try:
+        if game.get("point") is not None:
+            _live_pt_val = float(game["point"])
+    except (TypeError, ValueError):
+        _live_pt_val = None
+    if game.get("live") and _mkt_live in ("spreads", "alternate_spreads") and _live_pt_val is not None and game.get("pregame_spread") is not None:
+        try:
+            _pre = float(game["pregame_spread"])
+        except (TypeError, ValueError):
+            _pre = None
+        if _pre is None:
+            _pre = None
+        _live_pt = _live_pt_val
+        if _pre is None:
+            _pre = 0.0
         _fav_is_home = _pre < 0
         # signed spread from the FAVORITE's perspective, pregame vs live (negative = fav by that many)
         _pre_fav = _pre if _fav_is_home else -_pre
@@ -266,7 +279,8 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # speed guards below. Uses wind_gust from the NOAA payload; skips when gust data is absent.
     _gust = _wx.get("wind_gust")
     if (_wind or 0) >= 8 and _gust is not None and (_gust - _wind) >= 8 and game.get("market") in ("totals", "team_totals"):
-        base -= 0.015 if side == "over" else -(-0.015 if side == "under" else 0.0)
+        if side == "over":
+            base -= 0.015  # gusty drag hits overs only; unders win the differential implicitly
     if _wind is not None and sport in ("americanfootball_nfl", "americanfootball_ncaaf") and stat_key in ("PASS_YDS", "REC", "REC_YDS", "TD"):
         if _wind >= 15:
             base -= 0.06 * (1 if side == "over" else -1)
@@ -782,6 +796,13 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             ctx_score -= 0.05  # home-impact umpire hurts home side
         elif impact < -1.5 and role == "away":
             ctx_score -= 0.05
+    # 2026-12-05: NFL officiating crew (nflverse officials.csv, free) — a short-handed crew (<7
+    # listed) plays slightly slower with more penalties; small totals drag. Crew identity alone has
+    # no free bias table, so this is a presence/size check only, not a ref-bias nudge.
+    _crew = game.get("referee_crew")
+    if _crew and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
+        if 0 < len(_crew) < 7 and (game.get("market_key") or game.get("market", "")) in ("totals", "team_totals"):
+            ctx_score -= 0.01
     # 2026-12-04: HP umpire SEASON bias (umpscorecards, free) — high run_impact inflates scoring
     # (leans Over on totals), favor > 0 leans home side. Distinct from the lagged per-game impact above.
     _ub = game.get("umpire_bias")
@@ -1357,6 +1378,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 if game.get(f"fourth_down_{_t}") is not None:
                     side_game[f"fourth_down_{_t}"] = game[f"fourth_down_{_t}"]
             side_game["referee"] = game.get("referee")
+            side_game["referee_crew"] = game.get("referee_crew")
             side_game["neutral_site"] = game.get("neutral_site", False)
             side_game["postseason"] = game.get("postseason", False)
             side_game["cfbd_conference_game"] = game.get("cfbd_conference_game", False)  # 2026-12-04
