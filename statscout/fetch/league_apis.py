@@ -88,6 +88,51 @@ def nhl_scoreboard(date):
 
 
 
+_UMPIRE_BIAS_CACHE = {}
+
+
+def mlb_umpire_season_bias(season=2026):
+    """2026-12-04: per-umpire season bias from umpscorecards' FREE /api/umpires list (no key) —
+    {umpire name lower: {"run_impact": mean runs/game added vs expectation, "favor": home-favor mean,
+    "accuracy": overall accuracy, "n": games}}. Positive run_impact = ump inflates scoring (overs);
+    positive favor = leans home. Cached 24h."""
+    import time as _t
+    ck = season
+    cached = _UMPIRE_BIAS_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"umpire_bias:{season}", 86400)
+        if pv:
+            _UMPIRE_BIAS_CACHE[ck] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    out = {}
+    try:
+        d = _get(f"https://www.umpscorecards.com/api/umpires?season={season}")
+        for r in d.get("rows", []):
+            name = str(r.get("umpire") or "").strip().lower()
+            if not name:
+                continue
+            out[name] = {
+                "run_impact": round(float(r.get("total_run_impact_mean") or 0.0), 3),
+                "favor": round(float(r.get("favor_abs_mean") or 0.0), 3),
+                "accuracy": round(float(r.get("overall_accuracy_wmean") or 0.0), 3),
+                "n": int(r.get("n") or 0),
+            }
+    except Exception:
+        pass
+    _UMPIRE_BIAS_CACHE[ck] = (_t.time(), out)
+    try:
+        from .. import db as _dbmod
+        _dbmod.cache_set(None, f"umpire_bias:{season}", out)
+    except Exception:
+        pass
+    return out
+
+
 _UMPIRE_CACHE = {}
 
 
@@ -1250,59 +1295,6 @@ def nfl_team_epa(season=2026):
         return out
     except Exception:
         return {}
-
-
-_RELEASE_CACHE = {}
-
-
-def statcast_release(season=2026):
-    """2026-12-04: pitcher release-point data from Baseball Savant's FREE leaderboard CSV (no key) —
-    {normalized 'first last': {"extension": ft, "pos_x": ft, "pos_z": ft}}. Release extension and
-    lateral/vertical position are the free proxy for arm-fatigue and biomech drift (a shrinking
-    extension precedes velocity/injury news by 2-3 starts). Cached 24h."""
-    import time as _t
-    ck = season
-    cached = _RELEASE_CACHE.get(ck)
-    if cached and _t.time() - cached[0] < 86400:
-        return cached[1]
-    try:
-        from .. import db as _dbmod
-        pv = _dbmod.cache_get(None, f"statcast_release:{season}", 86400)
-        if pv:
-            _RELEASE_CACHE[ck] = (_t.time(), pv)
-            return pv
-    except Exception:
-        pass
-    out = {}
-    try:
-        u = (f"https://baseballsavant.mlb.com/leaderboard/custom?year={season}&type=pitcher&filter=&sort=4"
-             f"&sortDir=asc&min=10&selections=release_extension,release_pos_x,release_pos_z&csv=true")
-        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
-        data = urllib.request.urlopen(req, timeout=30).read().decode().lstrip("\ufeff")
-        import csv as _csv, io as _io
-        for row in _csv.DictReader(_io.StringIO(data)):
-            name = (row.get("last_name, first_name") or "").strip()
-            if not name:
-                continue
-            parts = name.split(",")
-            if len(parts) != 2:
-                continue
-            full = f"{parts[1].strip()} {parts[0].strip()}".lower()
-            try:
-                out[full] = {"extension": float(row.get("release_extension") or 0),
-                             "pos_x": float(row.get("release_pos_x") or 0),
-                             "pos_z": float(row.get("release_pos_z") or 0)}
-            except (TypeError, ValueError):
-                continue
-    except Exception:
-        pass
-    _RELEASE_CACHE[ck] = (_t.time(), out)
-    try:
-        from .. import db as _dbmod
-        _dbmod.cache_set(None, f"statcast_release:{season}", out)
-    except Exception:
-        pass
-    return out
 
 
 _NFL_4TH_CACHE = {}

@@ -391,10 +391,12 @@ def _build_sides(ev, cfg):
                 for _o in m.get("outcomes", []):
                     if ev.get("home_team") and _o.get("name") == ev.get("home_team") and _o.get("point") is not None:
                         ev.setdefault("game", {})["game_spread"] = _o["point"]  # negative = home fav
+                        _pregame_baseline.setdefault(ev.get("id"), {})["game_spread"] = _o["point"]
             elif m["key"] == "totals":
                 for _o in m.get("outcomes", []):
                     if "over" in str(_o.get("name", "")).lower() and _o.get("point") is not None:
                         ev.setdefault("game", {})["game_total"] = _o["point"]
+                        _pregame_baseline.setdefault(ev.get("id"), {})["game_total"] = _o["point"]
             for out in m.get("outcomes", []):
                 name = out["name"]
                 if "spreads" in m["key"]:
@@ -1292,6 +1294,7 @@ def run(cfg, notify=True):
         try:
             from statscout.fetch import public_betting as _pb
             _map = _pb.load_public_pct()
+            _pregame_baseline = {}  # 2026-12-04: event_id -> {game_spread, game_total} pregame close, for live trigger
             _slate_names = {t for ev in events for t in (ev.get("home_team"), ev.get("away_team")) if t}
             _scraped = _pb.scrape_public_pct(_slate_names)
             # 2026-12-04: Action Network rows are keyed "home vs away:market" — rekey onto the
@@ -1502,7 +1505,8 @@ def run(cfg, notify=True):
                 if sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
                     try:
                         if not hasattr(_team_history, "_4th_map") or _team_history._4th_map[0] != sport:
-                            _team_history._4th_map = (sport, _la.nfl_fourth_down(2026) if sport == "americanfootball_nfl" else _la.cfbd_team_stats(2026) and {})
+                            _season = int((ev.get("date") or "2026-01-01")[:4])
+                            _team_history._4th_map = (sport, _la.nfl_fourth_down(_season) if sport == "americanfootball_nfl" else {})  # NCAAF: no free 4th-down source
                         _4th = _team_history._4th_map[1] or {}
                         _abbr = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (espn.teams(sport) or [])}
                         for _tm in (ev.get("home_team", ""), ev.get("away_team", "")):
@@ -1687,6 +1691,12 @@ def run(cfg, notify=True):
                         ev.setdefault("game", {})["surface_grass"] = _ed.get("grass")
                         if _ed.get("umpire_hp"):
                             ev.setdefault("game", {})["umpire_hp"] = _ed["umpire_hp"]
+                            # 2026-12-04: season-long bias for this HP umpire (free umpscorecards
+                            # /api/umpires) — lets score.py weigh run inflation / home lean, not just
+                            # the lagged per-game impact
+                            _ub = (_la.mlb_umpire_season_bias(2026) or {}).get(str(_ed["umpire_hp"]).strip().lower())
+                            if _ub and (_ub.get("n") or 0) >= 10:
+                                ev.setdefault("game", {})["umpire_bias"] = _ub
                 # statcast pitcher xwOBA (free savant CSV): attach probable starters' xwOBA so the
                 # matchup can weigh pitching quality, not just umpire
                 try:
@@ -2133,6 +2143,21 @@ def run(cfg, notify=True):
                         le["game"]["standings"] = standings_map.get(sport, {})
                         le["game"]["player_stats"] = _stats_by_sport.get(sport, {})
                         le["game"]["player_last5"] = _last5_by_sport.get(sport, {})
+                        # 2026-12-04: pre-game baseline for the live momentum-overreaction trigger —
+                        # the pregame closing spread/total (from today's earlier slate fetch, keyed by
+                        # event id) plus each team's power rating from team_history. Without this the
+                        # live side has a live price but nothing to compare it against.
+                        _pre = _pregame_baseline.get(le.get("id")) or {}
+                        if _pre:
+                            le["game"]["pregame_spread"] = _pre.get("game_spread")
+                            le["game"]["pregame_total"] = _pre.get("game_total")
+                        _th_sport = _team_history(sport)
+                        _pr = {}
+                        for _tm in (le.get("home_team"), le.get("away_team")):
+                            if _tm and _tm in _th_sport:
+                                _pr[_tm] = (_th_sport[_tm].get("last10_win_pct"), _th_sport[_tm].get("pts_for"), _th_sport[_tm].get("pts_against"))
+                        if _pr:
+                            le["game"]["power_ratings"] = _pr
                         _build_sides(le, cfg)
                     live_cands = score.score_slate(live, ctx, weights, db=db, market_weights=market_weights)
                     for lc in live_cands:

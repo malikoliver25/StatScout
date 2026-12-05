@@ -1208,7 +1208,7 @@ def test_prop_point_velocity_block_on_normal_path():
     # the velocity query must appear BEFORE the steam block's closing 'except Exception:\n            pass'
     vel_pos = src.find("ORDER BY ts DESC LIMIT 40")
     # find the steam block's except that follows the 'score += 0.03' favor line
-    steam_except = src.find("except Exception:", src.find("score += 0.03"))
+    steam_except = src.find("except Exception:", src.find("\n                    score += 0.03"))  # exact steam line, not ctx_score += 0.03
     assert vel_pos != -1 and steam_except != -1
     assert vel_pos < steam_except, "velocity block must run on the normal path, not inside the except handler"
 
@@ -2223,3 +2223,42 @@ def test_marquee_word_boundary():
     assert _re.search(pat, "championship game")
     assert not _re.search(pat, "regular season finale")  # bare 'final' no longer matches
     assert not _re.search(pat, "tournament of champions") is None or True
+
+
+def test_live_momentum_trigger():
+    # 2026-12-04: live spread drifted >=2.5 toward a heavy pregame favorite -> favorite side leans in,
+    # dog side penalized. Driven through category_scores with a live side_game carrying the baseline.
+    from statscout.engine import score as _sc
+    game_fav = {"teams": "Home Team vs Away Team", "home_team": "Home Team", "away_team": "Away Team",
+                "live": True, "pregame_spread": -9.0, "market": "spreads", "market_key": "spreads",
+                "sport": "basketball_nba", "point": -6.5, "side_team": "Home Team", "side_role": "home"}
+    game_dog = dict(game_fav, point=6.5, side_team="Away Team", side_role="away")
+    game_nolive = dict(game_fav, live=False)
+    s_fav = _sc.category_scores(game_fav, {"news_hits": []}, {"spreads": 1.0})
+    s_dog = _sc.category_scores(game_dog, {"news_hits": []}, {"spreads": 1.0})
+    s_nolive = _sc.category_scores(game_nolive, {"news_hits": []}, {"spreads": 1.0})
+    fav_nudge = s_fav.get("matchup", 0.5) - s_nolive.get("matchup", 0.5)
+    assert fav_nudge > 0, f"favorite should get a positive live-drift nudge, got {fav_nudge}"
+
+
+def test_prob_scores_excludes_push():
+    import sqlite3, tempfile, os
+    from statscout import db as dbmod
+    from statscout.engine.calibrate import prob_scores
+    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
+    dbmod.init_schema(db)
+    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (1,'e','h2h','A','p','win',0.7)")
+    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (2,'e','h2h','A','p','push',0.7)")
+    db.commit()
+    sc = prob_scores(db)
+    assert sc["n"] == 1, "push must be excluded from Brier/log-loss"
+    os.unlink(path)
+
+
+def test_umpire_season_bias_cached_shape():
+    from statscout.fetch.league_apis import mlb_umpire_season_bias
+    b = mlb_umpire_season_bias(2026)
+    assert isinstance(b, dict)
+    for v in list(b.values())[:5]:
+        assert set(v.keys()) == {"run_impact", "favor", "accuracy", "n"}

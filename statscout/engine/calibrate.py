@@ -59,7 +59,9 @@ def prob_scores(db, ledger: str = "picks", family: str = "", limit: int = 1000) 
     cached = _SCORE_CACHE.get(ck)
     if cached and now - cached[0] < 60 and cached[1] is not None:
         return cached[1]
-    where = "result IS NOT NULL AND model_prob IS NOT NULL AND model_prob > 0 AND model_prob < 1"
+    # 2026-12-04: pushes/voids have no binary outcome — exclude from Brier/log-loss (same treatment
+    # CLV gets via clv_excluded); folding a push into 0 or 1 corrupts both scores
+    where = "result IN ('win','loss') AND model_prob IS NOT NULL AND model_prob > 0 AND model_prob < 1"
     fam_pred = ""
     if family == "h2h":
         fam_pred = " AND market='h2h'"
@@ -87,7 +89,7 @@ def prob_scores(db, ledger: str = "picks", family: str = "", limit: int = 1000) 
     wins = 0
     for r in rows:
         p = min(max(float(r["model_prob"]), 1e-6), 1 - 1e-6)
-        o = 1.0 if r["result"] == "win" else (0.5 if r["result"] == "push" else 0.0)
+        o = 1.0 if r["result"] == "win" else 0.0
         brier += (p - o) ** 2
         ll += -(o * _m.log(p) + (1 - o) * _m.log(1 - p))
         n += 1

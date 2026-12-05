@@ -221,6 +221,29 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         base += 0.10 * max(-1.0, min(1.0, (_xg - 0.30) / 0.30)) * (1 if side in ("over", "o/u") else -1)
     # NFL game script: heavy favorite (-7+) tends run-heavy (RB volume up, pass volume down);
     # big underdog (+7+) is forced to pass — QB/WR volume up, RB down. Uses the event's main spread.
+    # 2026-12-04: LIVE momentum-overreaction trigger (team spreads on in-play events only). Retail live
+    # algos over-adjust the full-game spread after an early high-variance event. If the LIVE spread has
+    # drifted >= 2.5 pts toward the favorite relative to the PREGAME close (pregame_spread attached to
+    # live events in main.py), the favorite is temporarily mispriced — fade the overcorrection by taking
+    # the favorite at the discounted live number. Requires both the live point and the pregame baseline;
+    # no baseline -> no trigger (never compare live price to nothing).
+    _mkt_live = game.get("market_key") or game.get("market", "")
+    _side_team_live = game.get("side_team") or ""
+    if game.get("live") and _mkt_live in ("spreads", "alternate_spreads") and game.get("point") is not None and game.get("pregame_spread") is not None:
+        _pre = float(game["pregame_spread"])
+        _live_pt = float(game["point"])
+        _fav_is_home = _pre < 0
+        # signed spread from the FAVORITE's perspective, pregame vs live (negative = fav by that many)
+        _pre_fav = _pre if _fav_is_home else -_pre
+        _live_fav = _live_pt if _fav_is_home else -_live_pt
+        _drift = _live_fav - _pre_fav  # >0: favorite discounted live vs pregame (early variance against them)
+        if _drift >= 2.5 and _pre_fav <= -7.0:  # heavy pregame favorite that fell behind early
+            _side_team_n = _normalize_team(_side_team_live)
+            _fav_team_n = _normalize_team(str(game.get("home_team") or "")) if _fav_is_home else _normalize_team(str(game.get("away_team") or ""))
+            if _side_team_n == _fav_team_n:
+                base += 0.06 * max(0.0, min(1.0, (_drift - 2.0) / 3.0))  # favorite at discount: lean in
+            else:
+                base -= 0.04 * max(0.0, min(1.0, (_drift - 2.0) / 3.0))  # dog priced off the overreaction
     _gs = game.get("game_spread")
     if _gs is not None and stat_key in ("REC", "TD", "RUSH_YDS", "PASS_YDS", "RUSH_ATT"):
         _fav = -float(_gs)  # home perspective; prop team side resolved below
@@ -238,15 +261,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # weather on props: wind kills passing volume (NFL) and long kicks; cold shrinks ball props (NFL/MLB)
     _wx = game.get("weather") or {}
     _wind = _wx.get("wind_mph")
-    # 2026-12-04: wind DIRECTION on game totals — crosswind hurts passing more than pure speed;
-    # tailwind/out (toward CF in MLB parks) inflates HR/total. Direction is degrees; venue-agnostic
-    # proxy: use it only as a binary crosswind flag when speed >= 12 (direction alone is noisy)
-    _wdir = _wx.get("wind_dir")
-    if (_wind or 0) >= 12 and _wdir is not None and game.get("market") in ("totals", "team_totals"):
-        # crosswind heuristic: winds within 45deg of perpendicular to the field's long axis (~0/180 for
-        # NFL fields oriented N-S; approximate as |dir-90| or |dir-270| within 45) — without park
-        # orientation data, treat any >=12mph directional wind as a slight totals drag
-        base -= 0.01 * (1 if side in ("over",) else -1) if side in ("over", "under") else 0.0
+    # 2026-12-04: wind GUSTS vs steady wind — a gusty day (gust >> sustained) produces more fumbles,
+    # errant snaps and punt shanks than the same average speed, a distinct totals drag on top of the
+    # speed guards below. Uses wind_gust from the NOAA payload; skips when gust data is absent.
+    _gust = _wx.get("wind_gust")
+    if (_wind or 0) >= 8 and _gust is not None and (_gust - _wind) >= 8 and game.get("market") in ("totals", "team_totals"):
+        base -= 0.015 if side == "over" else -(-0.015 if side == "under" else 0.0)
     if _wind is not None and sport in ("americanfootball_nfl", "americanfootball_ncaaf") and stat_key in ("PASS_YDS", "REC", "REC_YDS", "TD"):
         if _wind >= 15:
             base -= 0.06 * (1 if side == "over" else -1)
@@ -762,6 +782,21 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             ctx_score -= 0.05  # home-impact umpire hurts home side
         elif impact < -1.5 and role == "away":
             ctx_score -= 0.05
+    # 2026-12-04: HP umpire SEASON bias (umpscorecards, free) — high run_impact inflates scoring
+    # (leans Over on totals), favor > 0 leans home side. Distinct from the lagged per-game impact above.
+    _ub = game.get("umpire_bias")
+    if _ub and sport == "baseball_mlb":
+        _ri = float(_ub.get("run_impact") or 0.0)
+        _fv = float(_ub.get("favor") or 0.0)
+        _mkt_ub = game.get("market_key") or game.get("market", "")
+        _role_ub = game.get("side_role", "")
+        if _mkt_ub in ("totals", "team_totals") and abs(_ri) >= 0.5:
+            ctx_score += 0.05 * max(-1.0, min(1.0, _ri / 1.5))  # +impact -> higher scoring -> over lean
+        if abs(_fv) >= 0.15 and _role_ub in ("home", "away"):
+            if (_fv > 0 and _role_ub == "home") or (_fv < 0 and _role_ub == "away"):
+                ctx_score += 0.03  # ump leans toward this side
+            else:
+                ctx_score -= 0.03
     s["context"] = max(0.0, min(1.0, ctx_score))
 
     # category 3 roster/news: weighted injuries + <6h news flags (gap fix 3)
@@ -1286,6 +1321,11 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
             side_game["market"] = side.get("market", "h2h")  # per-side market — _market_clv_score reads game["market"], so it must be the side's market, not an event-level fallback
             side_game["teams"] = game.get("teams", "")  # keep event teams so injury flags match
+            side_game["live"] = game.get("live")
+            side_game["pregame_spread"] = game.get("pregame_spread")
+            side_game["pregame_total"] = game.get("pregame_total")
+            side_game["home_team"] = game.get("home_team")
+            side_game["away_team"] = game.get("away_team")
             side_game["sport"] = ev.get("sport") or ev.get("sport_key", "")
             side_game["weather"] = game.get("weather") or ev.get("game", {}).get("weather") or {}
             side_game["altitude_ft"] = game.get("altitude_ft") or ev.get("game", {}).get("altitude_ft") or 0
@@ -1294,6 +1334,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["home_team"] = ev.get("home_team") or game.get("home_team") or ""
             side_game["away_team"] = ev.get("away_team") or game.get("away_team") or ""
             side_game["umpire_impact"] = game.get("umpire_impact") or ev.get("game", {}).get("umpire_impact")
+            side_game["umpire_bias"] = game.get("umpire_bias") or ev.get("game", {}).get("umpire_bias")
             side_game["side_role"] = side.get("side_role", "")
             side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
             side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")
