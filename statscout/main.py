@@ -1419,12 +1419,16 @@ def run(cfg, notify=True):
                 ctx["torvik_winprop"] = _la.torvik_winprop()
                 ctx["nba_clutch"] = _la.nba_clutch_team(league="10")  # 2026-12-05: NCAAB clutch via stats.nba.com LeagueID=10
             elif sport == "americanfootball_nfl":
+                from .engine.calibrate import _normalize_team as _nt3  # 2026-12-05: local — run()-scope _nt3 is unbound here
                 ctx["nfl_weather"] = _la.nflverse_schedules_weather()
                 ctx["nfl_injuries"] = _la.nflverse_injuries()
                 ctx["espn_qbr"] = _la.espn_qbr()
                 ctx["nfl_depth_qb"] = _la.nflverse_depth_qb()  # 2026-12-04: team -> starting QB name, for the per-game QBR nudge
                 # 2026-12-05: one-pass nflverse pbp aggregate — QB pass EPA, WR target share, def pass EPA allowed
                 ctx["nfl_pbp_matchup"] = _la.nfl_pbp_matchup()
+                # 2026-12-05: pbp def_pass_epa_allowed is keyed by NFL ABBR (KC/LV); score.py looks up
+                # _normalize_team(full name). Attach abbr->normalized-name so the lookup hits.
+                ctx["nfl_abbr_map"] = {((t.get("team") or {}).get("abbreviation") or "").lower(): _nt3((t.get("team") or {}).get("displayName") or "") for t in (espn.teams(sport) or []) if (t.get("team") or {}).get("abbreviation")}
             elif sport == "baseball_mlb":
                 ctx["savant_run_value"] = _la.savant_run_value()
                 ctx["savant_arsenal"] = _la.savant_pitch_arsenal()
