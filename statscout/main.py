@@ -1359,7 +1359,9 @@ def run(cfg, notify=True):
                             "bookings", "totals_cards", "cards_totals")
             _spent0 = dbmod.daily_credits_us(db)
             for _ev in events:
-                if dbmod.daily_credits_us(db) - _spent0 >= 3:  # cap: 3cr per soccer league per run for extras
+                # 2026-12-05: cap unit = US credits, same unit _spend logs; a 422 raises in _get BEFORE
+                # _spend runs, so a rejected key burns nothing — the cap just bounds successful calls.
+                if dbmod.daily_credits_us(db) - _spent0 >= 3:  # 3 US cr per soccer league per run for extras
                     break
                 try:
                     _ed = odds_api.event_odds(db, sport, _ev.get("id"), cfg["bookmakers"], _corner_keys, budget=budget, credits=len(_corner_keys))
