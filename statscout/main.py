@@ -1428,7 +1428,7 @@ def run(cfg, notify=True):
                 ctx["nfl_pbp_matchup"] = _la.nfl_pbp_matchup()
                 # 2026-12-05: pbp def_pass_epa_allowed is keyed by NFL ABBR (KC/LV); score.py looks up
                 # _normalize_team(full name). Attach abbr->normalized-name so the lookup hits.
-                ctx["nfl_abbr_map"] = {((t.get("team") or {}).get("abbreviation") or "").lower(): _nt3((t.get("team") or {}).get("displayName") or "") for t in (espn.teams(sport) or []) if (t.get("team") or {}).get("abbreviation")}
+                ctx["nfl_abbr_map"] = {((t.get("team") or {}).get("abbreviation") or "").upper(): _nt3((t.get("team") or {}).get("displayName") or "") for t in (espn.teams(sport) or []) if (t.get("team") or {}).get("abbreviation")}  # 2026-12-05: UPPER to match pbp's uppercase abbr keys (LV, not lv)
             elif sport == "baseball_mlb":
                 ctx["savant_run_value"] = _la.savant_run_value()
                 ctx["savant_arsenal"] = _la.savant_pitch_arsenal()
