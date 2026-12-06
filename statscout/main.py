@@ -1091,6 +1091,11 @@ def run(cfg, notify=True):
         try:
             from statscout.fetch import league_apis as _la0
             cfbd_elo = _la0.cfbd_elo_ratings()  # one call per run, 12h cached
+            if not cfbd_elo:
+                # 2026-12-05: CFBD key 401/empty -> free cfbtxt.com CSV fallback (no key)
+                _txt = _la0.cfbtxt_ratings().get("ratings") or {}
+                if _txt:
+                    cfbd_elo = {t: {"elo": r.get("elo")} for t, r in _txt.items() if r.get("elo") is not None}
         except Exception as e:
             import sys as _sys; print(f"WARN swallowed at main.py:747: {type(e).__name__}", file=_sys.stderr)
     # ESPN core team advanced stats (pace, off_rtg, eFG, TS) for basketball leagues — free,
@@ -1407,15 +1412,19 @@ def run(cfg, notify=True):
                 ctx["cfbd_drives"] = _la.cfbd_drives()
             elif sport in ("basketball_nba",):
                 ctx["nba_team_advanced"] = _la.nba_team_advanced()
+                ctx["nba_clutch"] = _la.nba_clutch_team()  # 2026-12-05: stats.nba.com clutch net/off/def per team
             elif sport == "basketball_wnba":
                 ctx["nba_team_advanced"] = _la.wnba_team_advanced()
             elif sport == "basketball_ncaab":
                 ctx["torvik_winprop"] = _la.torvik_winprop()
+                ctx["nba_clutch"] = _la.nba_clutch_team(league="10")  # 2026-12-05: NCAAB clutch via stats.nba.com LeagueID=10
             elif sport == "americanfootball_nfl":
                 ctx["nfl_weather"] = _la.nflverse_schedules_weather()
                 ctx["nfl_injuries"] = _la.nflverse_injuries()
                 ctx["espn_qbr"] = _la.espn_qbr()
                 ctx["nfl_depth_qb"] = _la.nflverse_depth_qb()  # 2026-12-04: team -> starting QB name, for the per-game QBR nudge
+                # 2026-12-05: one-pass nflverse pbp aggregate — QB pass EPA, WR target share, def pass EPA allowed
+                ctx["nfl_pbp_matchup"] = _la.nfl_pbp_matchup()
             elif sport == "baseball_mlb":
                 ctx["savant_run_value"] = _la.savant_run_value()
                 ctx["savant_arsenal"] = _la.savant_pitch_arsenal()
@@ -1427,9 +1436,15 @@ def run(cfg, notify=True):
                 ctx["fotmob_xg"] = _la.fotmob_xg_table(sport)
                 # 2026-12-05: FREE corners/cards season averages from football-data.co.uk CSVs (no key).
                 ctx["fd_stats"] = _la.football_data_season_stats(sport)
+                # 2026-12-05: StatsBomb open-data xG for competitions football-data/Understat don't
+                # cover cleanly (UCL). Free GitHub repo, no key; degrades to {} on failure.
+                if sport == "soccer_uefa_champs_league":
+                    ctx["sb_open_xg"] = _la.statsbomb_open_xg(sport)
             elif sport in ("mma_mixed_martial_arts", "boxing_boxing"):
-                ctx["fightcanon"] = _la.fightcanon_events()
                 ctx["boxrec_ratings"] = _la.boxrec_ratings() if sport == "boxing_boxing" else {}
+                # 2026-12-05: bestfightodds closing-line archive for MMA CLV (free public CSV mirror)
+                if sport == "mma_mixed_martial_arts":
+                    ctx["bfo_closing"] = _la.bestfightodds_closing()
                 # 2026-12-05: per-fighter physical meta (stance/reach/height) for MMA h2h nudges.
                 # Fighters are the h2h outcome names for mma; cap lookups to the slate to bound HTTP.
                 _fc_meta = {}
@@ -1735,13 +1750,18 @@ def run(cfg, notify=True):
                         fc = _ctx.noaa_forecast(lat, lon)
                         m = re.search(r"\d+ mph", str(fc.get("windSpeed", "")))
                         wind_mph = int(m.group(1)) if m else 0
+                        # 2026-12-05: Open-Meteo hourly fills NOAA's gaps — gusts + precip probability
+                        # (NOAA 12h periods lack reliable gust/prob fields). Prefer OM for gust/precip.
+                        om = _ctx.open_meteo_hourly(lat, lon)
+                        gusts = om.get("wind_gust_mph") or []
+                        precips = om.get("precip_prob") or []
                         ev["game"]["weather"] = {
                             "wind_mph": wind_mph,
                             "wind_dir": fc.get("windDirection"),       # 2026-12-04: degrees, for cross/tailwind
-                            "wind_gust": fc.get("windGust"),           # 2026-12-04
+                            "wind_gust": (fc.get("windGust") or (max(gusts) if gusts else None)),  # 2026-12-04/05
                             "temp": fc.get("temperature"),
                             "condition": fc.get("displayValue"),
-                            "precip": fc.get("probabilityOfPrecipitation") or fc.get("precipChance"),  # 2026-12-04
+                            "precip": fc.get("probabilityOfPrecipitation") or fc.get("precipChance") or (max(precips) if precips else None),  # 2026-12-04/05
                         }
                     alt = espn.city_altitude(city)
                     if alt:
@@ -2629,6 +2649,37 @@ def run(cfg, notify=True):
         delta = clv_mod.clv_delta(p["entry_price"], close["price"], p["market"], p["entry_point"], close["point"], side=p["outcome"])
         db.execute("UPDATE picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=? WHERE id=?",
                    (close["price"], time.time(), delta, p["id"]))
+    # 2026-12-05: MMA picks have no Pinnacle snapshot on the eu slate — reference their CLV against
+    # the bestfightodds closing archive (free public CSV mirror) instead. Flag clv_excluded=1 so
+    # these never blend into the Pinnacle-close CLV% metric (different reference book).
+    try:
+        from statscout.fetch import league_apis as _la_bfo
+        _bfo = _la_bfo.bestfightodds_closing() or []
+        if _bfo:
+            _bfo_by_event = {}
+            for r in _bfo:
+                _ev = str(r.get("Event") or r.get("event") or "")
+                _bfo_by_event.setdefault(_ev.lower(), []).append(r)
+            for p in db.execute("SELECT id, event_id, market, outcome, entry_price FROM picks WHERE clv_delta IS NULL AND result IS NULL AND (market LIKE 'mma%' OR market='h2h')"):
+                _label = str(db.execute("SELECT event_label FROM picks WHERE id=?", (p["id"],)).fetchone()["event_label"] or "").lower()
+                _rows = _bfo_by_event.get(_label, [])
+                if not _rows:
+                    continue
+                _cl = None
+                for r in _rows:
+                    _f = str(r.get("Fighter") or r.get("fighter") or r.get("Name") or "")
+                    if p["outcome"].lower() in _f.lower() or _f.lower() in p["outcome"].lower():
+                        try:
+                            _cl = float(r.get("ClosingOdds") or r.get("closing_odds") or r.get("CL") or 0)
+                        except (TypeError, ValueError):
+                            _cl = None
+                        if _cl:
+                            break
+                if _cl:
+                    delta = clv_mod.clv_delta(p["entry_price"], _cl, p["market"], None, None, side=p["outcome"])
+                    db.execute("UPDATE picks SET clv_delta=?, clv_excluded=1 WHERE id=?", (delta, p["id"]))
+    except Exception as e:
+        import sys as _sys; print(f"WARN swallowed bfo clv backfill: {type(e).__name__}", file=_sys.stderr)
     # Mark clv_excluded=1 for open picks whose event already started but has no Pinnacle close —
     # excluded from CLV% per framework rule (never measure against a different book).
     db.execute(

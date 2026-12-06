@@ -238,3 +238,59 @@ def bluesky_signals(league_key, limit=25):
     except Exception:
         pass
     return out
+
+
+# --- 2026-12-05: Open-Meteo hourly forecast — fills the gaps NOAA's 12h grid periods miss ---
+OM_CACHE = {}
+
+
+def open_meteo_hourly(lat, lon, hours=48):
+    """2026-12-05: Open-Meteo free forecast API (no key, no signup) — hourly wind_speed_10m,
+    wind_gusts_10m, precipitation_probability, temperature_2m for the next `hours` hours.
+    NOAA api.weather.gov returns 12h-period text (no gust/prob fields reliably); Open-Meteo's
+    hourly fields are machine-readable and include gusts + precip probability NOAA lacks.
+    Cached 30min per grid point. {} on failure."""
+    import time as _t
+    key = (round(lat, 3), round(lon, 3), hours)
+    dbkey = f"om:{key[0]}/{key[1]}/{hours}"
+    cached = OM_CACHE.get(key)
+    if cached and _t.time() - cached[0] < 1800:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, dbkey, 1800)
+        if pv is not None:
+            OM_CACHE[key] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        import urllib.parse as _up
+        q = _up.urlencode({
+            "latitude": lat, "longitude": lon,
+            "hourly": "wind_speed_10m,wind_gusts_10m,precipitation_probability,temperature_2m,wind_direction_10m",
+            "forecast_hours": hours, "timezone": "UTC",
+        })
+        req = urllib.request.Request(f"https://api.open-meteo.com/v1/forecast?{q}",
+                                     headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            d = json.loads(r.read().decode())
+        hourly = d.get("hourly") or {}
+        out = {
+            "times": hourly.get("time") or [],
+            "wind_mph": [round(float(w) * 0.621371, 1) for w in (hourly.get("wind_speed_10m") or [])],  # km/h -> mph
+            "wind_gust_mph": [round(float(w) * 0.621371, 1) for w in (hourly.get("wind_gusts_10m") or [])],
+            "precip_prob": hourly.get("precipitation_probability") or [],
+            "temp_f": [round(float(t) * 9 / 5 + 32, 1) for t in (hourly.get("temperature_2m") or [])],  # C -> F
+            "wind_dir": hourly.get("wind_direction_10m") or [],
+        }
+    except Exception:
+        return {}
+    OM_CACHE[key] = (_t.time(), out)
+    try:
+        from .. import db as _dbmod
+        if out.get("times"):
+            _dbmod.cache_set(None, dbkey, out)
+    except Exception:
+        pass
+    return out
