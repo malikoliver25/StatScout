@@ -1757,15 +1757,30 @@ def run(cfg, notify=True):
                         # 2026-12-05: Open-Meteo hourly fills NOAA's gaps — gusts + precip probability
                         # (NOAA 12h periods lack reliable gust/prob fields). Prefer OM for gust/precip.
                         om = _ctx.open_meteo_hourly(lat, lon)
+                        # 2026-12-05: slice OM hourly arrays to the KICKOFF hour, not the 48h max —
+                        # a 1pm game must not inherit tomorrow night's peak gust.
+                        times = om.get("times") or []
                         gusts = om.get("wind_gust_mph") or []
                         precips = om.get("precip_prob") or []
+                        _ko = None
+                        _ct = ev.get("commence_time") or ""
+                        if _ct:
+                            try:
+                                import datetime as _dtom
+                                _ko = _dtom.datetime.fromisoformat(_ct.replace("Z", "+00:00")).astimezone(_dtom.timezone.utc).strftime("%Y-%m-%dT%H:00")
+                            except Exception:
+                                _ko = None
+                        _idx = times.index(_ko) if _ko in times else (next((i for i, t in enumerate(times) if t >= (_ko or "")), None) if times else None)
+                        _sl = slice(_idx, (_idx + 3) if _idx is not None else None) if _idx is not None else slice(0, 3)
+                        _g3 = gusts[_sl] if gusts else []
+                        _p3 = precips[_sl] if precips else []
                         ev["game"]["weather"] = {
                             "wind_mph": wind_mph,
                             "wind_dir": fc.get("windDirection"),       # 2026-12-04: degrees, for cross/tailwind
-                            "wind_gust": (fc.get("windGust") or (max(gusts) if gusts else None)),  # 2026-12-04/05
+                            "wind_gust": (fc.get("windGust") or (max(_g3) if _g3 else None)),  # 2026-12-04/05: kickoff-window max
                             "temp": fc.get("temperature"),
                             "condition": fc.get("displayValue"),
-                            "precip": fc.get("probabilityOfPrecipitation") or fc.get("precipChance") or (max(precips) if precips else None),  # 2026-12-04/05
+                            "precip": fc.get("probabilityOfPrecipitation") or fc.get("precipChance") or (max(_p3) if _p3 else None),  # 2026-12-04/05
                         }
                     alt = espn.city_altitude(city)
                     if alt:
@@ -2653,32 +2668,35 @@ def run(cfg, notify=True):
         delta = clv_mod.clv_delta(p["entry_price"], close["price"], p["market"], p["entry_point"], close["point"], side=p["outcome"])
         db.execute("UPDATE picks SET pinnacle_close_price=?, pinnacle_close_ts=?, clv_delta=? WHERE id=?",
                    (close["price"], time.time(), delta, p["id"]))
-    # 2026-12-05: MMA picks have no Pinnacle snapshot on the eu slate — reference their CLV against
-    # the bestfightodds closing archive (free public CSV mirror) instead. Flag clv_excluded=1 so
-    # these never blend into the Pinnacle-close CLV% metric (different reference book).
+    # 2026-12-05: MMA picks (sport=mma_*/boxing) have no Pinnacle snapshot on the eu slate — reference
+    # their CLV against the nlbair/ufc-data closing archive (live-verified free CSV). clv_excluded=1
+    # so these never blend into the Pinnacle-close CLV% metric (different reference book).
     try:
         from statscout.fetch import league_apis as _la_bfo
         _bfo = _la_bfo.bestfightodds_closing() or []
         if _bfo:
             _bfo_by_event = {}
             for r in _bfo:
-                _ev = str(r.get("Event") or r.get("event") or "")
-                _bfo_by_event.setdefault(_ev.lower(), []).append(r)
-            for p in db.execute("SELECT id, event_id, market, outcome, entry_price FROM picks WHERE clv_delta IS NULL AND result IS NULL AND (market LIKE 'mma%' OR market='h2h')"):
-                _label = str(db.execute("SELECT event_label FROM picks WHERE id=?", (p["id"],)).fetchone()["event_label"] or "").lower()
+                _bfo_by_event.setdefault(str(r.get("event") or "").lower(), []).append(r)
+            # 2026-12-05: filter by SPORT (picks.sport), not market — market='h2h' matches every sport's ML.
+            # One query joins label in; no per-row SELECT (was N+1).
+            for p in db.execute("SELECT id, market, outcome, entry_price, event_label FROM picks WHERE clv_delta IS NULL AND result IS NULL AND sport IN ('mma_mixed_martial_arts','boxing_boxing')"):
+                _label = str(p["event_label"] or "").lower()
                 _rows = _bfo_by_event.get(_label, [])
+                if not _rows:
+                    # fuzzy: match on fighter names inside the label
+                    _hits = [r for r in _bfo if str(r.get("f1", "")).lower() in _label or str(r.get("f2", "")).lower() in _label]
+                    _rows = _hits
                 if not _rows:
                     continue
                 _cl = None
                 for r in _rows:
-                    _f = str(r.get("Fighter") or r.get("fighter") or r.get("Name") or "")
-                    if p["outcome"].lower() in _f.lower() or _f.lower() in p["outcome"].lower():
-                        try:
-                            _cl = float(r.get("ClosingOdds") or r.get("closing_odds") or r.get("CL") or 0)
-                        except (TypeError, ValueError):
-                            _cl = None
-                        if _cl:
+                    for _f, _c in ((r.get("f1"), r.get("f1_close")), (r.get("f2"), r.get("f2_close"))):
+                        if _c and (str(_f).lower() in p["outcome"].lower() or p["outcome"].lower() in str(_f).lower()):
+                            _cl = float(_c)
                             break
+                    if _cl:
+                        break
                 if _cl:
                     delta = clv_mod.clv_delta(p["entry_price"], _cl, p["market"], None, None, side=p["outcome"])
                     db.execute("UPDATE picks SET clv_delta=?, clv_excluded=1 WHERE id=?", (delta, p["id"]))
