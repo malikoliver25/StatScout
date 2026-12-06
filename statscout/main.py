@@ -1439,6 +1439,12 @@ def run(cfg, notify=True):
                 ctx["savant_arsenal"] = _la.savant_pitch_arsenal()
             elif sport == "icehockey_nhl":
                 ctx["nst_team"] = _la.nst_team_table()
+                # 2026-12-05: NHL EDGE puck-tracking top-10 leaderboards (free, no key) — shot/skating
+                # speed + distance leaders as a skill signal for shots/points props
+                try:
+                    ctx["nhl_edge_top"] = _la.nhl_edge_skater_top()
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed nhl_edge_top: {type(e).__name__}", file=_sys.stderr)
             elif sport in ("soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga", "soccer_italy_serie_a", "soccer_france_ligue_one", "soccer_usa_mls", "soccer_uefa_champs_league"):
                 ctx["understat"] = _la.understat_league(sport)
                 ctx["fotmob_fixtures"] = _la.fotmob_fixtures(sport)
@@ -2206,6 +2212,7 @@ def run(cfg, notify=True):
             for _fk in ("cfbd_talent", "cfbd_ats", "cfbd_portal", "cfbd_drives", "nba_team_advanced",
                         "torvik_winprop", "nfl_weather", "nfl_injuries", "espn_qbr", "nfl_depth_qb", "savant_run_value",
                         "savant_arsenal", "nst_team", "understat", "fotmob_fixtures", "fotmob_xg",
+                        "fd_stats", "nhl_edge_top",  # 2026-12-05: real xG (incl. UCL via football-data EC.csv) + NHL EDGE leaders reach score.py
                         "fightcanon", "boxrec_ratings", "ufc_meta"):
                 if ctx.get(_fk):
                     ev["game"][_fk] = ctx[_fk]
