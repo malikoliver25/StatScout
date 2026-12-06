@@ -1429,6 +1429,11 @@ def run(cfg, notify=True):
                 # 2026-12-05: pbp def_pass_epa_allowed is keyed by NFL ABBR (KC/LV); score.py looks up
                 # _normalize_team(full name). Attach abbr->normalized-name so the lookup hits.
                 ctx["nfl_abbr_map"] = {((t.get("team") or {}).get("abbreviation") or "").upper(): _nt3((t.get("team") or {}).get("displayName") or "") for t in (espn.teams(sport) or []) if (t.get("team") or {}).get("abbreviation")}  # 2026-12-05: UPPER to match pbp's uppercase abbr keys (LV, not lv)
+                # 2026-12-05: nflverse snap_counts (free) — player usage %, for injury-return fade in prop grading
+                try:
+                    ctx["nfl_snap_counts"] = _la.nfl_snap_counts(2026)
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed nfl_snap_counts: {type(e).__name__}", file=_sys.stderr)
             elif sport == "baseball_mlb":
                 ctx["savant_run_value"] = _la.savant_run_value()
                 ctx["savant_arsenal"] = _la.savant_pitch_arsenal()
@@ -1558,6 +1563,7 @@ def run(cfg, notify=True):
             # 2026-12-04: prefetch event_details for the whole slate in one threaded batch — a serial
             # per-event call costs ~4s each (15-game slate ≈ 60s+). Bounded by slate size, 6h cached.
             _event_details_batch = {}
+            _inactives_batch = {}
             from statscout.fetch import espn as _e  # 2026-12-05: was referenced inside the try at :1466 without a local import -> NameError swallowed, batch silently empty
 
             _eids = [ev.get("id") for ev in events if ev.get("id")]
@@ -1568,6 +1574,11 @@ def run(cfg, notify=True):
                         for _eid, _r in zip(_eids, _ex.map(lambda _i: _e.event_details(sport, _i), _eids)):
                             if _r:
                                 _event_details_batch[_eid] = _r
+                        # 2026-12-05: per-game scratch list from the same summary payload (game-time decisions
+                        # live here, not on the league-wide injuries endpoint) — same threaded fan-out
+                        for _eid, _r in zip(_eids, _ex.map(lambda _i: _e.event_inactives(sport, _i), _eids)):
+                            if _r:
+                                _inactives_batch[_eid] = _r
                 except Exception as e:
                     import sys as _sys; print(f"WARN swallowed event_details batch: {type(e).__name__}", file=_sys.stderr)
             for ev in events:
@@ -1651,6 +1662,10 @@ def run(cfg, notify=True):
                     except Exception as e:
                         import sys as _sys; print(f"WARN swallowed cfbd_games: {type(e).__name__}", file=_sys.stderr)
                 _ed = _event_details_batch.get(ev.get("id")) or {}
+                # 2026-12-05: per-game scratch list (game-time decisions) — merges into the per-event ctx below
+                _inact = _inactives_batch.get(ev.get("id")) or []
+                if _inact:
+                    g["inactives"] = _inact
                 if _ed:
                     if _ed.get("grass") is not None:
                         g["surface_grass"] = _ed["grass"]
@@ -1910,6 +1925,10 @@ def run(cfg, notify=True):
         # real schema: flat list of {team, athlete, status, short}
         ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i.get('position','')}) {i['status']}" + (f" @{i.get('updateDate','')}" if i.get("updateDate") else "") for i in inj if i.get("status") and any(w in i["status"].lower() for w in ("out", "doubtful", "questionable", "ir", "day-to-day", "day to day", "game time decision", "suspension"))]
         ctx["injuries_raw"] = inj
+        # 2026-12-05: per-game scratch lists (game-time decisions) collected in the slate batch above
+        _scratches = [s for ev in events for s in (ev.get("game", {}).get("inactives") or [])]
+        if _scratches:
+            ctx["injury_flags"] = ctx.get("injury_flags", []) + [f"SCRATCH: {s}" for s in _scratches]
         news_items = espn.news(sport) or []
         news_items += context.league_rss_headlines(sport, limit=15)  # Yahoo/CBS/Fox RSS, free
         news_items += [{"title": s["text"], "source": "bluesky", "pubDate": s.get("createdAt", "")} for s in context.bluesky_signals(sport, limit=15)]
