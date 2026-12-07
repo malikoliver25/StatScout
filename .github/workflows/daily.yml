@@ -1,5 +1,15 @@
 name: daily
 on:
+  # 2026-12-07: schedule RE-ARMED as the primary sleep-proof scheduler (Mac-off, no Worker needed).
+  # Previous removal was because cron registration ignored UI time changes — but committing the
+  # cron times in YAML is exact. External dispatchers (cron-job.org/Worker) were removed in 864f4bc
+  # and never verified deployed, which is why the 2026-12-05 15:30Z slot missed entirely.
+  # Times are UTC: 15:30Z=10:30 ET, 19:00Z=14:00 ET, 00:30Z=19:30 ET (winter, UTC-5). Shift +1h in summer.
+  schedule:
+    - cron: "30 15 * * *"
+    - cron: "0 19 * * *"
+    - cron: "30 0 * * *"
+  workflow_dispatch:
   # schedule: REMOVED — GitHub's cron registration on this repo never swapped to the new times despite
   # UI toggles (verified: runs kept firing at old times). Scheduling is now external: cron-job.org /
   # Cloudflare Worker POST workflow_dispatch at 15:30Z/19:00Z/00:30Z (10:30/14:00/19:30 ET).
