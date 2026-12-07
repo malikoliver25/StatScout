@@ -17,6 +17,7 @@ from .engine import score, picks as picks_mod, clv as clv_mod, validate, calibra
 from .engine import odds_math as om
 from .notify import telegram
 from . import llm
+from .fetch import news_llm
 
 _pregame_baseline = {}  # module-level: event_id -> {game_spread, game_total} pregame close (written by _build_sides, read by the live-trigger path at :2177)
 
@@ -1777,12 +1778,12 @@ def run(cfg, notify=True):
                         wind_mph = int(m.group(1)) if m else 0
                         # 2026-12-05: Open-Meteo hourly fills NOAA's gaps — gusts + precip probability
                         # (NOAA 12h periods lack reliable gust/prob fields). Prefer OM for gust/precip.
-                        om = _ctx.open_meteo_hourly(lat, lon)
+                        _omw = _ctx.open_meteo_hourly(lat, lon)
                         # 2026-12-05: slice OM hourly arrays to the KICKOFF hour, not the 48h max —
                         # a 1pm game must not inherit tomorrow night's peak gust.
-                        times = om.get("times") or []
-                        gusts = om.get("wind_gust_mph") or []
-                        precips = om.get("precip_prob") or []
+                        times = _omw.get("times") or []
+                        gusts = _omw.get("wind_gust_mph") or []
+                        precips = _omw.get("precip_prob") or []
                         _ko = None
                         _ct = ev.get("commence_time") or ""
                         if _ct:
@@ -1940,6 +1941,14 @@ def run(cfg, notify=True):
         news_items += [{"title": s["text"], "source": "bluesky", "pubDate": s.get("createdAt", "")} for s in context.bluesky_signals(sport, limit=15)]
         ctx["event_news"] = []
         ctx["news_items"] = news_items  # full per-sport news list for LLM fact-building
+        # 2026-12-07: Laya pilot — no-op unless STATSCOUT_LAYA=1 (local runs only; CPU ~0.2-0.6s/q
+        # makes CI inference pointless). Scores land on ctx["laya_news"][event_id], regex score unchanged.
+        try:
+            _nlaya = news_llm.attach_laya_scores(db, events, ctx)
+            if _nlaya:
+                print(f"LAYA scored {_nlaya}/{len(events)} events this sport")
+        except Exception as _e:
+            import sys as _sys; print(f"WARN swallowed laya: {type(_e).__name__}", file=_sys.stderr)
         # Google News RSS team-specific injury/news lookups (free, no key)
         import hashlib  # moved up: the Google-News dedupe at :934 uses it before the old import at :941 (NameError was swallowed by except-pass)
         try:

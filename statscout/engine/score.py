@@ -1039,6 +1039,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if g_opp.get("backup_spot"):
             adj -= 0.12   # their goalie is a backup today — helps us
     s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
+    # 2026-12-07: Laya pilot — regex score above is UNCHANGED (production path). When the pilot
+    # ran (local only, STATSCOUT_LAYA=1), stash its probs on the category dict for ledger A/B.
+    _lay = ((ctx.get("laya_news") or {}).get(game.get("event_id")) or {})
+    if _lay:
+        s["roster_news_laya"] = {
+            "regex": round(s["roster_news"], 4),
+            "any_out": _lay.get("any_out"),
+            "doubtful": _lay.get("doubtful"),
+            "injury_line_move": _lay.get("injury_line_move"),
+            "source_credibility": _lay.get("source_credibility"),
+        }
 
     # category 4 market: line movement / RLM / measured lag (gap fix 1 + 4)
     market_clv = _market_clv_score(game, ctx, db)
