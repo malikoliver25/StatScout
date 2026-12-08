@@ -111,6 +111,8 @@ MARGIN_SIGMA = {
     "soccer_italy_serie_a": 1.3, "soccer_france_ligue_one": 1.3, "soccer_usa_mls": 1.4,
     "soccer_uefa_champs_league": 1.4,
     "mma_mixed_martial_arts": 2.5, "boxing_boxing": 2.5,
+    # tennis: margin sigma in GAMES (~1.3 per set), golf: ~1 stroke per round
+    "tennis_atp": 1.3, "tennis_wta": 1.3, "golf_pga": 1.4,
 }
 
 
