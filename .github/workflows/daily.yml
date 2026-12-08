@@ -10,12 +10,6 @@ on:
     - cron: "0 19 * * *"
     - cron: "30 0 * * *"
   workflow_dispatch:
-  # schedule: REMOVED — GitHub's cron registration on this repo never swapped to the new times despite
-  # UI toggles (verified: runs kept firing at old times). Scheduling is now external: cron-job.org /
-  # Cloudflare Worker POST workflow_dispatch at 15:30Z/19:00Z/00:30Z (10:30/14:00/19:30 ET).
-  # The weekly-backtest and season-rollover jobs gate on github.event.schedule, so they only run when
-  # the external scheduler sends them as workflow_dispatch too — keep their `if:` allowing dispatch.
-  workflow_dispatch:
     inputs:
       job:
         description: "Which job to run (empty = picks run only; 'backtest' or 'rollover' for the auxiliary jobs)"
