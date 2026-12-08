@@ -1471,6 +1471,15 @@ def run(cfg, notify=True):
                     ctx["sb_open_xg"] = _la.statsbomb_open_xg(sport)
             elif sport in ("mma_mixed_martial_arts", "boxing_boxing"):
                 ctx["boxrec_ratings"] = _la.boxrec_ratings() if sport == "boxing_boxing" else {}
+            elif sport in ("tennis_atp", "tennis_wta", "golf_pga"):
+                # Signal 3: tennis/golf context — surface, form, strokes gained
+                try:
+                    if sport in ("tennis_atp", "tennis_wta"):
+                        ctx["atp_wta_match_stats"] = _la.atp_wta_match_stats(sport)
+                    else:
+                        ctx["golf_course_stats"] = _la.golf_course_stats(sport)
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed {sport} context: {type(e).__name__}", file=_sys.stderr)
                 # 2026-12-05: bestfightodds closing-line archive for MMA CLV (free public CSV mirror)
                 if sport == "mma_mixed_martial_arts":
                     ctx["bfo_closing"] = _la.bestfightodds_closing()
@@ -2307,6 +2316,7 @@ def run(cfg, notify=True):
                         "torvik_winprop", "nfl_weather", "nfl_injuries", "espn_qbr", "nfl_depth_qb", "savant_run_value",
                         "savant_arsenal", "nst_team", "understat", "fotmob_fixtures", "fotmob_xg",
                         "fd_stats", "nhl_edge_top",  # 2026-12-05: real xG (incl. UCL via football-data EC.csv) + NHL EDGE leaders reach score.py
+                        "atp_wta_match_stats", "golf_course_stats",  # Signal 3: tennis/golf context
                         "fightcanon", "boxrec_ratings", "ufc_meta"):
                 if ctx.get(_fk):
                     ev["game"][_fk] = ctx[_fk]
