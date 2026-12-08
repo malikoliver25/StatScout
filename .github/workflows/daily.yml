@@ -109,7 +109,7 @@ jobs:
               print('liveness check skipped: dry_run=1 (zero-token run writes no ledger rows by design)')
               raise SystemExit(0)
           db = sqlite3.connect('statscout.db')
-          row = db.execute('SELECT MAX(ts) FROM (SELECT ts FROM picks UNION ALL SELECT ts FROM credit_log UNION ALL SELECT ts FROM odds_snapshots)').fetchone()
+          row = db.execute('SELECT MAX(v) FROM (SELECT MAX(ts) v FROM picks UNION ALL SELECT MAX(result_graded_ts) v FROM picks UNION ALL SELECT MAX(ts) v FROM prop_picks UNION ALL SELECT MAX(result_graded_ts) v FROM prop_picks UNION ALL SELECT MAX(ts) v FROM credit_log UNION ALL SELECT MAX(ts) v FROM odds_snapshots)').fetchone()
           newest = row[0] or 0
           age_h = (time.time() - newest) / 3600
           print(f'newest ledger row: {age_h:.1f}h old')

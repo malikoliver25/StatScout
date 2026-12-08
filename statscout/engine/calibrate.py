@@ -8,6 +8,7 @@ historical backtest support.
 """
 import math
 import json
+import time
 from functools import lru_cache
 from datetime import datetime, timezone, timedelta
 
@@ -257,6 +258,13 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
     Covers MLB, NHL, NBA, NFL via free endpoints.
     Returns dict with counts: {graded, skipped, errors}.
     """
+    try:
+        for _t in ("picks", "prop_picks"):
+            if _t in [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")] and \
+               "result_graded_ts" not in [c["name"] for c in db.execute(f"PRAGMA table_info({_t})").fetchall()]:
+                db.execute(f"ALTER TABLE {_t} ADD COLUMN result_graded_ts REAL"); db.commit()
+    except Exception:
+        pass
     graded = 0
     skipped = 0
     errors = 0
@@ -324,7 +332,7 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                 else:
                     result = "push"  # any push leg voids the parlay
                 units = compute_units(entry_price, result) if result != "push" else 0.0
-                db.execute("UPDATE picks SET result=?, units=? WHERE id=?", (result, units, pid))
+                db.execute("UPDATE picks SET result=?, units=?, result_graded_ts=? WHERE id=?", (result, units, time.time(), pid))
                 graded += 1
                 continue
             sport = _sport_for_event(db, event_id)
@@ -409,8 +417,8 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     result = "loss" if role == "over" else "win"
             units = compute_units(entry_price, result) if result != "push" else 0.0
             db.execute(
-                "UPDATE picks SET result=?, units=? WHERE id=?",
-                (result, units, pid),
+                "UPDATE picks SET result=?, units=?, result_graded_ts=? WHERE id=?",
+                (result, units, time.time(), pid),
             )
             graded += 1
         except Exception:
@@ -1301,7 +1309,7 @@ def _grade_soccer_prop(db, r) -> str:
         else:
             return "skipped"
         units = compute_units(price, result) if result != "push" else 0.0
-        db.execute("UPDATE prop_picks SET result=?, units=? WHERE id=?", (result, units, r["id"]))
+        db.execute("UPDATE prop_picks SET result=?, units=?, result_graded_ts=? WHERE id=?", (result, units, time.time(), r["id"]))
         return "graded"
     except Exception:
         return "error"
@@ -1312,6 +1320,14 @@ def grade_prop_picks(db) -> dict:
     Only NBA/NFL props via ESPN summary endpoint; others skipped.
     Returns {graded, skipped, errors}."""
     graded = skipped = errors = 0
+    try:
+        for _t in ("picks", "prop_picks"):
+            if _t in [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")] and \
+               "result_graded_ts" not in [c["name"] for c in db.execute(f"PRAGMA table_info({_t})").fetchall()]:
+                db.execute(f"ALTER TABLE {_t} ADD COLUMN result_graded_ts REAL"); db.commit()
+    except Exception:
+        pass
+    
     rows = db.execute(
         "SELECT id, ts, event_id, sport, side, market, price, point, espn_event_id, player FROM prop_picks WHERE result IS NULL"
     ).fetchall()
@@ -1401,14 +1417,14 @@ def grade_prop_picks(db) -> dict:
                 _pt = r["point"]
                 if _pt is not None and direction:
                     res = "win" if (direction == "under") else "loss"
-                    db.execute("UPDATE prop_picks SET result=? WHERE id=?", (res, r["id"]))
+                    db.execute("UPDATE prop_picks SET result=?, result_graded_ts=? WHERE id=?", (res, time.time(), r["id"]))
                     graded += 1
                     continue
                 skipped += 1
                 continue
             if pstats.get("_dnp"):
                 # DNP: prop voids per house rules — push with 0 units, not a loss
-                db.execute("UPDATE prop_picks SET result='push', units=0 WHERE id=?", (r["id"],))
+                db.execute("UPDATE prop_picks SET result='push', units=0, result_graded_ts=? WHERE id=?", (time.time(), r["id"]))
                 graded += 1
                 continue
             mkt = r["market"] or ""
@@ -1436,7 +1452,7 @@ def grade_prop_picks(db) -> dict:
             else:
                 result = "win" if actual < line else ("push" if actual == line else "loss")
             units = compute_units(r["price"], result) if result != "push" else 0.0
-            db.execute("UPDATE prop_picks SET result=?, units=? WHERE id=?", (result, units, r["id"]))
+            db.execute("UPDATE prop_picks SET result=?, units=?, result_graded_ts=? WHERE id=?", (result, units, time.time(), r["id"]))
             graded += 1
         except Exception:
             errors += 1

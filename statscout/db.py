@@ -52,8 +52,10 @@ CREATE TABLE IF NOT EXISTS picks (
     sport TEXT,
     clv_delta REAL,
     result TEXT,
-    clv_excluded INTEGER DEFAULT 0
-);
+    result_graded_ts REAL,
+    clv_excluded INTEGER DEFAULT 0,
+    paper INTEGER DEFAULT 0
+);  -- picks paper=1 = kill-list shadow row: graded for evidence but excluded from calibration/CLV/bankroll queries
 CREATE TABLE IF NOT EXISTS prop_picks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -74,10 +76,12 @@ CREATE TABLE IF NOT EXISTS prop_picks (
     clv_delta REAL,
     stake REAL DEFAULT 0,
     result TEXT,
+    result_graded_ts REAL,
     units REAL DEFAULT 0,
     clv_excluded INTEGER DEFAULT 0,
-    min_at_pick REAL
-);
+    min_at_pick REAL,
+    paper INTEGER DEFAULT 0
+);  -- prop_picks paper=1 = kill-list shadow row (props_off_sports); graded, excluded from prop ledger queries
 CREATE TABLE IF NOT EXISTS seen_news (
     h TEXT PRIMARY KEY,
     ts REAL NOT NULL,
@@ -414,18 +418,19 @@ MODEL_VERSION = "v2_202611"
 def migrate(db):
     """Add missing columns to existing picks tables."""
     cols = [r["name"] for r in db.execute("PRAGMA table_info(picks)").fetchall()]
-    for col in ("model_version", "category_scores", "sport", "units", "clv_delta", "result", "event_label", "side_role", "fallback_no_edge", "win_prob", "commence_time", "stake", "clv_excluded", "live"):
+    for col in ("model_version", "category_scores", "sport", "units", "clv_delta", "result", "result_graded_ts", "event_label", "side_role", "fallback_no_edge", "win_prob", "commence_time", "stake", "clv_excluded", "live", "paper"):
         if col not in cols:
-            db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role", "commence_time") else (f"ALTER TABLE picks ADD COLUMN {col} INTEGER DEFAULT 0" if col in ("clv_excluded", "live") else f"ALTER TABLE picks ADD COLUMN {col} REAL"))
+            db.execute(f"ALTER TABLE picks ADD COLUMN {col} TEXT" if col in ("model_version", "category_scores", "sport", "result", "event_label", "side_role", "commence_time") else (f"ALTER TABLE picks ADD COLUMN {col} INTEGER DEFAULT 0" if col in ("clv_excluded", "live", "paper") else f"ALTER TABLE picks ADD COLUMN {col} REAL"))
             db.commit()
     cols = [r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
-    for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake", "result", "units", "clv_excluded", "espn_event_id", "player", "min_at_pick"):
+    for col in ("category_scores", "model_prob", "implied_prob", "edge", "ev_per_unit", "pinnacle_close_price", "pinnacle_close_ts", "clv_delta", "stake", "result", "result_graded_ts", "units", "clv_excluded", "espn_event_id", "player", "min_at_pick", "paper"):
         if col not in cols:
-            db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col in ("category_scores", "result", "espn_event_id", "player") else (f"ALTER TABLE prop_picks ADD COLUMN {col} INTEGER DEFAULT 0" if col == "clv_excluded" else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL"))
+            db.execute(f"ALTER TABLE prop_picks ADD COLUMN {col} TEXT" if col in ("category_scores", "result", "espn_event_id", "player") else (f"ALTER TABLE prop_picks ADD COLUMN {col} INTEGER DEFAULT 0" if col in ("clv_excluded", "paper") else f"ALTER TABLE prop_picks ADD COLUMN {col} REAL"))
             db.commit()
     # legacy rows predate clv_excluded — NULL fails the `=0` filters, so backfill to 0
     for t in ("picks", "prop_picks"):
         db.execute(f"UPDATE {t} SET clv_excluded=0 WHERE clv_excluded IS NULL")
+        db.execute(f"UPDATE {t} SET paper=0 WHERE paper IS NULL")
     # credit_log.day (UTC day column for index-scans): add on old DBs + backfill from ts
     ccols = [r["name"] for r in db.execute("PRAGMA table_info(credit_log)").fetchall()]
     if "day" not in ccols:
@@ -480,7 +485,7 @@ def backfill_mlb_results(db, days_back=30):
                             result = "win"
                         else:
                             result = "loss"
-                        db.execute("UPDATE picks SET result=? WHERE id=?", (result, pid))
+                        db.execute("UPDATE picks SET result=?, result_graded_ts=? WHERE id=?", (result, time.time(), pid))
                         graded += 1
                         found = True
                         break
@@ -530,7 +535,7 @@ def backfill_nhl_results(db, days_back=30):
                             result = "win"
                         else:
                             result = "loss"
-                        db.execute("UPDATE picks SET result=? WHERE id=?", (result, pid))
+                        db.execute("UPDATE picks SET result=?, result_graded_ts=? WHERE id=?", (result, time.time(), pid))
                         graded += 1
                         found = True
                         break
