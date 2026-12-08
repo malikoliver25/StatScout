@@ -15,6 +15,12 @@ from datetime import datetime, timezone, timedelta
 from ..fetch import league_apis as la
 from ..fetch import espn as espn_fetch
 
+
+def _not_paper(db, table: str = "picks") -> str:
+    """' AND paper=0' when the table has the paper column; '' on minimal test schemas."""
+    from .clv import not_paper
+    return not_paper(db, table)
+
 CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]  # local copy — score.py imports from here (circular otherwise)
 BIN_EDGES = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 1.00]
 MIN_SAMPLES = 5  # don't trust a bin until it has at least this many settled picks
@@ -111,7 +117,7 @@ def _calibration_bins(db, ledger: str = "picks", family: str = "") -> tuple[list
     cached = _BIN_CACHE.get(ck)
     if cached and now - cached[0] < 60 and cached[1] is not None:
         return cached[1]
-    where = "result IS NOT NULL AND model_prob IS NOT NULL"
+    where = "result IS NOT NULL AND model_prob IS NOT NULL" + _not_paper(db, ledger)
     if family:
         # family predicates mirror _market_family without importing at module scope cycle
         if family == "h2h":
@@ -172,7 +178,7 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
     # must not inherit the spreads' (or parlays') observed lift. market column exists on both
     # picks and prop_picks.
     rows = db.execute(
-        f"SELECT model_prob, implied_prob, result, market FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL AND implied_prob IS NOT NULL"
+        f"SELECT model_prob, implied_prob, result, market FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL AND implied_prob IS NOT NULL{_not_paper(db, ledger)}"
     ).fetchall()
     if len(rows) >= MIN_LEDGER:
         from collections import defaultdict
@@ -715,7 +721,7 @@ def tune_weights(db, current_weights, lr=0.05):
     ledgers made the old n>=20 gate fire daily on noise.
     """
     rows = db.execute(
-        "SELECT result, category_scores FROM picks WHERE result IS NOT NULL AND category_scores IS NOT NULL"
+        "SELECT result, category_scores FROM picks WHERE result IS NOT NULL AND category_scores IS NOT NULL" + _not_paper(db, "picks")
     ).fetchall()
     if len(rows) < 500:
         return dict(current_weights)  # not enough data to tune
@@ -764,7 +770,7 @@ def tune_weights_by_league(db, current_weights, lr=0.05):
     """Per-league auto weight tuning. Returns {sport: weights_dict}."""
     rows = db.execute(
         "SELECT sport, result, category_scores FROM picks "
-        "WHERE result IS NOT NULL AND category_scores IS NOT NULL AND sport IS NOT NULL"
+        "WHERE result IS NOT NULL AND category_scores IS NOT NULL AND sport IS NOT NULL" + _not_paper(db, "picks")
     ).fetchall()
     if len(rows) < 20:
         return {}
@@ -820,7 +826,7 @@ def tune_weights_by_market(db, current_weights, lr=0.05, min_n=15):
     get more weight, markets where we lose get less. Returns {market: weights_dict}."""
     rows = db.execute(
         "SELECT market, result, clv_delta, category_scores FROM picks "
-        "WHERE result IS NOT NULL AND clv_delta IS NOT NULL AND clv_excluded=0 AND category_scores IS NOT NULL"
+        "WHERE result IS NOT NULL AND clv_delta IS NOT NULL AND clv_excluded=0 AND category_scores IS NOT NULL" + _not_paper(db, "picks")
     ).fetchall()
     if len(rows) < min_n * 2:
         return {}
@@ -875,7 +881,7 @@ def compare_models(db, v_a="v1", v_b="v2_202611") -> dict:
     """
     def _stats(version):
         rows = db.execute(
-            "SELECT result, clv_delta, edge, units FROM picks WHERE model_version=? AND result IS NOT NULL",
+            "SELECT result, clv_delta, edge, units FROM picks WHERE model_version=? AND result IS NOT NULL" + _not_paper(db, "picks"),
             (version,),
         ).fetchall()
         if not rows:
@@ -1327,7 +1333,6 @@ def grade_prop_picks(db) -> dict:
                 db.execute(f"ALTER TABLE {_t} ADD COLUMN result_graded_ts REAL"); db.commit()
     except Exception:
         pass
-    
     rows = db.execute(
         "SELECT id, ts, event_id, sport, side, market, price, point, espn_event_id, player FROM prop_picks WHERE result IS NULL"
     ).fetchall()
