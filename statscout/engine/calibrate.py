@@ -604,7 +604,7 @@ def _final_scores_scan(sport, event_id, event_label, days):
                                 return None
                             return float(h), float(a), False, float(h), float(a)
         elif (sport in ("basketball_nba", "basketball_ncaab", "basketball_wnba", "americanfootball_nfl", "americanfootball_ncaaf")
-              or sport.startswith("soccer") or sport in ("mma_mixed_martial_arts", "boxing_boxing", "tennis_atp", "tennis_wta", "golf_pga")) and event_label:
+              or sport.startswith("soccer") or sport in ("mma_mixed_martial_arts", "boxing_boxing")) and event_label:
             # ESPN scoreboard branch — espn.py SPORT_MAP covers all basketball/football leagues plus soccer/mma/boxing;
             # match on normalized team names since Odds-API hex ids never equal ESPN event ids
             teams = [t.strip() for t in event_label.split(" vs ")]
