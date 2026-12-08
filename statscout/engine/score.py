@@ -519,6 +519,8 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         diff = ratings[st_key] - ratings[opp_key]
         div = {"elo": 350.0, "off_rtg": 25.0, "epa_x100": 25.0, "nhl_gd_x10": 25.0, "soccer_xg_x50": 60.0}.get(game.get("rating_scale") or "", 3.0)  # default raptor. elo div was 100 — a 500-pt CFBD diff saturated win_prob at 0.993, then mu=sigma*logit(wp) exploded and cover_prob printed 0.99 on -7.5 favorites (all 13 graded NCAAF picks were losses, every one mp>0.68 edge>0.17 on a 3-21pt favorite). div 350 maps 500 diff -> wp 0.80 -> cover ~0.75, 300 diff -> 0.58. epa_x100/nhl_gd_x10: points-ish diffs, div 25 maps +15 -> wp 0.73. soccer_xg_x50: rating is NET xG/game x50 (xGF-xGA); measured EPL matchup diffs p50 26.5 / p90 55.9 / max 80.7 -> div 60 maps those to wp 0.61 / 0.72 / 0.79 — consistent, never saturates.
         base = 1 / (1 + math.exp(-diff / div))
+        # Signal 3: tennis/golf matchup — surface/course history delta (±0.15)
+        base += _tennis_golf_matchup(game)
         # lineup-level net rating (sportsdataverse) as a second signal: blend 30% into the
         # logistic when present — it captures five-man unit quality that season RAPTOR misses
         ln = game.get("lineup_net")
@@ -2036,3 +2038,43 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"), "_side_form": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("last10_win_pct"), "_side_streak": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("streak"),
             })
     return out
+
+
+def _tennis_golf_matchup(game):
+    """Tennis/golf matchup signal from surface/course context.
+    Returns delta to add to matchup category score (±0.06).
+    """
+    sport = game.get("sport", "")
+    if sport not in ("tennis_atp", "tennis_wta", "golf_pga"):
+        return 0.0
+    stats = game.get("atp_wta_match_stats") or game.get("golf_course_stats") or {}
+    st = game.get("side_team") or ""
+    opp = game.get("opponent") or ""
+    if not st or not opp:
+        return 0.0
+    st_key = _normalize_team(st)
+    opp_key = _normalize_team(opp)
+    st_d = stats.get(st_key) or stats.get(st.lower()) or {}
+    op_d = stats.get(opp_key) or stats.get(opp.lower()) or {}
+    if not st_d or not op_d:
+        return 0.0
+    delta = 0.0
+    if sport in ("tennis_atp", "tennis_wta"):
+        # surface form diff
+        sf = st_d.get("surface_win_pct", 0.5)
+        of = op_d.get("surface_win_pct", 0.5)
+        delta += (sf - of) * 0.10  # ±0.10 max
+        # form diff (last-5 win pct)
+        sf2 = st_d.get("form_last5", 0.5)
+        of2 = op_d.get("form_last5", 0.5)
+        delta += (sf2 - of2) * 0.08  # ±0.08 max
+    else:  # golf_pga
+        # course history SG diff
+        sf = st_d.get("course_history", 0.0)
+        of = op_d.get("course_history", 0.0)
+        delta += (sf - of) * 0.05
+        # strokes gained putting diff
+        sf2 = st_d.get("sg_putt", 0.0)
+        of2 = op_d.get("sg_putt", 0.0)
+        delta += (sf2 - of2) * 0.05
+    return max(-0.15, min(0.15, delta))

@@ -3366,6 +3366,34 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if (p.get("model_prob", 0.0) - _om2.breakeven_pct(p.get("best_price") or p["price"])) <= _raw_cap]
         if _n0 != len(prop_cands):
             print(f"FILTER props_max_raw_edge={_raw_cap}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} devig-artifact edge)")
+    # Signal 4: prop variance gate — block high-CV (stddev/avg from gamelog) props regardless of edge
+    _props_max_cv = cfg.get("props_max_cv")
+    if _props_max_cv is not None:
+        _n0 = len(prop_cands)
+        def _cv_ok(p):
+            gl = p.get("player_gamelog") or {}
+            stat = p.get("market", "")
+            stat_map = {
+                "player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST",
+                "player_blocks": "BLK", "player_steals": "STL", "player_shots_on_goal": "SHOTS",
+                "player_goals": "GOALS", "player_total_saves": "SAVES",
+            }
+            stat_key = stat_map.get(stat, stat.upper())
+            log_key = "log_" + stat_key
+            std_key = "std_" + stat_key
+            gamelog = gl.get(stat_key) or {}
+            log_vals = gamelog.get(log_key) or []
+            std = gamelog.get(std_key)
+            if not log_vals or std is None:
+                return True
+            avg = sum(float(x) for x in log_vals) / max(len(log_vals), 1)
+            if avg <= 0:
+                return True
+            cv = std / avg
+            return cv <= _props_max_cv
+        prop_cands = [p for p in prop_cands if _cv_ok(p)]
+        if _n0 != len(prop_cands):
+            print(f"FILTER props_max_cv={_props_max_cv}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} high-CV)")
     if max_prop_price is not None:
         prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) <= max_prop_price]  # was raw price only — now line-shopped
     min_prop_price = cfg.get("min_prop_price")
