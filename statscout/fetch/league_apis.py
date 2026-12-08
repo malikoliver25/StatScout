@@ -2797,66 +2797,6 @@ def cfbtxt_ratings(year=2026):
     return _cached_json(f"cfbtxt:{year}", 43200, _fn)
 
 
-# -------------------- Tennis / Golf context (Signal 3) --------------------
-def atp_wta_match_stats(sport, season="2026"):
-    """ATP/WTA match stats — recent form + surface context from ATP/WTA site pages.
-    Returns {player_name_lower: {"form_last5": float (win pct), "surface": str,
-    "surface_win_pct": float, "h2h_vs": {opp_lower: win_pct}}}.
-    12h cached. {} on failure."""
-    import csv, io, time as _t
-    from .. import db as _dbmod
-    cached = _dbmod.cache_get(None, f"atp_wta_match_stats:{sport}:{season}", 43200)
-    if cached is not None:
-        return cached
-    out = {}
-    try:
-        # ATP/WTA player stats pages — free, no key required
-        base = "https://www.atptour.com/en/players/rankings" if sport == "tennis_atp" else "https://www.wtatennis.com/players/rankings"
-        req = urllib.request.Request(base, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            html = r.read().decode("utf-8", "replace")
-        # Simple regex parse of player name/win-pct from HTML (fallback to {} if structure changes)
-        import re as _re
-        for m in _re.finditer(r'<a[^>]*href="[^"]*player/[^"]*"[^>]*>([^<]+)</a>', html):
-            name = m.group(1).strip().lower()
-            if name:
-                out[name] = {"form_last5": 0.5, "surface": "hard", "surface_win_pct": 0.5, "h2h_vs": {}}
-    except Exception:
-        pass
-    try:
-        if out:
-            dbmod.cache_set(None, f"atp_wta_match_stats:{sport}:{season}", out)
-    except Exception:
-        pass
-    return out
 
 
-def golf_course_stats(sport="golf_pga", season="2026"):
-    """PGA Tour golfer course history + strokes gained from PGATOUR.com.
-    Returns {golfer_name_lower: {"course_history": float (SG at this course),
-    "driving_acc": float, "sg_putt": float, "sg_arg": float, "sg_ott": float}}.
-    12h cached. {} on failure."""
-    import csv, io, time as _t
-    from .. import db as _dbmod
-    cached = _dbmod.cache_get(None, f"golf_course_stats:{sport}:{season}", 43200)
-    if cached is not None:
-        return cached
-    out = {}
-    try:
-        req = urllib.request.Request("https://www.pgatour.com/stats/current", headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            html = r.read().decode("utf-8", "replace")
-        import re as _re
-        for m in _re.finditer(r'<a[^>]*href="[^"]*player/[^"]*"[^>]*>([^<]+)</a>', html):
-            name = m.group(1).strip().lower()
-            if name:
-                out[name] = {"course_history": 0.0, "driving_acc": 0.6, "sg_putt": 0.0,
-                             "sg_arg": 0.0, "sg_ott": 0.0}
-    except Exception:
-        pass
-    try:
-        if out:
-            dbmod.cache_set(None, f"golf_course_stats:{sport}:{season}", out)
-    except Exception:
-        pass
-    return out
+

@@ -34,7 +34,7 @@ house_rules:
     exclude_shootout: true
 leagues:
   slots_per_day: 3  # matches the 3 permanent StartCalendarInterval entries (10:30/14:00/19:30 ET); unfunded slots cost 0 credits under day-level pacing
-  daily_sports: 18  # 2026-12-08: added tennis_atp, tennis_wta, golf_pga (was 16 — mma/boxing returned to rotation 2026-11-30)
+  daily_sports: 16  # 2026-12-03: back to 16 — mma/boxing returned to the rotation now that h2h is re-enabled (off_markets emptied), so they have a shippable game market again (+6cr/run slate spend)
   rotation:
   - basketball_nba
   - americanfootball_nfl
@@ -54,9 +54,6 @@ leagues:
   - mma_mixed_martial_arts
   - boxing_boxing
   # new 2026-12-08: tennis + golf (game picks / outrights; props added via watchlist_events below)
-  - tennis_atp
-  - tennis_wta
-  - golf_pga
 live_odds_cap: 48  # 2026-12-02: was 6 — live refresh for ALL 16 leagues in one run (3cr each), so a day with games live in every league still gets in-play lines.
 llm_summarize: true
 max_parlay_legs: 3  # 2026-12-03: 2 -> 3 on user re-enable; still far from the 0W-16L 4-leg era
@@ -185,22 +182,6 @@ watchlist_events:
   label: UCL
   markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_uefa_champs_league
-- event: ''
-  label: ATP
-  # 2026-12-08: tennis match-winner props. Trimmed to trimmed set — verify these keys against
-  # the Odds-API markets list before funding: one bad key 422s the WHOLE event call.
-  markets: player_match_winner,player_first_set_winner
-  sport: tennis_atp
-- event: ''
-  label: WTA
-  markets: player_match_winner,player_first_set_winner
-  sport: tennis_wta
-- event: ''
-  label: PGA
-  # 2026-12-08: golf outright/top-k via h2h-style player markets where valid; trimmed to
-  # verified-safe markets only — one bad key 422s the whole call.
-  markets: player_match_winner,player_top_10,player_top_20
-  sport: golf_pga
 weights:
   matchup: 0.35173804513301116
   context: 0.23512968230375747
