@@ -3,6 +3,7 @@ import urllib.parse
 import urllib.request
 
 from ..secrets import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+from .compliance import compliance_gate
 
 API = "https://api.telegram.org/bot{token}/sendMessage"
 # Telegram message limit is 4096 chars; stay under to be safe.
@@ -160,8 +161,10 @@ def digest(picks: list[dict]) -> bool:
         if s != _last_sport:
             parts.append(f"\n== {s} ==")
             _last_sport = s
-        parts.append(fmt_pick(p))
-    return push("StatScout picks", "\n\n".join(parts))
+    _text, _blocked, _reasons = compliance_gate("\n\n".join(parts))
+    if _blocked:
+        return False
+    return push("StatScout picks", _text)
 
 
 def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
@@ -187,7 +190,10 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
         if note:
             lines.append(f"   {note}")
         lines.append("")
-    return push("StatScout Player Props", "\n".join(lines))
+    _text, _blocked, _reasons = compliance_gate("\n".join(lines))
+    if _blocked:
+        return False
+    return push("StatScout Player Props", _text)
 
 
 def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
@@ -214,7 +220,10 @@ def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
             teased = ln + 6 if ln > 0 else ln - 6
             lines.append(f"   {c['side']} {teased:+.1f} @{(c.get('best_price') or c['price']):+.0f} [{c.get('event_label') or ''}]")
         lines.append("")
-    return push("StatScout Parlays", "\n".join(lines))
+    _text, _blocked, _reasons = compliance_gate("\n".join(lines))
+    if _blocked:
+        return False
+    return push("StatScout Parlays", _text)
 
 
 def _api(method: str, **params):

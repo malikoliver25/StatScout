@@ -10,6 +10,20 @@ def american_to_decimal(price: float) -> float:
         return 2.0  # pick'em = even money
     return 1 + 100 / abs(price)
 
+
+def decimal_to_american(decimal: float) -> float:
+    """Convert decimal odds back to American odds (rounded to nearest 5)."""
+    try:
+        d = float(decimal)
+    except (TypeError, ValueError):
+        return 0.0
+    if d <= 1.0:
+        return 0.0
+    if d >= 2.0:
+        return round((d - 1) * 100 / 5) * 5
+    return round(-100 / (d - 1) / 5) * 5
+
+
 def decimal_to_implied(decimal: float) -> float:
     return 1.0 / decimal
 

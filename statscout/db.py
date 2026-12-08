@@ -106,6 +106,27 @@ CREATE INDEX IF NOT EXISTS idx_picks_version ON picks(model_version);
 CREATE INDEX IF NOT EXISTS idx_picks_dedup ON picks(event_id, market, outcome, ts);
 CREATE INDEX IF NOT EXISTS idx_credit_ts ON credit_log(ts);
 CREATE INDEX IF NOT EXISTS idx_credit_day ON credit_log(day);
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    sport TEXT NOT NULL,
+    market TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    event_label TEXT,
+    alert_type TEXT NOT NULL,   -- line_move | price_move | disagreement | opening_vs_close | watchlist_hit
+    side TEXT NOT NULL,
+    point REAL,
+    price REAL,
+    prev_price REAL,
+    prev_point REAL,
+    move_bps REAL,
+    sportsbook TEXT,
+    sent INTEGER DEFAULT 0,
+    ts_sent REAL
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(ts);
+CREATE INDEX IF NOT EXISTS idx_alerts_unsent ON alerts(sent, ts);
+CREATE INDEX IF NOT EXISTS idx_alerts_event ON alerts(event_id, market, side, ts);
 """
 
 
@@ -133,6 +154,7 @@ def prune(db, days=7):
         """, (cutoff, cutoff))
         db.execute("DELETE FROM seen_news WHERE ts < ?", (cutoff,))
         db.execute("DELETE FROM fetch_cache WHERE ts < ?", (cutoff,))  # persisted fetch caches ride the same 7-day prune
+        db.execute("DELETE FROM alerts WHERE ts < ?", (cutoff,))  # alerts ride the same 7-day prune
         meta_set(db, "pruned_day", today)
         db.commit()
         # bound WAL growth: between daily prunes the -wal file can grow to tens of MB; a
@@ -245,6 +267,40 @@ def mark_news(db, h, league, headline, ts=None):
     db.execute(
         "INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (h, ts or time.time(), league, headline)
     )
+def log_alert(db, sport, market, event_id, alert_type, side, point=None, price=None,
+              prev_price=None, prev_point=None, move_bps=None, sportsbook=None,
+              event_label=None, ts=None):
+    """Record an alert (line move / price move / disagreement / opening_vs_close / watchlist_hit).
+    Returns the new row id. Dedupes identical (event_id, market, side, alert_type) within 24h."""
+    if db is None:
+        return None
+    try:
+        existing = db.execute(
+            "SELECT id FROM alerts WHERE event_id=? AND market=? AND side=? AND alert_type=? "
+            "AND ts > ? ORDER BY ts DESC LIMIT 1",
+            (event_id, market, side, alert_type, (ts or time.time()) - 86400)).fetchone()
+        if existing:
+            return existing["id"]
+    except Exception:
+        pass
+    cur = db.execute(
+        "INSERT INTO alerts (ts, sport, market, event_id, event_label, alert_type, side, "
+        "point, price, prev_price, prev_point, move_bps, sportsbook, sent, ts_sent) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,NULL)",
+        (ts or time.time(), sport, market, event_id, event_label, alert_type, side, point,
+         price, prev_price, prev_point, move_bps, sportsbook))
+    db.commit()
+    return cur.lastrowid
+
+
+def get_unsent_alerts(db, limit=50):
+    return db.execute(
+        "SELECT * FROM alerts WHERE sent=0 ORDER BY ts ASC LIMIT ?", (limit,)).fetchall()
+
+
+def mark_alert_sent(db, alert_id, ts=None):
+    db.execute("UPDATE alerts SET sent=1, ts_sent=? WHERE id=?", (ts or time.time(), alert_id))
+    db.commit()
 
 def latest_snapshot(db, event_id, market, outcome):
     return db.execute(

@@ -1414,6 +1414,12 @@ def run(cfg, notify=True):
             elif sport in ("basketball_nba",):
                 ctx["nba_team_advanced"] = _la.nba_team_advanced()
                 ctx["nba_clutch"] = _la.nba_clutch_team()  # 2026-12-05: stats.nba.com clutch net/off/def per team
+                # NEW signal: NBA referee crew totals (NBAstuffer RefWatch free scrape)
+                try:
+                    from statscout.fetch import nba_referee as _nba_ref
+                    ctx["nba_referee_crew"] = _nba_ref.nba_referee_crew_totals(db)
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed nba referee: {type(e).__name__}", file=_sys.stderr)
             elif sport == "basketball_wnba":
                 ctx["nba_team_advanced"] = _la.wnba_team_advanced()
             elif sport == "basketball_ncaab":
@@ -1435,9 +1441,14 @@ def run(cfg, notify=True):
                     ctx["nfl_snap_counts"] = _la.nfl_snap_counts(2026)
                 except Exception as e:
                     import sys as _sys; print(f"WARN swallowed nfl_snap_counts: {type(e).__name__}", file=_sys.stderr)
-            elif sport == "baseball_mlb":
                 ctx["savant_run_value"] = _la.savant_run_value()
                 ctx["savant_arsenal"] = _la.savant_pitch_arsenal()
+                # NEW signal: MLB park factor (Signal Labs free CSV) + wind-blowing-out nudge
+                try:
+                    from statscout.fetch import park_factors as _pf
+                    ctx["mlb_park_factors"] = _pf.mlb_park_factors(db)
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed park factors: {type(e).__name__}", file=_sys.stderr)
             elif sport == "icehockey_nhl":
                 ctx["nst_team"] = _la.nst_team_table()
                 # 2026-12-05: NHL EDGE puck-tracking top-10 leaderboards (free, no key) — shot/skating
@@ -1755,6 +1766,14 @@ def run(cfg, notify=True):
                                 g["referee"] = _ref["name"]
                     except Exception as e:
                         import sys as _sys; print(f"WARN swallowed officials: {type(e).__name__}", file=_sys.stderr)
+
+                # NEW signal: NBA referee crew totals — attach per event from ctx cache
+                if sport == "basketball_nba":
+                    _ref_ctx = ctx.get("nba_referee_crew") or {}
+                    _ek = str(ev.get("id") or "")
+                    if _ek in _ref_ctx:
+                        g["referee_crew_totals"] = _ref_ctx[_ek]
+
                 # attach ESPN advanced pace per team so the prop pace signal fires on slate events too
                 _adv_sp = team_adv.get(sport) or {}
                 for t in slate_teams:
@@ -2460,6 +2479,43 @@ def run(cfg, notify=True):
                     live_spent += 3
             except Exception as e:
                 failures.append(_redact(f"live odds {sport}: {e}"))
+    # Phase 3: market-movers / disagreement scanner + alert persistence
+    # Compare each candidate's opening vs latest snapshot price; log an alert per side
+    # whose line moves >= move_bps_min (default 40c) so the alert pipeline can gate volume.
+    _move_bps_min = float(cfg.get("market_mover_bps_min", 40))  # 40c default; tuned per league
+    _mover_alerts = 0
+    try:
+        for c in cands:
+            if not c.get("event_id"):
+                continue
+            mkt = c.get("market", "h2h")
+            side = c.get("side")
+            price = c.get("price")
+            if price is None or not side:
+                continue
+            try:
+                open_snap = dbmod.opening_snapshot(db, c["event_id"], mkt, side)
+                if not open_snap:
+                    continue
+                open_price = open_snap["price"]
+                if open_price is None or open_price == 0:
+                    continue
+                move_bps = abs(om.breakeven_pct(price) - om.breakeven_pct(open_price)) * 10000.0
+                if move_bps >= _move_bps_min:
+                    dbmod.log_alert(
+                        db, c.get("sport", ""), mkt, c["event_id"], "line_move",
+                        side, point=c.get("point"), price=price,
+                        prev_price=open_price, prev_point=open_snap.get("point"),
+                        move_bps=round(move_bps, 1), sportsbook=c.get("book"),
+                        event_label=c.get("event_label"),
+                    )
+                    _mover_alerts += 1
+            except Exception:
+                continue
+        if _mover_alerts:
+            failures.append(f"market movers: {_mover_alerts} line-move alerts logged")
+    except Exception as e:
+        failures.append(_redact(f"market mover scanner: {e}"))
     # Key number analysis on main picks
     key_picks = picks_mod.key_number_picks(cands, cands[0].get("sport", "") if cands else "", n=5) if cands else []
     for c in key_picks:
@@ -3608,6 +3664,20 @@ def run(cfg, notify=True):
     if notify and quota_out:
         telegram.push("StatScout: Odds API quota exhausted", f"As of {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}: all {len(odds_api._KEYS)} keys at x-requests-remaining=0 (pool remaining={remaining}) — no picks this run (no fallback lines by design). Resets 1st of the month; add another ODDS_API_KEYS entry for headroom.", priority=5, tags="warning")
     if notify:
+        # Phase 3: drain unsent line-move / disagreement alerts to Telegram before the digest
+        try:
+            _al = dbmod.get_unsent_alerts(db, limit=25)
+            if _al:
+                lines = []
+                for a in _al:
+                    lines.append(f"[{a['sport']}] {a['alert_type']} {a['side']} {a['price']:+.0f} (was {a['prev_price'] if a['prev_price'] is not None else '?'}) {a['move_bps']:+.1f}bps — {a['event_label'] or a['event_id'][:8]}")
+                if telegram.push("StatScout market movers", "\n".join(lines), priority=4, tags="chart"):
+                    for a in _al:
+                        dbmod.mark_alert_sent(db, a["id"])
+                else:
+                    failures.append("alert drain: telegram push failed")
+        except Exception as e:
+            failures.append(_redact(f"alert drain: {e}"))
         if not telegram.digest(final):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes):

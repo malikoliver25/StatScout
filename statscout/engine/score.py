@@ -896,7 +896,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         opp_rec = (game.get("standings") or {}).get(nxt, {})
         if opp_rec.get("win_pct", 0.5) >= 0.60:
             ctx_score -= 0.04
-
     # 2026-12-05: letdown spot — team won its last game by >=14 (emotional high): starters may
     # coast, cover suffers. Small penalty on the side. NFL/NCAAF only.
     if game.get("letdown") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
@@ -1004,9 +1003,25 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _fat = min(1.0, max(0.0, (_rip - 4.0) / 4.0) * 0.7 + min(1.0, max(0.0, (_rapp - 3) / 2.0)) * 0.3)
             if _fat >= 0.5:
                 ctx_score -= 0.06 * _fat  # tired pen -> under lean on this side's total contribution
-    s["context"] = max(0.0, min(1.0, ctx_score))
 
-    # category 3 roster/news: weighted injuries + <6h news flags (gap fix 3)
+    # NEW signal: MLB park factor — hitter-friendly parks (Coors 1.10+) lean Over,
+    # pitcher-friendly parks lean Under. Factor from Signal Labs free CSV, keyed by ESPN abbr.
+    if sport == "baseball_mlb" and game.get("market_key") in ("totals", "team_totals", None):
+        _pf_map = (ctx or {}).get("mlb_park_factors") or {}
+        _side_team_pf = str(game.get("side_team") or "")
+        _home = str(game.get("home_team") or "")
+        _away = str(game.get("away_team") or "")
+        _park_f = _pf_map.get(_abbr(_home)) if _side_team_pf == _home else (_pf_map.get(_abbr(_away)) if _side_team_pf == _away else None)
+        if _park_f is not None:
+            # factor 1.10 -> +0.04, 0.90 -> -0.04 (scale: (factor-1)*0.4)
+            ctx_score += 0.04 * max(-1.0, min(1.0, (_park_f - 1.0) / 0.5))
+    # NEW signal: wind blowing out at an outdoor MLB stadium -> Out.
+    if sport == "baseball_mlb" and game.get("market_key") in ("totals", "team_totals", None):
+        _wind_dir = wx.get("wind_dir")
+        if isinstance(_wind_dir, (int, float)) and _wind_dir is not None:
+            # degrees: 180 = blowing straight out (toward center field) roughly; Out if 135-225
+            if 135 <= _wind_dir <= 225 and (_wind or 0) >= 8:
+                ctx_score -= 0.05  # out wind -> under lean
     ev_teams = str(game.get("teams", ""))
     side_team = str(game.get("side_team", ""))
     all_flags = ctx.get("injury_flags", [])
@@ -1412,15 +1427,21 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     # spread/total public ticket % RLM: fade the side >70% of public is on when the
     # line has moved away from it (sharp money on the other side)
     if public_pct_map:
-        ep = public_pct_map.get(game.get("event_id")) or {}
         mkt = game.get("market", "h2h")
         pp = None
         if mkt in ("spreads", "team_totals") and isinstance(ep.get("spread"), dict):
             pp = ep["spread"].get("dog" if (game.get("side_role") == "away" or "under" in str(game.get("side_team","")).lower()) else "fav")
         elif "total" in mkt and isinstance(ep.get("total"), dict):
             pp = ep["total"].get("over" if "over" in str(game.get("side_team","") or game.get("side","")).lower() else "under")
-        if pp is not None and open_point is not None and latest_point is not None:
-            move = latest_point - open_point  # spread: negative fav move = toward fav; total: up = toward over
+        if pp is not None:
+            _tm = (ep.get("spread") or ep.get("total") or {}).get((game.get("side_role") or "").lower() + "_money")
+            if _tm is not None:
+                if pp > 0.70 and _tm < 0.50:
+                    score -= 0.08
+                elif pp < 0.30 and _tm > 0.50:
+                    score += 0.08
+                elif pp > 0.70 and _tm > 0.50:
+                    score += 0.04
             if mkt in ("spreads", "team_totals"):
                 helps = -move if game.get("side_role") == "home" else move
             else:
@@ -1653,19 +1674,19 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")
             side_game["prop_player"] = side.get("prop_player")
             side_game["prop_side"] = side.get("prop_side")
-            side_game["point"] = side.get("point")
+            side_game["tz_shift"] = game.get("tz_shift") or game.get(f"tz_shift_{side.get('side_role', '')}_team")
+            _role_suffix = f"{side.get('side_role', '')}_team"
+            side_game["density"] = game.get(f"density_{_role_suffix}") or game.get("density")
+            _opp_role = "away_team" if side.get("side_role") == "home" else "home_team"
+            side_game["opp_density"] = game.get(f"density_{_opp_role}") or game.get("density")
+            side_game["travel_miles"] = game.get(f"travel_miles_{_role_suffix}") or game.get("travel_miles")
+            for _gk in ("early_window", "primetime", "short_week", "marquee_game", "game_hour_et"):
+                side_game[_gk] = game.get(_gk)
             side_game["market_key"] = side.get("market")
             side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
             side_game["standings"] = game.get("standings") or {}
             side_game["rating_name_map"] = game.get("rating_name_map")
             side_game["rating_scale"] = game.get("rating_scale", "")
-            side_game["slate_teams"] = game.get("slate_teams") or []
-            side_game["team_history"] = game.get("team_history") or {}
-            side_game["venue_id"] = game.get("venue_id")  # 2026-12-04: stadium-H2H nudge keys on this
-            side_game["surface_grass"] = game.get("surface_grass")
-            side_game["tz_shift"] = game.get("tz_shift") or game.get(f"tz_shift_{side.get('side_role', '')}_team")
-            for _gk in ("early_window", "primetime", "short_week", "marquee_game", "game_hour_et"):
-                side_game[_gk] = game.get(_gk)
             for _t in [t for t in str(game.get("teams", "")).split(" vs ") if t]:
                 if game.get(f"fourth_down_{_t}") is not None:
                     side_game[f"fourth_down_{_t}"] = game[f"fourth_down_{_t}"]
@@ -2007,6 +2028,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"), "live": bool(ev.get("live")) or bool(side.get("live")),
                 "model_prob": mp, "win_prob": _win_prob, "_has_rdiff": _rdiff is not None, "implied": implied, "implied_raw": cand_raw, "edge": e,
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
+                "model_no_vig": mp, "market_no_vig": implied,
+                "fair_line": om.decimal_to_american(1.0 / max(mp, 1e-6)) if 0.0 < mp < 1.0 else None,
+                "ev_gap": e,
                 "single_book_fallback": bool(ev.get("single_book_fallback")),
                 "category_scores": scores,
                 "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"), "_side_form": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("last10_win_pct"), "_side_streak": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("streak"),
