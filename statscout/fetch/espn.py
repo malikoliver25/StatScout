@@ -27,6 +27,11 @@ SPORT_MAP = {
     "soccer_france_ligue_one": ("soccer", "fra.1"),
     "soccer_usa_mls": ("soccer", "usa.1"),
     "soccer_uefa_champs_league": ("soccer", "uefa.champions"),
+    # tennis - ESPN covers ATP and WTA
+    "tennis_atp": ("tennis", "atp"),
+    "tennis_wta": ("tennis", "wta"),
+    # golf - ESPN covers PGA Tour
+    "golf_pga": ("golf", "pga"),
 }
 
 
