@@ -19,11 +19,27 @@ def clv_delta(entry_price: float, close_price: float, market: str,
     return float(entry_price) - float(close_price)
 
 
+def not_paper(db, table: str = "picks") -> str:
+    """SQL predicate ' AND paper=0' when `table` has the paper column (real DBs post-2026-12-08
+    migrate); empty string on minimal test schemas that lack it — those fixtures never
+    insert paper rows, so no filter is needed there. Column presence is cached per table
+    (keyed by id(db) so a fresh in-memory test DB is re-checked) — this sits on the hot path."""
+    key = (id(db), table)
+    hit = _PAPER_COLS.get(key)
+    if hit is None:
+        hit = "paper" in {r[1] for r in db.execute(f"PRAGMA table_info({table})").fetchall()}
+        _PAPER_COLS[key] = hit
+    return " AND paper=0" if hit else ""
+
+
+_PAPER_COLS: dict = {}
+
+
 def rolling_clv(db, limit=500) -> dict:
     """CLV% overall plus per-market avg_delta (spreads/totals in points, h2h in cents —
     different scales, so never blend them into one avg)."""
     rows = db.execute(
-        "SELECT clv_delta, clv_excluded, market FROM picks WHERE clv_delta IS NOT NULL AND clv_excluded=0 ORDER BY ts DESC LIMIT ?",
+        "SELECT clv_delta, clv_excluded, market FROM picks WHERE clv_delta IS NOT NULL AND clv_excluded=0" + not_paper(db, "picks") + " ORDER BY ts DESC LIMIT ?",
         (limit,),
     ).fetchall()
     if not rows:
@@ -41,14 +57,14 @@ def rolling_clv(db, limit=500) -> dict:
     for m, ds in by_mkt.items():
         mu = sum(ds) / len(ds)
         per_market[m] = {"n": len(ds), "avg_delta": mu, "vol": (sum((d - mu) ** 2 for d in ds) / len(ds)) ** 0.5}
-    n_excluded = db.execute("SELECT COUNT(*) c FROM picks WHERE clv_excluded=1").fetchone()["c"]
+    n_excluded = db.execute("SELECT COUNT(*) c FROM picks WHERE clv_excluded=1" + not_paper(db, "picks")).fetchone()["c"]
     return {"n": n, "clv_pct": be / n, "avg_delta": mean, "volatility": var ** 0.5, "n_excluded": n_excluded, "by_market": per_market}
 
 
 def per_sport_clv(db) -> dict:
     """CLV stats keyed by sport (was misnamed per_league but keyed by market)."""
     rows = db.execute(
-        "SELECT p.sport, p.market, p.clv_delta FROM picks p WHERE p.clv_delta IS NOT NULL AND p.clv_excluded=0"
+        "SELECT p.sport, p.market, p.clv_delta FROM picks p WHERE p.clv_delta IS NOT NULL AND p.clv_excluded=0" + not_paper(db, "picks")
     ).fetchall()
     from collections import defaultdict
     by = defaultdict(list)
@@ -67,7 +83,7 @@ def per_team_clv(db, min_n=5) -> dict:
     {team: {"n", "clv_pct", "avg_delta", "vol"}} sorted worst-first."""
     rows = db.execute(
         "SELECT outcome, clv_delta FROM picks WHERE clv_delta IS NOT NULL AND clv_excluded=0 "
-        "AND market IN ('h2h','spreads','totals')"
+        "AND market IN ('h2h','spreads','totals')" + not_paper(db, "picks")
     ).fetchall()
     from collections import defaultdict
     by = defaultdict(list)

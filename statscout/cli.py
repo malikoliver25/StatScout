@@ -11,7 +11,7 @@ from .notify import telegram
 
 def main():
     ap = argparse.ArgumentParser(prog="statscout")
-    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "backtest", "compare-models", "tune-weights", "backfill-model-version", "backfill-sport", "grade", "verify"])
+    ap.add_argument("cmd", choices=["run", "ledger", "teaser", "roundrobin", "took", "selftest", "health", "backtest", "compare-models", "tune-weights", "backfill-model-version", "backfill-sport", "grade", "verify", "paper"])
     ap.add_argument("--config", default=None)  # None -> load_config anchors to the repo-root config.yaml
     ap.add_argument("--legs", default="")  # comma-separated spreads for teaser/roundrobin
     ap.add_argument("--k", type=int, default=2)
@@ -183,10 +183,30 @@ def main():
         g = calibrate.grade_unsettled_picks(db, cfg)
         pg = calibrate.grade_prop_picks(db)
         dbmod.commit(db)
-        open_picks = db.execute("SELECT COUNT(*) c FROM picks WHERE result IS NULL").fetchone()["c"]
-        open_props = db.execute("SELECT COUNT(*) c FROM prop_picks WHERE result IS NULL").fetchone()["c"]
+        open_picks = db.execute("SELECT COUNT(*) c FROM picks WHERE result IS NULL" + clv_mod.not_paper(db, "picks")).fetchone()["c"]
+        open_props = db.execute("SELECT COUNT(*) c FROM prop_picks WHERE result IS NULL" + clv_mod.not_paper(db, "prop_picks")).fetchone()["c"]
         print(f"picks: graded={g['graded']} skipped={g['skipped']} errors={g['errors']} | still open={open_picks}")
         print(f"props: graded={pg['graded']} skipped={pg['skipped']} errors={pg['errors']} | still open={open_props}")
+    elif args.cmd == "paper":
+        # Kill-list shadow ledger: paper=1 rows are graded like real picks but excluded from
+        # calibration/CLV/bankroll. This is how a killed market "proves positive" — query here.
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        def _paper(table):
+            has = clv_mod.not_paper(db, table)
+            if not has:
+                print(f"{table}: no paper column — run migrate first"); return
+            q = f"SELECT sport, market, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w, SUM(CASE WHEN result='loss' THEN 1 ELSE 0 END) l, ROUND(SUM(units),2) units, ROUND(AVG(edge),3) avg_edge FROM {table} WHERE paper=1 AND result IS NOT NULL"
+            if table == "picks":
+                q += " AND market != 'parlay'"
+            q += " GROUP BY sport, market ORDER BY units"
+            rows = db.execute(q).fetchall()
+            if not rows:
+                print(f"{table}: no graded paper rows yet"); return
+            for r in rows:
+                print(f"{table} {r['sport']} {r['market']}: n={r['n']} {r['w']}W-{r['l']}L units={r['units']:+.2f} avg_edge={r['avg_edge']}")
+        _paper("picks")
+        _paper("prop_picks")
 
 
 if __name__ == "__main__":

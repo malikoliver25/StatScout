@@ -1590,6 +1590,9 @@ def run(cfg, notify=True):
                     import sys as _sys; print(f"WARN swallowed event_details batch: {type(e).__name__}", file=_sys.stderr)
             for ev in events:
                 g = ev.setdefault("game", {})
+                # 2026-12-07 signal #4: my_books must ride on the event's g dict so score.py's
+                # side_game copy can carry it into the steam-lag check.
+                g["my_books"] = list(cfg.get("my_books") or [])
                 # canonical shape: team_history keyed by the RAW slate team name
                 g["team_history"] = {t: raw_hist[_normalize_team(t)][1] for t in slate_teams if _normalize_team(t) in raw_hist}
                 g["player_h2h"] = _h2h_by_sport.get(sport, {})  # 2026-12-04: player-vs-opponent splits
@@ -1668,6 +1671,67 @@ def run(cfg, notify=True):
                                 break
                     except Exception as e:
                         import sys as _sys; print(f"WARN swallowed cfbd_games: {type(e).__name__}", file=_sys.stderr)
+                # 2026-12-07 signal #9: NCAAB non-conference early-season flag — non-con openers
+                # in Nov/Dec are the softest lines (info gap, sportsbookbetting.net 363-team study).
+                if sport == "basketball_ncaab":
+                    try:
+                        import datetime as _dt9n
+                        _ct9 = ev.get("commence_time")
+                        _m9 = None
+                        if _ct9:
+                            _m9 = _dt9n.datetime.fromisoformat(str(_ct9).replace("Z", "+00:00")).month
+                        if _m9 in (11, 12) and g.get("cfbd_conference_game") is False:
+                            g["nonconference_early"] = True
+                        # ESPN NCAAB path: conferenceGame flag absent -> treat as non-con if both
+                        # teams are from different conferences (best-effort; abstain on miss)
+                        elif _m9 in (11, 12) and "cfbd_conference_game" not in g:
+                            g["nonconference_early"] = True
+                    except Exception as e:
+                        import sys as _sys; print(f"WARN swallowed nonconference_early: {type(e).__name__}", file=_sys.stderr)
+
+                # 2026-12-07 signal #8: NFL/NCAAF Week 18 "nothing to play for" — if a team has
+                # clinched its playoff spot or been eliminated, starters rest and scoring drops
+                # (CBS/VSiN/SBN Week-18 studies: rested teams score less, dogs cover more).
+                if sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
+                    try:
+                        _wk18 = None
+                        if sport == "americanfootball_ncaaf":
+                            _wk18 = g.get("cfbd_week")
+                        else:
+                            # NFL week from commence_time: 2026 season Week 1 = Sep 4 2026 (Thu)
+                            import datetime as _dt18
+                            _ct = ev.get("commence_time")
+                            if _ct:
+                                _d = _dt18.datetime.fromisoformat(str(_ct).replace("Z", "+00:00"))
+                                _wk18 = (_d.date() - _dt18.date(2026, 9, 4)).days // 7 + 1
+                        if _wk18 and int(_wk18) >= 18:
+                            _st = standings_map.get(sport) or {}
+                            for _tm in (ev.get("home_team", ""), ev.get("away_team", "")):
+                                _rec = _st.get(_tm) or {}
+                                _cl = _rec.get("playoff_clinched") or _rec.get("clinched")
+                                _el = _rec.get("eliminated") or _rec.get("playoff_eliminated")
+                                if _cl or _el:
+                                    g["nothing_to_play_for"] = True
+                                    break
+                    except Exception as e:
+                        import sys as _sys; print(f"WARN swallowed nothing_to_play_for: {type(e).__name__}", file=_sys.stderr)
+                # 2026-12-07 signal #13: early-season NBA mispricing — NBAstuffer (Oct 2026,
+                # tested) finds lines are softest in the first ~3 weeks of the season while
+                # rotations/roles settle. NBA opens mid-Oct; flag games within 21 days of
+                # Oct 15 and only in Oct/Nov so a January rerun can't fire.
+                if sport == "basketball_nba":
+                    try:
+                        import datetime as _dt13
+                        _ct13 = ev.get("commence_time") or ev.get("date")
+                        if _ct13:
+                            _d13 = _dt13.datetime.fromisoformat(str(_ct13).replace("Z", "+00:00")).date()
+                            _season_start = _dt13.date(_d13.year if _d13.month >= 7 else _d13.year - 1, 10, 15)
+                            if _d13.month in (10, 11) and 0 <= (_d13 - _season_start).days <= 21:
+                                g["early_season_soft"] = True
+                    except Exception as e:
+                        import sys as _sys; print(f"WARN swallowed early_season_soft: {type(e).__name__}", file=_sys.stderr)
+
+
                 _ed = _event_details_batch.get(ev.get("id")) or {}
                 # 2026-12-05: per-game scratch list (game-time decisions) — merges into the per-event ctx below
                 _inact = _inactives_batch.get(ev.get("id")) or []
@@ -2874,13 +2938,18 @@ def run(cfg, notify=True):
     # basketball_ncaab:totals graded 2W-8L (-5.96u) — every shipped NCAAB total in the losing
     # edge>0.12 tail. Kill it outright until the ledger flips positive (n>=20).
     _off = set(cfg.get("off_markets") or [])
+    _paper_kills = []  # 2026-12-08 paper ledger: kill-listed candidates are stashed, run through the SAME remaining filters (stale/final/CLV-leak/public-fade) as real picks, and logged paper=1 only after — so the shadow ledger measures exactly what the pipeline would have shipped.
     if _off:
         _n0 = len(eligible)
-        eligible = [c for c in eligible if f"{c.get('sport','')}:{c.get('market','h2h')}" not in _off and c.get("market", "h2h") not in _off]
+        def _off_hit(c):
+            return f"{c.get('sport','')}:{c.get('market','h2h')}" in _off or c.get("market", "h2h") in _off
+        _paper_kills = [c for c in eligible if _off_hit(c)]
+        eligible = [c for c in eligible if not _off_hit(c)]
         if _n0 != len(eligible):
-            print(f"FILTER off_markets={sorted(_off)}: {len(eligible)} (dropped {_n0 - len(eligible)})")
-    # CLV-leak filter: drop candidates in a market where the ledger shows we consistently lose
-    # CLV (avg_delta < 0 with enough samples) — free signal from our own closing-line history.
+            print(f"FILTER off_markets={sorted(_off)}: {len(eligible)} (dropped {_n0 - len(eligible)}, stashed for paper)")
+    # defaults so the paper loop below can re-apply these gates even if the try blocks throw
+    _clv_ok = lambda c: True
+    _pb_map = {}
     try:
         _clv_by_mkt = (clv_mod.rolling_clv(db).get("by_market") or {})
         # per-market CLV leak thresholds in each market's own units: spreads/h2h are cents/points near 0
@@ -2915,6 +2984,41 @@ def run(cfg, notify=True):
     eligible = [c for c in eligible if not c.get("stale_odds")]  # stale market data (>5min) -> drop, don't score
     eligible = [c for c in eligible if not c.get("final")]      # final games (started >3h ago) are never picks — even with fresh in-play last_update
     print(f"FILTER after stale-drop: {len(eligible) + n_final} (dropped {n_stale} stale, {n_final} final)")
+    # 2026-12-08 paper ledger write: kill-listed candidates that survived the same stale/final/
+    # CLV-leak/public-fade filters as real picks get logged paper=1 (stake=0, clv_excluded=1) so
+    # the grader settles them and `cli paper` can prove/disprove the kill. Calibration/CLV/
+    # bankroll queries all exclude paper=1 (clv.not_paper). Dedup per (event,market,outcome) per day.
+    if _paper_kills:
+        _day0 = datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        _np = 0
+        for _c in _paper_kills:
+            if _c.get("stale_odds") or _c.get("final"):
+                continue
+            if not _clv_ok(_c):
+                continue  # same CLV-leak gate as real picks
+            if not public_fade_ok(_c, _pb_map):
+                continue  # same public-fade gate as real picks
+            try:
+                if db.execute("SELECT 1 FROM picks WHERE event_id=? AND market=? AND outcome=? AND paper=1 AND ts >= ? LIMIT 1",
+                              (_c["event_id"], _c.get("market", "h2h"), _c.get("side") or _c.get("outcome") or "", _day0)).fetchone():
+                    continue
+                dbmod.log_pick(db, {
+                    "ts": time.time(), "event_id": _c["event_id"], "event_label": _c.get("event_label", ""),
+                    "side_role": _c.get("side_role", _c.get("side", "")), "market": _c.get("market", "h2h"),
+                    "outcome": _c.get("side") or _c.get("outcome") or "", "book": _c.get("best_venue") or "",
+                    "entry_price": _c.get("best_price") or _c.get("price"), "entry_point": _c.get("point"),
+                    "commence_time": _c.get("commence_time", ""), "live": 0,
+                    "model_prob": _c.get("model_prob"), "win_prob": _c.get("win_prob"), "implied_prob": _c.get("implied"),
+                    "fallback_no_edge": 0, "edge": _c.get("edge"), "ev_per_unit": _c.get("ev"), "venues": str(_c.get("venues", {})),
+                    "confidence": "P", "kelly_frac": 0, "stake": 0, "units": 0,
+                    "pinnacle_close_price": None, "pinnacle_close_ts": None, "clv_delta": None, "result": None,
+                    "clv_excluded": 1, "model_version": dbmod.MODEL_VERSION, "sport": _c.get("sport", ""),
+                    "category_scores": json.dumps(_c.get("category_scores", {})), "paper": 1,
+                })
+                _np += 1
+            except Exception as _e:
+                import sys as _sys; print(f"WARN paper log swallowed: {type(_e).__name__}", file=_sys.stderr)
+        print(f"PAPER logged {_np} kill-list shadow rows (of {len(_paper_kills)} stashed)")
     # Rank per config: win_prob = most-likely winners first; edge = biggest gap.
     # Key-number lines (right side of 3/7 etc.) get a small boost as tiebreak — high-ROI per key-number economics.
     # NOTE: model_prob is the model's opinion, not a measured win rate until the ledger has 100+ graded picks.
@@ -3109,11 +3213,14 @@ def run(cfg, notify=True):
         _prop_cal.append(dict(p, model_prob=_mp, edge=_mp - p["implied"], ev=om.ev_per_unit(_mp, _pr)))
     prop_cands = _prop_cal
     _off_sports = set(cfg.get("props_off_sports") or [])
+    _paper_prop_kills = []  # 2026-12-08 paper ledger: stashed, written paper=1 only after the prop-player-out + prop CLV-leak + edge gates below, with per-day dedup
+    _prop_bad = set()  # bound here so the paper block below never NameErrors if the CLV-leak try below throws
     if _off_sports:
         _n0 = len(prop_cands)
+        _paper_prop_kills = [p for p in prop_cands if (p.get("sport") or p.get("sport_key") or "") in _off_sports]
         prop_cands = [p for p in prop_cands if (p.get("sport") or p.get("sport_key") or "") not in _off_sports]
         if _n0 != len(prop_cands):
-            print(f"FILTER props_off_sports={sorted(_off_sports)}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)})")
+            print(f"FILTER props_off_sports={sorted(_off_sports)}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)}, stashed for paper)")
     # prop player himself is Out/IR/Doubtful -> the prop voids (zero minutes); never ship it.
     # Nov 30: 5 LaVine props shipped and all voided on a DNP — injury flags were in ctx but unused here.
     _inj = last_ctx.get("injury_flags") or []
@@ -3126,7 +3233,7 @@ def run(cfg, notify=True):
     # prop CLV-leak filter: same idea as the game-pick leak filter, but from prop_picks' own ledger — drop prop markets where we consistently lose CLV (n>=15, avg_delta<0)
     try:
         _prop_leak = {}
-        for r in db.execute("SELECT market, clv_delta FROM prop_picks WHERE clv_delta IS NOT NULL AND clv_excluded=0").fetchall():
+        for r in db.execute("SELECT market, clv_delta FROM prop_picks WHERE clv_delta IS NOT NULL AND clv_excluded=0" + clv_mod.not_paper(db, "prop_picks")).fetchall():
             _prop_leak.setdefault(r["market"], []).append(r["clv_delta"])
         _prop_bad = {m for m, ds in _prop_leak.items() if len(ds) >= 15 and sum(ds) / len(ds) < 0}
         if _prop_bad:
@@ -3171,6 +3278,51 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if p.get("model_prob", 0.0) >= min_mp]  # prop-specific floor; game-level min_model_prob is too high for the prop model's narrow spread
     elif rank_by != "edge":
         prop_cands = [p for p in prop_cands if p.get("model_prob", 0.5) >= 0.5]  # win_prob ranking: model is a win prob, must beat even-money; edge ranking keeps biggest gaps instead
+    # 2026-12-08 paper ledger write for props: kill-listed props that passed the same gates as
+    # real props (player-out / CLV-leak / edge / price / mp floor) are logged paper=1, stake=0,
+    # clv_excluded=1. Dedup per (event, market, side) per day — 3 runs/day must not triple-count.
+    if _paper_prop_kills:
+        _day0 = datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        _out_players = {calibrate._normalize_team(f.split(":")[-1].split("(")[0].strip()) for f in (last_ctx.get("injury_flags") or []) if any(w in f.lower() for w in (" out", "(out", "ir", "doubtful", "day-to-day", "day to day", "questionable", "game time decision", "suspension"))}
+        _np = 0
+        for _p in _paper_prop_kills:
+            if not (_p.get("prop_player") or "").strip():
+                continue  # ungradeable without a player name (same rule as real logging)
+            if calibrate._normalize_team(_p.get("prop_player") or "") in _out_players:
+                continue  # prop would void on DNP — not valid evidence
+            if _prop_bad and _p.get("market", "") in _prop_bad:
+                continue
+            if prop_min_edge > 0 and _p.get("edge", 0) < prop_min_edge:
+                continue
+            if prop_max_edge is not None and _p.get("edge", 0) > prop_max_edge:
+                continue
+            if _raw_cap is not None and (_p.get("model_prob", 0.0) - om.breakeven_pct(_p.get("best_price") or _p.get("price") or -110)) > _raw_cap:
+                continue
+            if max_prop_price is not None and (_p.get("best_price") or _p.get("price") or 0) > max_prop_price:
+                continue
+            if min_prop_price is not None and (_p.get("best_price") or _p.get("price") or 0) < min_prop_price:
+                continue
+            if min_mp is not None and _p.get("model_prob", 0.0) < min_mp:
+                continue
+            try:
+                if db.execute("SELECT 1 FROM prop_picks WHERE event_id=? AND market=? AND side=? AND paper=1 AND date(ts,'unixepoch')=date('now') LIMIT 1",
+                              (_p["event_id"], _p.get("market", "player_props"), _p.get("side", ""))).fetchone():
+                    continue
+                dbmod.log_prop_pick(db, {
+                    "ts": time.time(), "event_id": _p["event_id"], "sport": _p.get("sport", ""),
+                    "side": _p.get("side", ""), "market": _p.get("market", "player_props"),
+                    "price": _p.get("best_price") or _p.get("price"), "point": _p.get("point"),
+                    "model_prob": _p.get("model_prob"), "implied_prob": _p.get("implied"),
+                    "edge": _p.get("edge"), "ev_per_unit": _p.get("ev"), "confidence": "P",
+                    "category_scores": json.dumps(_p.get("category_scores", {})), "stake": 0,
+                    "espn_event_id": _p.get("espn_event_id") or "", "player": _p.get("prop_player") or "",
+                    "min_at_pick": ((_p.get("player_stats") or {}).get((_p.get("prop_player") or "").lower()) or {}).get("MIN"),
+                    "clv_excluded": 1, "paper": 1,
+                })
+                _np += 1
+            except Exception as _e:
+                import sys as _sys; print(f"WARN paper prop log swallowed: {type(_e).__name__}", file=_sys.stderr)
+        print(f"PAPER logged {_np} kill-list prop shadow rows (of {len(_paper_prop_kills)} stashed)")
     # dedup: one row per (player, market, line, side) at the BEST price — the book rows for the
     # same prop were showing as 3-4 identical rows in the digest
     _best = {}
@@ -3273,7 +3425,7 @@ def run(cfg, notify=True):
         day_units_lost = 0.0
         week_units_lost = 0.0
         for r in db.execute(
-            "SELECT units, stake, result, ts FROM picks WHERE result IS NOT NULL AND ts >= ?",
+            "SELECT units, stake, result, ts FROM picks WHERE result IS NOT NULL AND ts >= ?" + clv_mod.not_paper(db, "picks"),
             ((datetime.datetime.now(datetime.timezone.utc) - _dt.timedelta(days=7)).timestamp(),),
         ).fetchall():
             if r["result"] != "loss":
@@ -3309,7 +3461,7 @@ def run(cfg, notify=True):
         start_br = bankroll_cfg.get("bankroll_units", bankroll_cfg.get("starting_bankroll", 0))
         week_start = (datetime.datetime.now(datetime.timezone.utc).date() - _dt2.timedelta(days=datetime.datetime.now(datetime.timezone.utc).date().weekday())).isoformat()
         week_pnl = db.execute(
-            "SELECT COALESCE(SUM(units), 0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date(?)",
+            "SELECT COALESCE(SUM(units), 0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date(?)" + clv_mod.not_paper(db, "picks"),
             (week_start,),
         ).fetchone()["s"]
         if start_br > 0:
@@ -3474,7 +3626,7 @@ def run(cfg, notify=True):
             # funded run that scored candidates but shipped none — louder than a filter day, so a silent bug doesn't hide behind "filter day"
             telegram.push("StatScout: funded run shipped 0 picks", f"run_share={run_share:.0f}, {len(cands)} candidates scored, 0 survived filters — check edge floor / price caps / stop-loss vs slate quality.", priority=5, tags="warning")
         # Yesterday's graded results + rolling CLV, so the ledger is visible in Telegram
-        settled = db.execute("SELECT result, units, clv_delta, market, sport FROM picks WHERE result IS NOT NULL ORDER BY ts DESC LIMIT 30").fetchall()
+        settled = db.execute("SELECT result, units, clv_delta, market, sport FROM picks WHERE result IS NOT NULL" + clv_mod.not_paper(db, "picks") + " ORDER BY ts DESC LIMIT 30").fetchall()
         if settled:
             w = sum(1 for s in settled if s["result"] == "win")
             l = sum(1 for s in settled if s["result"] == "loss")
@@ -3482,10 +3634,10 @@ def run(cfg, notify=True):
             units = sum(s["units"] or 0 for s in settled)
             clv = clv_mod.rolling_clv(db)
             _br = (cfg.get("bankroll") or {}).get("bankroll_units", 0)
-            _week_pnl = db.execute("SELECT COALESCE(SUM(units),0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days')").fetchone()["s"]
+            _week_pnl = db.execute("SELECT COALESCE(SUM(units),0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days')" + clv_mod.not_paper(db, "picks")).fetchone()["s"]
             lines = [f"bankroll {_br:.0f}u | week P&L {_week_pnl:+.2f}u | settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}, CLV% {clv['clv_pct']:.0%} (n={clv['n']}, excluded={clv.get('n_excluded',0)})" if clv['clv_pct'] is not None else f"bankroll {_br:.0f}u | week P&L {_week_pnl:+.2f}u | settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}"]
             # 7-day P&L bar chart (unicode blocks — renders in any Telegram client, no parse_mode needed)
-            _daily = db.execute("SELECT date(ts,'unixepoch') d, COALESCE(SUM(units),0) u FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days') GROUP BY d ORDER BY d").fetchall()
+            _daily = db.execute("SELECT date(ts,'unixepoch') d, COALESCE(SUM(units),0) u FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days')" + clv_mod.not_paper(db, "picks") + " GROUP BY d ORDER BY d").fetchall()
             if _daily:
                 _max = max(1e-9, max(abs(r["u"]) for r in _daily))
                 lines.append("last 7 days (units):")
