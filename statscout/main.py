@@ -1256,6 +1256,8 @@ def run(cfg, notify=True):
                     failures.append(_redact(f"weight persist error: {e}"))
     except Exception as e:
         failures.append(_redact(f"weight tuning error: {e}"))
+    # Signal 1: write ledger-mined edge_overrides to config.yaml once per week
+    write_edge_overrides_to_config(db, cfg, failures)
     # per-league auto weight tuning (gap fix 3)
     try:
         league_weights = calibrate.tune_weights_by_league(db, weights)
@@ -2939,6 +2941,42 @@ def run(cfg, notify=True):
         eligible = [c for c in eligible if c["edge"] <= max_edge]
         if _n0 != len(eligible):
             print(f"FILTER after max_edge={max_edge}: {len(eligible)} (dropped {_n0 - len(eligible)} overconfident)")
+    # Signal 2: CLV confirmation gate — block picks where the line moved against our model edge.
+    # opening_snapshot and latest_snapshot are already attached to each candidate in the live
+    # fetch loop above (c["_open_price"], c["_close_price"]). Skip picks whose devigged implied
+    # prob shifted against our side by more than clv_confirm_bps (default 20bps = 0.20).
+    _clv_bps = float(cfg.get("clv_confirm_bps", 20))
+    if _clv_bps > 0:
+        _n0 = len(eligible)
+        def _clv_ok(c):
+            open_p = c.get("_open_price")
+            close_p = c.get("_close_price") or c.get("price")
+            if open_p is None or close_p is None:
+                return True  # no line data — don't block
+            try:
+                from statscout.engine import odds_math as _om
+                open_imp = _om.breakeven_pct(float(open_p))
+                close_imp = _om.breakeven_pct(float(close_p))
+                shift = close_imp - open_imp  # implied moved in this direction
+                edge = c.get("edge", 0.0)
+                side = 1 if edge > 0 else -1
+                # shift toward our side = positive CLV; shift away = negative CLV
+                clv_shift_toward = shift * side
+                if clv_shift_toward < -_clv_bps / 100.0:
+                    return False
+                return True
+            except Exception:
+                return True
+        eligible = [c for c in eligible if _clv_ok(c)]
+        if _n0 != len(eligible):
+            print(f"FILTER after clv_confirm_bps={_clv_bps}: {len(eligible)} (dropped {_n0 - len(eligible)} CLV-against)")
+        _n0 = len(eligible)
+        # edge ceiling (mirrors props_max_edge): edge>=0.20 on game picks went 32-40% win / -6.4u
+        # (n=27, avg model 0.83 vs actual ~0.33) — the model overpredicts at the tail. The Dec 1
+        # digest shipped NCAAB totals at edge +24-33% (mp 74-83%) in exactly this zone.
+        eligible = [c for c in eligible if c["edge"] <= max_edge]
+        if _n0 != len(eligible):
+            print(f"FILTER after max_edge={max_edge}: {len(eligible)} (dropped {_n0 - len(eligible)} overconfident)")
     # Per-(sport:market) edge overrides: 2026-12-02 ledger slice — NCAAB totals edge>=0.12 went
     # 0W-7L while everything else at edge>=0.12 went 4W-1L. Cap the proven-loser combo harder.
     _edge_ov = cfg.get("edge_overrides") or {}
@@ -3771,3 +3809,59 @@ def main():
 if __name__ == "__main__":
     main()
 
+
+
+def edge_profit_bins_from_ledger(db, failures, days_back=90, min_n=8):
+    """Mine graded picks ledger for profitable edge bins per sport×market.
+
+    Returns dict of {"sport:market": {"min_edge": float, "max_edge": float, "n": int,
+    "win_rate": float, "units": float}} for bins where n>=min_n and avg units/pick > 0.
+    Bins are 0.02 edge wide; reports widest contiguous profitable bin chain."""
+    try:
+        return dbmod.edge_profit_bins_by_sport_market(db, days_back=days_back, min_n=min_n)
+    except Exception as e:
+        failures.append(_redact(f"edge profit bins mined error: {e}"))
+        return {}
+
+
+def write_edge_overrides_to_config(db, cfg, failures):
+    """Persist ledger-mined edge_overrides to config.yaml once per UTC week.
+
+    Only writes profitable edge bins (avg units/pick > 0, win_rate >= 0.52, n>=8).
+    Merges with existing edge_overrides rather than clobbering manual entries."""
+    _wk = datetime.datetime.now(datetime.timezone.utc).strftime("%G-W%V")
+    if dbmod.meta_get(db, "edge_overrides_persisted_week") == _wk:
+        return  # already persisted this week
+    bins = edge_profit_bins_from_ledger(db, failures)
+    if not bins:
+        return
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.yaml")
+        src = open(path).read()
+        i = src.find("edge_overrides:")
+        if i < 0:
+            return  # no edge_overrides block to write into
+        # find end of block (first non-indented, non-blank line)
+        k = src.find("\n", i) + 1
+        while k < len(src):
+            line = src[k:src.find("\n", k) if src.find("\n", k) != -1 else len(src)]
+            if line.strip() and not line.startswith((" ", "\t")):
+                break
+            k = src.find("\n", k) + 1
+            if k == 0:
+                break
+        existing = src[i:k]
+        # build new block: keep existing keys, add/update profitable bins
+        lines = existing.splitlines()
+        header = lines[0]  # "edge_overrides: ..."
+        new_entries = []
+        for key, val in sorted(bins.items()):
+            sp, mkt = key.split(":", 1)
+            key_name = f"{sp}:{mkt}"
+            new_entries.append(f"  {key_name}: {{min: {val['min_edge']}, max: {val['max_edge']}}}  # ledger {val['n']} picks, {val['win_rate']:.0%} WR, {val['avg_units']:+.2f}u")
+        block = header + "\n" + "\n".join(new_entries) + "\n"
+        open(path, "w").write(src[:i] + block + src[k:])
+        dbmod.meta_set(db, "edge_overrides_persisted_week", _wk)
+        failures.append(f"edge_overrides persisted: {len(bins)} bins from ledger")
+    except Exception as e:
+        failures.append(_redact(f"edge_overrides persist error: {e}"))

@@ -603,3 +603,64 @@ def backfill_nhl_results(db, days_back=30):
             skipped += 1
     db.commit()
     return {"graded": graded, "skipped": skipped, "errors": errors}
+
+def edge_profit_bins_by_sport_market(db, days_back=90, min_n=8):
+    """Mine graded picks ledger for profitable edge bins per sport×market.
+
+    Returns {(sport, market): {"min_edge": float, "max_edge": float, "n": int,
+    "win_rate": float, "units": float}} for bins where n>=min_n and avg units/pick > 0.
+    Bins are 0.02 edge wide; the reported window covers the widest contiguous profitable
+    bin chain. Falls back to {} if fewer than min_n graded picks exist."""
+    rows = db.execute(
+        """SELECT sport, market, edge, result
+           FROM picks
+           WHERE result IS NOT NULL AND result != 'push'
+             AND edge IS NOT NULL
+             AND ts > ?
+        """, (time.time() - days_back * 86400,)).fetchall()
+    if not rows:
+        return {}
+    # Aggregate by (sport, market, edge_bin_0.02)
+    bins = {}
+    for sport, market, edge, result in rows:
+        bin_key = round(float(edge) / 0.02) * 0.02
+        key = (sport or "unknown", market or "h2h", bin_key)
+        b = bins.setdefault(key, {"wins": 0, "losses": 0, "units": 0.0})
+        if result == "win":
+            b["wins"] += 1
+        elif result == "loss":
+            b["losses"] += 1
+        b["units"] += float(edge or 0) * (1 if result == "win" else -1 if result == "loss" else 0)
+
+    # Find widest profitable contiguous bin per sport×market
+    out = {}
+    from collections import defaultdict
+    by_sm = defaultdict(list)
+    for (sport, market, bin_edge), b in bins.items():
+        n = b["wins"] + b["losses"]
+        if n < min_n:
+            continue
+        wr = b["wins"] / n
+        avg_units = b["units"] / n
+        if avg_units > 0 and wr >= 0.52:
+            by_sm[(sport, market)].append((bin_edge, wr, avg_units, n))
+    for (sport, market), blist in by_sm.items():
+        blist.sort()
+        # widest contiguous window where all bins profitable
+        best = blist[0]
+        cur_start = blist[0][0]
+        for i in range(1, len(blist)):
+            if blist[i][0] - blist[i-1][0] > 0.0201:  # gap breaks contiguity
+                if blist[i-1][0] - cur_start > best[0] - cur_start:
+                    best = (cur_start, blist[i-1][0], blist[i-1][2], blist[i-1][3], blist[i-1][1])
+                cur_start = blist[i][0]
+        if blist[-1][0] - cur_start > best[0] - cur_start:
+            best = (cur_start, blist[-1][0], blist[-1][2], blist[-1][3], blist[-1][1])
+        out[f"{sport}:{market}"] = {
+            "min_edge": round(best[0], 3),
+            "max_edge": round(best[1], 3),
+            "n": best[3],
+            "win_rate": round(best[4], 3),
+            "avg_units": round(best[2], 3),
+        }
+    return out
