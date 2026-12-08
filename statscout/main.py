@@ -2943,6 +2943,16 @@ def run(cfg, notify=True):
         eligible = [c for c in eligible if c["edge"] <= max_edge]
         if _n0 != len(eligible):
             print(f"FILTER after max_edge={max_edge}: {len(eligible)} (dropped {_n0 - len(eligible)} overconfident)")
+    # Raw-edge ceiling: devigging strips the overround (a -160 pair devigs to exactly 0.50), so
+    # devigged edge overstates true edge by the vig. Cap raw edge (model_prob - breakeven_pct(price))
+    # at max_edge_raw, mirroring props_max_raw_edge.
+    _max_edge_raw = cfg.get("max_edge_raw")
+    if _max_edge_raw is not None:
+        import statscout.engine.odds_math as _om
+        _n0 = len(eligible)
+        eligible = [c for c in eligible if (c.get("model_prob", 0.0) - _om.breakeven_pct(c.get("price") or c.get("entry_price") or 0)) <= _max_edge_raw]
+        if _n0 != len(eligible):
+            print(f"FILTER max_edge_raw={_max_edge_raw}: {len(eligible)} (dropped {_n0 - len(eligible)} raw-edge ceiling)")
     # Signal 2: CLV confirmation gate — block picks where the line moved against our model edge.
     # opening_snapshot and latest_snapshot are already attached to each candidate in the live
     # fetch loop above (c["_open_price"], c["_close_price"]). Skip picks whose devigged implied
