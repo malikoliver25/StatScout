@@ -1516,6 +1516,10 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     if public_pct_map:
         event_public = public_pct_map.get(game.get("event_id"))
         if event_public:
+            _pmkt = (game.get("market_key") or game.get("market") or "moneyline")
+            _pmkt_an = {"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_pmkt, _pmkt)
+            if isinstance(event_public, dict) and _pmkt_an in event_public:
+                event_public = event_public[_pmkt_an]
             side_team = game.get("side_team", "")
             home_team = game.get("home_team", "")
             if side_team == home_team:
