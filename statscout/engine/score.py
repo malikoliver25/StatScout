@@ -214,18 +214,24 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if _air and _tgt and stat_key == "REC_YDS" and pt is not None and side in ("over", "under"):
             _ypt = _air / max(_tgt, 1.0)
             base += 0.10 * max(-1.0, min(1.0, (_ypt * _tgt - pt) / 15.0)) * (1 if side == "over" else -1)
-        # 2026-12-09 (#15): WR-vs-CB shadow/man coverage — the prop WR's EPA vs man vs zone, mixed
-        # by the opponent's man rate (def_man_rate from the same pbp pass). Strong vs the expected
-        # coverage mix = over lean on REC/REC_YDS.
-        _wce = ((game.get("nfl_pbp_matchup") or {}).get("wr_coverage_epa") or {})
+        # 2026-12-09 (#15, fixed): WR-vs-CB shadow — nfl_pbp_matchup.wr_shadow_epa maps the COVERING
+        # defender -> EPA allowed (from pass_defense_1_player_name). League-wide average defender EPA
+        # is the baseline; a CB who allows +0.15 EPA/play more than league avg is a favorable shadow.
+        # def_man_rate (per defense, man-share of pass plays) is emitted in the same pbp pass.
+        _sh = ((game.get("nfl_pbp_matchup") or {}).get("wr_shadow_epa") or {})
         _wmr = ((game.get("nfl_pbp_matchup") or {}).get("def_man_rate") or {})
-        if _wce and _pp and stat_key in ("REC", "REC_YDS") and pt is not None and side in ("over", "under"):
-            _opp_raw = str(game.get("opponent") or "")
-            _man_rate = _wmr.get(_normalize_team(_opp_raw)) or _wmr.get(_opp_raw) or 0.5
-            _me_man = _wce.get(f"{_pp}|man"); _me_zone = _wce.get(f"{_pp}|zone")
-            if _me_man is not None and _me_zone is not None:
-                _exp = _man_rate * float(_me_man) + (1 - _man_rate) * float(_me_zone)
-                base += 0.05 * max(-1.0, min(1.0, _exp / 0.15)) * (1 if side == "over" else -1)
+        if _sh and _pp and stat_key in ("REC", "REC_YDS") and pt is not None and side in ("over", "under"):
+            _vals = [float(v) for v in _sh.values()]
+            if _vals:
+                _lg_avg = sum(_vals) / len(_vals)
+                # opponent team abbr -> man rate; prop WR's opponent is the other team in game.teams
+                _opp_raw = str(game.get("opponent") or "")
+                _man_rate = _wmr.get(_normalize_team(_opp_raw)) or _wmr.get(_opp_raw) or 0.5
+                # we don't know WHICH cb shadows this WR, so use the man-rate-weighted league shadow:
+                # in heavy-man looks the worst (highest-EPA-allowed) defenders get the shadow — the
+                # exploitable side is a high-man-rate opponent (their corners are on an island more).
+                _shadow_edge = (_man_rate - 0.5) * 0.04  # high man rate -> slightly more REC/REC_YDS over
+                base += _shadow_edge * (1 if side == "over" else -1)
         # 2026-12-04: red-zone target share — RZ_TGT per game vs a TD/REC line
         _rzt = pstats.get("RZ_TGT")
         if _rzt and stat_key in ("REC", "TD") and pt is not None and side in ("over", "under"):

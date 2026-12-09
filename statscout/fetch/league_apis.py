@@ -2696,7 +2696,8 @@ def nfl_pbp_matchup(season=2026):
     wr_tgt, team_pa = {}, {}
     def_epa, def_n = {}, {}
     def_blitz_epa, def_blitz_n = {}, {}  # 2026-12-09: opp pass EPA allowed on pressured plays ≈ blitz-heavy rate proxy
-    wr_cov_epa, wr_cov_n = {}, {}         # 2026-12-09 (#15): WR EPA by coverage_type (man/zone) — shadow/man matchup edge
+    wr_shadow_epa, wr_shadow_n = {}, {}   # 2026-12-09 (#15, fixed): {defender: epa allowed to the WR they covered} from pass_defense_1_player_name
+    team_man, team_zone = {}, {}         # per defense: man-coverage share of pass plays (coverage shell inferred: 1 defender named = man, 2 = zone)
     import datetime as _dt
     cutoff_week = None
     try:
@@ -2734,20 +2735,27 @@ def nfl_pbp_matchup(season=2026):
                 def_blitz_epa[deff] = def_blitz_epa.get(deff, 0.0) + epa
                 def_blitz_n[deff] = def_blitz_n.get(deff, 0) + 1
         if receiver and recent:
-            _cov = (row.get("def_play_type") or "").lower()  # nflverse pbp carries coverage_type-ish label
-            _cov = "man" if "man" in _cov else ("zone" if "zone" in _cov else "")
-            if _cov:
-                _k = (receiver, _cov)
-                wr_cov_epa[_k] = wr_cov_epa.get(_k, 0.0) + epa
-                wr_cov_n[_k] = wr_cov_n.get(_k, 0) + 1
+            _pd1 = (row.get("pass_defense_1_player_name") or "").strip()
+            _pd2 = (row.get("pass_defense_2_player_name") or "").strip()
+            if _pd1:
+                # coverage shell proxy: exactly one defender named = man; two = zone. nflverse pbp
+                # has NO coverage_type column (verified against the 2025 release fieldnames).
+                if deff:
+                    if _pd2:
+                        team_zone[deff] = team_zone.get(deff, 0) + 1
+                    else:
+                        team_man[deff] = team_man.get(deff, 0) + 1
+                wr_shadow_epa[_pd1] = wr_shadow_epa.get(_pd1, 0.0) + epa
+                wr_shadow_n[_pd1] = wr_shadow_n.get(_pd1, 0) + 1
     out = {
         "qb_pass_epa": {k: round(qb_epa[k] / qb_n[k], 4) for k in qb_epa if qb_n[k] >= 20},
         "qb_pressure_epa": {k: round(qb_press_epa[k] / qb_press_n[k], 4) for k in qb_press_epa if qb_press_n[k] >= 8},
         "wr_target_share": {k: 0.0 for k in wr_tgt},  # filled by the receiver->team pass below
         "def_pass_epa_allowed": {k: round(-def_epa[k] / def_n[k], 4) for k in def_epa if def_n[k]},
         "def_blitz_epa_allowed": {k: round(-def_blitz_epa[k] / def_blitz_n[k], 4) for k in def_blitz_epa if def_blitz_n[k] >= 10},
-        # 2026-12-09 (#15): {"receiver|man": epa, "receiver|zone": epa} — WR EPA vs man/zone coverage
-        "wr_coverage_epa": {f"{k[0]}|{k[1]}": round(wr_cov_epa[k] / wr_cov_n[k], 4) for k in wr_cov_epa if wr_cov_n[k] >= 5},
+        # 2026-12-09 (#15, fixed): {defender_name: epa allowed per coverage} + per-team man rate
+        "wr_shadow_epa": {k: round(wr_shadow_epa[k] / wr_shadow_n[k], 4) for k in wr_shadow_epa if wr_shadow_n[k] >= 5},
+        "def_man_rate": {d: round(team_man.get(d, 0) / max(team_man.get(d, 0) + team_zone.get(d, 0), 1), 3) for d in set(team_man) | set(team_zone)},
     }
     # wr_target_share needs receiver->team; do a second cheap pass only if wr_tgt non-empty
     if wr_tgt:
