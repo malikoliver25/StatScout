@@ -1588,10 +1588,10 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
         open_implied = om.breakeven_pct(open_price)
         latest_implied = om.breakeven_pct(latest_price)
         implied_shift = open_implied - latest_implied
-        # RLM (#2, explicit rule): public >70% on one side AND the line moved >=0.5pt AWAY from
-        # that side since open = sharp money on the unpopular side. implied_shift is implied-prob
-        # units; 0.5pt at -110 is only ~0.005 implied, so gate on the price-level move too.
-        _pt_move = abs(float(latest_price) - float(open_price)) if (latest_price is not None and open_price is not None) else 0.0
+        # RLM (#2, explicit rule): public >70% on one side AND the LINE moved >=0.5pt away from
+        # that side since open = sharp money on the unpopular side. Gate on the point (spread/total
+        # line), not the American price — a 1-cent price move is not a half-point line move.
+        _pt_move = abs(float(latest_point) - float(open_point)) if (latest_point is not None and open_point is not None) else 0.0
         if public_pct < 0.30 and implied_shift > 0 and _pt_move >= 0.5:
             score += 0.10  # RLM in our favor (sharp money on unpopular side)
         elif public_pct > 0.70 and implied_shift < 0 and _pt_move >= 0.5:
@@ -1870,6 +1870,11 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
             side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")
             side_game["prop_player"] = side.get("prop_player")
+            # 2026-12-09 (advisory fix): prop_team is the team the player belongs to — resolved from
+            # side_role home/away against the event teams; never the player name (side_team holds that
+            # for props). score.py:181/303/340/445 read this; without it the #8 bench-redistribution
+            # guard `if _pt2 and ...` was always false.
+            side_game["prop_team"] = game.get("home_team") if side.get("side_role") == "home" else (game.get("away_team") if side.get("side_role") == "away" else (side.get("prop_team") or ""))
             side_game["prop_side"] = side.get("prop_side")
             side_game["tz_shift"] = game.get("tz_shift") or game.get(f"tz_shift_{side.get('side_role', '')}_team")
             _role_suffix = f"{side.get('side_role', '')}_team"
@@ -1946,10 +1951,22 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 side_game["letdown"] = game.get("letdown_away_team")
                 side_game["sandwich"] = game.get("sandwich_away_team")
                 side_game["prev_margin"] = game.get("prev_margin_away_team")
-            side_game["goalie_home_team"] = game.get("goalie_home_team")
-            side_game["goalie_away_team"] = game.get("goalie_away_team")
-            side_game["goalie_confirmed_home"] = (game.get("goalie_home_team") or {}).get("goalie_confirmed")
-            side_game["goalie_confirmed_away"] = (game.get("goalie_away_team") or {}).get("goalie_confirmed")
+            _gh, _ga = game.get("goalie_home_team"), game.get("goalie_away_team")
+            side_game["goalie_home_team"] = dict(_gh) if isinstance(_gh, dict) else _gh
+            side_game["goalie_away_team"] = dict(_ga) if isinstance(_ga, dict) else _ga
+            # 2026-12-09 (advisory fix): score.py:1276-1277 reads goalie_confirmed_home/_away as TOP-LEVEL
+            # keys — the old separate assignments were written but never consumed. Also keep the flag
+            # inside each goalie dict so g_own.get(...) paths see it.
+            if isinstance(side_game["goalie_home_team"], dict):
+                side_game["goalie_home_team"].setdefault("goalie_confirmed", bool((_gh or {}).get("goalie_confirmed")))
+                side_game["goalie_confirmed_home"] = side_game["goalie_home_team"]["goalie_confirmed"]
+            else:
+                side_game["goalie_confirmed_home"] = None
+            if isinstance(side_game["goalie_away_team"], dict):
+                side_game["goalie_away_team"].setdefault("goalie_confirmed", bool((_ga or {}).get("goalie_confirmed")))
+                side_game["goalie_confirmed_away"] = side_game["goalie_away_team"]["goalie_confirmed"]
+            else:
+                side_game["goalie_confirmed_away"] = None
             side_game["team_strength_home_team"] = game.get("team_strength_home_team")
             side_game["team_strength_away_team"] = game.get("team_strength_away_team")
             _mk = side.get("market", "h2h")

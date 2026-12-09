@@ -2673,7 +2673,7 @@ def run(cfg, notify=True):
         # returns stake, so cash EV uses p_win*(1-push). Binary markets pass push=0.
         _push = 0.0
         if c.get("market") in ("spreads", "alternate_spreads") and c.get("point") is not None:
-            from .engine.odds_math import key_numbers_for as _knf
+            from .engine.picks import key_numbers_for as _knf  # defined in picks.py:123; odds_math only has the KEY_NUMBERS table
             _keys = _knf(c.get("sport") or "") or []
             if _keys and any(abs(abs(float(c["point"])) - k) < 0.5 for k in _keys):
                 _push = 0.15
@@ -3093,12 +3093,18 @@ def run(cfg, notify=True):
     try:
         _z = 1.96
         def _fam_lb(_m):
-            _row = db.execute("SELECT COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w FROM picks WHERE market=? AND result IN ('win','loss') AND paper=0", (_m,)).fetchone()
-            if not _row or not _row["n"] or _row["n"] < 30:
+            from statscout.engine.calibrate import _market_family as _mf
+            _fam = _mf(_m)  # family-keyed: "alternate_spreads" rolls into "spreads", not its own thin bucket
+            _rows = db.execute("SELECT market, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w FROM picks WHERE result IN ('win','loss') AND paper=0 GROUP BY market", ()).fetchall()
+            _n = _w = 0
+            for _r in _rows:
+                if _mf(_r["market"] or "") == _fam:
+                    _n += _r["n"] or 0; _w += _r["w"] or 0
+            if _n < 30:
                 return None
-            _p = (_row["w"] or 0) / _row["n"]
-            _den = 1 + _z * _z / _row["n"]
-            return ((_p + _z * _z / (2 * _row["n"])) / _den) - _z * ((_p * (1 - _p) / _row["n"] + _z * _z / (4 * _row["n"] * _row["n"])) ** 0.5) / _den
+            _p = _w / _n
+            _den = 1 + _z * _z / _n
+            return ((_p + _z * _z / (2 * _n)) / _den) - _z * ((_p * (1 - _p) / _n + _z * _z / (4 * _n * _n)) ** 0.5) / _den
         _nb = len(eligible)
         _kept = []
         for _c in eligible:
