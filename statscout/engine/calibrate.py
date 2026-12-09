@@ -53,6 +53,51 @@ def _market_family(market: str) -> str:
     return ""
 
 
+_PLATT_CACHE = {}
+
+
+def _platt_fit(db, ledger: str, family: str):
+    """2026-12-09: Platt scaling — fit logit(p_win) = a*logit(p_model) + b by gradient descent on the
+    settled ledger (family-scoped, falling back to all rows). Two parameters survive small n where
+    isotonic/bins overfit. Returns (a, b) or None when < MIN_LEDGER rows. Cached 60s."""
+    import time as _t, math as _m
+    ck = (id(db), ledger, family)
+    if ck in _PLATT_CACHE and _t.time() - _PLATT_CACHE[ck][0] < 60:
+        return _PLATT_CACHE[ck][1]
+    rows = db.execute(
+        f"SELECT model_prob, result, market FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL{_not_paper(db, ledger)}"
+    ).fetchall()
+    pts = []
+    for r in rows:
+        if family and _market_family(r["market"] or "") != family and family != "":
+            continue
+        p = max(1e-4, min(1 - 1e-4, float(r["model_prob"])))
+        y = 1.0 if str(r["result"]).strip().lower() == "win" else 0.0
+        pts.append((_m.log(p / (1 - p)), y))
+    if len(pts) < MIN_LEDGER:
+        _PLATT_CACHE[ck] = (_t.time(), None)
+        return None
+    # degenerate ledger (all wins or all losses) — Platt would fit a degenerate sigmoid; skip
+    _yw = sum(y for _, y in pts)
+    if _yw == 0 or _yw == len(pts):
+        _PLATT_CACHE[ck] = (_t.time(), None)
+        return None
+    a, b = 1.0, 0.0
+    lr = 0.1
+    for _ in range(500):
+        ga = gb = 0.0
+        for lp, y in pts:
+            z = a * lp + b
+            pr = 1.0 / (1.0 + _m.exp(-max(-30, min(30, z))))
+            e = pr - y
+            ga += e * lp
+            gb += e
+        a -= lr * ga / len(pts)
+        b -= lr * gb / len(pts)
+    _PLATT_CACHE[ck] = (_t.time(), (a, b))
+    return a, b
+
+
 _SCORE_CACHE = {}
 
 
@@ -214,15 +259,27 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
             # floor at the candidate's own breakeven: the ledger's global lift is deeply negative
             # because it is dominated by kill-listed totals/parlays; a candidate that already
             # passed the edge gate should never calibrate BELOW the market's own breakeven.
-            return max(be, min(1.0, be + l))
-        # thin bin: shrink the bin's lift toward the family/global lift, then apply to this bin's breakeven
-        if total[bi] > 0:
-            w = total[bi] / (total[bi] + MIN_SAMPLES)
-            l = w * lift.get(bi, 0.0) + (1 - w) * global_lift
+            _bin_cal = max(be, min(1.0, be + l))
         else:
-            l = global_lift
-        be = sum(bin_be[bi]) / len(bin_be[bi]) if bin_be.get(bi) else model_prob
-        return max(be, min(1.0, be + l))
+            # thin bin: shrink the bin's lift toward the family/global lift, then apply to this bin's breakeven
+            if total[bi] > 0:
+                w = total[bi] / (total[bi] + MIN_SAMPLES)
+                l = w * lift.get(bi, 0.0) + (1 - w) * global_lift
+            else:
+                l = global_lift
+            be = sum(bin_be[bi]) / len(bin_be[bi]) if bin_be.get(bi) else model_prob
+            _bin_cal = max(be, min(1.0, be + l))
+        # 2026-12-09: small-n path — Platt (2-param sigmoid on logit scale) is stable at n>=MIN_LEDGER
+        # where binned remapping overfits; blend it in with weight growing toward n=100.
+        _platt = _platt_fit(db, ledger, fam)
+        if _platt is not None:
+            _a, _b = _platt
+            import math as _m
+            _lp = max(-20.0, min(20.0, _m.log(max(model_prob, 1e-6) / max(1 - model_prob, 1e-6))))
+            _p_platt = 1.0 / (1.0 + _m.exp(-(_a * _lp + _b)))
+            _w_p = min(1.0, len(rows) / 100.0)
+            return (1 - _w_p) * _bin_cal + _w_p * _p_platt
+        return _bin_cal
     return model_prob
 
 

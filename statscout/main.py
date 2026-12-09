@@ -781,6 +781,9 @@ def _next_games(sport, only_teams=None):
         import sys as _sys; print(f"WARN swallowed at main.py:628: {type(e).__name__}", file=_sys.stderr)
     return out
 _MATCH_ESPN_MEMO = {}  # (sport, odds_event_id) -> (espn_id, comp_id); one Odds/ESPN fetch per event per run
+_MATCH_ESPN_EV = {}   # (sport, odds_event_id) -> matched ESPN event dict (for venue/season/date wiring)
+_SLATE_EVENTS = {}    # sport -> {odds_event_id: /odds/ payload} stashed per run — slate-first, no extra quota
+
 def match_espn_event(sport, odds_event_id):
     """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
     Rotates Odds API keys so an exhausted key doesn't block the ESPN fallback.
@@ -801,10 +804,13 @@ def match_espn_event(sport, odds_event_id):
     keys = odds_api_keys() or [_odds.ODDS_API_KEY]
     for key in keys:
         try:
-            url = f"https://api.the-odds-api.com/v4/sports/{sport}/events?" + urllib.parse.urlencode({"apiKey": key, "regions": "us"})
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
-                sched = json.loads(r.read().decode())
-            e = next((x for x in sched if x["id"] == odds_event_id), None)
+            e = _SLATE_EVENTS.get(sport, {}).get(odds_event_id)
+            if not e:
+                # fallback: raw /events call (costs quota) — slate-first lookup avoids it on the hot path
+                url = f"https://api.the-odds-api.com/v4/sports/{sport}/events?" + urllib.parse.urlencode({"apiKey": key, "regions": "us"})
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
+                    sched = json.loads(r.read().decode())
+                e = next((x for x in sched if x["id"] == odds_event_id), None)
             if not e:
                 _MATCH_ESPN_MEMO[_k] = (None, None)
                 return None, None
@@ -821,6 +827,7 @@ def match_espn_event(sport, odds_event_id):
                     if ht_n in names and at_n in names:
                         _r = (ev.get("id"), comp.get("id"))
                         _MATCH_ESPN_MEMO[_k] = _r
+                        _MATCH_ESPN_EV[_k] = ev
                         return _r
             _MATCH_ESPN_MEMO[_k] = (None, None)
             return None, None
@@ -1040,6 +1047,7 @@ def run(cfg, notify=True):
     failures = []
     global _pregame_baseline
     _pregame_baseline = {}  # reset per run; _build_sides (via `global`) writes pregame spread/total here for the live trigger
+    _MATCH_ESPN_MEMO.clear(); _MATCH_ESPN_EV.clear(); _SLATE_EVENTS.clear()  # per-run memos
     if backfill:
         try:
             res = dbmod.backfill_mlb_results(db)
@@ -1346,6 +1354,9 @@ def run(cfg, notify=True):
             # team_totals is event-level only: /sports/{sport}/odds/ rejects it with 422 INVALID_MARKET
             # and kills the whole slate call. Team totals are fetched per-event downstream if needed.
             events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=slate_budget)  # full-slates-only: budget pre-flight raises BudgetExceeded, never cached lines
+            _SLATE_EVENTS[sport] = {e["id"]: e for e in events}
+            for ev in events:
+                match_espn_event(sport, ev["id"])  # warm _MATCH_ESPN_EV for every event before the flag loop
             # free-schedule fallback removed: schedule-only events have no bookmaker prices -> zero sides -> zero picks anyway
         except odds_api.BudgetExceeded:
             failures.append(f"budget spent before {sport}: skipped (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap) — no picks from this league, Odds API exhausted")
@@ -1629,11 +1640,17 @@ def run(cfg, notify=True):
                 # penalty-heavy unders/overs; MLB grass affects totals slightly). One extra call per
                 # event, cached 6h.
                 # 2026-12-04: tournament/postseason + neutral-site flags from ESPN scoreboard (free)
-                _comp0 = (ev.get("competitions") or [{}])[0]
+                _eev = _MATCH_ESPN_EV.get((sport, ev.get("id") or "")) or {}
+                _comp0 = (_eev.get("competitions") or [{}])[0]
                 g["neutral_site"] = bool(_comp0.get("neutralSite"))
+                for _c in (_comp0.get("competitors") or []):
+                    if _c.get("homeAway") == "home":
+                        g["espn_home_team"] = (_c.get("team") or {}).get("displayName", "")
+                    elif _c.get("homeAway") == "away":
+                        g["espn_away_team"] = (_c.get("team") or {}).get("displayName", "")
                 # 2026-12-04: US holiday flag from the event date (static map, free) — holiday games
                 # (Thanksgiving, Christmas, bowls) play tighter/lower-scoring in NFL/NBA
-                _edate = str(ev.get("date") or "")[:10]
+                _edate = str(_eev.get("date") or ev.get("commence_time") or "")[:10]
                 if _edate:
                     import datetime as _dt4
                     try:
@@ -1643,10 +1660,10 @@ def run(cfg, notify=True):
                             g["holiday"] = _h
                     except Exception:
                         pass
-                _seas = ev.get("season") or {}
+                _seas = _eev.get("season") or {}
                 g["postseason"] = _seas.get("slug", "") not in ("", "regular-season")
                 # 2026-12-04: kickoff/tip window + game-type flags from the event datetime (free)
-                _edt = str(ev.get("date") or "")
+                _edt = str(_eev.get("date") or ev.get("commence_time") or "")
                 if _edt:
                     try:
                         import datetime as _dt5
@@ -1767,6 +1784,14 @@ def run(cfg, notify=True):
                         g["surface_grass"] = _ed["grass"]
                     if _ed.get("referee"):
                         g["referee"] = _ed["referee"]
+                        # 2026-12-09: soccer ref card rate vs league avg — multiplier on cards lambda
+                        if sport.startswith("soccer"):
+                            try:
+                                _rc = _la.fbref_ref_cards(sport).get((_ed["referee"] or "").strip().lower())
+                                if _rc and _rc.get("rate"):
+                                    g["ref_card_rate"] = _rc["rate"]
+                            except Exception:
+                                pass
                     # 2026-12-05: full officiating crew from nflverse officials.csv (free) — game_key
                     # match via ESPN game id when present
                     try:
@@ -1784,9 +1809,15 @@ def run(cfg, notify=True):
                 # NEW signal: NBA referee crew totals — attach per event from ctx cache
                 if sport == "basketball_nba":
                     _ref_ctx = ctx.get("nba_referee_crew") or {}
-                    _ek = str(ev.get("id") or "")
-                    if _ek in _ref_ctx:
-                        g["referee_crew_totals"] = _ref_ctx[_ek]
+                    # 2026-12-09: crew map is keyed by LEAD OFFICIAL NAME, not event id — join via
+                    # the ESPN summary referee name (normalized), with a token fallback.
+                    _ref_name = _normalize_team(g.get("referee") or "")
+                    if _ref_name and _ref_name in _ref_ctx:
+                        g["referee_crew_totals"] = _ref_ctx[_ref_name]
+                    elif _ref_name:
+                        _hit = next((v for k, v in _ref_ctx.items() if _ref_name and (_ref_name in k or k in _ref_name)), None)
+                        if _hit:
+                            g["referee_crew_totals"] = _hit
 
                 # attach ESPN advanced pace per team so the prop pace signal fires on slate events too
                 _adv_sp = team_adv.get(sport) or {}
@@ -1847,10 +1878,19 @@ def run(cfg, notify=True):
                 rest_map, density_map, last_city_map = _rest_days(sport)
                 next_map = _next_games(sport, only_teams=slate_teams)  # cap HTTP fan-out to today's slate only
                 prev_map = _prev_game_margin(sport) if sport in ("americanfootball_nfl", "americanfootball_ncaaf") else {}
+                # 2026-12-09: these maps are keyed by ESPN displayName; events carry Odds-API outcome names.
+                # Normalize keys ONCE here so every consumer lookup hits (was per-team O(n) scans, or silent misses).
+                from .engine.calibrate import _normalize_team as _ntm
+                rest_map = {_ntm(k): v for k, v in rest_map.items()}
+                density_map = {_ntm(k): v for k, v in density_map.items()}
+                last_city_map = {_ntm(k): v for k, v in last_city_map.items()}
+                next_map = {_ntm(k): v for k, v in next_map.items()}
+                prev_map = {_ntm(k): v for k, v in prev_map.items()}
                 for ev in events:
                     g = ev.setdefault("game", {})
                     for side_key, team in (("home_team", ev.get("home_team", "")), ("away_team", ev.get("away_team", ""))):
-                        pm = prev_map.get(team)
+                        _tn = _ntm(team)
+                        pm = prev_map.get(_tn)
                         if pm and len(pm) >= 3:
                             g[f"prev_margin_{side_key}"] = pm[0]   # signed, + = won by this much
                             g[f"prev_opp_{side_key}"] = pm[1]
@@ -1858,7 +1898,7 @@ def run(cfg, notify=True):
                             if pm[0] >= 14:
                                 g[f"letdown_{side_key}"] = True
                             # sandwich: next game within 3 days AND prev game was a loss by >=10
-                            ng2 = next_map.get(team)
+                            ng2 = next_map.get(_tn)
                             if ng2 and len(ng2) >= 3 and ng2[2] <= 3 and pm[0] <= -10:
                                 g[f"sandwich_{side_key}"] = True
                 for ev in events:
@@ -1905,12 +1945,13 @@ def run(cfg, notify=True):
                     if alt:
                         ev.setdefault("game", {})["altitude_ft"] = alt
                     for side_key, team in (("home_team", home), ("away_team", ev.get("away_team", ""))):
-                        if team in rest_map:
-                            ev.setdefault("game", {})[f"rest_{side_key}"] = rest_map[team]
-                        if team in density_map:
-                            ev.setdefault("game", {})[f"density_{side_key}"] = density_map[team]  # games in last 4 days
+                        _tn = _ntm(team)
+                        if _tn in rest_map:
+                            ev.setdefault("game", {})[f"rest_{side_key}"] = rest_map[_tn]
+                        if _tn in density_map:
+                            ev.setdefault("game", {})[f"density_{side_key}"] = density_map[_tn]  # games in last 4 days
                         # travel distance: miles from the team's last game city to today's venue
-                        prev_city = last_city_map.get(team)
+                        prev_city = last_city_map.get(_tn)
                         if prev_city and coords:
                             prev = espn.city_coords(prev_city)
                             if prev:
@@ -1925,7 +1966,7 @@ def run(cfg, notify=True):
                                 tz_shift = round((lon - prev[1]) / 15.0, 1)
                                 if abs(tz_shift) >= 2:
                                     ev.setdefault("game", {})[f"tz_shift_{side_key}"] = tz_shift
-                        ng = next_map.get(team)
+                        ng = next_map.get(_tn)
                         if ng and len(ng) >= 3:  # 2026-12-05: IndexError when a next-game record was shorter than 3 — swallowed the rest of the travel loop
                             ev.setdefault("game", {})[f"next_game_{side_key}"] = ng[0]        # date
                             ev.setdefault("game", {})[f"next_opp_{side_key}"] = ng[1]          # opponent name
@@ -1959,6 +2000,32 @@ def run(cfg, notify=True):
                                     ev.setdefault("game", {})[f"team_strength_{side_key}"] = ts
                     except Exception as e:
                         import sys as _sys; print(f"WARN swallowed at main.py:1222: {type(e).__name__}", file=_sys.stderr)
+                # 2026-12-09: soccer starting-GK PSxG/GSAA (FBref keepersadv, free). Anchor = FotMob
+                # predicted lineup's GK per team (game["lineup"] never existed — prior version was a
+                # silent no-op). Weak/backup keeper inflates goals Over + opponent scorer props.
+                if sport.startswith("soccer"):
+                    try:
+                        from statscout.fetch import league_apis as _la2
+                        _gk = _la2.fbref_keeper_psxg(sport)
+                        _fix = ctx.get("fotmob_fixtures") or {}
+                        if _gk and isinstance(_fix, dict) and not _fix.get("_unavailable"):
+                            for ev in events:
+                                _ht, _at = ev.get("home_team", ""), ev.get("away_team", "")
+                                _mid = next((mid for mid, fx in _fix.items()
+                                             if isinstance(fx, dict) and
+                                             {_normalize_team(fx.get("home") or ""), _normalize_team(fx.get("away") or "")} == {_normalize_team(_ht), _normalize_team(_at)}), None)
+                                if not _mid:
+                                    continue
+                                _lu = _la2.fotmob_match_lineups(_mid)
+                                for side_key, team in (("home_team", _ht), ("away_team", _at)):
+                                    _plist = _lu.get(team) or next((v for k, v in _lu.items() if _normalize_team(k) == _normalize_team(team)), [])
+                                    _gkp = next((p for p in _plist if str(p.get("pos", "")).upper() in ("GK", "G", "GOALKEEPER")), None)
+                                    if _gkp:
+                                        _nm = _normalize_team(_gkp.get("name") or "")
+                                        if _nm and _nm in _gk:
+                                            ev.setdefault("game", {})[f"goalie_{side_key}"] = dict(_gk[_nm], name=_gkp.get("name"))
+                    except Exception as e:
+                        import sys as _sys; print(f"WARN soccer GK psxg: {type(e).__name__}", file=_sys.stderr)
             except Exception as e:
                 import sys as _sys; print(f"WARN swallowed at main.py:1224: {type(e).__name__}", file=_sys.stderr)
         if sport == "baseball_mlb":
@@ -2440,6 +2507,16 @@ def run(cfg, notify=True):
     # same side; disagreeing sources lower consensus. Picks below min_consensus
     # are dropped so nothing ships on a single divergent source.
     if cfg.get("cross_check", {}).get("enabled", True):
+        from statscout.engine.calibrate import _normalize_team as _nrm
+        # 2026-12-09: pair each candidate's side against ESPN's own homeAway designation (not the
+        # Odds nominal home) so neutral/tournament games can't manufacture a false disagreement.
+        for c in cands:
+            _sp = c.get("sport", "")
+            _eev2 = _MATCH_ESPN_EV.get((_sp, c.get("event_id") or "")) or {}
+            _cand_team = c.get("side_team") or c.get("side") or ""
+            _espn_home = next(((_cc.get("team") or {}).get("displayName", "") for x in ((_eev2.get("competitions") or [{}])[0].get("competitors") or []) if x.get("homeAway") == "home"), "")
+            if _espn_home and _nrm(_cand_team) == _nrm(_espn_home):
+                c["_espn_is_home"] = True
         cands = validate.apply_cross_check(cands, db, agree_tol=cfg["cross_check"]["agree_tol"], kalshi_enabled=cfg.get("kalshi_consensus", False))
         cands = validate.consensus_filter(cands, min_consensus=cfg.get("min_consensus", 0.3))
     # Live odds during game windows: refresh lines for each sport
@@ -2623,11 +2700,15 @@ def run(cfg, notify=True):
     # DFS watchlist: per-event player-prop calls (budget-guarded, 1 credit per market key)
     # watchlist entries with a blank event id are auto-filled with the first live event of that sport
     # 2026-12-03: rest/density for watchlist prop events (previously slate-only, so the prop rest block was dead)
+    from .engine.calibrate import _normalize_team as _nwl
     try:
         _wl_entries0 = cfg.get("watchlist_events") or [{}]
         _wl_sport = _wl_entries0[0].get("sport", "")
         _wl_rest_map, _wl_density_map, _ = _rest_days(_wl_sport) if _wl_sport else ({}, {}, {})
-    except Exception:
+        _wl_rest_map = {_nwl(k): v for k, v in _wl_rest_map.items()}
+        _wl_density_map = {_nwl(k): v for k, v in _wl_density_map.items()}
+    except Exception as _wl_e:
+        import sys as _sys; print(f"WARN watchlist rest/density disabled: {type(_wl_e).__name__}", file=_sys.stderr)
         _wl_rest_map, _wl_density_map = {}, {}
     prop_cands = []
     wl_credits = 0
@@ -2774,10 +2855,11 @@ def run(cfg, notify=True):
                 ev["home_team"], ev["away_team"] = _parts[0], _parts[1]
                 ev["game"]["home_team"], ev["game"]["away_team"] = _parts[0], _parts[1]
                 for _sk, _tm in (("home_team", _parts[0]), ("away_team", _parts[1])):
-                    if _tm in _wl_rest_map:
-                        ev["game"][f"rest_{_sk}"] = _wl_rest_map[_tm]
-                    if _tm in _wl_density_map:
-                        ev["game"][f"density_{_sk}"] = _wl_density_map[_tm]
+                    _tnw = _nwl(_tm)
+                    if _tnw in _wl_rest_map:
+                        ev["game"][f"rest_{_sk}"] = _wl_rest_map[_tnw]
+                    if _tnw in _wl_density_map:
+                        ev["game"][f"density_{_sk}"] = _wl_density_map[_tnw]
             _cev_ev = next((e for e in events if e.get("id") == w.get("event")), None) if events else None
             if _cev_ev and _cev_ev.get("game", {}).get("weather"):
                 ev.setdefault("game", {})["weather"] = _cev_ev["game"]["weather"]
@@ -2971,7 +3053,7 @@ def run(cfg, notify=True):
     _clv_bps = float(cfg.get("clv_confirm_bps", 20))
     if _clv_bps > 0:
         _n0 = len(eligible)
-        def _clv_ok(c):
+        def _clv_confirm_ok(c):
             open_p = c.get("_open_price")
             close_p = c.get("_close_price") or c.get("price")
             if open_p is None or close_p is None:
@@ -2990,7 +3072,7 @@ def run(cfg, notify=True):
                 return True
             except Exception:
                 return True
-        eligible = [c for c in eligible if _clv_ok(c)]
+        eligible = [c for c in eligible if _clv_confirm_ok(c)]
         if _n0 != len(eligible):
             print(f"FILTER after clv_confirm_bps={_clv_bps}: {len(eligible)} (dropped {_n0 - len(eligible)} CLV-against)")
         _n0 = len(eligible)
@@ -3657,14 +3739,30 @@ def run(cfg, notify=True):
         q_loss = 1.0 - p_win
         kelly_stake = kelly_cfg * (p_win * b - q_loss) / b if b > 0 else 0.0
         # CLV-tier bump: if this market's historical CLV% is positive with enough samples, allow a
-        # slightly larger fraction (still capped by kelly_max and cap_pct)
+        # slightly larger fraction (still capped by kelly_max and cap_pct).
+        # 2026-12-09: bump ONLY when the Wilson CI lower bound > 0 (point estimate alone at n=43
+        # can't separate a real edge from noise); otherwise shrink by evidence: stake *= min(1, n/100).
         try:
             _clv = clv_mod.rolling_clv(db)
-            if _clv.get("clv_pct") is not None and _clv.get("n", 0) >= 30 and _clv["clv_pct"] > 0:
-                kelly_stake *= 1.25  # +25% size on markets we beat close — the ledger's edge signal
+            _ci = _clv.get("clv_ci") or [0, 0]
+            if _clv.get("clv_pct") is not None and _clv.get("n", 0) >= 30 and _ci and _ci[0] > 0:
+                kelly_stake *= 1.25  # +25% size on markets we beat close — proven by CI, not just point
                 p["clv_tier"] = True  # surfaced as [CLV+] in the digest
+            elif _clv.get("n", 0) > 0:
+                kelly_stake *= min(1.0, _clv["n"] / 100.0)  # thin-ledger dampener: less evidence, smaller stake
         except Exception as e:
             import sys as _sys; print(f"WARN swallowed at main.py:2406: {type(e).__name__}", file=_sys.stderr)
+        # 2026-12-09: key-number push adjustment — a spread landing on a key margin (NFL 3/7,
+        # NBA 3/5/7…) pushes ~15% of the time, so win prob overstates cash value. Trim stake 30%.
+        try:
+            _pt = p.get("point")
+            if _pt is not None and p.get("market", "") in ("spreads", "alternate_spreads"):
+                from .engine.odds_math import KEY_NUMBERS as _KN
+                _keys = _KN.get(p.get("sport", "") or "", []) or []
+                if _keys and min(abs(abs(float(_pt)) - k) for k in _keys) <= 0.5:
+                    kelly_stake *= 0.7
+        except Exception:
+            pass
         kelly_stake = max(0.0, min(kelly_stake, kelly_max))
         kelly_stake = min(kelly_stake, cap_pct)  # cap at % of bankroll
         stake_units = round(round(kelly_stake * stake_multiplier / 0.05) * 0.05, 4)  # clean 5-cent increments, drawdown-halved

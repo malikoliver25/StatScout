@@ -73,7 +73,15 @@ def _sanitize(map_raw: dict, slate_teams: set) -> dict:
             _blob = (str(eid) + " " + json.dumps(ep)).lower()
             if not any(str(t).lower() in _blob for t in slate_teams):
                 continue
-        out[eid] = {"home": h, "away": a}
+        row = {"home": h, "away": a}
+        # 2026-12-09: keep money% alongside tickets% — money%-vs-ticket% divergence is the sharp-money
+        # leading indicator; same [0.02,0.98] + sums-to-1 gates as tickets.
+        hm, am = ep.get("home_money"), ep.get("away_money")
+        if isinstance(hm, (int, float)) and isinstance(am, (int, float)):
+            hm, am = float(hm), float(am)
+            if 0.02 <= hm <= 0.98 and 0.02 <= am <= 0.98 and 0.9 <= hm + am <= 1.1:
+                row["home_money"], row["away_money"] = hm, am
+        out[eid] = row
         for mkt in ("spread", "total"):
             sub = ep.get(mkt)
             if isinstance(sub, dict):

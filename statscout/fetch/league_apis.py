@@ -1946,7 +1946,11 @@ def understat_league(sport, season=None):
                 xg = sum(float(h.get("xG", 0)) for h in hist) / n
                 xga = sum(float(h.get("xGA", 0)) for h in hist) / n
                 xpts = sum(float(h.get("xPTS", 0)) for h in hist) / n
-                td[_norm(title)] = {"xG": round(xg, 3), "xGA": round(xga, 3), "xPTS": round(xpts, 3), "title": title}
+                # 2026-12-09: xG luck over last 10 — goals minus xG per game; positive = lucky
+                # (regression-to-mean candidate for totals/unders), negative = unlucky.
+                l10 = hist[:10]
+                luck = (sum(float(h.get("goals", 0)) - float(h.get("xG", 0)) for h in l10) / max(1, len(l10))) if l10 else 0.0
+                td[_norm(title)] = {"xG": round(xg, 3), "xGA": round(xga, 3), "xPTS": round(xpts, 3), "xg_luck_l10": round(luck, 3), "title": title}
             elif isinstance(rec, dict):
                 td[_norm(title)] = rec
         d["teamsData"] = td
@@ -2011,6 +2015,115 @@ def fotmob_xg_table(sport):
             out[t.get("name", "")] = {"xg_for": t.get("xgFor"), "xg_against": t.get("xgAgainst"), "xpts": t.get("xPts")}
         return out
     return _cached_json(f"fotmob_xg:{lid}", 86400, _fn)
+
+
+def fotmob_match_lineups(match_id):
+    """2026-12-09: FotMob matchDetails — predicted lineups per team, no key.
+    Returns {team_name: [{"name": ..., "pos": ...}, ...]} for both teams. 6h cache. {} on failure."""
+    if not match_id:
+        return {}
+    def _fn():
+        try:
+            d = _get(f"https://www.fotmob.com/api/matchDetails?matchId={match_id}", timeout=15,
+                       headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"})
+            if not isinstance(d, dict):
+                return {}
+            out = {}
+            for side in ("home", "away"):
+                team = (d.get("general") or {}).get(f"{side}Team") or {}
+                tname = team.get("name") or ""
+                plist = []
+                for p in ((d.get("lineup") or {}).get(f"{side}Team") or []):
+                    nm = p.get("name") or ""
+                    if isinstance(nm, dict):
+                        nm = nm.get("name") or ""
+                    plist.append({"name": nm, "pos": p.get("position") or ""})
+                if tname and plist:
+                    out[tname] = plist
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"fotmob_lineup:{match_id}", 21600, _fn)
+
+# --- FBref free scrapes (soccer ref cards + keeper PSxG) --------------------------------------
+_FBREF_COMP = {"soccer_epl": "9", "soccer_spain_la_liga": "12", "soccer_germany_bundesliga": "11",
+               "soccer_italy_serie_a": "13", "soccer_france_ligue_one": "16",
+               "soccer_usa_mls": "20", "soccer_uefa_champs_league": "9"}
+
+
+def fbref_ref_cards(sport):
+    """2026-12-09: per-referee cards/game vs league avg from FBref referee page (free).
+    Returns {ref_name_lower: {"cards_pg": x, "rate": cards_pg/league_avg}}. 24h cache. {} on failure."""
+    comp = _FBREF_COMP.get(sport)
+    if not comp:
+        return {}
+    def _fn():
+        try:
+            import re as _re2
+            txt = _get(f"https://fbref.com/en/comps/{comp}/referees/{comp}-Referee-Stats", timeout=20,
+                       headers={"User-Agent": "Mozilla/5.0"})
+            if not isinstance(txt, str) or "Referee" not in txt:
+                return {}
+            rows = _re2.findall(r"<tr[^>]*>(.*?)</tr>", txt, _re2.S)
+            out = {}
+            totals = []
+            for r in rows:
+                cells = _re2.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, _re2.S)
+                cells = [_re2.sub(r"<[^>]+>", "", c).strip() for c in cells]
+                if len(cells) >= 8 and cells[0] and cells[0] != "Rk":
+                    try:
+                        name = cells[0]
+                        games = float(cells[2]) if cells[2] else 0
+                        cards = float(cells[6]) if len(cells) > 6 and cells[6] else 0.0
+                        if games > 0:
+                            cp = cards / games
+                            out[name.lower()] = {"cards_pg": round(cp, 3)}
+                            totals.append(cp)
+                    except Exception:
+                        continue
+            if totals:
+                avg = sum(totals) / len(totals)
+                for v in out.values():
+                    v["rate"] = round(v["cards_pg"] / avg, 3) if avg > 0 else 1.0
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"fbref_refcards:{comp}", 86400, _fn)
+
+
+def fbref_keeper_psxg(sport):
+    """2026-12-09: per-keeper PSxG/90 and GSAA/90 from FBref Advanced Goalkeeping (free).
+    Returns {keeper_name_lower: {"psxg90": x, "gsaa90": x}}. 24h cache. {} on failure."""
+    comp = _FBREF_COMP.get(sport)
+    if not comp:
+        return {}
+    def _fn():
+        try:
+            import re as _re2
+            txt = _get(f"https://fbref.com/en/comps/{comp}/keepersadv/{comp}-Advanced-Goalkeeping", timeout=20,
+                       headers={"User-Agent": "Mozilla/5.0"})
+            if not isinstance(txt, str):
+                return {}
+            rows = _re2.findall(r"<tr[^>]*>(.*?)</tr>", txt, _re2.S)
+            out = {}
+            for r in rows:
+                cells = _re2.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, _re2.S)
+                cells = [_re2.sub(r"<[^>]+>", "", c).strip() for c in cells]
+                if len(cells) >= 10 and cells[0] and cells[0] != "Rk":
+                    try:
+                        name = cells[1] or cells[0]
+                        ga90 = float(cells[3]) if len(cells) > 3 and cells[3] else None
+                        psxg = float(cells[5]) if len(cells) > 5 and cells[5] else None
+                        gsaa = float(cells[8]) if len(cells) > 8 and cells[8] else None
+                        if psxg is not None and ga90:
+                            out[name.lower()] = {"psxg90": round(psxg / ga90, 3),
+                                                 "gsaa90": round((gsaa or 0) / ga90, 3)}
+                    except Exception:
+                        continue
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"fbref_keepers:{comp}", 86400, _fn)
 
 
 # --- CFBD extra endpoints (existing free key) -------------------------------------------------
@@ -2482,8 +2595,10 @@ def nfl_pbp_matchup(season=2026):
     except Exception:
         return {}
     qb_epa, qb_n = {}, {}
+    qb_press_epa, qb_press_n = {}, {}   # 2026-12-09: QB EPA on pressured dropbacks (qb_hit/sack) — blitz-proxy split
     wr_tgt, team_pa = {}, {}
     def_epa, def_n = {}, {}
+    def_blitz_epa, def_blitz_n = {}, {}  # 2026-12-09: opp pass EPA allowed on pressured plays ≈ blitz-heavy rate proxy
     import datetime as _dt
     cutoff_week = None
     try:
@@ -2507,6 +2622,9 @@ def nfl_pbp_matchup(season=2026):
         if passer and recent:
             qb_epa[passer] = qb_epa.get(passer, 0.0) + epa
             qb_n[passer] = qb_n.get(passer, 0) + 1
+            if str(row.get("qb_hit") or "") == "1" or str(row.get("sack") or "") == "1":
+                qb_press_epa[passer] = qb_press_epa.get(passer, 0.0) + epa
+                qb_press_n[passer] = qb_press_n.get(passer, 0) + 1
         if receiver and recent:
             wr_tgt[receiver] = wr_tgt.get(receiver, 0) + 1
         if poss and recent:
@@ -2514,10 +2632,15 @@ def nfl_pbp_matchup(season=2026):
         if deff:
             def_epa[deff] = def_epa.get(deff, 0.0) + epa
             def_n[deff] = def_n.get(deff, 0) + 1
+            if str(row.get("qb_hit") or "") == "1" or str(row.get("sack") or "") == "1":
+                def_blitz_epa[deff] = def_blitz_epa.get(deff, 0.0) + epa
+                def_blitz_n[deff] = def_blitz_n.get(deff, 0) + 1
     out = {
         "qb_pass_epa": {k: round(qb_epa[k] / qb_n[k], 4) for k in qb_epa if qb_n[k] >= 20},
+        "qb_pressure_epa": {k: round(qb_press_epa[k] / qb_press_n[k], 4) for k in qb_press_epa if qb_press_n[k] >= 8},
         "wr_target_share": {k: 0.0 for k in wr_tgt},  # filled by the receiver->team pass below
         "def_pass_epa_allowed": {k: round(-def_epa[k] / def_n[k], 4) for k in def_epa if def_n[k]},
+        "def_blitz_epa_allowed": {k: round(-def_blitz_epa[k] / def_blitz_n[k], 4) for k in def_blitz_epa if def_blitz_n[k] >= 10},
     }
     # wr_target_share needs receiver->team; do a second cheap pass only if wr_tgt non-empty
     if wr_tgt:
