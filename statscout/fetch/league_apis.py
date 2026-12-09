@@ -120,6 +120,11 @@ def mlb_umpire_season_bias(season=2026):
                 "run_impact": round(float(r.get("total_run_impact_mean") or 0.0), 3),
                 "favor": round(float(r.get("favor_abs_mean") or 0.0), 3),
                 "accuracy": round(float(r.get("overall_accuracy_wmean") or 0.0), 3),
+                # 2026-12-09 (#10): strike-zone size — tighter zone than league avg hurts pitcher K
+                # props and helps batter contact/OBP props. umpscorecards exposes called-strike-above-
+                # average (CSTA) and zone% per umpire.
+                "csta": round(float(r.get("called_strikes_above_avg") or r.get("csta") or 0.0), 3),
+                "zone_pct": round(float(r.get("zone_pct") or 0.0), 4),
                 "n": int(r.get("n") or 0),
             }
     except Exception:
@@ -233,10 +238,10 @@ def _nba_season_year():
 
 
 def nhl_today_starters(date=None):
-    """Map team abbrev -> starting goalie name for today's NHL slate. For pre-game (FUT) games the
-    gamecenter landing's matchup.goalieComparison.<side>Team.leaders[0] (most gamesPlayed = season
-    starter, i.e. probable starter); for LIVE games summary.iceSurface goalies[0]. Parallel per game,
-    30min cached in-process + fetch_cache. Returns {} on failure."""
+    """Map team abbrev -> {'name': starter, 'confirmed': bool} for today's NHL slate. LIVE games:
+    summary.iceSurface goalies[0] is the CONFIRMED starter; FUT (pre-game) games fall back to
+    matchup.goalieComparison leaders[0] (most GP = probable starter, confirmed=False). Parallel
+    per game, 30min cached. Returns {} on failure."""
     import time as _t
     from concurrent.futures import ThreadPoolExecutor
     import datetime as _dt
@@ -267,23 +272,26 @@ def nhl_today_starters(date=None):
                     abbr = ((g.get(side) or {}).get("abbrev"))
                     if not abbr:
                         continue
-                    # LIVE games: iceSurface goalies list (starter first). FUT games: goalieComparison leaders[0] (most GP).
+                    # LIVE games: iceSurface goalies list (starter first) = CONFIRMED.
+                    # FUT games: goalieComparison leaders[0] (most GP) = projected only.
                     gl = (ice.get(side) or {}).get("goalies") or []
                     if gl:
                         name = gl[0].get("name", {}).get("default", "")
+                        confirmed = True
                     else:
                         leaders = ((gc.get(side) or {}).get("leaders") or [])
                         name = (leaders[0].get("name", {}).get("default", "") if leaders else "")
+                        confirmed = False
                     if name:
-                        res.append((abbr, name))
+                        res.append((abbr, {"name": name, "confirmed": confirmed}))
             except Exception:
                 pass
             return res
         with ThreadPoolExecutor(max_workers=8) as ex:
             for pairs in ex.map(_one, games):
-                for abbr, name in pairs:
-                    if name and abbr not in out:
-                        out[abbr] = name
+                for abbr, rec in pairs:
+                    if rec.get("name") and abbr not in out:
+                        out[abbr] = rec
         _TODAY_STARTERS_CACHE[d] = (_t.time(), out)
         try:
             from .. import db as _dbmod
@@ -2688,6 +2696,7 @@ def nfl_pbp_matchup(season=2026):
     wr_tgt, team_pa = {}, {}
     def_epa, def_n = {}, {}
     def_blitz_epa, def_blitz_n = {}, {}  # 2026-12-09: opp pass EPA allowed on pressured plays ≈ blitz-heavy rate proxy
+    wr_cov_epa, wr_cov_n = {}, {}         # 2026-12-09 (#15): WR EPA by coverage_type (man/zone) — shadow/man matchup edge
     import datetime as _dt
     cutoff_week = None
     try:
@@ -2724,12 +2733,21 @@ def nfl_pbp_matchup(season=2026):
             if str(row.get("qb_hit") or "") == "1" or str(row.get("sack") or "") == "1":
                 def_blitz_epa[deff] = def_blitz_epa.get(deff, 0.0) + epa
                 def_blitz_n[deff] = def_blitz_n.get(deff, 0) + 1
+        if receiver and recent:
+            _cov = (row.get("def_play_type") or "").lower()  # nflverse pbp carries coverage_type-ish label
+            _cov = "man" if "man" in _cov else ("zone" if "zone" in _cov else "")
+            if _cov:
+                _k = (receiver, _cov)
+                wr_cov_epa[_k] = wr_cov_epa.get(_k, 0.0) + epa
+                wr_cov_n[_k] = wr_cov_n.get(_k, 0) + 1
     out = {
         "qb_pass_epa": {k: round(qb_epa[k] / qb_n[k], 4) for k in qb_epa if qb_n[k] >= 20},
         "qb_pressure_epa": {k: round(qb_press_epa[k] / qb_press_n[k], 4) for k in qb_press_epa if qb_press_n[k] >= 8},
         "wr_target_share": {k: 0.0 for k in wr_tgt},  # filled by the receiver->team pass below
         "def_pass_epa_allowed": {k: round(-def_epa[k] / def_n[k], 4) for k in def_epa if def_n[k]},
         "def_blitz_epa_allowed": {k: round(-def_blitz_epa[k] / def_blitz_n[k], 4) for k in def_blitz_epa if def_blitz_n[k] >= 10},
+        # 2026-12-09 (#15): {"receiver|man": epa, "receiver|zone": epa} — WR EPA vs man/zone coverage
+        "wr_coverage_epa": {f"{k[0]}|{k[1]}": round(wr_cov_epa[k] / wr_cov_n[k], 4) for k in wr_cov_epa if wr_cov_n[k] >= 5},
     }
     # wr_target_share needs receiver->team; do a second cheap pass only if wr_tgt non-empty
     if wr_tgt:

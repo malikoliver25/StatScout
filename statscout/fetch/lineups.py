@@ -82,7 +82,9 @@ class _P(HTMLParser):
                 if self.expected and self.side and pctv >= 100:
                     self.g["starters"].setdefault(self.g[self.side], []).append((self.cur["pos"], self.cur["name"]))
                 else:
-                    _entry = (self.cur["name"], self.cur["inj"] or self.cur["title"])
+                    # 2026-12-09 (#6): keep play% on the may-not-play entry — a GTD at 25% is a
+                    # graduated discount, not the binary out/doubtful shave the consumer applies.
+                    _entry = (self.cur["name"], self.cur["inj"] or self.cur["title"], pctv)
                     if _entry not in self.g["out"]:
                         self.g["out"].append(_entry)
             self.cur = None
@@ -136,6 +138,8 @@ def expected_starters_map():
         for team, plist in g["starters"].items():
             for pos, name in plist:
                 out[_normalize_team(name)] = {"starter": True, "status": None, "game": label}
-        for name, status in g["out"]:
-            out[_normalize_team(name)] = {"starter": False, "status": status, "game": label}
+        for entry in g["out"]:
+            name, status = entry[0], entry[1]
+            play_pct = entry[2] if len(entry) > 2 else None
+            out[_normalize_team(name)] = {"starter": False, "status": status, "play_pct": play_pct, "game": label}
     return out

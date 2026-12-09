@@ -2261,7 +2261,7 @@ def test_umpire_season_bias_cached_shape():
     b = mlb_umpire_season_bias(2026)
     assert isinstance(b, dict)
     for v in list(b.values())[:5]:
-        assert set(v.keys()) == {"run_impact", "favor", "accuracy", "n"}
+        assert set(v.keys()) == {"run_impact", "favor", "accuracy", "n", "csta", "zone_pct"}  # 2026-12-09: +CSTA/zone% (#10)
 
 
 def test_gust_drag_overs_only():

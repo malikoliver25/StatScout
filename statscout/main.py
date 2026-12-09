@@ -1985,10 +1985,14 @@ def run(cfg, notify=True):
                                 g = team_goalies.get(abbr)
                                 if g:
                                     g = dict(g)
-                                    starter = starters.get(abbr, "")
+                                    _st = starters.get(abbr) or {}
+                                    starter = _st.get("name", "") if isinstance(_st, dict) else (_st or "")
                                     if starter:
                                         g["starter_today"] = starter
-                                        # if the season leader is NOT starting today, this is a backup spot — flag it
+                                        # 2026-12-09: confirmed (LIVE iceSurface) vs projected (most-GP
+                                        # leader) — overnight lines price the projected starter, so a
+                                        # confirmed backup/change is the last info edge.
+                                        g["goalie_confirmed"] = bool(_st.get("confirmed")) if isinstance(_st, dict) else False
                                         g["backup_spot"] = (starter != g.get("name"))
                                     # MoneyPuck GSAx for whoever starts: starter_today if known else season leader
                                     gname = _normalize_team(g.get("starter_today") or g.get("name") or "")
@@ -2058,6 +2062,19 @@ def run(cfg, notify=True):
                                 g[f"bullpen_fatigue_{side_key}"] = {"relief_ip": rec.get("relief_ip", 0.0), "relief_app": rec.get("relief_app", 0)}
                 except Exception as e:
                     import sys as _sys; print(f"WARN swallowed bullpen fatigue: {type(e).__name__}", file=_sys.stderr)
+                # 2026-12-09 (#9): opener/bullpen-game flag — a team whose starter threw <2 IP
+                # yesterday is likely using an opener today; cap that side's starter IP/K props.
+                try:
+                    _bx = espn.yesterday_starting_pitcher_ip(sport, _y) or {}
+                    for ev in events:
+                        g = ev.setdefault("game", {})
+                        from .engine.calibrate import _normalize_team as _nt3b
+                        for _sk2, _tm2 in (("home_team", ev.get("home_team", "")), ("away_team", ev.get("away_team", ""))):
+                            _ip = (_bx.get(_nt3b(_tm2)) or _bx.get(str(_tm2).lower()))
+                            if _ip is not None and float(_ip) < 2.0:
+                                g[f"opener_game_{_sk2}"] = True
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed opener detect: {type(e).__name__}", file=_sys.stderr)
                 # 2026-12-04: venue surface (grass) + HP umpire name from ESPN summary (free)
                 for ev in events:
                     _ed = _event_details_batch.get(ev.get("id")) or (_e.event_details(sport, ev.get("id")) if ev.get("id") else {})
@@ -2652,7 +2669,15 @@ def run(cfg, notify=True):
     _calibrated = []
     for c in cands:
         _cal = calibrate.calibrate(db, c["model_prob"], market=c.get("market", ""))  # one ledger scan per candidate, not three; per-market-family bins
-        _calibrated.append(dict(c, model_prob=_cal, edge=_cal - c["implied"], ev=om.ev_per_unit(_cal, c["price"])))
+        # 2026-12-09 (#17): push-adjusted EV — a spread on a key margin (NFL 3/7 pushes ~14-17%)
+        # returns stake, so cash EV uses p_win*(1-push). Binary markets pass push=0.
+        _push = 0.0
+        if c.get("market") in ("spreads", "alternate_spreads") and c.get("point") is not None:
+            from .engine.odds_math import key_numbers_for as _knf
+            _keys = _knf(c.get("sport") or "") or []
+            if _keys and any(abs(abs(float(c["point"])) - k) < 0.5 for k in _keys):
+                _push = 0.15
+        _calibrated.append(dict(c, model_prob=_cal, edge=_cal - c["implied"], ev=om.ev_per_unit(_cal, c["price"], _push)))
     cands = _calibrated
     # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded. ROTATE which leagues get a close
     # per run (persisted offset) so CLV coverage spreads across the 4 runs/day instead of one run
@@ -3062,6 +3087,30 @@ def run(cfg, notify=True):
     if min_edge > 0:
         eligible = [c for c in eligible if c["edge"] >= min_edge]
         print(f"FILTER after min_edge={min_edge}: {len(eligible)}")
+    # 2026-12-09 (#16): edge-CI skip gate — with a thin ledger the point edge can pass min_edge
+    # while the family's own Wilson win-rate CI includes 0. For families with n>=30 settled picks
+    # whose CI lower bound <= 0 (unproven), require 2x min_edge this run.
+    try:
+        _z = 1.96
+        def _fam_lb(_m):
+            _row = db.execute("SELECT COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w FROM picks WHERE market=? AND result IN ('win','loss') AND paper=0", (_m,)).fetchone()
+            if not _row or not _row["n"] or _row["n"] < 30:
+                return None
+            _p = (_row["w"] or 0) / _row["n"]
+            _den = 1 + _z * _z / _row["n"]
+            return ((_p + _z * _z / (2 * _row["n"])) / _den) - _z * ((_p * (1 - _p) / _row["n"] + _z * _z / (4 * _row["n"] * _row["n"])) ** 0.5) / _den
+        _nb = len(eligible)
+        _kept = []
+        for _c in eligible:
+            _lb = _fam_lb(_c.get("market", ""))
+            if _lb is not None and _lb <= 0 and _c["edge"] < min_edge * 2:
+                continue
+            _kept.append(_c)
+        if len(_kept) != _nb:
+            eligible = _kept
+            print(f"FILTER after edge-CI gate: {_nb} -> {len(eligible)} (unproven families need 2x edge)")
+    except Exception as e:
+        import sys as _sys; print(f"WARN edge-CI gate swallowed: {type(e).__name__}", file=_sys.stderr)
     max_edge = cfg.get("max_edge_to_pick")
     if max_edge is not None:
         _n0 = len(eligible)
@@ -3787,6 +3836,20 @@ def run(cfg, notify=True):
                 kelly_stake *= min(1.0, _clv["n"] / 100.0)  # thin-ledger dampener: less evidence, smaller stake
         except Exception as e:
             import sys as _sys; print(f"WARN swallowed at main.py:2406: {type(e).__name__}", file=_sys.stderr)
+        # 2026-12-09 (#18): edge-uncertainty haircut — Kelly assumes p known exactly; with p
+        # estimated from a thin ledger the optimal fraction is lower. Shrink by the edge's own
+        # Wilson se: stake *= edge / (edge + z*se_edge). At edge 0.05, se 0.05 -> ~0.34x.
+        try:
+            _e = (p.get("edge") or 0.0)
+            if _e > 0:
+                _pfam = db.execute("SELECT COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w FROM picks WHERE market=? AND result IN ('win','loss') AND paper=0", (p.get("market", "h2h"),)).fetchone()
+                if _pfam and _pfam["n"] >= 5:
+                    _n = _pfam["n"]; _pw = (_pfam["w"] or 0) / _n
+                    _se = ((_pw * (1 - _pw) / _n) ** 0.5)
+                    if _se > 0:
+                        kelly_stake *= max(0.1, min(1.0, _e / (_e + 1.96 * _se)))
+        except Exception as e:
+            import sys as _sys; print(f"WARN kelly haircut swallowed: {type(e).__name__}", file=_sys.stderr)
         # 2026-12-09: key-number push adjustment — a spread landing on a key margin (NFL 3/7,
         # NBA 3/5/7…) pushes ~15% of the time, so win prob overstates cash value. Trim stake 30%.
         try:

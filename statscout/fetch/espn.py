@@ -763,3 +763,54 @@ def yesterday_bullpen_usage(league_key, date_iso):
         pass
     _YESTERDAY_BULLPEN_CACHE[(league_key, date_iso)] = (_t.time(), out)
     return out
+
+_YESTERDAY_STARTER_IP_CACHE = {}
+def yesterday_starting_pitcher_ip(league_key, date_iso):
+    """2026-12-09: {team_displayName_or_abbr: starter IP} from yesterday's finished MLB games.
+    A starter who threw <2 IP yesterday signals an opener/bullpen game today (#9). Same
+    scoreboard+summary walk as yesterday_bullpen_usage; cached 24h. {} on failure."""
+    import time as _t
+    ck = (league_key, date_iso)
+    cached = _YESTERDAY_STARTER_IP_CACHE.get(ck)
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    sport, lg = SPORT_MAP[league_key]
+    out = {}
+    try:
+        sb = _safe(_get, f"{SITE}/{sport}/{lg}/scoreboard?dates={date_iso.replace('-', '')}")
+        for ev in (sb or {}).get("events") or []:
+            st = ((ev.get("competitions") or [{}])[0].get("status") or {}).get("type") or {}
+            if st.get("state") not in ("post", "final"):
+                continue
+            eid = ev.get("id")
+            d = _safe(_get, f"{WEB}/{sport}/{lg}/summary?event={eid}")
+            if not d:
+                continue
+            for pteam in (d.get("boxscore") or {}).get("players") or []:
+                _tabbr = ((pteam.get("team") or {}).get("abbreviation") or "").lower()
+                _tname = ((pteam.get("team") or {}).get("displayName") or "")
+                if not (_tname or _tabbr):
+                    continue
+                stat_block = (pteam.get("statistics") or [{}])[0]
+                names = stat_block.get("names") or []
+                for a in stat_block.get("athletes") or []:
+                    if not a.get("starter"):
+                        continue
+                    entry = {names[i]: (a.get("stats") or [])[i] for i in range(min(len(names), len(a.get("stats") or []))) if names[i]}
+                    ip_raw = entry.get("IP") or entry.get("inningsPitched") or "0"
+                    try:
+                        _ips = str(ip_raw).strip()
+                        if "." in _ips and _ips.split(".", 1)[1].isdigit():
+                            _w, _f = _ips.split(".", 1)
+                            ip = float(_w or 0) + int(_f) / 3.0
+                        else:
+                            ip = float(_ips)
+                    except (TypeError, ValueError):
+                        ip = 0.0
+                    out[_tname or _tabbr] = ip
+                    if _tabbr and _tname:
+                        out[_tabbr] = ip
+    except Exception:
+        pass
+    _YESTERDAY_STARTER_IP_CACHE[ck] = (_t.time(), out)
+    return out

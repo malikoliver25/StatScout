@@ -70,14 +70,19 @@ def devig_power(p1: float, p2: float, k: float = 1.1) -> tuple[float, float]:
         return p1, p2
     return a / t, b / t
 
-def ev_per_unit(model_prob: float, price: float) -> float:
-    """EV per $1 staked: model_prob * profit - (1-model_prob)*1."""
+def ev_per_unit(model_prob: float, price: float, push_prob: float = 0.0) -> float:
+    """EV per $1 staked: (model_prob*(1-push_prob)) * profit - (1-model_prob-push_prob... )
+    Push returns the stake, so the win branch only pays on non-push outcomes:
+    EV = p_win * profit - p_loss, with p_win = model_prob*(1-push), p_loss = 1-model_prob.
+    push_prob defaults 0 (binary markets). Key numbers (NFL 3/7 push ~14-17%) pass it in."""
     if price == 0:
         profit = 1.0  # pick'em
     else:
         d = american_to_decimal(price)
         profit = d - 1 if price > 0 else 100 / abs(price)
-    return model_prob * profit - (1 - model_prob)
+    p_win = model_prob * (1.0 - push_prob)
+    p_loss = 1.0 - model_prob
+    return p_win * profit - p_loss
 
 def edge(model_prob: float, price: float) -> float:
     return model_prob - breakeven_pct(price)
