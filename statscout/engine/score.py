@@ -844,14 +844,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 base += 0.05  # high-scoring crew -> over lean
             elif _rct_delta <= -0.02:
                 base -= 0.05
-            # 2026-12-09: per-official foul-call rate — hoisted OUT of the totals guard above:
-            # foul markets key differently, so this must be its own branch or it never fires.
-            _fr = _rct.get("foul_ratio")
-            if isinstance(_fr, (int, float)) and (game.get("market_key") or game.get("market", "")) in ("player_fouls", "totals_fouls", "fouls_totals", "alternate_player_fouls"):
-                if _fr >= 1.05:
-                    base += 0.04
-                elif _fr <= 0.95:
-                    base -= 0.04
     # 2026-12-09: same foul-rate signal, independent of the totals guard — fires for foul markets
     _rct2 = game.get("referee_crew_totals")
     if _rct2 and sport == "basketball_nba" and (game.get("market_key") or game.get("market", "")) in ("player_fouls", "totals_fouls", "fouls_totals", "alternate_player_fouls"):
@@ -1512,7 +1504,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             pass
     # RLM detection: line moved against public % (sharp money on other side)
     public_pct_map = ctx.get("public_betting_pct") if ctx else None
-    public_pct = None  # RLM inert unless public_betting.json is manually seeded per event
+    public_pct = None  # set from ctx public_betting_pct (local JSON, or live Action scrape when PUBLIC_BETTING_SCRAPE=1)
     if public_pct_map:
         event_public = public_pct_map.get(game.get("event_id"))
         if event_public:
