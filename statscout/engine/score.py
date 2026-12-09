@@ -697,9 +697,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _reach_edge = 0.0
             if _r1 is not None and _r2 is not None and abs(_r1 - _r2) >= 3:
                 _reach_edge = 0.03 if _r1 > _r2 else -0.03
-            base += _stance_edge + _reach_edge
     if st_h.get("last10_win_pct") is not None and (st_h.get("games_seen") or 0) >= 5:
-        base += 0.06 * (st_h["last10_win_pct"] - 0.5) * 2  # last-10 form vs .500 -> ±0.06
+        _l10 = st_h["last10_win_pct"]
+        # 2026-12-08 (UMBC loss): raw L10 win% overstates strength when the 10 games were vs weak
+        # opponents. Discount by the average opponent L10 win% over that stretch when available —
+        # a 60% L10 vs 0.30-avg opponents is not a hot team, it's a soft schedule.
+        _sos = st_h.get("last10_opp_win_pct")
+        if _sos is not None:
+            _l10 = _l10 - 0.5 * max(0.0, 0.5 - _sos) * (_l10 - 0.5) * 2  # shrink toward 0.5 when opps weak
+        base += 0.06 * (_l10 - 0.5) * 2  # last-10 form vs .500 -> ±0.06
+
     # 2026-12-04: last-5 recency nudge (heavier than L10 — recent form matters more late-season)
     if st_h.get("last5_win_pct") is not None:
         base += 0.04 * (st_h["last5_win_pct"] - 0.5) * 2
@@ -879,6 +886,15 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     opp_density = game.get("opp_density")
     if opp_density is not None and opp_density >= 3 and sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba"):
         ctx_score += 0.06  # opponent on a heavy schedule helps us
+    # 2026-12-08 (UMBC -2.5 L vs Bucknell): 3-in-4 density on ZERO rest kills spread cover even at
+    # home — measured fatigue literature (Cureus 2026: eFG/TS degrade under congestion) plus this
+    # ledger loss. Spreads were previously unpenalized here (the 3-in-4 drag at :915 was totals-only).
+    _mkt_sp = (game.get("market_key") or game.get("market") or "")
+    if _mkt_sp in ("spreads", "alternate_spreads", "h2h", "moneyline") and sport in ("basketball_nba", "basketball_ncaab", "basketball_wnba", "icehockey_nhl"):
+        if (density or 0) >= 3 and (rest_days or 1) == 0:
+            ctx_score -= 0.07  # 3-in-4 on a back-to-back: cover rate drops, not just totals
+        elif (density or 0) >= 3:
+            ctx_score -= 0.04  # 3-in-4 even with 1 day rest still drags late-game execution
     # travel fatigue: real distance from last game's city to this venue (haversine, >500mi only)
     # 2026-12-04: timezone shift — eastbound (positive) compresses sleep; |shift|>=2 hurts a bit
     _tz = game.get("tz_shift") or game.get("tz_shift_home_team") or game.get("tz_shift_away_team")

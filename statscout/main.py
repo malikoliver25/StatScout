@@ -660,8 +660,19 @@ def _team_history(sport, days_back=60, last_n=10):
                 key = (g[6], g[1])
                 w, l = venue_h2h.get(key, (0, 0))
                 venue_h2h[key] = (w + (1 if g[2] else 0), l + (0 if g[2] else 1))
+        # 2026-12-08: avg opponent last-10 win% over this team's last-10 games (SOS proxy for
+        # discounting raw L10 form). Two-pass: needs every team's last10_win_pct computed first.
+        _oppwp = []
+        for g in last:
+            _og = games.get(g[1]) or []
+            if _og:
+                _ol = _og[:last_n]
+                _ow = sum(1 for x in _ol if x[2])
+                _oppwp.append(_ow / len(_ol))
+        last10_opp_win_pct = (sum(_oppwp) / len(_oppwp)) if _oppwp else None
         out[team] = {
             "last10_win_pct": wins / len(last) if last else None,
+            "last10_opp_win_pct": round(last10_opp_win_pct, 3) if last10_opp_win_pct is not None else None,
             "last5_win_pct": wins5 / len(last5) if last5 else None,
             "last30_win_pct": wins30 / len(last30) if last30 else None,
             "venue_h2h": {f"{v}|{o}": [w, l] for (v, o), (w, l) in venue_h2h.items()},
