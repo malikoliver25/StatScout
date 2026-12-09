@@ -298,7 +298,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             else:
                 base -= 0.04 * max(0.0, min(1.0, (_drift - 2.0) / 3.0))  # dog priced off the overreaction
     _gs = game.get("game_spread")
-    if _gs is not None and stat_key in ("REC", "TD", "RUSH_YDS", "PASS_YDS", "RUSH_ATT"):
+    if _gs is not None and stat_key in ("REC", "REC_YDS", "TD", "RUSH_YDS", "PASS_YDS", "RUSH_ATT", "PASS_ATT", "COMP"):
         _fav = -float(_gs)  # home perspective; prop team side resolved below
         _pt = _normalize_team(game.get("prop_team") or str(game.get("teams", "")).split(" vs ")[0])
         _is_home = _pt == _normalize_team(str(game.get("home_team") or ""))
@@ -306,8 +306,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _script = -_fav  # home fav (spread<0) -> run script for home
         else:
             _script = _fav
-        _dir = 1 if stat_key in ("REC", "TD", "PASS_YDS") else -1  # pass-heavy helps pass props, hurts RB
-        base += 0.05 * max(-1.0, min(1.0, _script / 7.0)) * _dir * (1 if side == "over" else -1)
+        # 2026-12-09 (swarm #8): negative game script — big dogs are forced to pass: scale by
+        # stat type. Pass-volume props (REC/REC_YDS/PASS_YDS/TD) get the full bump; RB rushing gets
+        # the opposite (game script kills rush volume). Weight raised from 0.05 to 0.08 for pass props.
+        _w = 0.08 if stat_key in ("REC", "REC_YDS", "PASS_YDS", "TD", "PASS_ATT", "COMP") else 0.04
+        _dir = 1 if stat_key in ("REC", "REC_YDS", "TD", "PASS_YDS", "PASS_ATT", "COMP") else -1
+        base += _w * max(-1.0, min(1.0, _script / 7.0)) * _dir * (1 if side == "over" else -1)
     # high-variance markets (STL/BLK/3PM): model baseline is less reliable — shrink toward 0.5
     if stat_key in ("STL", "BLK", "3PM"):
         base -= (base - 0.5) * 0.3  # shrink 30% toward even-money
@@ -352,6 +356,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # last-5-games form vs season average (heater/slump): blend 60% season + 40% last5
     last5 = (game.get("player_last5") or {}).get(_pp.lower()) or {}
     l5 = last5.get(stat_key) if stat_key else None
+    # 2026-12-09 (swarm #1): 3PM is an attempts bet — E[3PM] = FG3A/g x 3P%. The market prices
+    # recent make-rate (hot-hand, which mean-reverts) more than volume. Project from 3PA volume
+    # x season 3P%, compare to the line; bump over when projection clears it. last-5 3PA wins over
+    # season when >=3 games (usage trend: role change/trade).
+    if stat_key == "3PM" and pt is not None and side in ("over", "under"):
+        _fga = pstats.get("FG3A"); _threepct = pstats.get("FG3_PCT") or pstats.get("3P_PCT")
+        _l5fga = last5.get("FG3A")
+        _eff_fga = _l5fga if (_l5fga and last5.get("games", 0) >= 3) else _fga
+        if _eff_fga and _threepct:
+            _proj = float(_eff_fga) * float(_threepct)
+            base += 0.10 * max(-1.0, min(1.0, (_proj - pt) / 1.5)) * (1 if side == "over" else -1)
     if l5 is not None and avg is not None and pt is not None and side in ("over", "under") and last5.get("games", 0) >= 3:
         blended = 0.6 * avg + 0.4 * l5
         diff = blended - pt
@@ -1450,6 +1465,12 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             open_be = om.breakeven_pct(open_price)
             recent = 0
             against = 0
+            # 2026-12-09 (swarm #3): sharpness-weighted steam — Pinnacle/Circa leading a move is the
+            # sharp footprint (upside.tools 2026, 27,579 games); soft-book-only moves are noise.
+            # Weight each book: Pinnacle x2.0, Circa x1.5, other my_books x1.0, unknown x0.5.
+            _sharp_w = {"pinnacle": 2.0, "circa": 1.5}
+            recent_w = 0.0
+            against_w = 0.0
             for r in rows:
                 lu = r["last_update"]
                 if not lu or r["price"] is None:
@@ -1464,14 +1485,18 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                 # (The pre-2026-12-03 code had this inverted: it rewarded be < open_be, i.e.
                 # rewarded the market fading our side.)
                 if now - lu_ts <= 1800:
+                    _bw = _sharp_w.get(str(r["book"]).lower(), 1.0 if str(r["book"]).lower() in (ctx or {}).get("my_books", []) else 0.5)
                     try:
                         if om.breakeven_pct(r["price"]) > open_be:
-                            recent += 1
+                            recent += 1; recent_w += _bw
                         elif om.breakeven_pct(r["price"]) < open_be:
-                            against += 1
+                            against += 1; against_w += _bw
                     except Exception:
                         pass
-            if recent >= 3:  # 2026-12-09 (#3): >=3 books same direction in 30min = steam (was >=4)
+            # 2026-12-09 (swarm #3): gate on BOTH a raw count (>=3) and a sharpness-weighted sum
+            # (>=4.0) so a Pinnacle-led move (x2.0) plus two followers qualifies, but three soft-book
+            # moves (0.5 each = 1.5) do not.
+            if recent >= 3 and recent_w >= 4.0:
                 # 2026-12-09: late steam (final 3h before kickoff, post-inactives) is more
                 # informative than early-week moves the market has absorbed — weight by proximity.
                 _kickoff = game.get("commence_ts") or game.get("start_ts")
@@ -1490,7 +1515,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             # sharp money fading us (ledger ids 3/13/24: line moved 2-13pt against within
             # hours of pick, shipped unpenalized pre-fix).
             if against >= 3:  # (was >=4)
-                score -= 0.10
+                score -= 0.10 * min(2.0, against_w / 3.0)  # sharpness-scaled: Pinnacle-led fade hits harder
         except Exception:
             pass
     # prop steam on the POINT: >=4 books updated within 30 min AND the point moved against our side

@@ -184,6 +184,10 @@ def _player_last5(sport, team_names=None, n=5):
                 "REB": round(_r, 2),
                 "AST": round(_a, 2),
                 "MIN": round(sum(_num(g, "MIN") for g in recent) / len(recent), 1),
+                # 2026-12-09 (swarm #1): 3PA volume + 3PM makes — 3PM props are attempts bets;
+                # E[3PM] = 3PA/g x 3P%, and last-5 make-rate mean-reverts (hot-hand is priced, volume isn't)
+                "FG3A": round(sum(_num(g, "FG3A") for g in recent) / len(recent), 2),
+                "3PM": round(sum(_num(g, "3PM") for g in recent) / len(recent), 2),
                 # 2026-12-03: soccer last-5 keys so the form blend feeds player_shots/goals/fouls/cards
                 "SHOTS": round(_sh, 2), "SOT": round(_sot, 2), "GOALS": round(_g, 2), "SOCCER_GOALS": round(_g, 2),
                 "FOULS": round(_f, 2), "CARDS": round(_c, 2),
@@ -3914,6 +3918,18 @@ def run(cfg, notify=True):
         p_win_prop = p["model_prob"]
         q_loss_prop = 1.0 - p_win_prop
         kelly_stake_prop = kelly_cfg_prop * (p_win_prop * b_prop - q_loss_prop) / b_prop if b_prop > 0 else 0.0
+        # 2026-12-09 (swarm #5): props get the same CLV-tier sizing as game picks — proven prop CLV
+        # (Wilson LB > 0) earns +25%; thin evidence shrinks by n/100. Previously a flat fraction.
+        try:
+            _clvp = clv_mod.rolling_clv(db, ledger="prop_picks")
+            _cip = _clvp.get("clv_ci") or [0, 0]
+            if _clvp.get("clv_pct") is not None and _clvp.get("n", 0) >= 30 and _cip and _cip[0] > 0:
+                kelly_stake_prop *= 1.25
+                p["clv_tier"] = True
+            elif _clvp.get("n", 0) > 0:
+                kelly_stake_prop *= min(1.0, _clvp["n"] / 100.0)
+        except Exception:
+            pass
         kelly_stake_prop = max(0.0, min(kelly_stake_prop, kelly_max_prop))
         kelly_stake_prop = min(kelly_stake_prop, cap_pct_prop) * stake_multiplier  # drawdown halves prop stakes too, like main picks at :1624
         if not (p.get("prop_player") or "").strip():

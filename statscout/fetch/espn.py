@@ -326,6 +326,9 @@ def player_season_stats(league_key):
                         "SAVES": per.get("avgSaves"),
                         "SV_PCT": per.get("avgSavePct") or per.get("savePct"),
                         "3PM": per.get("avgThreePointFieldGoalsMade") or per.get("avgThreesMade"),
+                        # 2026-12-09 (swarm #1): 3PA per game — volume drives 3PM, market prices makes
+                        "FG3A": per.get("avgThreePointFieldGoalsAttempted") or per.get("avgThreesAttempted") or per.get("avgThreePointAttempts"),
+                        "FG3_PCT": per.get("threePointFieldGoalPct") or per.get("avgThreePointPct") or per.get("threePointPct"),
                         "STL": per.get("avgSteals"),
                         "BLK": per.get("avgBlocks"),
                         "MIN": per.get("avgMinutes"),

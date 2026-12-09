@@ -35,11 +35,12 @@ def not_paper(db, table: str = "picks") -> str:
 _PAPER_COLS: dict = {}
 
 
-def rolling_clv(db, limit=500) -> dict:
+def rolling_clv(db, limit=500, ledger: str = "picks") -> dict:
     """CLV% overall plus per-market avg_delta (spreads/totals in points, h2h in cents —
-    different scales, so never blend them into one avg)."""
+    different scales, so never blend them into one avg). ledger="prop_picks" reads the prop table."""
+    _tbl = "prop_picks" if ledger == "prop_picks" else "picks"
     rows = db.execute(
-        "SELECT clv_delta, clv_excluded, market FROM picks WHERE clv_delta IS NOT NULL AND clv_excluded=0" + not_paper(db, "picks") + " ORDER BY ts DESC LIMIT ?",
+        f"SELECT clv_delta, clv_excluded, market FROM {_tbl} WHERE clv_delta IS NOT NULL AND clv_excluded=0" + not_paper(db, _tbl) + " ORDER BY ts DESC LIMIT ?",
         (limit,),
     ).fetchall()
     if not rows:

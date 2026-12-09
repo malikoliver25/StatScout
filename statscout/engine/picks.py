@@ -185,6 +185,19 @@ def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     cand["best_venue"] = best
     cand["best_price"] = venues.get(best) if best else None
     cand["top3_books"] = sorted(venues.items(), key=lambda kv: kv[1], reverse=True)  # all my_books, best first (only ~7 books, stays one line)
+    # 2026-12-09 (swarm arb filter): if the best prices across ALL books on both sides of this
+    # market sum to < 1 in devigged space, an arb window exists — at least one book is mispriced and
+    # any "edge" computed off it is suspect. Flag, don't silently ship. (cand carries the opp side's
+    # best price via opp_prices when the caller passed a 2-way market.)
+    _opp = cand.get("opp_prices") or {}
+    if _opp and venues:
+        try:
+            _best_a = om.breakeven_pct(venues[best])           # our side, best across my books
+            _best_b = min(om.breakeven_pct(p) for p in _opp.values())  # opp side, best across all books
+            if _best_a + _best_b > 1.0:  # no-vig sum > 1 means raw sum < 1 => arb exists
+                cand["arb_flag"] = True
+        except Exception:
+            pass
     return cand
 
 
