@@ -3846,10 +3846,6 @@ def main():
     run(cfg)
 
 
-if __name__ == "__main__":
-    main()
-
-
 
 def edge_profit_bins_from_ledger(db, failures, days_back=90, min_n=8):
     """Mine graded picks ledger for profitable edge bins per sport×market.
@@ -3900,8 +3896,16 @@ def write_edge_overrides_to_config(db, cfg, failures):
             key_name = f"{sp}:{mkt}"
             new_entries.append(f"  {key_name}: {{min: {val['min_edge']}, max: {val['max_edge']}}}  # ledger {val['n']} picks, {val['win_rate']:.0%} WR, {val['avg_units']:+.2f}u")
         block = header + "\n" + "\n".join(new_entries) + "\n"
-        open(path, "w").write(src[:i] + block + src[k:])
+        import tempfile
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".yaml.tmp")
+        with os.fdopen(fd, "w") as f:
+            f.write(src[:i] + block + src[k:])
+        os.replace(tmp, path)  # atomic: a crash mid-write can never truncate config.yaml
         dbmod.meta_set(db, "edge_overrides_persisted_week", _wk)
         failures.append(f"edge_overrides persisted: {len(bins)} bins from ledger")
     except Exception as e:
         failures.append(_redact(f"edge_overrides persist error: {e}"))
+
+
+if __name__ == "__main__":
+    main()
