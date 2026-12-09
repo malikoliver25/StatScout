@@ -182,8 +182,15 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 _home_n = _normalize_team(str(game.get("home_team") or ""))
                 _fav = float(_gs2)  # negative = home favored
                 _team_fav = (_fav if _pt2 == _home_n else -_fav)  # this prop's team spread (neg = fav)
-                if _team_fav <= -10:  # big favorite: starter minutes risk in Q4
-                    base -= 0.05 * max(0.0, min(1.0, (-_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
+                if _team_fav <= -10:  # big favorite: garbage-time minutes risk in Q4
+                    # 2026-12-09: gate on minutes, matching the bench scaling at :128-140 — role
+                    # players (<20 MIN) sit in blowouts, starters keep Q4 minutes. Unknown pmin
+                    # gets NO haircut (pmin==0/None is falsy; assuming 30 would shave real starters).
+                    _sev = max(0.0, min(1.0, (-_team_fav - 10) / 8.0))
+                    if pmin is not None and pmin < 20:
+                        base -= 0.075 * _sev * (1 if side == "over" else -1)  # role player in a blowout
+                    elif pmin is not None and pmin >= 30:
+                        base -= 0.04 * _sev * (1 if side == "over" else -1)  # starter: mild shave
                 elif _team_fav >= 10:  # big dog: chase script, more possessions/usage
                     base += 0.04 * max(0.0, min(1.0, (_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
@@ -1051,6 +1058,25 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 ctx_score -= 0.015  # halved
     # 2026-12-05: bullpen fatigue — a pen that threw >=6 relief IP or 4+ appearances yesterday
     # is taxed in late innings -> totals drag. Only applies to MLB totals/team_totals.
+    # 2026-12-09: MLB starter xERA/ERA luck. _luck = era - xera > 0 means his ERA is WORSE than his
+    # expected ERA (unlucky HR/FB, stranding) -> regression DUE (he'll get better) -> lean TOWARD
+    # his side. Negative = lucky, ERA better than xERA -> regression due the other way -> lean against.
+    # Halved 0.05 like the other context terms — coefficients unvalidated until the ledger bins them.
+    if sport == "baseball_mlb":
+        _se = game.get("starter_expected") or {}
+        _se_o = game.get("starter_expected_opp") or {}
+        _era = _se.get("era"); _xera = _se.get("xera")
+        _era_o = _se_o.get("era"); _xera_o = _se_o.get("xera")
+        _mkt_se = game.get("market_key") or game.get("market", "")
+        if _era is not None and _xera is not None:
+            _luck = float(_era) - float(_xera)  # >0 = ERA worse than xERA = regression due = better ROS
+            if _mkt_se in ("totals", "team_totals"):
+                ctx_score -= 0.05 * max(-1.0, min(1.0, _luck / 1.0))  # our starter improving -> fewer runs -> under lean
+            elif _mkt_se in ("spreads", "alternate_spreads", "h2h", "moneyline"):
+                ctx_score += 0.05 * max(-1.0, min(1.0, _luck / 1.0))  # our starter improving -> stronger -> lean our side
+        if _era_o is not None and _xera_o is not None and _mkt_se in ("totals", "team_totals"):
+            _luck_o = float(_era_o) - float(_xera_o)
+            ctx_score -= 0.05 * max(-1.0, min(1.0, _luck_o / 1.0))  # opp starter improving -> fewer runs they allow -> under lean
     _bf = game.get("bullpen_fatigue")
     if _bf and sport == "baseball_mlb":
         _rip = float(_bf.get("relief_ip") or 0.0)
@@ -1764,6 +1790,18 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["umpire_impact"] = game.get("umpire_impact") or ev.get("game", {}).get("umpire_impact")
             side_game["umpire_bias"] = game.get("umpire_bias") or ev.get("game", {}).get("umpire_bias")
             side_game["bullpen_fatigue"] = game.get("bullpen_fatigue_home_team") if side.get("side_role") == "home" else game.get("bullpen_fatigue_away_team")
+            # 2026-12-09: starter by EVENT home/away, not side_role — totals sides carry
+            # side_role "over"/"under", so a side_role check would always pick the away pitcher.
+            _role_se = side.get("side_role", "")
+            if _role_se == "home":
+                side_game["starter_expected"] = game.get("starter_expected_home_team")
+                side_game["starter_expected_opp"] = game.get("starter_expected_away_team")
+            elif _role_se == "away":
+                side_game["starter_expected"] = game.get("starter_expected_away_team")
+                side_game["starter_expected_opp"] = game.get("starter_expected_home_team")
+            else:  # totals O/U and other non-team sides: perspective = home side of the game
+                side_game["starter_expected"] = game.get("starter_expected_home_team")
+                side_game["starter_expected_opp"] = game.get("starter_expected_away_team")
             side_game["side_role"] = side.get("side_role", "")
             side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
             side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")

@@ -1117,6 +1117,95 @@ def savant_batter_expected(season=2026):
         return {}
 
 
+_SAVANT_EXP_CACHE = {}
+_PROB_PITCH_CACHE = {}
+
+
+def savant_pitcher_expected(season=2026):
+    """MLB pitcher ERA/xERA/LOB%/HR-FB%/xwOBA from Baseball Savant's free expected_statistics
+    pitcher CSV (no key). Returns {'first last' lower: {era, xera, lob_pct, hr_fb_pct, xwoba}}
+    with None for columns the CSV doesn't carry. Cached 12h. {} on failure."""
+    import time as _t
+    cached = _SAVANT_EXP_CACHE.get(season)
+    if cached and _t.time() - cached[0] < 43200:
+        return cached[1]
+    try:
+        from .. import db as _dbmod
+        pv = _dbmod.cache_get(None, f"savant_pitcher_expected:{season}", 43200)
+        if pv:
+            _SAVANT_EXP_CACHE[season] = (_t.time(), pv)
+            return pv
+    except Exception:
+        pass
+    try:
+        import csv as _csv, io as _io
+        req = urllib.request.Request(
+            f"https://baseballsavant.mlb.com/leaderboard/expected_statistics?type=pitcher&year={season}&csv=true",
+            headers={"User-Agent": "statscout/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=25) as r:
+            text = r.read().decode().lstrip("\ufeff")
+            rows = list(_csv.DictReader(_io.StringIO(text)))
+        out = {}
+        for x in rows:
+            nm = (x.get("last_name, first_name") or "").strip().strip('"')
+            if "," in nm:
+                ln, fn = [p.strip() for p in nm.split(",", 1)]
+            else:
+                ln, fn = nm, ""
+            if not (ln and fn):
+                continue
+            def _f(c):
+                try:
+                    return float(x.get(c)) if x.get(c) not in (None, "") else None
+                except ValueError:
+                    return None
+            rec = {"era": _f("era"), "xera": _f("xera"), "lob_pct": _f("lob_pct"),
+                   "hr_fb_pct": _f("hr_fb_pct"), "xwoba": _f("est_woba")}
+            if any(v is not None for v in rec.values()):
+                out[f"{fn} {ln}".lower()] = rec
+        _SAVANT_EXP_CACHE[season] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            if out:  # never persist an empty result from a caught exception
+                _dbmod.cache_set(None, f"savant_pitcher_expected:{season}", out)
+        except Exception:
+            pass
+        return out
+    except Exception:
+        return {}
+
+
+def mlb_probable_pitchers(date=None):
+    """{('HOME_ABBR', 'AWAY_ABBR'): {'home': 'first last', 'away': ...}} from the free statsapi
+    schedule's probablePitcher fields — needs &hydrate=probablePitcher or the key is absent.
+    Keyed by team ABBREVIATION so the join to Odds/ESPN events uses abbr, not name normalization.
+    Cached 6h. {} on failure."""
+    import time as _t, datetime as _dt
+    d = date or _dt.date.today().strftime("%Y-%m-%d")
+    cached = _PROB_PITCH_CACHE.get(d)
+    if cached and _t.time() - cached[0] < 21600:
+        return cached[1]
+    out = {}
+    try:
+        sched = _get(f"https://statsapi.mlb.com/api/v1/schedule?sportId=1&date={d}&hydrate=team,probablePitcher") or {}
+        for day in sched.get("dates") or []:
+            for g in day.get("games") or []:
+                tm = g.get("teams") or {}
+                h = (tm.get("home") or {}).get("team") or {}
+                a = (tm.get("away") or {}).get("team") or {}
+                habbr = (h.get("abbreviation") or "").upper()
+                aabbr = (a.get("abbreviation") or "").upper()
+                hp = ((tm.get("home") or {}).get("probablePitcher") or {}).get("fullName") or ""
+                ap = ((tm.get("away") or {}).get("probablePitcher") or {}).get("fullName") or ""
+                if habbr and aabbr:
+                    out[(habbr, aabbr)] = {"home": hp.lower(), "away": ap.lower()}
+        _PROB_PITCH_CACHE[d] = (_t.time(), out)
+    except Exception:
+        pass
+    return out
+
+
 def savant_pitcher_pct(season=2026):
     """MLB pitcher K%/BB% from Baseball Savant percentiles CSV (no key) — drives pitcher_strikeouts
     props. Returns {'first last': {"k_pct": x, "bb_pct": y}}. Cached 12h."""

@@ -2083,6 +2083,41 @@ def run(cfg, notify=True):
                             ev.setdefault("game", {})["pitcher_xwoba_map"] = xw
                 except Exception as e:
                     import sys as _sys; print(f"WARN swallowed at main.py:1250: {type(e).__name__}", file=_sys.stderr)
+                # 2026-12-09: starter xERA/ERA luck — savant expected_statistics (free CSV) matched to
+                # statsapi probablePitcher per team. era-xera>0.8 = regression due (their ERA overstates
+                # skill -> we lean against their side / over on totals); negative = unlucky, underrated.
+                try:
+                    _pe = _la.savant_pitcher_expected(2026)
+                    _pp_map = _la.mlb_probable_pitchers()
+                    if _pe and _pp_map:
+                        # 2026-12-09: join keyed by team ABBREVIATION via ESPN teams (name normalization
+                        # can't map "St. Louis Cardinals" vs odds "Cardinals"; abbr STL matches directly).
+                        _ab2 = {}
+                        for _tm in (espn.teams("baseball_mlb") or []):
+                            _dn = ((_tm.get("team") or {}).get("displayName") or "")
+                            _ab = ((_tm.get("team") or {}).get("abbreviation") or "").upper()
+                            if _dn and _ab:
+                                _ab2[_dn.lower()] = _ab
+                        for ev in events:
+                            _g = ev.setdefault("game", {})
+                            # 2026-12-09: odds names are bare ("Rangers"), ESPN displayName is full
+                            # ("Texas Rangers") — try the ESPN-joined name first, then the odds name.
+                            _hn = _g.get("espn_home_team") or ev.get("home_team") or ""
+                            _an = _g.get("espn_away_team") or ev.get("away_team") or ""
+                            _h_ab = _ab2.get(str(_hn).lower()) or _ab2.get(str(ev.get("home_team", "")).lower())
+                            _a_ab = _ab2.get(str(_an).lower()) or _ab2.get(str(ev.get("away_team", "")).lower())
+                            if not (_h_ab and _a_ab):
+                                continue
+                            _pp = _pp_map.get((_h_ab, _a_ab)) or _pp_map.get((_a_ab, _h_ab))
+                            if not _pp:
+                                continue
+                            for _sk in ("home", "away"):
+                                _pn = (_pp.get(_sk) or "").strip()
+                                _rec = _pe.get(_pn)  # exact only — a substring fallback over 300+ pitchers attaches the wrong ERA/xERA
+                                if _rec:
+                                    _g[f"starter_expected_{_sk}_team"] = _rec
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed starter xera: {type(e).__name__}", file=_sys.stderr)
                 try:
                     bq = _la.savant_batter_quality(2026)
                     if bq:
