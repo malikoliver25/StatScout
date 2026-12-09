@@ -1427,8 +1427,11 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     # spread/total public ticket % RLM: fade the side >70% of public is on when the
     # line has moved away from it (sharp money on the other side)
     if public_pct_map:
-        mkt = game.get("market", "h2h")
+        event_public = public_pct_map.get(game.get("event_id")) or {}
+        ep = event_public if isinstance(event_public, dict) else {}
+        mkt = market
         pp = None
+        move = (float(latest_point) - float(open_point)) if (open_point is not None and latest_point is not None) else 0.0
         if mkt in ("spreads", "team_totals") and isinstance(ep.get("spread"), dict):
             pp = ep["spread"].get("dog" if (game.get("side_role") == "away" or "under" in str(game.get("side_team","")).lower()) else "fav")
         elif "total" in mkt and isinstance(ep.get("total"), dict):
