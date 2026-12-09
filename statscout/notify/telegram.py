@@ -161,6 +161,7 @@ def digest(picks: list[dict]) -> bool:
         if s != _last_sport:
             parts.append(f"\n== {s} ==")
             _last_sport = s
+        parts.append(fmt_pick(p))
     _text, _blocked, _reasons = compliance_gate("\n\n".join(parts))
     if _blocked:
         return False
