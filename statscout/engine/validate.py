@@ -151,8 +151,8 @@ def cross_check(db, cand: dict, agree_tol: float = 0.04) -> dict:
     # competitors); if ESPN says our side is the away team but the snapshot key matched the
     # nominal home, the comparison is against the wrong side — skip rather than manufacture
     # a false disagreement.
-    if espn_imp is not None and cand.get("_espn_is_home") is False and cand.get("market") == "h2h":
-        espn_imp = None
+    if espn_imp is not None and cand.get("_espn_is_home") is False and cand.get("neutral_site") and cand.get("market") == "h2h":
+        espn_imp = None  # neutral-site only: normal away teams keep their ESPN comparison
 
     if espn_imp is None:
         # Try market-level devig as a secondary source of truth

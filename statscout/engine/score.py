@@ -2391,6 +2391,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 "ev_gap": e,
                 "single_book_fallback": bool(ev.get("single_book_fallback")),
                 "category_scores": scores,
+                "neutral_site": bool(ev.get("neutral_site") or (ev.get("game") or {}).get("neutral_site")),
                 "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"), "_side_form": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("last10_win_pct"), "_side_streak": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("streak"),
             })
     return out
