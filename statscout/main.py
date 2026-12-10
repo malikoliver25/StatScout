@@ -2807,8 +2807,13 @@ def run(cfg, notify=True):
     prop_cands = []
     wl_credits = 0
     wl_cap = cfg.get("watchlist_credit_cap", 6)
-    sport_events = {}  # sport -> [event_id, ...] up to watchlist_events_per_sport, soonest-upcoming first
+    sport_events = {}  # sport -> [event_id, ...] up to per-league depth, soonest-upcoming first
     _ev_per_sport = cfg.get("watchlist_events_per_sport", 3)
+    # 2026-12-09: per-entry events_n overrides the global cap per league, so one global number
+    # can't starve small leagues on a big-slate day (NBA 15 games) or over-scan college.
+    _ev_per_sport_by_league = {w.get("sport"): w.get("events_n") for w in cfg.get("watchlist_events", []) if w.get("sport") and w.get("events_n")}
+    def _depth_for(sp):
+        return _ev_per_sport_by_league.get(sp) or _ev_per_sport
     _ev_ct = {}   # event_id -> commence_time string for soonest-first ordering
     _ev_live = {}  # event_id -> live flag
     for c in cands:
@@ -2820,17 +2825,18 @@ def run(cfg, notify=True):
         # A FINAL game (started >3h ago, c['final']) is never eligible for props.
         if c.get("final"):
             continue
+        _d = _depth_for(c["sport"])
         lst = sport_events.setdefault(c["sport"], [])
         if c["event_id"] not in lst:
             if not c.get("live"):
                 lst.append(c["event_id"])  # upcoming: appended, then sorted soonest-first below
-            elif len(lst) < _ev_per_sport:
+            elif len(lst) < _d:
                 lst.append(c["event_id"])  # live only as fallback, within the cap
         # 2026-12-09: sort upcoming by commence_time so the credit-capped scan covers the
         # soonest-tipping games first (rotation was slate-order, arbitrary vs kickoff time).
         lst.sort(key=lambda e: (0 if not _ev_live.get(e) else 1, _ev_ct.get(e, "9999")))  # upcoming first, then soonest kickoff
-        if len(lst) > _ev_per_sport:
-            del lst[_ev_per_sport:]
+        if len(lst) > _d:
+            del lst[_d:]
     # live in-game player stats for the watchlist events that already started (props on live games)
     # live in-game player stats for the watchlist events that already started (props on live games).
     # Track by ESPN event id (the space _live_stats is keyed in) so the watchlist match at the ev
@@ -2857,8 +2863,9 @@ def run(cfg, notify=True):
     _wl_order = _wl_entries[_wl_off:] + _wl_entries[:_wl_off] if _wl_entries else []
     dbmod.meta_set(db, "watchlist_offset", (_wl_off + 1) % len(_wl_entries) if _wl_entries else 0)
     for w0 in _wl_order:
-        # expand a blank watchlist entry into up to watchlist_events_per_sport events for its sport,
-        # stopped early by the watchlist credit cap so one league can't eat the whole prop budget
+        # expand a blank watchlist entry into its sport's pre-capped event list (per-league events_n,
+        # soonest-upcoming first), stopped early by the watchlist credit cap so one league can't eat
+        # the whole prop budget
         _events = [w0["event"]] if w0.get("event") else list(sport_events.get(w0.get("sport"), []))
         if not _events and not w0.get("event"):
             _fe = _free_event_today(w0.get("sport"))  # paid slate was budget-skipped and cache stale -> free /events schedule (no credits)

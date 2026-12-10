@@ -111,16 +111,19 @@ watchlist_events_per_sport: 8  # 2026-12-09: 5->8 — at 49cr watchlist budget, 
 watchlist_events:
 - event: ''
   label: NBA
+  events_n: 7  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: player_points,player_rebounds,player_assists,player_steals,player_blocks,player_points_rebounds_assists,player_points_rebounds
   # player_threes_made removed 2026-11-25: INVALID_MARKET on the event-level endpoint — one bad
   # key 422s the WHOLE prop call (verified live), which is why NBA props never shipped
   sport: basketball_nba
 - event: ''
   label: WNBA
+  events_n: 4  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: player_points,player_rebounds,player_assists,player_points_rebounds_assists
   sport: basketball_wnba
 - event: ''
   label: NFL
+  events_n: 8  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   # 2026-12-04: user-authorized market expansion (costs credits/run). Passing/rushing/receiving
   # yards+tds were marked INVALID 2026-11-25, but the official markets list shows them valid for
   # americanfootball_nfl on the event endpoint — re-added here. One bad key still 422s the WHOLE
@@ -129,10 +132,12 @@ watchlist_events:
   sport: americanfootball_nfl
 - event: ''
   label: NCAAF
+  events_n: 5  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: player_receptions,player_anytime_td,player_pass_yds,player_pass_tds,player_rush_yds,player_rush_tds,player_reception_yds,player_reception_tds,player_first_td,player_last_td
   sport: americanfootball_ncaaf
 - event: ''
   label: NHL
+  events_n: 8  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   # 2026-12-05: duplicate `markets:` key dropped `sport: icehockey_nhl` (YAML keeps the last
   # markets but the sport line was consumed by the first markets key's block) — crash at
   # main.py news loop (KeyError 'sport'). Restored; single markets key only.
@@ -140,11 +145,13 @@ watchlist_events:
   markets: player_shots_on_goal,player_goals,player_assists,player_points,player_total_saves,player_blocked_shots,player_goal_scorer_first,player_goal_scorer_last
 - event: ''
   label: NCAAB
+  events_n: 5  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: player_points,player_rebounds,player_assists,player_points_rebounds_assists
   # player_threes_made INVALID_MARKET on event endpoint (verified 2026-11-25)
   sport: basketball_ncaab
 - event: ''
   label: MLB
+  events_n: 6  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: batter_hits,batter_total_bases,batter_home_runs,batter_hits_runs_rbis,pitcher_strikeouts
   # MLB props are batter_*/pitcher_* families, NOT player_* (player_hits etc. are INVALID_MARKET
   # for baseball — would 422 the whole call when the season starts in March)
@@ -157,32 +164,39 @@ watchlist_events:
 # lists only markets verified valid for that sport's event endpoint.
 - event: ''
   label: EPL
+  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   # 2026-12-03: expanded to all markets verified valid on the soccer event endpoint
   # (player_booked/cards/yellow_card, tackles, passes all 422 on EPL — only these carry books)
   markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_epl
 - event: ''
   label: LaLiga
+  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_spain_la_liga
 - event: ''
   label: Bundesliga
+  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_germany_bundesliga
 - event: ''
   label: SerieA
+  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_italy_serie_a
 - event: ''
   label: Ligue1
+  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_france_ligue_one
 - event: ''
   label: MLS
+  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_usa_mls
 - event: ''
   label: UCL
+  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
   markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
   sport: soccer_uefa_champs_league
 weights:
