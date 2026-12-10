@@ -1239,6 +1239,12 @@ def run(cfg, notify=True):
         run_share = min(per_run_allowance, day_remainder)
     elif per_run_allowance is not None:
         run_share = per_run_allowance
+    elif day_remainder is not None:
+        # 2026-12-10: scheduled runs (per_run_allowance=None) must respect the server-pace
+        # remainder, not just the local day ceiling — the old else-branch spent the whole
+        # day-ceiling on the first run (Dec 1: 538cr, Dec 9: 378cr vs ~116cr/day target),
+        # draining the 3500cr pool by Dec 9. day_remainder = remaining//days_left - server_spent_today.
+        run_share = min(max(0, day_ceiling - dbmod.daily_credits(db)), day_remainder)
     else:
         run_share = max(0, day_ceiling - dbmod.daily_credits(db))
     run_cap = dbmod.daily_credits_us(db) + run_share  # ceiling for THIS run; US-region ledger matches the server-pool terms _over_budget checks
@@ -2735,13 +2741,18 @@ def run(cfg, notify=True):
         if pin_now - _last < pin_cadence * 60:
             return False
         return dbmod.meta_get(db, f"pin_day:{sport}") != pin_day
+    _pin_day_cap = cfg.get("pinnacle_day_cap", 99)  # 2026-12-10: eu closes are per-day per sport but still 48cr/day across 16 leagues — cap total per day
+    _pin_spent_today = 0
     for sport in pin_order:
         try:
             if not _pin_due(sport):
                 continue  # ponytail: cadence + per-day cap — eu closes cost 3cr each and burned 105cr/day across runs x sports
+            if _pin_spent_today >= _pin_day_cap:
+                break
             before = dbmod.daily_credits(db)
             odds_api.pinnacle_close(db, sport, budget=budget)
             if dbmod.daily_credits(db) > before:
+                _pin_spent_today += 1
                 pin_off = (pin_off + 1) % len(todays)
                 dbmod.meta_set(db, "pinnacle_offset", pin_off)
                 dbmod.meta_set(db, f"pin_last:{sport}", str(pin_now))
