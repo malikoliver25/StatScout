@@ -2601,8 +2601,8 @@ def run(cfg, notify=True):
             _eev2 = _MATCH_ESPN_EV.get((_sp, c.get("event_id") or "")) or {}
             _cand_team = c.get("side_team") or c.get("side") or ""
             _espn_home = next(((_comp.get("team") or {}).get("displayName", "") for _comp in ((_eev2.get("competitions") or [{}])[0].get("competitors") or []) if _comp.get("homeAway") == "home"), "")
-            if _espn_home and _nrm(_cand_team) == _nrm(_espn_home):
-                c["_espn_is_home"] = True
+            if _espn_home:
+                c["_espn_is_home"] = (_nrm(_cand_team) == _nrm(_espn_home))  # True/False — validate.cross_check skips h2h when False
         cands = validate.apply_cross_check(cands, db, agree_tol=cfg["cross_check"]["agree_tol"], kalshi_enabled=cfg.get("kalshi_consensus", False))
         cands = validate.consensus_filter(cands, min_consensus=cfg.get("min_consensus", 0.3))
     # Live odds during game windows: refresh lines for each sport

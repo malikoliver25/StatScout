@@ -146,6 +146,14 @@ def cross_check(db, cand: dict, agree_tol: float = 0.04) -> dict:
     espn_imp = espn_implied_for(db, cand["event_id"], cand["market"], cand["side"])
     model_imp = cand["implied"]
 
+    # 2026-12-10: on neutral-site games the Odds-API nominal "home" side may not be ESPN's
+    # homeAway home. The candidate carries _espn_is_home (set in main.run from ESPN's own
+    # competitors); if ESPN says our side is the away team but the snapshot key matched the
+    # nominal home, the comparison is against the wrong side — skip rather than manufacture
+    # a false disagreement.
+    if espn_imp is not None and cand.get("_espn_is_home") is False and cand.get("market") == "h2h":
+        espn_imp = None
+
     if espn_imp is None:
         # Try market-level devig as a secondary source of truth
         mkt = espn_market_implied(db, cand["event_id"], cand["market"])
