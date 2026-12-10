@@ -889,7 +889,7 @@ def public_fade_ok(c, pb_map, threshold=0.80):
         opp_money = _row.get(f"{opp_key}_money")
         our_money = _row.get(f"{our_key}_money")
         if isinstance(opp_money, (int, float)) and isinstance(our_money, (int, float)):
-            if float(opp_money) - float(our_money) >= 0.10:
+            if float(opp_money) - float(our_money) >= 0.15:  # 2026-12-10: was 0.10 — 15pp divergence is the researched sharp threshold
                 return False  # sharp money already on the other side
         return False
     return True
@@ -1843,6 +1843,7 @@ def run(cfg, notify=True):
                                 _rc = _la.fbref_ref_cards(sport).get((_ed["referee"] or "").strip().lower())
                                 if _rc and _rc.get("rate"):
                                     g["ref_card_rate"] = _rc["rate"]
+                                    g["ref_card_games"] = _rc.get("games")  # 2026-12-10: sample floor in score.py
                             except Exception:
                                 pass
                     # 2026-12-05: full officiating crew from nflverse officials.csv (free) — game_key

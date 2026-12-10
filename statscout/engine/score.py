@@ -60,9 +60,9 @@ def _abbr(name):
 
 # ---- gap fix 2: rest/travel context weights ----
 REST_PENALTY = {
-    0: 0.15,   # back-to-back
-    1: 0.08,   # 1 day rest
-    2: 0.03,   # 2 days rest
+    0: 0.075,   # back-to-back — halved 2026-12-10: rest advantage 49.2% ATS 1999-2025 (CI spans 50%) = priced, not an edge
+    1: 0.04,    # 1 day rest
+    2: 0.015,   # 2 days rest
 }
 
 
@@ -199,6 +199,20 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                     base += 0.03 * _sev * (1 if side == "over" else -1)  # mid-rotation absorbs the out starter's usage
                 elif _team_fav >= 10:  # big dog: chase script, more possessions/usage
                     base += 0.04 * max(0.0, min(1.0, (_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
+                # 2026-12-10 (swarm #3, ASYMMETRIC per advisory): blowout margin >=15 shrinks
+                # projected MINUTES on BOTH sides (regulars lose ~3.8 min in 20+ games either
+                # way), but the POINTS collapse is only on the projected-LOSER side (-4.3 vs -0.4
+                # on big wins; hit-own-avg 25.0% vs 45.1%). Single-season source, disclaims
+                # causality -> variance widen (shrink toward line) on losers, not a mean shift.
+                # NBA/WNBA/NCAAB constants only — do NOT reuse for NBL or other leagues.
+                if abs(_team_fav) >= 15:
+                    _blow_sev = max(0.0, min(1.0, (abs(_team_fav) - 15) / 10.0))
+                    if pmin is not None and pmin >= 20 and stat_key in ("PTS", "REB", "AST", "REC"):
+                        # minutes: both directions lose minutes in blowouts
+                        base -= 0.03 * _blow_sev * (1 if side == "over" else -1) * (1.0 if stat_key != "PTS" else 0.5)
+                    if _team_fav >= 15 and stat_key == "PTS" and side == "over":
+                        # projected big LOSER: points overs bust (25% reach own avg in 20+ losses)
+                        base -= 0.08 * _blow_sev
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
         _usg = pstats.get("usage")
         if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
@@ -353,9 +367,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _rd = game.get("rest_home_team") if _normalize_team(_pt_team) == _normalize_team(str(game.get("home_team") or "")) else game.get("rest_away_team")
     if _rd is not None and pt is not None and side in ("over", "under") and stat_key:
         if _rd == 0:
-            base -= 0.04 * (1 if side == "over" else -1)
+            base -= 0.02 * (1 if side == "over" else -1)  # halved 2026-12-10 with REST_PENALTY
         elif _rd >= 3:
-            base += 0.03 * (1 if side == "over" else -1)
+            base += 0.015 * (1 if side == "over" else -1)
     # 2026-12-03: schedule density for the prop's team (3-in-4 = fatigue). Attached at
     # main.py:1886 but unreachable via side_role on prop sides — read directly like rest above.
     _dn = game.get("density_home_team") if _normalize_team(_pt_team) == _normalize_team(str(game.get("home_team") or "")) else game.get("density_away_team")
@@ -860,7 +874,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     if game.get("early_window") and game.get("market") in ("totals", "team_totals"):
         base -= 0.01  # sluggish early-window start suppresses totals slightly
     if game.get("short_week") and game.get("market") in ("totals", "team_totals"):
-        base -= 0.01  # Thursday short-rest: lower execution, lower scoring
+        base -= 0.005  # halved 2026-12-10: TNF-under edge decayed (2025 primetime 46.6ppg ≈ league avg)
     # 2026-12-04: 4th-down aggressiveness — both teams going for it extends drives -> more possessions
     # -> slight OVER on totals. Sum of both teams' rates vs league ~0.25 baseline.
     _teams_l2 = [t for t in str(game.get("teams", "")).split(" vs ") if t]
@@ -904,23 +918,25 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # crew_avg_pts vs league_avg_pts drives the totals lean; foul_ratio drives foul markets below.
     _rct = game.get("referee_crew_totals")
     if _rct and sport == "basketball_nba" and (game.get("market_key") or game.get("market", "")) in ("totals", "team_totals"):
+        # 2026-12-10: shrunk to ±0.01 — pre-registered 5,041-game study found crew features WORSEN
+        # OOS log-loss (permutation p=0.571) and a 2025-26 backtest went -8.9% ROI on 1,131 bets;
+        # 90% of exact 3-man crews appear once. Kept non-zero only as a tiny tiebreak, not a gate.
         _crew_avg = _rct.get("crew_avg_pts") or 0.0
         _lg_avg = _rct.get("league_avg_pts") or 228.0
         if _crew_avg and _lg_avg:
             _rct_delta = (_crew_avg - _lg_avg) / max(_lg_avg, 1.0)
             if _rct_delta >= 0.02:
-                base += 0.05  # high-scoring crew -> over lean
+                base += 0.01
             elif _rct_delta <= -0.02:
-                base -= 0.05
-    # 2026-12-09: same foul-rate signal, independent of the totals guard — fires for foul markets
+                base -= 0.01
     _rct2 = game.get("referee_crew_totals")
     if _rct2 and sport == "basketball_nba" and (game.get("market_key") or game.get("market", "")) in ("player_fouls", "totals_fouls", "fouls_totals", "alternate_player_fouls"):
         _fr2 = _rct2.get("foul_ratio")
         if isinstance(_fr2, (int, float)):
             if _fr2 >= 1.05:
-                base += 0.04
+                base += 0.01  # shrunk 2026-12-10, same null evidence as totals arm
             elif _fr2 <= 0.95:
-                base -= 0.04
+                base -= 0.01
     # 2026-12-07 signal #9: NCAAB non-conference early-season openers are the softest lines —
     # adj efficiency margin vs market spread (sportsbookbetting.net, DataStreak, Sports Command
     # 363-team info gap). Flag set in main.py from conferenceGame=false in Nov-Dec.
@@ -972,18 +988,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     if rest_days is not None and opp_rest is not None:
         diff = rest_days - opp_rest
         if diff >= 2 and opp_rest == 0:
-            ctx_score += 0.10
+            ctx_score += 0.05
         elif diff <= -2 and rest_days == 0:
-            ctx_score -= 0.10
+            ctx_score -= 0.05
         # 2026-12-09 (swarm3 #3): positive side of the rest map — 3+ days vs <=1 is a measured
         # edge (vertizesports 2026, 12 seasons: 1-day rest wins 51.1% vs B2B 44.2%).
         elif rest_days >= 3 and opp_rest <= 1:
-            ctx_score += 0.05
+            ctx_score += 0.025  # halved 2026-12-10 with REST_PENALTY
         # 2026-12-09 (advisory fix): mirror of the above — we're on <=1 day rest, opp on 3+.
-        # Same measured rest edge, opposite direction. (diff<=-2 with rest_days==1 fell through
-        # both branches before, penalizing only the B2B case.)
         elif rest_days <= 1 and opp_rest >= 3:
-            ctx_score -= 0.05
+            ctx_score -= 0.025  # halved 2026-12-10
     # 2026-12-03: venue-specific streak (desperation angle). Pick id 7 lost on TOR's 0-7-1
     # home skid — a team that has lost N straight AT THIS VENUE is playing for its home crowd
     # and covers more often. team_history[side_team] carries per-venue streaks when available.
@@ -1079,7 +1093,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         _mkt_w = game.get("market_key") or game.get("market") or ""
         if _mkt_w in ("totals", "team_totals") and sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
             if wind_mph >= 15:
-                ctx_score -= 0.10
+                ctx_score -= 0.16  # 2026-12-10: was 0.10 — measured -4pts scoring at 15+mph vs ~-1pt line move
             elif wind_mph >= 10:
                 ctx_score -= 0.05
             _pr = wx.get("precip") or 0
@@ -1157,6 +1171,29 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if _era_o is not None and _xera_o is not None and _mkt_se in ("totals", "team_totals"):
             _luck_o = float(_era_o) - float(_xera_o)
             ctx_score -= 0.05 * max(-1.0, min(1.0, _luck_o / 1.0))  # opp starter improving -> fewer runs they allow -> under lean
+        # 2026-12-10 (swarm #5): LOB%/HR-FB% as a RESIDUAL luck signal only — the ERA-xERA block
+        # above already measures the same regression, so applying raw LOB%/HR-FB% on top would
+        # double-count. Use only the part of LOB/HR-FB luck NOT explained by era-xera (residual),
+        # and apply to BOTH starters. League baselines are approximate season constants.
+        _lob = _se.get("lob_pct"); _lob_o = _se_o.get("lob_pct")
+        _hf = _se.get("hr_fb_pct"); _hf_o = _se_o.get("hr_fb_pct")
+        _league_lob, _league_hf = 0.71, 0.13
+        _resid = 0.0
+        if _lob is not None and _era is not None and _xera is not None:
+            _lluck = float(_lob) - _league_lob
+            _resid += max(-0.04, min(0.04, _lluck - 0.5 * (float(_era) - float(_xera))))  # residual past xERA
+        if _hf is not None and _era is not None and _xera is not None:
+            _hfluck = float(_hf) - _league_hf
+            _resid += max(-0.04, min(0.04, _hfluck))
+        if _lob_o is not None and _era_o is not None and _xera_o is not None:
+            _lluck_o = float(_lob_o) - _league_lob
+            _resid -= max(-0.04, min(0.04, _lluck_o - 0.5 * (float(_era_o) - float(_xera_o))))  # opp residual flips sign
+        if _hf_o is not None and _era_o is not None and _xera_o is not None:
+            _resid -= max(-0.04, min(0.04, float(_hf_o) - _league_hf))
+        if _mkt_se in ("totals", "team_totals"):
+            ctx_score += 0.05 * max(-1.0, min(1.0, _resid / 0.05))  # net residual luck -> more runs -> over lean
+        elif _mkt_se in ("spreads", "alternate_spreads", "h2h", "moneyline"):
+            ctx_score -= 0.05 * max(-1.0, min(1.0, _resid / 0.05))  # our starter's residual luck -> regresses -> lean away
     _bf = game.get("bullpen_fatigue")
     if _bf and sport == "baseball_mlb":
         _rip = float(_bf.get("relief_ip") or 0.0)
@@ -1352,6 +1389,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             # scorer props: their weak GK helps our shooters
             if _mk9.startswith("player_") and _gd <= -0.3:
                 adj -= 0.05
+        # 2026-12-10 (#11): starter-vs-starter PSxG/90 delta (matchup edge, not "backup = fade").
+        # _pd = our GK's PSxG/90 minus theirs; + means our GK concedes more on expected.
+        # Sign convention matches the gsaa90 arm above: s["roster_news"] = 0.5 - adj,
+        # so +_pd -> adj negative -> roster_news above 0.5 for this side.
+        if g_own.get("psxg90") is not None and g_opp.get("psxg90") is not None:
+            _pd = float(g_own["psxg90"]) - float(g_opp["psxg90"])  # + = our GK concedes more PSxG
+            _mk9b = game.get("market_key") or game.get("market", "")
+            if _mk9b in ("totals", "team_totals") and abs(_pd) >= 0.15:
+                adj += max(-0.08, min(0.08, -_pd * 0.25))
+            if _mk9b.startswith("player_") and _pd >= 0.15:
+                adj -= 0.05  # our weak GK vs theirs -> their shooters' overs / our scorers fade handled by side
     s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
     # 2026-12-07: Laya pilot — regex score above is UNCHANGED (production path). When the pilot
     # ran (local only, STATSCOUT_LAYA=1), stash its probs on the category dict for ledger A/B.
@@ -1535,6 +1583,28 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                             _w = 0.6   # early-week steam, mostly noise
                     except Exception:
                         pass
+                # 2026-12-10 (swarm #1): steam value decays with minutes since the move —
+                # 0-5min: 87% beat CLV; 5-15min: 44%; 15-30min: 12% (upside.tools backtest).
+                # Age = now minus the NEWEST toward-side sharp-book last_update in the window.
+                _newest = 0.0
+                for r in rows:
+                    _lu2 = r["last_update"]
+                    if not _lu2 or r["price"] is None:
+                        continue
+                    try:
+                        _lts2 = _dt11.datetime.fromisoformat(str(_lu2).replace("Z", "+00:00")).timestamp()
+                    except Exception:
+                        continue
+                    if now - _lts2 <= 1800 and om.breakeven_pct(r["price"]) > open_be:
+                        _newest = max(_newest, _lts2)
+                if _newest:
+                    _age_min = (now - _newest) / 60.0
+                    if _age_min <= 5:
+                        _w *= 1.5   # freshest steam — 87% beat-CLV zone
+                    elif _age_min <= 15:
+                        _w *= 1.0   # 44% zone
+                    else:
+                        _w *= 0.4   # 15-30min — mostly absorbed (12% beat CLV)
                 score += 0.06 * _w  # steam: >=3 books moved toward our side within 30 min
             # steam-AGAINST penalty: >=4 books moving away from our side within 30 min =
             # sharp money fading us (ledger ids 3/13/24: line moved 2-13pt against within
@@ -1695,9 +1765,9 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                 _side_money = event_public.get(f"{_our_key}_money")
                 if public_pct is not None and isinstance(_side_money, (int, float)):
                     _div = float(_side_money) - public_pct  # + = money heavier than tickets on our side
-                    if _div >= 0.10:
-                        score += 0.06   # sharp money quietly on our side
-                    elif _div <= -0.10:
+                    if _div >= 0.15:
+                        score += 0.06   # sharp money quietly on our side (>=15pp money>ticket, swarm #2)
+                    elif _div <= -0.15:
                         score -= 0.06   # sharp money quietly against us
     if public_pct is not None and open_price is not None and latest_price is not None:
         open_implied = om.breakeven_pct(open_price)
@@ -2250,6 +2320,16 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     _xh11 = _fa11.get("xg_for"); _xa11 = _fb11.get("xg_for")
                     if _xh11 is not None and _xa11 is not None and float(point) is not None:
                         _lam = float(_xh11) + float(_xa11)
+                        # 2026-12-10 (swarm #9): league base-rate prior — league avg goals/game beats
+                        # team noise for totals (Bundesliga 3.23, MLS ~3.0, LaLiga 2.5, SerieA 2.35).
+                        # Blend 25% league prior into lambda before the luck correction.
+                        _LEAGUE_GOALS_PG = {
+                            "soccer_germany_bundesliga": 3.23, "soccer_usa_mls": 3.0,
+                            "soccer_spain_la_liga": 2.5, "soccer_italy_serie_a": 2.35,
+                            "soccer_france_ligue_one": 2.7, "soccer_epl": 2.75,
+                            "soccer_uefa_champs_league": 2.9,
+                        }
+                        _lam = 0.75 * _lam + 0.25 * _LEAGUE_GOALS_PG.get(str(side_game.get("sport", "")), 2.73)
                         # 2026-12-09: xG luck correction — a team scoring well above xG (positive
                         # luck) regresses down; subtract a fraction of its L10 luck from lambda.
                         _lk = (float(_fa11.get("xg_luck_l10") or 0.0) + float(_fb11.get("xg_luck_l10") or 0.0)) * 0.3
@@ -2342,8 +2422,11 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                         _lam = float(_exp)
                         # 2026-12-09: referee card-rate multiplier — strict ref inflates the cards line.
                         # game["ref_card_rate"] = ref's cards/game vs league avg (set by fetcher).
+                        # 2026-12-10 (swarm #10): require >=15 ref games before trusting the rate —
+                        # PL strictest-vs-lenient spread is 71% but small samples are noise.
                         _rcr = game.get("ref_card_rate")
-                        if isinstance(_rcr, (int, float)) and _rcr > 0:
+                        _rcr_n = game.get("ref_card_games") or 0
+                        if isinstance(_rcr, (int, float)) and _rcr > 0 and (not _rcr_n or _rcr_n >= 15):
                             _lam *= min(1.5, max(0.7, _rcr))
                         _z = (float(point) - _lam) / max(_lam ** 0.5, 0.5)
                         mp = 0.5 * (1 - _m4.erf(_z / 2 ** 0.5)) if "over" in str(side.get("name", "")).lower() else 1 - 0.5 * (1 - _m4.erf(_z / 2 ** 0.5))

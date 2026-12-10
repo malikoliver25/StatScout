@@ -2174,7 +2174,7 @@ def fbref_ref_cards(sport):
                         cards = float(cells[6]) if len(cells) > 6 and cells[6] else 0.0
                         if games > 0:
                             cp = cards / games
-                            out[name.lower()] = {"cards_pg": round(cp, 3)}
+                            out[name.lower()] = {"cards_pg": round(cp, 3), "games": int(games)}  # games added 2026-12-10 for the >=15 sample floor in score.py
                             totals.append(cp)
                     except Exception:
                         continue
