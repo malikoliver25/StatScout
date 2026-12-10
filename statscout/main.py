@@ -3122,9 +3122,12 @@ def run(cfg, notify=True):
     # Filter the candidate pool BEFORE selection so a filtered-out favorite falls back to
     # its second-best market for the same event instead of dropping the event entirely.
     eligible = cands
+    _paper_kills = []  # 2026-12-09: declared here (before any gate) — gate-dropped + kill-listed candidates stash here for paper shadow grading
     print(f"FILTER start cands={len(eligible)}")
     if min_edge > 0:
-        eligible = [c for c in eligible if c["edge"] >= min_edge]
+        _kept = [c for c in eligible if c["edge"] >= min_edge]
+        _paper_kills += [c for c in eligible if c["edge"] < min_edge]  # 2026-12-09: shadow-grade gate drops too, not just kill-list
+        eligible = _kept
         print(f"FILTER after min_edge={min_edge}: {len(eligible)}")
     # 2026-12-09 (#16): edge-CI skip gate — with a thin ledger the point edge can pass min_edge
     # while the family's own Wilson win-rate CI includes 0. For families with n>=30 settled picks
@@ -3162,6 +3165,7 @@ def run(cfg, notify=True):
         # edge ceiling (mirrors props_max_edge): edge>=0.20 on game picks went 32-40% win / -6.4u
         # (n=27, avg model 0.83 vs actual ~0.33) — the model overpredicts at the tail. The Dec 1
         # digest shipped NCAAB totals at edge +24-33% (mp 74-83%) in exactly this zone.
+        _paper_kills += [c for c in eligible if c["edge"] > max_edge]  # shadow the overconfident tail
         eligible = [c for c in eligible if c["edge"] <= max_edge]
         if _n0 != len(eligible):
             print(f"FILTER after max_edge={max_edge}: {len(eligible)} (dropped {_n0 - len(eligible)} overconfident)")
@@ -3208,6 +3212,7 @@ def run(cfg, notify=True):
         # edge ceiling (mirrors props_max_edge): edge>=0.20 on game picks went 32-40% win / -6.4u
         # (n=27, avg model 0.83 vs actual ~0.33) — the model overpredicts at the tail. The Dec 1
         # digest shipped NCAAB totals at edge +24-33% (mp 74-83%) in exactly this zone.
+        _paper_kills += [c for c in eligible if c["edge"] > max_edge]  # shadow the overconfident tail
         eligible = [c for c in eligible if c["edge"] <= max_edge]
         if _n0 != len(eligible):
             print(f"FILTER after max_edge={max_edge}: {len(eligible)} (dropped {_n0 - len(eligible)} overconfident)")
@@ -3247,17 +3252,22 @@ def run(cfg, notify=True):
             if "total" in c.get("market", ""):
                 return c.get("model_prob", 0.0) >= _totals_mp_floor
             return c.get("model_prob", 0.0) >= min_mp
-        eligible = [c for c in eligible if _floor_ok(c)]
+        _kept = [c for c in eligible if _floor_ok(c)]
+        _paper_kills += [c for c in eligible if not _floor_ok(c)]  # shadow the below-floor band
+        eligible = _kept
         print(f"FILTER after min_model_prob={min_mp}: {len(eligible)} (dropped {n_before - len(eligible)})")
     max_mp = cfg.get("max_model_prob")
     if max_mp is not None:
         n_before = len(eligible)
+        _paper_kills += [c for c in eligible if c.get("model_prob", 0.0) > max_mp]  # shadow the >cap tail
         eligible = [c for c in eligible if c.get("model_prob", 0.0) <= max_mp]  # overconfident live-boosted tail (mp>=0.95 went 0W-6L in the ledger)
         print(f"FILTER after max_model_prob={max_mp}: {len(eligible)} (dropped {n_before - len(eligible)})")
     if max_price is not None:
+        _paper_kills += [c for c in eligible if (c.get("best_price") or c["price"]) < max_price]
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) >= max_price]
         print(f"FILTER after max_price={max_price}: {len(eligible)}")
     if min_price is not None:
+        _paper_kills += [c for c in eligible if (c.get("best_price") or c["price"]) > min_price]
         eligible = [c for c in eligible if (c.get("best_price") or c["price"]) <= min_price]
         print(f"FILTER after min_price={min_price}: {len(eligible)}")
     n_stale = sum(1 for c in eligible if c.get("stale_odds"))
@@ -3266,7 +3276,7 @@ def run(cfg, notify=True):
     # basketball_ncaab:totals graded 2W-8L (-5.96u) — every shipped NCAAB total in the losing
     # edge>0.12 tail. Kill it outright until the ledger flips positive (n>=20).
     _off = set(cfg.get("off_markets") or [])
-    _paper_kills = []  # 2026-12-08 paper ledger: kill-listed candidates are stashed, run through the SAME remaining filters (stale/final/CLV-leak/public-fade) as real picks, and logged paper=1 only after — so the shadow ledger measures exactly what the pipeline would have shipped.
+    # (paper-kill stash already declared above the first gate at FILTER start)
     if _off:
         _n0 = len(eligible)
         def _off_hit(c):
@@ -3321,11 +3331,9 @@ def run(cfg, notify=True):
         _np = 0
         for _c in _paper_kills:
             if _c.get("stale_odds") or _c.get("final"):
-                continue
-            if not _clv_ok(_c):
-                continue  # same CLV-leak gate as real picks
-            if not public_fade_ok(_c, _pb_map):
-                continue  # same public-fade gate as real picks
+                continue  # untradable/ungradeable — not valid evidence
+            # 2026-12-09: do NOT re-apply CLV-leak/public-fade here. Gate-dropped candidates are
+            # stashed to be shadow-graded; paper=1/stake=0 and all live queries exclude paper rows.
             try:
                 if db.execute("SELECT 1 FROM picks WHERE event_id=? AND market=? AND outcome=? AND paper=1 AND ts >= ? LIMIT 1",
                               (_c["event_id"], _c.get("market", "h2h"), _c.get("side") or _c.get("outcome") or "", _day0)).fetchone():
@@ -3588,12 +3596,14 @@ def run(cfg, notify=True):
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:2192: {type(e).__name__}", file=_sys.stderr)
     if prop_min_edge > 0:
+        _paper_prop_kills += [p for p in prop_cands if p["edge"] < prop_min_edge]  # 2026-12-09: shadow gate drops too
         prop_cands = [p for p in prop_cands if p["edge"] >= prop_min_edge]
     prop_max_edge = cfg.get("props_max_edge")
     if prop_max_edge is not None:
         _n0 = len(prop_cands)
         # edge ceiling, not just floor: edge>=0.20 on game picks went 32% win / -6.9u (n=25) —
         # the model overpredicts at the tail, so huge 'edges' are usually our model misreading the line
+        _paper_prop_kills += [p for p in prop_cands if p["edge"] > prop_max_edge]
         prop_cands = [p for p in prop_cands if p["edge"] <= prop_max_edge]
         if _n0 != len(prop_cands):
             print(f"FILTER props_max_edge={prop_max_edge}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} overconfident)")
@@ -3632,7 +3642,9 @@ def run(cfg, notify=True):
                 return True
             cv = std / avg
             return cv <= _props_max_cv
-        prop_cands = [p for p in prop_cands if _cv_ok(p)]
+        _kept = [p for p in prop_cands if _cv_ok(p)]
+        _paper_prop_kills += [p for p in prop_cands if not _cv_ok(p)]
+        prop_cands = _kept
         if _n0 != len(prop_cands):
             print(f"FILTER props_max_cv={_props_max_cv}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} high-CV)")
     if max_prop_price is not None:
@@ -3648,7 +3660,9 @@ def run(cfg, notify=True):
             print(f"FILTER min_prop_price={min_prop_price}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} heavy-juice)")
     min_mp = cfg.get("props_min_model_prob", cfg.get("min_model_prob"))
     if min_mp is not None:
-        prop_cands = [p for p in prop_cands if p.get("model_prob", 0.0) >= min_mp]  # prop-specific floor; game-level min_model_prob is too high for the prop model's narrow spread
+        _kept = [p for p in prop_cands if p.get("model_prob", 0.0) >= min_mp]
+        _paper_prop_kills += [p for p in prop_cands if p.get("model_prob", 0.0) < min_mp]  # shadow the below-floor band
+        prop_cands = _kept  # prop-specific floor; game-level min_model_prob is too high for the prop model's narrow spread
     elif rank_by != "edge":
         prop_cands = [p for p in prop_cands if p.get("model_prob", 0.5) >= 0.5]  # win_prob ranking: model is a win prob, must beat even-money; edge ranking keeps biggest gaps instead
     # 2026-12-08 paper ledger write for props: kill-listed props that passed the same gates as
@@ -3665,17 +3679,14 @@ def run(cfg, notify=True):
                 continue  # prop would void on DNP — not valid evidence
             if _prop_bad and _p.get("market", "") in _prop_bad:
                 continue
-            if prop_min_edge > 0 and _p.get("edge", 0) < prop_min_edge:
-                continue
-            if prop_max_edge is not None and _p.get("edge", 0) > prop_max_edge:
-                continue
+            # 2026-12-09: do NOT re-apply the edge gates here — gate-dropped candidates are
+            # stashed precisely to be shadow-graded. They are paper=1/stake=0 and every
+            # calibration/CLV/bankroll query excludes paper rows, so they cannot corrupt live stats.
             if _raw_cap is not None and (_p.get("model_prob", 0.0) - om.breakeven_pct(_p.get("best_price") or _p.get("price") or -110)) > _raw_cap:
                 continue
             if max_prop_price is not None and (_p.get("best_price") or _p.get("price") or 0) > max_prop_price:
                 continue
             if min_prop_price is not None and (_p.get("best_price") or _p.get("price") or 0) < min_prop_price:
-                continue
-            if min_mp is not None and _p.get("model_prob", 0.0) < min_mp:
                 continue
             try:
                 if db.execute("SELECT 1 FROM prop_picks WHERE event_id=? AND market=? AND side=? AND paper=1 AND date(ts,'unixepoch')=date('now') LIMIT 1",
