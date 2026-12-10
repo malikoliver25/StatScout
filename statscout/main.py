@@ -2538,7 +2538,12 @@ def run(cfg, notify=True):
                         age_min = (time.time() - lu_dt.timestamp()) / 60.0
                         # ponytail: 30min ceiling — pre-game lines age between slate fetch and scoring;
                         # 5min marked every fresh API line stale and zeroed the pick pool (run3: 118->0)
-                        if age_min > 30 and not c.get("live"):
+                        # 2026-12-10: the live exemption only holds when the snapshot came from a
+                        # FRESH live/inPlay call this run — a cached pregame row on a now-live game
+                        # is still stale. live=True is only set on candidates from live_odds() above,
+                        # whose last_update is seconds old, so exempting them is safe; cached slate
+                        # rows keep live unset/False and still get dropped here.
+                        if age_min > 30 and not (c.get("live") and c.get("_from_live_call")):
                             c["stale_odds"] = True
                             c["ctx"]["stale_odds_min"] = round(age_min, 1)
             except Exception as e:
@@ -2623,6 +2628,7 @@ def run(cfg, notify=True):
                 if live:
                     for le in live:
                         le["live"] = True
+                        le["_from_live_call"] = True  # 2026-12-10: marks snapshots from a fresh inPlay call
                         le.setdefault("game", {})["teams"] = " vs ".join(t for t in (le.get("home_team"), le.get("away_team")) if t)
                         le["game"]["standings"] = standings_map.get(sport, {})
                         le["game"]["player_stats"] = _stats_by_sport.get(sport, {})
