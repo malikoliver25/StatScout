@@ -65,7 +65,7 @@ def _platt_fit(db, ledger: str, family: str):
     if ck in _PLATT_CACHE and _t.time() - _PLATT_CACHE[ck][0] < 60:
         return _PLATT_CACHE[ck][1]
     rows = db.execute(
-        f"SELECT model_prob, result, market FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL{_not_paper(db, ledger)}"
+        f"SELECT model_prob, result, market FROM {ledger} WHERE result IN ('win','loss') AND model_prob IS NOT NULL{_not_paper(db, ledger)}"  # void/push carry no binary outcome
     ).fetchall()
     pts = []
     for r in rows:
@@ -162,7 +162,7 @@ def _calibration_bins(db, ledger: str = "picks", family: str = "") -> tuple[list
     cached = _BIN_CACHE.get(ck)
     if cached and now - cached[0] < 60 and cached[1] is not None:
         return cached[1]
-    where = "result IS NOT NULL AND model_prob IS NOT NULL" + _not_paper(db, ledger)
+    where = "result IN ('win','loss') AND model_prob IS NOT NULL" + _not_paper(db, ledger)  # 2026-12-09: void/push excluded, not folded into losses
     if family:
         # family predicates mirror _market_family without importing at module scope cycle
         if family == "h2h":
@@ -223,7 +223,7 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
     # must not inherit the spreads' (or parlays') observed lift. market column exists on both
     # picks and prop_picks.
     rows = db.execute(
-        f"SELECT model_prob, implied_prob, result, market FROM {ledger} WHERE result IS NOT NULL AND model_prob IS NOT NULL AND implied_prob IS NOT NULL{_not_paper(db, ledger)}"
+        f"SELECT model_prob, implied_prob, result, market FROM {ledger} WHERE result IN ('win','loss') AND model_prob IS NOT NULL AND implied_prob IS NOT NULL{_not_paper(db, ledger)}"
     ).fetchall()
     if len(rows) >= MIN_LEDGER:
         from collections import defaultdict
@@ -365,23 +365,23 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     # prop_picks may not exist in minimal test schemas — guard on table presence.
                     _has_prop = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone()
                     leg_rows = db.execute(
-                        f"SELECT DISTINCT event_id, result FROM picks WHERE market != 'parlay' AND result IS NOT NULL AND ({' OR '.join(_conds)})",
+                        f"SELECT DISTINCT event_id, result FROM picks WHERE market != 'parlay' AND result IN ('win','loss') AND ({' OR '.join(_conds)})",
                         _params,
                     ).fetchall()
                     if _has_prop:
                         # prop_picks stores the leg side in `side` (not `outcome` like picks)
                         leg_rows += db.execute(
-                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE result IS NOT NULL AND ({' OR '.join(['(event_id=? AND market=? AND side=?)'] * len(leg_ids))})",
+                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE result IN ('win','loss') AND ({' OR '.join(['(event_id=? AND market=? AND side=?)'] * len(leg_ids))})",
                             _params,
                         ).fetchall()
                 else:
                     leg_rows = db.execute(
-                        f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
+                        f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IN ('win','loss')",
                         leg_ids,
                     ).fetchall() if leg_ids else []
                     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone():
                         leg_rows += db.execute(
-                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND result IS NOT NULL",
+                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND result IN ('win','loss')",
                             leg_ids,
                         ).fetchall() if leg_ids else []
                 if not leg_ids or len(leg_rows) < len(set(leg_ids)):
@@ -778,7 +778,7 @@ def tune_weights(db, current_weights, lr=0.05):
     ledgers made the old n>=20 gate fire daily on noise.
     """
     rows = db.execute(
-        "SELECT result, category_scores FROM picks WHERE result IS NOT NULL AND category_scores IS NOT NULL" + _not_paper(db, "picks")
+        "SELECT result, category_scores FROM picks WHERE result IN ('win','loss') AND category_scores IS NOT NULL" + _not_paper(db, "picks")
     ).fetchall()
     if len(rows) < 500:
         return dict(current_weights)  # not enough data to tune
@@ -827,7 +827,7 @@ def tune_weights_by_league(db, current_weights, lr=0.05):
     """Per-league auto weight tuning. Returns {sport: weights_dict}."""
     rows = db.execute(
         "SELECT sport, result, category_scores FROM picks "
-        "WHERE result IS NOT NULL AND category_scores IS NOT NULL AND sport IS NOT NULL" + _not_paper(db, "picks")
+        "WHERE result IN ('win','loss') AND category_scores IS NOT NULL AND sport IS NOT NULL" + _not_paper(db, "picks")
     ).fetchall()
     if len(rows) < 20:
         return {}
@@ -883,7 +883,7 @@ def tune_weights_by_market(db, current_weights, lr=0.05, min_n=15):
     get more weight, markets where we lose get less. Returns {market: weights_dict}."""
     rows = db.execute(
         "SELECT market, result, clv_delta, category_scores FROM picks "
-        "WHERE result IS NOT NULL AND clv_delta IS NOT NULL AND clv_excluded=0 AND category_scores IS NOT NULL" + _not_paper(db, "picks")
+        "WHERE result IN ('win','loss') AND clv_delta IS NOT NULL AND clv_excluded=0 AND category_scores IS NOT NULL" + _not_paper(db, "picks")
     ).fetchall()
     if len(rows) < min_n * 2:
         return {}
@@ -938,7 +938,7 @@ def compare_models(db, v_a="v1", v_b="v2_202611") -> dict:
     """
     def _stats(version):
         rows = db.execute(
-            "SELECT result, clv_delta, edge, units FROM picks WHERE model_version=? AND result IS NOT NULL" + _not_paper(db, "picks"),
+            "SELECT result, clv_delta, edge, units FROM picks WHERE model_version=? AND result IN ('win','loss')" + _not_paper(db, "picks"),
             (version,),
         ).fetchall()
         if not rows:
@@ -998,7 +998,7 @@ def backtest(db, days_back=30, min_edge=0.0, model_version="backtest") -> dict:
         SELECT p.event_id, p.market, p.outcome, p.entry_price, p.entry_point,
                p.model_prob, p.implied_prob, p.edge, p.result, p.units, p.clv_delta, p.sport, p.event_label
         FROM picks p
-        WHERE p.result IS NOT NULL
+        WHERE p.result IN ('win','loss')
           AND p.ts >= strftime('%s', 'now', ? || ' days')
         """,
         (-days_back,),
