@@ -221,17 +221,19 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         _sh = ((game.get("nfl_pbp_matchup") or {}).get("wr_shadow_epa") or {})
         _wmr = ((game.get("nfl_pbp_matchup") or {}).get("def_man_rate") or {})
         if _sh and _pp and stat_key in ("REC", "REC_YDS") and pt is not None and side in ("over", "under"):
-            _vals = [float(v) for v in _sh.values()]
-            if _vals:
-                _lg_avg = sum(_vals) / len(_vals)
-                # opponent team abbr -> man rate; prop WR's opponent is the other team in game.teams
-                _opp_raw = str(game.get("opponent") or "")
-                _man_rate = _wmr.get(_normalize_team(_opp_raw)) or _wmr.get(_opp_raw) or 0.5
-                # we don't know WHICH cb shadows this WR, so use the man-rate-weighted league shadow:
-                # in heavy-man looks the worst (highest-EPA-allowed) defenders get the shadow — the
-                # exploitable side is a high-man-rate opponent (their corners are on an island more).
-                _shadow_edge = (_man_rate - 0.5) * 0.04  # high man rate -> slightly more REC/REC_YDS over
-                base += _shadow_edge * (1 if side == "over" else -1)
+            # def_man_rate is keyed by raw pbp UPPERCASE abbr (KC/LV), not by full team name —
+            # resolve game.opponent through nfl_abbr_map first, same as the def_pass_epa_allowed
+            # lookups at :695-706. Direct abbr-shaped opponent still works as fallback.
+            _opp_raw = str(game.get("opponent") or "")
+            _opp_ab = _opp_raw.upper() if len(_opp_raw) <= 4 else None
+            if _opp_ab is None:
+                for _ab, _nm in (game.get("nfl_abbr_map") or {}).items():
+                    if _nm == _normalize_team(_opp_raw):
+                        _opp_ab = _ab; break
+            _man_rate = (_wmr.get(_opp_ab) if _opp_ab else None) or _wmr.get(_normalize_team(_opp_raw)) or _wmr.get(_opp_raw) or 0.5
+            # high-man-rate opponent = their corners play more island coverage = slight REC/REC_YDS over lean
+            _shadow_edge = (_man_rate - 0.5) * 0.04
+            base += _shadow_edge * (1 if side == "over" else -1)
         # 2026-12-04: red-zone target share — RZ_TGT per game vs a TD/REC line
         _rzt = pstats.get("RZ_TGT")
         if _rzt and stat_key in ("REC", "TD") and pt is not None and side in ("over", "under"):
