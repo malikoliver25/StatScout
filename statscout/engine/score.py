@@ -967,6 +967,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             ctx_score += 0.10
         elif diff <= -2 and rest_days == 0:
             ctx_score -= 0.10
+        # 2026-12-09 (swarm3 #3): positive side of the rest map — 3+ days vs <=1 is a measured
+        # edge (vertizesports 2026, 12 seasons: 1-day rest wins 51.1% vs B2B 44.2%).
+        elif rest_days >= 3 and opp_rest <= 1:
+            ctx_score += 0.05
     # 2026-12-03: venue-specific streak (desperation angle). Pick id 7 lost on TOR's 0-7-1
     # home skid — a team that has lost N straight AT THIS VENUE is playing for its home crowd
     # and covers more often. team_history[side_team] carries per-venue streaks when available.
@@ -981,10 +985,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             ctx_score -= 0.05  # hot at this venue but market already prices it
     # schedule density: 3 games in 4 days (or 4 in 5) = fatigue, esp. NBA/NHL
     density = game.get("density")
-    if density is not None and density >= 3 and sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba"):
-        ctx_score -= 0.08 if density == 3 else 0.12  # 3-in-4 / 4-in-5
+    if density is not None and density >= 3 and (sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba") or sport.startswith("soccer")):
+        ctx_score -= 0.08 if density == 3 else 0.12  # 3-in-4 / 4-in-5 — soccer added 2026-12-09 (Stüttgen 2025: 10-15% sprint drop on 3-in-7)
     opp_density = game.get("opp_density")
-    if opp_density is not None and opp_density >= 3 and sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba"):
+    if opp_density is not None and opp_density >= 3 and (sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba") or sport.startswith("soccer")):
         ctx_score += 0.06  # opponent on a heavy schedule helps us
     # 2026-12-08 (UMBC -2.5 L vs Bucknell): 3-in-4 density on ZERO rest kills spread cover even at
     # home — measured fatigue literature (Cureus 2026: eFG/TS degrade under congestion) plus this
@@ -1526,6 +1530,45 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                 score -= 0.10 * min(2.0, against_w / 3.0)  # sharpness-scaled: Pinnacle-led fade hits harder
         except Exception:
             pass
+    # 2026-12-09 (swarm3 #4): game-line VELOCITY (pts/hr) on spreads/totals — prop velocity existed,
+    # game lines didn't. >=1.0pt move in the last 60 min across the point snapshots = steam,
+    # regardless of book count (betbetter.world 11.7M snapshots 2026).
+    if db is not None and game.get("event_id") and not market.startswith("player_") and open_point is not None and latest_point is not None:
+        try:
+            import time as _t3, datetime as _dt11
+            _rows = db.execute(
+                "SELECT point, last_update FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? AND point IS NOT NULL ORDER BY ts DESC LIMIT 40",
+                (game["event_id"], market, side_team),
+            ).fetchall()
+            if _rows:
+                _now = _t3.time()
+                _latest_pt = None; _first_recent = None
+                for _r in _rows:
+                    _lu = _r["last_update"]
+                    if not _lu or _r["point"] is None:
+                        continue
+                    try:
+                        _lu_ts = _dt11.datetime.fromisoformat(str(_lu).replace("Z", "+00:00")).timestamp()
+                    except Exception:
+                        continue
+                    if _latest_pt is None:
+                        _latest_pt = float(_r["point"])
+                    if _now - _lu_ts <= 3600:
+                        _first_recent = float(_r["point"])
+                        break
+                if _first_recent is not None and _latest_pt is not None:
+                    _vel = _latest_pt - _first_recent
+                    if abs(_vel) >= 1.0:
+                        # for spreads/totals the side is the team/over-under label; a move TOWARD the
+                        # favored side (point more negative for fav) against our side = steam against
+                        _side_l = str(side_team or "").lower()
+                        _against = (_vel < 0) if ("over" in _side_l or "o" == _side_l) else (_vel > 0) if ("under" in _side_l or "u" == _side_l) else (_vel < 0)  # spread: fav getting more fav = against dog
+                        if _against:
+                            score -= 0.05 * min(1.0, abs(_vel) / 2.0)
+                        else:
+                            score += 0.03 * min(1.0, abs(_vel) / 2.0)
+        except Exception:
+            pass
     # prop steam on the POINT: >=4 books updated within 30 min AND the point moved against our side
     if db is not None and game.get("event_id") and market.startswith("player_") and open_point is not None:
         try:
@@ -1628,7 +1671,9 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
         if public_pct < 0.30 and implied_shift > 0 and _pt_move >= 0.5:
             score += 0.10  # RLM in our favor (sharp money on unpopular side)
         elif public_pct > 0.70 and implied_shift < 0 and _pt_move >= 0.5:
-            score -= 0.10  # RLM against us (sharp money against popular side)
+            # 2026-12-09 (swarm3 #5): tier the fade by public extremity — >=80% public on a side
+            # with the line moving away is the strongest RLM footprint (Betting Insider 2026 splits).
+            score -= 0.14 if public_pct >= 0.80 else 0.10
         elif public_pct > 0.70 and implied_shift > 0:
             score += 0.05  # public and sharp agree on our side (moderate boost)
     # spread/total public ticket % RLM: fade the side >70% of public is on when the

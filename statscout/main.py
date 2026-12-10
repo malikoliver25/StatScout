@@ -3793,6 +3793,13 @@ def run(cfg, notify=True):
             if dd >= dd_pct and not (flag and float(flag) > 0):
                 dbmod.meta_set(db, "drawdown_bets_left", 50)
                 failures.append(f"drawdown: bankroll {current_br:.0f} vs start {start_br:.0f} = -{dd:.1%} >= {dd_pct:.0%} — halving stakes for next 50 picks")
+                # 2026-12-09 (swarm3 ops #4): push the moment the drawdown trips — previously only
+                # surfaced in the failures string at the next empty run.
+                try:
+                    from statscout.notify.telegram import push as _tg
+                    _tg("⚠️ StatScout drawdown alert", f"Bankroll {current_br:.0f} vs start {start_br:.0f} = -{dd:.1%} (threshold {dd_pct:.0%}). Stakes halved for next 50 picks.", priority=5)
+                except Exception:
+                    pass
             flag = dbmod.meta_get(db, "drawdown_bets_left")
             if flag and float(flag) > 0:
                 stake_multiplier = 0.5

@@ -1485,8 +1485,10 @@ def grade_prop_picks(db) -> dict:
                 skipped += 1
                 continue
             if pstats.get("_dnp"):
-                # DNP: prop voids per house rules — push with 0 units, not a loss
-                db.execute("UPDATE prop_picks SET result='push', units=0, result_graded_ts=? WHERE id=?", (time.time(), r["id"]))
+                # 2026-12-09 (swarm3 ledger #2): DNP/inactive VOIDS the prop per house rules —
+                # distinct from a push (exact line). Record result='void', units=0, excluded from
+                # push-rate estimates so push-EV (main.py) isn't corrupted.
+                db.execute("UPDATE prop_picks SET result='void', units=0, result_graded_ts=? WHERE id=?", (time.time(), r["id"]))
                 graded += 1
                 continue
             mkt = r["market"] or ""

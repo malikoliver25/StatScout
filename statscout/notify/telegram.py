@@ -29,6 +29,9 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
         data = urllib.parse.urlencode({
             "chat_id": TELEGRAM_CHAT_ID,
             "text": chunk,
+            # 2026-12-09 (swarm3 ops #1): priority was accepted but never sent — p<=2 goes silent
+            # (disable_notification); p>=5 alerts are Telegram's loud path by default.
+            **({"disable_notification": "true"} if priority <= 2 else {}),
         }).encode()
         req = urllib.request.Request(
             API.format(token=TELEGRAM_BOT_TOKEN),
