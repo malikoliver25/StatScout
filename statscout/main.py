@@ -2807,22 +2807,30 @@ def run(cfg, notify=True):
     prop_cands = []
     wl_credits = 0
     wl_cap = cfg.get("watchlist_credit_cap", 6)
-    sport_events = {}  # sport -> [event_id, ...] up to watchlist_events_per_sport, upcoming first then live
+    sport_events = {}  # sport -> [event_id, ...] up to watchlist_events_per_sport, soonest-upcoming first
     _ev_per_sport = cfg.get("watchlist_events_per_sport", 3)
+    _ev_ct = {}   # event_id -> commence_time string for soonest-first ordering
+    _ev_live = {}  # event_id -> live flag
     for c in cands:
-        # auto-fill preference order: upcoming (not started) > live in-progress > nothing.
+        if c.get("commence_time"):
+            _ev_ct[c["event_id"]] = c["commence_time"]
+        _ev_live[c["event_id"]] = bool(c.get("live"))
+    for c in cands:
+        # auto-fill preference order: soonest upcoming (not started) > live in-progress > nothing.
         # A FINAL game (started >3h ago, c['final']) is never eligible for props.
         if c.get("final"):
             continue
         lst = sport_events.setdefault(c["sport"], [])
-        if not c.get("live"):
-            if c["event_id"] not in lst:
-                lst.insert(0, c["event_id"])  # upcoming wins outright, at the head
-            if len(lst) > _ev_per_sport:
-                # drop the extra live fallback entries beyond the cap, keep upcoming ones
-                del lst[_ev_per_sport:]
-        elif c.get("sport") and len(lst) < _ev_per_sport and c["event_id"] not in lst:
-            lst.append(c["event_id"])  # live only as fallback, within the cap
+        if c["event_id"] not in lst:
+            if not c.get("live"):
+                lst.append(c["event_id"])  # upcoming: appended, then sorted soonest-first below
+            elif len(lst) < _ev_per_sport:
+                lst.append(c["event_id"])  # live only as fallback, within the cap
+        # 2026-12-09: sort upcoming by commence_time so the credit-capped scan covers the
+        # soonest-tipping games first (rotation was slate-order, arbitrary vs kickoff time).
+        lst.sort(key=lambda e: (0 if not _ev_live.get(e) else 1, _ev_ct.get(e, "9999")))  # upcoming first, then soonest kickoff
+        if len(lst) > _ev_per_sport:
+            del lst[_ev_per_sport:]
     # live in-game player stats for the watchlist events that already started (props on live games)
     # live in-game player stats for the watchlist events that already started (props on live games).
     # Track by ESPN event id (the space _live_stats is keyed in) so the watchlist match at the ev

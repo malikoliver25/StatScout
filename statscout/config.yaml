@@ -106,7 +106,7 @@ odds_history_cap: 20  # was 60 — with 16 leagues slated (48cr/run) the day pac
 trend_gate: true
 use_team_ratings: true
 watchlist_credit_cap: 49  # 2026-12-02: was 24 — at 24 the rotated watchlist funded only ~6 of 14 leagues per run, so EPL/LaLiga/SerieA/Bundesliga/Ligue1/NHL/MLS props rarely shipped. Full 14-league coverage costs 49cr (sum of all per-league market counts).
-watchlist_events_per_sport: 5  # 2026-12-09: 3->5 — watchlist_credit_cap=49 already funds 14 leagues; the per-sport event cap was the binding constraint on NFL/NHL/NCAAB prop volume (only NBA props shipped)
+watchlist_events_per_sport: 8  # 2026-12-09: 5->8 — at 49cr watchlist budget, 7cr/event funds 7 NBA games; cap 8 covers full NBA slate (15 games needs 105cr, still unfundable) and full EPL/LaLiga slates (10 games = 70cr). Big leagues (NCAAB 160, NCAAF 65) stay credit-bound, not cap-bound — cap only sets the ceiling.
 
 watchlist_events:
 - event: ''
