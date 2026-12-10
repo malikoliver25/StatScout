@@ -825,7 +825,7 @@ def test_floors_match_ledger_grid_search_and_cap_is_wired():
     assert cfg["min_model_prob"] == 0.56  # user-set 2026-12-01 floor (was 0.55); cap unchanged
     assert cfg["max_model_prob"] == 0.90
     assert cfg["min_model_prob_totals"] == 0.66
-    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.60  # 2026-12-09 re-mined (n=33 graded): mp 0.60-0.68 = 5W-2L +3.3u; <0.60 = 0W-17L stays blocked
+    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.62  # post-fix re-mine 2026-12-09 (ts>=2026-12-02, n=8): no rows in mp 0.60-0.68; floor stays 0.62
     src = pathlib.Path("statscout/main.py").read_text()
     assert 'cfg.get("max_model_prob")' in src  # the cap is actually read
 
