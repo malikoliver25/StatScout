@@ -52,7 +52,7 @@ def test_flags_wired_from_espn_event_not_odds_keys():
 def test_predictor_pairs_by_espn_team_name():
     src = inspect.getsource(main.run)
     assert '_MATCH_ESPN_EV.get((_sp, c.get("event_id") or ""))' in src
-    assert 'x.get("homeAway") == "home"' in src
+    assert '_comp.get("homeAway") == "home"' in src  # 2026-12-10: loop var renamed x->_comp (was NameError _cc in prod)
     assert '_nrm(_cand_team) == _nrm(_espn_home)' in src
 
 
