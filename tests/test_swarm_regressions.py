@@ -2424,3 +2424,39 @@ def test_parlay_with_void_leg_settles_as_push_not_skipped():
     # second run must not re-grade or flip it
     cal.grade_unsettled_picks(con, {})
     assert con.execute("SELECT result FROM picks WHERE market='parlay'").fetchone()["result"] == "push"
+
+
+def test_public_pct_rekey_keeps_markets_separate():
+    """2026-12-09 (advisory): the Action Network rekey at main.py must store each market under
+    its own key per event — the old .update(_row) flattened moneyline/spread/total into one dict
+    (last write = total's Over/Under in home/away). Replicate the rekey loop against a fake
+    scraped map and assert four distinct market rows survive."""
+    _scraped = {
+        "Home Team vs Away Team:moneyline": {"home": 0.62, "away": 0.38, "home_money": 0.55, "away_money": 0.45},
+        "Home Team vs Away Team:spread": {"home": 0.48, "away": 0.52, "home_money": 0.50, "away_money": 0.50},
+        "Home Team vs Away Team:total": {"home": 0.71, "away": 0.29, "home_money": 0.66, "away_money": 0.34},
+        "Home Team vs Away Team:h2h": {"home": 0.62, "away": 0.38, "home_money": 0.55, "away_money": 0.45},
+    }
+    events = [{"id": "e1", "home_team": "Home Team", "away_team": "Away Team"}]
+    for ev in events:
+        _label = f"{ev.get('home_team','')} vs {ev.get('away_team','')}"
+        for _mkt in ("moneyline", "h2h", "spread", "total"):
+            _row = _scraped.get(f"{_label}:{_mkt}")
+            if _row and ev.get("id"):
+                _scraped.setdefault(ev["id"], {})[_mkt] = dict(_row)
+    ep = _scraped["e1"]
+    assert ep["moneyline"]["home"] == 0.62
+    assert ep["spread"]["away"] == 0.52
+    assert ep["total"]["home"] == 0.71  # Over% — must NOT overwrite moneyline's home
+    assert ep["moneyline"]["home"] == 0.62, "total row flattened over moneyline"
+    assert "market" not in ep
+    # consumers select by market: a moneyline pick reads moneyline, a total reads total
+    from statscout.main import public_fade_ok
+    pb = {"e1": ep}
+    ml_pick = {"event_id": "e1", "market": "h2h", "market_key": "h2h", "side_team": "Home Team", "_teams": "Home Team vs Away Team"}
+    tot_pick = {"event_id": "e1", "market": "totals", "market_key": "totals", "side_team": "Over", "_teams": "Home Team vs Away Team"}
+    assert public_fade_ok(ml_pick, pb) is True          # 62% moneyline — under threshold, keep
+    assert public_fade_ok(tot_pick, pb) is True         # 71% Over — under 80%, keep
+    pb_fade = {"e1": {**ep, "total": {"home": 0.85, "away": 0.15, "home_money": 0.80, "away_money": 0.20}}}
+    assert public_fade_ok(tot_pick, pb_fade) is False   # 85% on Over -> fade
+    assert public_fade_ok(ml_pick, pb_fade) is True     # moneyline row untouched by the total's 85%

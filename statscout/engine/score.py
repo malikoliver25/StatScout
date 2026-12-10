@@ -542,9 +542,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # public fade on props: prop public % is keyed by side ("Over"/"Under") — if >=75% of
     # tickets are on the OTHER side and our point hasn't moved, the sharp side is ours
     _ppmap = (ctx.get("public_betting_pct") or {}).get(game.get("event_id")) or {}
+    # 2026-12-09: per-market rows — prop public % lives under the prop's market row (totals key),
+    # and Over/Under are stored as home/away. Fall back to a legacy flat map keyed by Over/Under.
+    if isinstance(_ppmap, dict) and "total" in _ppmap and isinstance(_ppmap["total"], dict):
+        _ppmap = _ppmap["total"]
     _pside = "Over" if side == "over" else ("Under" if side == "under" else "")
-    if _pside and _ppmap.get(_pside) is not None:
-        _pub = _ppmap[_pside]
+    _pub = None
+    if _pside:
+        _pub = _ppmap.get(_pside) if isinstance(_ppmap, dict) else None
+        if _pub is None and isinstance(_ppmap, dict):
+            _pub = _ppmap.get("home") if _pside == "Over" else _ppmap.get("away")
+    if _pside and _pub is not None:
         if _pub <= 0.25:
             base += 0.04 * (1 if side == "over" else -1)  # we're on the unpopular side = potential value
         elif _pub >= 0.75:
@@ -1660,23 +1668,37 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
         if event_public:
             _pmkt = (game.get("market_key") or game.get("market") or "moneyline")
             _pmkt_an = {"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_pmkt, _pmkt)
-            if isinstance(event_public, dict) and _pmkt_an in event_public:
+            if isinstance(event_public, dict) and any(k in event_public for k in ("home", "away")):
+                pass  # legacy flat shape (manual public_betting.json) — use as-is
+            elif isinstance(event_public, dict) and _pmkt_an in event_public:
                 event_public = event_public[_pmkt_an]
+            else:
+                event_public = {}
+            # 2026-12-09 (advisory fix): totals have no team side — Over is stored in "home",
+            # Under in "away". Resolve the side key by market, not by side_team==home_team.
             side_team = game.get("side_team", "")
             home_team = game.get("home_team", "")
-            if side_team == home_team:
-                public_pct = event_public.get("home")
+            _side_l = str(side_team or "").lower()
+            if _pmkt in ("totals", "team_totals") or _side_l in ("over", "o", "under", "u"):
+                _our_key = "home" if _side_l in ("over", "o") else "away"
+            elif side_team == home_team:
+                _our_key = "home"
             elif side_team == game.get("away_team", ""):
-                public_pct = event_public.get("away")
-            # 2026-12-09: money% vs ticket% divergence = sharp money on the other side BEFORE the
-            # line moves. money% >=10pts above ticket% on our side's opponent -> pre-steam signal.
-            _side_money = event_public.get("home_money") if side_team == home_team else event_public.get("away_money")
-            if public_pct is not None and isinstance(_side_money, (int, float)):
-                _div = float(_side_money) - public_pct  # + = money heavier than tickets on our side
-                if _div >= 0.10:
-                    score += 0.06   # sharp money quietly on our side
-                elif _div <= -0.10:
-                    score -= 0.06   # sharp money quietly against us
+                _our_key = "away"
+            else:
+                _our_key = None
+            if _our_key:
+                public_pct = event_public.get(_our_key)
+                # 2026-12-09: money% vs ticket% divergence = sharp money on the other side BEFORE
+                # the line moves. money% >=10pts above ticket% on our side -> pre-steam signal.
+                _opp_key = "home" if _our_key == "away" else "away"
+                _side_money = event_public.get(f"{_our_key}_money")
+                if public_pct is not None and isinstance(_side_money, (int, float)):
+                    _div = float(_side_money) - public_pct  # + = money heavier than tickets on our side
+                    if _div >= 0.10:
+                        score += 0.06   # sharp money quietly on our side
+                    elif _div <= -0.10:
+                        score -= 0.06   # sharp money quietly against us
     if public_pct is not None and open_price is not None and latest_price is not None:
         open_implied = om.breakeven_pct(open_price)
         latest_implied = om.breakeven_pct(latest_price)
@@ -1701,12 +1723,18 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
         mkt = market
         pp = None
         move = (float(latest_point) - float(open_point)) if (open_point is not None and latest_point is not None) else 0.0
-        if mkt in ("spreads", "team_totals") and isinstance(ep.get("spread"), dict):
-            pp = ep["spread"].get("dog" if (game.get("side_role") == "away" or "under" in str(game.get("side_team","")).lower()) else "fav")
-        elif "total" in mkt and isinstance(ep.get("total"), dict):
-            pp = ep["total"].get("over" if "over" in str(game.get("side_team","") or game.get("side","")).lower() else "under")
+        # 2026-12-09 (advisory fix): per-market rows — spread uses home/away keys (fav/dog
+        # naming is legacy), total stores Over in "home" / Under in "away".
+        _row = ep.get("spread") if mkt in ("spreads", "team_totals") else (ep.get("total") if "total" in mkt else None)
+        if isinstance(_row, dict):
+            _st = str(game.get("side_team","") or game.get("side","")).lower()
+            if mkt in ("spreads", "team_totals"):
+                _key = "away" if (game.get("side_role") == "away" or "under" in _st) else "home"
+            else:
+                _key = "home" if "over" in _st else "away"
+            pp = _row.get(_key)
         if pp is not None:
-            _tm = (ep.get("spread") or ep.get("total") or {}).get((game.get("side_role") or "").lower() + "_money")
+            _tm = (_row or {}).get(f"{_key}_money") if isinstance(_row, dict) else None
             if _tm is not None:
                 if pp > 0.70 and _tm < 0.50:
                     score -= 0.08

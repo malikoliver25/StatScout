@@ -863,20 +863,35 @@ def public_fade_ok(c, pb_map, threshold=0.80):
     ep = (pb_map or {}).get(c.get("event_id"))
     if not ep:
         return True
+    # 2026-12-09: per-market rows — pick the row for this pick's market. Totals store
+    # Over in "home" / Under in "away", so map our side to the right key per market.
+    _mkt = (c.get("market_key") or c.get("market") or "h2h")
+    # 2026-12-09: per-market rows. A flat {home, away, ...} map (manual public_betting.json,
+    # no market keys) is the legacy shape — use it directly.
+    if isinstance(ep, dict) and any(k in ep for k in ("home", "away")):
+        _row = ep  # legacy flat shape
+    else:
+        _row = ep.get({"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_mkt, _mkt)) if isinstance(ep, dict) else None
+    if not _row:
+        return True
     side = (c.get("side_team") or c.get("side") or "")
     teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
-    if len(teams) == 2:
+    if _mkt in ("totals", "team_totals") or (side or "").lower() in ("over", "under"):
+        our_key = "home" if (side or "").lower() in ("over", "o") else "away"  # Over stored as home
+    elif len(teams) == 2:
         our_key = "away" if side == teams[1] else "home"
-        opp_key = "home" if our_key == "away" else "away"
-        pct = ep.get(our_key)
-        if pct is not None and pct >= threshold:
-            # money% heavy on the opponent = pre-steam against us -> fade regardless
-            opp_money = ep.get(f"{opp_key}_money")
-            our_money = ep.get(f"{our_key}_money")
-            if isinstance(opp_money, (int, float)) and isinstance(our_money, (int, float)):
-                if float(opp_money) - float(our_money) >= 0.10:
-                    return False  # sharp money already on the other side
-            return False
+    else:
+        return True  # can't resolve our side — no fade (pins the short-_teams guard)
+    opp_key = "home" if our_key == "away" else "away"
+    pct = _row.get(our_key)
+    if pct is not None and pct >= threshold:
+        # money% heavy on the opponent = pre-steam against us -> fade regardless
+        opp_money = _row.get(f"{opp_key}_money")
+        our_money = _row.get(f"{our_key}_money")
+        if isinstance(opp_money, (int, float)) and isinstance(our_money, (int, float)):
+            if float(opp_money) - float(our_money) >= 0.10:
+                return False  # sharp money already on the other side
+        return False
     return True
 
 
@@ -1436,8 +1451,11 @@ def run(cfg, notify=True):
                 for _mkt in ("moneyline", "h2h", "spread", "total"):
                     _row = _scraped.get(f"{_label}:{_mkt}")
                     if _row and ev.get("id"):
-                        _scraped.setdefault(ev["id"], {}).update(_row)
-                        _scraped[ev["id"]]["market"] = _mkt
+                        # 2026-12-09 (advisory fix): keep each market under its own key — the old
+                        # .update(_row) flattened all 4 markets into one dict (last write = total's
+                        # Over/Under stored in home/away), so every consumer read totals numbers
+                        # under moneyline/spread labels.
+                        _scraped.setdefault(ev["id"], {})[_mkt] = dict(_row)
             _map.update(_scraped)
             ctx["public_betting_pct"] = _map
         except Exception as e:
@@ -3464,7 +3482,17 @@ def run(cfg, notify=True):
                 facts.append(f"venue altitude {pctx['altitude_ft']:.0f}ft")
             _pp = (pctx.get("public_betting_pct") or {}).get(p.get("event_id")) or {}
             if _pp:
-                _side_pct = _pp.get("away") if st == (p.get("_teams") or "").split(" vs ")[-1] else _pp.get("home")
+                # 2026-12-09: per-market rows — select this pick's market; totals store Over in
+                # "home"/Under in "away", so a totals pick must read those keys, not team keys.
+                _pmkt = (p.get("market_key") or p.get("market") or "h2h")
+                _prow = _pp.get({"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_pmkt, _pmkt)) if isinstance(_pp, dict) else None
+                if _prow is None and isinstance(_pp, dict) and any(k in _pp for k in ("home", "away")):
+                    _prow = _pp  # legacy flat shape
+                _prow = _prow or {}
+                if _pmkt in ("totals", "team_totals") or (st or "").lower() in ("over", "under"):
+                    _side_pct = _prow.get("home") if (st or "").lower() in ("over", "o") else _prow.get("away")
+                else:
+                    _side_pct = _prow.get("away") if st == (p.get("_teams") or "").split(" vs ")[-1] else _prow.get("home")
                 if _side_pct is not None:
                     facts.append(f"public betting {_side_pct:.0%} on {st} side")
             if p.get("_open_price") and p.get("best_price") or p.get("price"):

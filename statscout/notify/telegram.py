@@ -116,8 +116,21 @@ def fmt_pick(p: dict) -> str:
     _pp = (_ctx.get("public_betting_pct") or {}).get(p.get("event_id")) or {}
     _side_team = p.get("side_team") or p.get("side") or ""
     _teams = [t for t in (p.get("_teams") or p.get("event_label") or "").split(" vs ") if t]
-    if len(_teams) == 2 and _pp:
-        _pct = _pp.get("away") if _side_team == _teams[1] else _pp.get("home")
+    if _pp:
+        # 2026-12-09: per-market rows — select this pick's market; totals/prop sides read
+        # home=Over / away=Under. Legacy flat maps still work via the fallback.
+        _pmkt = (p.get("market_key") or p.get("market") or "h2h")
+        _prow = _pp.get({"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_pmkt, _pmkt)) if isinstance(_pp, dict) else None
+        if _prow is None and isinstance(_pp, dict) and any(k in _pp for k in ("home", "away")):
+            _prow = _pp
+        _prow = _prow or {}
+        _st_l = str(_side_team or "").lower()
+        if _pmkt in ("totals", "team_totals") or _st_l in ("over", "o", "under", "u") or (p.get("market") or "").startswith("player_"):
+            _pct = _prow.get("home") if _st_l in ("over", "o") else _prow.get("away")
+        elif len(_teams) == 2:
+            _pct = _prow.get("away") if _side_team == _teams[1] else _prow.get("home")
+        else:
+            _pct = None
         if _pct is not None:
             out += f" [public {_pct:.0%} on this side{' — fade risk' if _pct >= 0.80 else ''}]"
     if p.get("live"):
