@@ -34,6 +34,14 @@ house_rules:
     exclude_shootout: true
 leagues:
   slots_per_day: 3  # matches the 3 permanent StartCalendarInterval entries (10:30/14:00/19:30 ET); unfunded slots cost 0 credits under day-level pacing
+  priority_sports:  # 2026-12-10: when credits are thin the rotation window is sorted by this list first, so marquee leagues (NFL TNF, full NBA slate) are never stuck behind soccer when only 3cr/day is available
+  - americanfootball_nfl
+  - basketball_nba
+  - icehockey_nhl
+  - basketball_ncaab
+  - americanfootball_ncaaf
+  - baseball_mlb
+  - basketball_wnba
   daily_sports: 8  # 2026-12-10: was 16 — 16 leagues x 3cr x 3 runs = 144cr/day slate alone, over the 116cr/day pool pace. 8 leagues/run = 72cr/day slate + ~35 watchlist + 9 live + pins/hist leaves headroom; rotation spreads all 16 leagues across days.
   rotation:
   - basketball_nba

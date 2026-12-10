@@ -1370,6 +1370,10 @@ def run(cfg, notify=True):
     _rot_off = int(dbmod.meta_get(db, "rotation_offset") or 0) % len(active) if active else 0
     dbmod.meta_set(db, "rotation_offset", (_rot_off + 1) % len(active) if active else 0)
     _window = active[_rot_off:] + active[:_rot_off]
+    # 2026-12-10: priority leagues first within the window — when run_share is 3cr only the first
+    # league gets a fresh slate call, so NFL/NBA/NHL must not sit behind soccer on thin-credit days.
+    _prio = set(cfg["leagues"].get("priority_sports") or [])
+    _window.sort(key=lambda sp: (0 if sp in _prio else 1, _window.index(sp)))
     todays = _window[: cfg["leagues"]["daily_sports"]]
     print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} daily_credits_us={dbmod.daily_credits_us(db):.0f} run_share={run_share:.0f} budget={budget:.0f} active_leagues={len(_active_leagues_today(rot))} todays={todays} parsed_keys={len(odds_api._KEYS)} monthly_cap={odds_api.MONTHLY_CAP()}")
     _slate_us_before = dbmod.daily_credits_us(db)  # baseline for reclaiming unused slate budget after the loop
