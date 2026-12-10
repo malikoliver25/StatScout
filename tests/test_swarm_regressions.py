@@ -2460,3 +2460,33 @@ def test_public_pct_rekey_keeps_markets_separate():
     pb_fade = {"e1": {**ep, "total": {"home": 0.85, "away": 0.15, "home_money": 0.80, "away_money": 0.20}}}
     assert public_fade_ok(tot_pick, pb_fade) is False   # 85% on Over -> fade
     assert public_fade_ok(ml_pick, pb_fade) is True     # moneyline row untouched by the total's 85%
+
+
+def test_public_pct_row_keys_match_rekey_and_consumers():
+    """2026-12-09 (advisory): the rekey writes market keys moneyline/h2h/spread/total
+    (main.py:1451); consumers must read exactly those keys. Pins key agreement for a
+    spreads pick and a totals pick so a rename silently disabling the RLM block fails here."""
+    import sqlite3
+    from statscout.engine import score as S
+    # fake rekey output shape: event -> {moneyline, h2h, spread, total}
+    pb = {"e1": {
+        "moneyline": {"home": 0.60, "away": 0.40, "home_money": 0.60, "away_money": 0.40},
+        "h2h": {"home": 0.60, "away": 0.40, "home_money": 0.60, "away_money": 0.40},
+        "spread": {"home": 0.75, "away": 0.25, "home_money": 0.40, "away_money": 0.60},
+        "total": {"home": 0.80, "away": 0.20, "home_money": 0.30, "away_money": 0.70},
+    }}
+    w = {"matchup": 1.0, "context": 1.0, "roster_news": 1.0, "market_clv": 1.0}
+    base = {"sport": "basketball_nba", "event_id": "e1", "home_team": "Home Team",
+            "away_team": "Away Team", "_teams": "Home Team vs Away Team"}
+    # spreads pick on the away (dog) side: 25% public, money 60% on dog -> RLM boost expected
+    g_spread = dict(base, market="spreads", market_key="spreads", side_team="Away Team", side_role="away")
+    cs_spread = S.category_scores(g_spread, {"public_betting_pct": pb}, w)
+    # totals Over pick: 80% public on Over with line unmoved -> fade penalty expected in market_clv
+    g_total = dict(base, market="totals", market_key="totals", side_team="Over")
+    cs_total = S.category_scores(g_total, {"public_betting_pct": pb}, w)
+    # keys present exactly as the rekey writes them
+    assert set(pb["e1"].keys()) == {"moneyline", "h2h", "spread", "total"}
+    # spread: public 25% on our side + money on our side -> positive RLM, not neutral 0.5
+    assert cs_spread["market_clv"] > 0.5, f"spread RLM block inert, got {cs_spread['market_clv']}"
+    # totals: 80% public on Over -> fade tier fires, market_clv below neutral
+    assert cs_total["market_clv"] < 0.5, f"totals fade inert, got {cs_total['market_clv']}"

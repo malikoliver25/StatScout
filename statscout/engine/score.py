@@ -1723,9 +1723,12 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
         mkt = market
         pp = None
         move = (float(latest_point) - float(open_point)) if (open_point is not None and latest_point is not None) else 0.0
-        # 2026-12-09 (advisory fix): per-market rows — spread uses home/away keys (fav/dog
-        # naming is legacy), total stores Over in "home" / Under in "away".
-        _row = ep.get("spread") if mkt in ("spreads", "team_totals") else (ep.get("total") if "total" in mkt else None)
+        # 2026-12-09 (advisory fix): per-market rows. Rekey writes keys moneyline/h2h/spread/total
+        # (main.py:1451); Odds-API market names here are spreads/totals — map to the stored key.
+        _stored_key = "spread" if mkt in ("spreads", "team_totals") else ("total" if "total" in mkt else None)
+        _row = ep.get(_stored_key) if _stored_key else None
+        if _row is None and _stored_key and isinstance(ep, dict) and any(k in ep for k in ("home", "away")):
+            _row = ep  # legacy flat shape
         if isinstance(_row, dict):
             _st = str(game.get("side_team","") or game.get("side","")).lower()
             if mkt in ("spreads", "team_totals"):
