@@ -614,7 +614,7 @@ def edge_profit_bins_by_sport_market(db, days_back=90, min_n=8):
     rows = db.execute(
         """SELECT sport, market, edge, result
            FROM picks
-           WHERE result IS NOT NULL AND result != 'push'
+           WHERE result IN ('win','loss')  # 2026-12-09: void (DNP) rows are neither wins nor losses — exclude like push
              AND edge IS NOT NULL
              AND ts > ?
         """, (time.time() - days_back * 86400,)).fetchall()

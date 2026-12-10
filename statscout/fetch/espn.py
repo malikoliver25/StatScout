@@ -427,11 +427,12 @@ def standings(league_key):
                             "point_diff": s.get("pointDifferential", 0),
                             "playoff_seed": s.get("playoffSeed"),
                             "games_behind": s.get("gamesBehind"),
-                            # 2026-12-09: clinch/eliminated flags — ESPN stat names vary by league
-                            # (clinchedPlayoffSpot / eliminatedFromPlayoffRace etc.); accept common
-                            # variants so main.py's nothing_to_play_for is not dead code.
-                            "playoff_clinched": s.get("clinchedPlayoffSpot") or s.get("playoffClinched") or s.get("clinched"),
-                            "eliminated": s.get("eliminatedFromPlayoffRace") or s.get("playoffEliminated") or s.get("eliminated"),
+                            # 2026-12-09: clinch/eliminated — verified against the live NFL standings
+                            # payload: ESPN ships "clincher" (magic-number style; None once locked)
+                            # and "eliminatedDate". clincher None + low seed = clinched; a set
+                            # eliminatedDate = out. Keep the common variants as fallbacks.
+                            "playoff_clinched": (s.get("clincher") is None and s.get("playoffSeed") is not None and (s.get("playoffSeed") or 99) <= 8) or s.get("clinchedPlayoffSpot") or s.get("playoffClinched") or s.get("clinched"),
+                            "eliminated": bool(s.get("eliminatedDate")) or s.get("eliminatedFromPlayoffRace") or s.get("playoffEliminated") or s.get("eliminated"),
                         }
                 for v in obj.values():
                     walk(v)

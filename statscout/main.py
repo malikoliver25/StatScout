@@ -3052,7 +3052,7 @@ def run(cfg, notify=True):
         failures.append(f"pick grading errors: {grading['errors']}")
     # morning-after CLV: push each newly settled pick's close + CLV delta so entry-vs-close is visible per pick
     if notify and grading.get("graded"):
-        _rows = db.execute("SELECT outcome, market, entry_price, entry_point, result, clv_delta, event_label FROM picks WHERE result IS NOT NULL AND pinnacle_close_ts IS NOT NULL ORDER BY ts DESC LIMIT ?", (grading["graded"],)).fetchall()
+        _rows = db.execute("SELECT outcome, market, entry_price, entry_point, result, clv_delta, event_label FROM picks WHERE result IS NOT NULL AND result != 'void' AND pinnacle_close_ts IS NOT NULL ORDER BY ts DESC LIMIT ?", (grading["graded"],)).fetchall()
         _cl = [f"{r['outcome']} {r['market']} @ {r['entry_price']:+.0f}: {r['result']}" + ((f" CLV {r['clv_delta']:+.1f}pt" if r['market'] in ("spreads", "totals") else f" CLV {r['clv_delta']:+.0f}c") if r['clv_delta'] is not None else "") + (f" [{r['event_label']}]" if r['event_label'] else "") for r in _rows]
         if _cl:
             telegram.push("StatScout settled CLV", "\n".join(_cl[:12]), priority=3)
@@ -3067,6 +3067,11 @@ def run(cfg, notify=True):
         # gather all books' prices from latest snapshot batch
         for r in db.execute("SELECT book, price, point FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)", (c["event_id"], c["market"], c["side"])):
             prices[r["book"]] = r["price"]
+        # 2026-12-09 (advisory fix): opposite side's latest prices — attach_venues' arb sanity
+        # flag reads cand["opp_prices"]; without this it was unreachable dead code. c["opponent"]
+        # is the other side's outcome label (set at :2478) for 2-way markets.
+        if c.get("opponent"):
+            c["opp_prices"] = {r["book"]: r["price"] for r in db.execute("SELECT book, price FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)", (c["event_id"], c.get("market", "h2h"), c["opponent"]))}
         picks_mod.attach_venues(c, prices, cfg["my_books"])
         # per-pick CLV + line-move context for the digest: Pinnacle close (if any) and earliest open snapshot
         try:
@@ -3492,6 +3497,13 @@ def run(cfg, notify=True):
             "SELECT book, price FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)",
             (p["event_id"], p.get("market", "h2h"), p["side"])):
             prices[r["book"]] = r["price"]
+        # 2026-12-09 (advisory fix): prop arb flag needs the opposite over/under side's prices
+        _pside = str(p.get("side") or "").lower()
+        _opp_ps = "Under" if _pside.startswith("over") else ("Over" if _pside.startswith("under") else (p.get("opponent") or ""))
+        if _opp_ps:
+            p["opp_prices"] = {r["book"]: r["price"] for r in db.execute(
+                "SELECT book, price FROM odds_snapshots o WHERE event_id=? AND market=? AND outcome=? AND ts IN (SELECT MAX(ts) FROM odds_snapshots i WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome GROUP BY i.book)",
+                (p["event_id"], p.get("market", "h2h"), _opp_ps))}
         picks_mod.attach_venues(p, prices, cfg["my_books"])
     # side-unknown props (ESPN fallback "O/U"): model stays 0.5, so edge = 0.5 - implied clears
     # the floor on any longshot price — artifact edge, not value. Drop them from pick contention.
@@ -3746,7 +3758,7 @@ def run(cfg, notify=True):
         day_units_lost = 0.0
         week_units_lost = 0.0
         for r in db.execute(
-            "SELECT units, stake, result, ts FROM picks WHERE result IS NOT NULL AND ts >= ?" + clv_mod.not_paper(db, "picks"),
+            "SELECT units, stake, result, ts FROM picks WHERE result IS NOT NULL AND result != 'void' AND ts >= ?" + clv_mod.not_paper(db, "picks"),
             ((datetime.datetime.now(datetime.timezone.utc) - _dt.timedelta(days=7)).timestamp(),),
         ).fetchall():
             if r["result"] != "loss":
@@ -3782,7 +3794,7 @@ def run(cfg, notify=True):
         start_br = bankroll_cfg.get("bankroll_units", bankroll_cfg.get("starting_bankroll", 0))
         week_start = (datetime.datetime.now(datetime.timezone.utc).date() - _dt2.timedelta(days=datetime.datetime.now(datetime.timezone.utc).date().weekday())).isoformat()
         week_pnl = db.execute(
-            "SELECT COALESCE(SUM(units), 0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date(?)" + clv_mod.not_paper(db, "picks"),
+            "SELECT COALESCE(SUM(units), 0) s FROM picks WHERE result IS NOT NULL AND result != 'void' AND date(ts,'unixepoch') >= date(?)" + clv_mod.not_paper(db, "picks"),
             (week_start,),
         ).fetchone()["s"]
         if start_br > 0:
@@ -4010,7 +4022,7 @@ def run(cfg, notify=True):
             # funded run that scored candidates but shipped none — louder than a filter day, so a silent bug doesn't hide behind "filter day"
             telegram.push("StatScout: funded run shipped 0 picks", f"run_share={run_share:.0f}, {len(cands)} candidates scored, 0 survived filters — check edge floor / price caps / stop-loss vs slate quality.", priority=5, tags="warning")
         # Yesterday's graded results + rolling CLV, so the ledger is visible in Telegram
-        settled = db.execute("SELECT result, units, clv_delta, market, sport FROM picks WHERE result IS NOT NULL" + clv_mod.not_paper(db, "picks") + " ORDER BY ts DESC LIMIT 30").fetchall()
+        settled = db.execute("SELECT result, units, clv_delta, market, sport FROM picks WHERE result IS NOT NULL AND result != 'void'" + clv_mod.not_paper(db, "picks") + " ORDER BY ts DESC LIMIT 30").fetchall()
         if settled:
             w = sum(1 for s in settled if s["result"] == "win")
             l = sum(1 for s in settled if s["result"] == "loss")
@@ -4018,10 +4030,10 @@ def run(cfg, notify=True):
             units = sum(s["units"] or 0 for s in settled)
             clv = clv_mod.rolling_clv(db)
             _br = (cfg.get("bankroll") or {}).get("bankroll_units", 0)
-            _week_pnl = db.execute("SELECT COALESCE(SUM(units),0) s FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days')" + clv_mod.not_paper(db, "picks")).fetchone()["s"]
+            _week_pnl = db.execute("SELECT COALESCE(SUM(units),0) s FROM picks WHERE result IS NOT NULL AND result != 'void' AND date(ts,'unixepoch') >= date('now','-7 days')" + clv_mod.not_paper(db, "picks")).fetchone()["s"]
             lines = [f"bankroll {_br:.0f}u | week P&L {_week_pnl:+.2f}u | settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}, CLV% {clv['clv_pct']:.0%} (n={clv['n']}, excluded={clv.get('n_excluded',0)})" if clv['clv_pct'] is not None else f"bankroll {_br:.0f}u | week P&L {_week_pnl:+.2f}u | settled (last 30): {w}W-{l}L-{p}P, units {units:+.2f}"]
             # 7-day P&L bar chart (unicode blocks — renders in any Telegram client, no parse_mode needed)
-            _daily = db.execute("SELECT date(ts,'unixepoch') d, COALESCE(SUM(units),0) u FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days')" + clv_mod.not_paper(db, "picks") + " GROUP BY d ORDER BY d").fetchall()
+            _daily = db.execute("SELECT date(ts,'unixepoch') d, COALESCE(SUM(units),0) u FROM picks WHERE result IS NOT NULL AND result != 'void' AND date(ts,'unixepoch') >= date('now','-7 days')" + clv_mod.not_paper(db, "picks") + " GROUP BY d ORDER BY d").fetchall()
             if _daily:
                 _max = max(1e-9, max(abs(r["u"]) for r in _daily))
                 lines.append("last 7 days (units):")
@@ -4036,7 +4048,7 @@ def run(cfg, notify=True):
             worst = [(t, s) for t, s in leaks.items() if s["avg_delta"] < 0][:3]
             if worst:
                 lines.append("  CLV leaks: " + "; ".join(f"{t} {s['avg_delta']:+.2f} (n={s['n']})" for t, s in worst))
-            prop_settled = db.execute("SELECT result, units FROM prop_picks WHERE result IS NOT NULL ORDER BY ts DESC LIMIT 30").fetchall()
+            prop_settled = db.execute("SELECT result, units FROM prop_picks WHERE result IS NOT NULL AND result != 'void' ORDER BY ts DESC LIMIT 30").fetchall()
             if prop_settled:
                 pw = sum(1 for s in prop_settled if s["result"] == "win")
                 pl = sum(1 for s in prop_settled if s["result"] == "loss")

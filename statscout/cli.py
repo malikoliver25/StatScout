@@ -196,7 +196,7 @@ def main():
             has = clv_mod.not_paper(db, table)
             if not has:
                 print(f"{table}: no paper column — run migrate first"); return
-            q = f"SELECT sport, market, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w, SUM(CASE WHEN result='loss' THEN 1 ELSE 0 END) l, ROUND(SUM(units),2) units, ROUND(AVG(edge),3) avg_edge FROM {table} WHERE paper=1 AND result IS NOT NULL"
+            q = f"SELECT sport, market, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w, SUM(CASE WHEN result='loss' THEN 1 ELSE 0 END) l, ROUND(SUM(units),2) units, ROUND(AVG(edge),3) avg_edge FROM {table} WHERE paper=1 AND result IN ('win','loss')"
             if table == "picks":
                 q += " AND market != 'parlay'"
             q += " GROUP BY sport, market ORDER BY units"

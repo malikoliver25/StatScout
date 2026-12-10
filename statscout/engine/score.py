@@ -971,6 +971,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # edge (vertizesports 2026, 12 seasons: 1-day rest wins 51.1% vs B2B 44.2%).
         elif rest_days >= 3 and opp_rest <= 1:
             ctx_score += 0.05
+        # 2026-12-09 (advisory fix): mirror of the above — we're on <=1 day rest, opp on 3+.
+        # Same measured rest edge, opposite direction. (diff<=-2 with rest_days==1 fell through
+        # both branches before, penalizing only the B2B case.)
+        elif rest_days <= 1 and opp_rest >= 3:
+            ctx_score -= 0.05
     # 2026-12-03: venue-specific streak (desperation angle). Pick id 7 lost on TOR's 0-7-1
     # home skid — a team that has lost N straight AT THIS VENUE is playing for its home crowd
     # and covers more often. team_history[side_team] carries per-venue streaks when available.
@@ -1497,7 +1502,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                 # (The pre-2026-12-03 code had this inverted: it rewarded be < open_be, i.e.
                 # rewarded the market fading our side.)
                 if now - lu_ts <= 1800:
-                    _bw = _sharp_w.get(str(r["book"]).lower(), 1.0 if str(r["book"]).lower() in (ctx or {}).get("my_books", []) else 0.5)
+                    _bw = _sharp_w.get(str(r["book"]).lower(), 1.0 if str(r["book"]).lower() in (game.get("my_books") or []) else 0.5)  # advisory fix: my_books is on the game dict (main.py:1635), not ctx
                     try:
                         if om.breakeven_pct(r["price"]) > open_be:
                             recent += 1; recent_w += _bw
@@ -1554,15 +1559,27 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                     if _latest_pt is None:
                         _latest_pt = float(_r["point"])
                     if _now - _lu_ts <= 3600:
-                        _first_recent = float(_r["point"])
-                        break
-                if _first_recent is not None and _latest_pt is not None:
+                        if _first_recent is None:
+                            _first_recent = float(_r["point"])
+                # 2026-12-09 (advisory fix): don't break on first in-window row — a single recent
+                # snapshot otherwise compares latest vs itself (_vel=0). Also resolve the spread sign
+                # through home/away instead of assuming team-label == dog.
+                if _first_recent is not None and _latest_pt is not None and _first_recent != _latest_pt:
                     _vel = _latest_pt - _first_recent
                     if abs(_vel) >= 1.0:
-                        # for spreads/totals the side is the team/over-under label; a move TOWARD the
-                        # favored side (point more negative for fav) against our side = steam against
                         _side_l = str(side_team or "").lower()
-                        _against = (_vel < 0) if ("over" in _side_l or "o" == _side_l) else (_vel > 0) if ("under" in _side_l or "u" == _side_l) else (_vel < 0)  # spread: fav getting more fav = against dog
+                        if "over" in _side_l or _side_l == "o":
+                            _against = _vel < 0  # total dropping = steam on Under = against Over
+                        elif "under" in _side_l or _side_l == "u":
+                            _against = _vel > 0  # total rising = steam on Over = against Under
+                        else:
+                            # spread: side is a team label. Point going more negative = the listed
+                            # favorite getting more favored. Against us iff our side IS the favorite
+                            # (home if open point < 0, else away — same convention as :296-303).
+                            _fav_is_home = (open_point or 0) < 0
+                            _fav = _normalize_team(str(game.get("home_team") or "")) if _fav_is_home else _normalize_team(str(game.get("away_team") or ""))
+                            _we_are_fav = _normalize_team(side_team) == _fav
+                            _against = (_vel < 0) if _we_are_fav else (_vel > 0)
                         if _against:
                             score -= 0.05 * min(1.0, abs(_vel) / 2.0)
                         else:
