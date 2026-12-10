@@ -277,6 +277,10 @@ def player_season_stats(league_key):
         # collect rosters (parallel per team), then athlete stats (parallel per player) —
         # ~500 calls sequential would take minutes; parallel(8) is ~30s, cached 24h
         tlist = teams(league_key, limit=1000) or []  # NCAAB has 365 teams; limit=100 silently dropped most rosters
+        # 2026-12-10: cap fan-out — 365 teams x 8s timeout / 8 workers can block ~6min when ESPN
+        # handshakes stall, wedging the whole run past its slot. 60 teams covers every rotation league's
+        # top rosters; player stats still come from the cached layer after first success.
+        tlist = tlist[:60]
         with ThreadPoolExecutor(max_workers=8) as ex:
             rosters = list(ex.map(lambda t: _safe(_get, f"{SITE}/{sport}/{lg}/teams/{(t.get('team') or {}).get('id')}/roster?limit=50") or {}, tlist))
         players, seen = [], set()

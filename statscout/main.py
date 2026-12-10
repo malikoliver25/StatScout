@@ -937,9 +937,11 @@ def _player_h2h(sport, n=25):
             if len(evs) >= 60:
                 break
         with ThreadPoolExecutor(max_workers=8) as ex:
-            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, [e[0] for e in evs[:60]]))
-        _box_by_id = {e[0]: b for e, b in zip(evs[:60], boxes)}
-        for (eid, abbr_map, home, away) in evs[:60]:
+            # 2026-12-10: cap at 20 boxscores — 60 x 8s timeouts / 8 workers can stall the run for
+            # minutes when ESPN is slow; 20 finished games is plenty for vs-opponent splits.
+            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, [e[0] for e in evs[:20]]))
+        _box_by_id = {e[0]: b for e, b in zip(evs[:20], boxes)}
+        for (eid, abbr_map, home, away) in evs[:20]:
             box = _box_by_id.get(eid, {})
             for pname, pstat in box.items():
                 if pstat.get("_dnp"):
@@ -1069,6 +1071,7 @@ def _pos_defense(sport, n=10):
     return out
 
 def run(cfg, notify=True):
+    print("RUN start", flush=True)  # liveness marker — local runs were silently blocking pre-fetch
     import time as _t
     _DEADLINE = _t.monotonic() + cfg.get("max_run_seconds", 20 * 60)  # ponytail: wall-clock bound so a slow ESPN/Odds day can't wedge the job past the slot window; loops check _t.monotonic() > _DEADLINE and degrade to cache/free sources
     db = dbmod.connect()
@@ -1216,7 +1219,9 @@ def run(cfg, notify=True):
     # below the 3cr slate cost -> cache-only). Day-level remainder lets early slots fund full slates and
     # later slots fall to cache/free automatically once the day's pace is spent — keys always reach the 1st.
     slots_per_day = cfg["leagues"].get("slots_per_day", 2)  # estimate only; not used to divide the pace
-    day_pace = (remaining // days_left) if remaining is not None else None
+    # 2026-12-10: same floor as `budget` above — remaining(18) // days_left(22) = 0 would zero
+    # day_remainder and disable every run while credits remain. Floor at 3 (one slate call).
+    day_pace = (max(3 if remaining > 0 else 0, remaining // days_left) if remaining is not None else None)
     _pace_override = os.getenv("STATSCOUT_PACE_OVERRIDE") or None  # 2026-12-04: the workflow sets this env to "" on every scheduled run — `is not None` was True, so the override block below fired on ALL runs and clobbered per_run_allowance (defeated STATSCOUT_DRY_RUN). Empty string now means unset.
     if _pace_override is not None and remaining is not None:
         day_pace = remaining
@@ -3313,7 +3318,7 @@ def run(cfg, notify=True):
         _n0 = len(eligible)
         def _off_hit(c):
             return f"{c.get('sport','')}:{c.get('market','h2h')}" in _off or c.get("market", "h2h") in _off
-        _paper_kills = [c for c in eligible if _off_hit(c)]
+        _paper_kills += [c for c in eligible if _off_hit(c)]  # 2026-12-10: was `=`, which discarded every gate-stashed shadow row above
         eligible = [c for c in eligible if not _off_hit(c)]
         if _n0 != len(eligible):
             print(f"FILTER off_markets={sorted(_off)}: {len(eligible)} (dropped {_n0 - len(eligible)}, stashed for paper)")
