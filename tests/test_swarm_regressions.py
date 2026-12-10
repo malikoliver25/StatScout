@@ -2397,3 +2397,30 @@ def test_dry_run_blocks_bypass_helpers():
         assert _m.match_espn_event("basketball_nba", "e1") == (None, None)
     finally:
         del os.environ["STATSCOUT_DRY_RUN"]
+
+
+def test_parlay_with_void_leg_settles_as_push_not_skipped():
+    """2026-12-09: a parlay whose leg graded 'void' (DNP) must settle as push (units 0), not be
+    skipped forever by the leg-completion gate. The leg-scan queries keep result IS NOT NULL
+    precisely so void/push legs reach the push branch."""
+    import sqlite3, json
+    from statscout.engine import calibrate as cal
+    con = sqlite3.connect(":memory:"); con.row_factory = sqlite3.Row
+    con.execute("""CREATE TABLE picks (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, event_id TEXT, event_label TEXT,
+        side_role TEXT, market TEXT, outcome TEXT, book TEXT, entry_price REAL, entry_point REAL, model_prob REAL,
+        implied_prob REAL, edge REAL, ev_per_unit REAL, venues TEXT, confidence TEXT, kelly_frac REAL, stake REAL,
+        units REAL, pinnacle_close_price REAL, pinnacle_close_ts REAL, model_version TEXT, category_scores TEXT,
+        sport TEXT, clv_delta REAL, result TEXT, clv_excluded INTEGER, fallback_no_edge REAL, win_prob REAL, commence_time TEXT)""")
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, result, clv_excluded) VALUES (1,'e1','h2h','A',-110,'win',0)")
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, result, clv_excluded) VALUES (1,'e2','player_points','Over',-110,'void',0)")
+    legs = [{"event_id": "e1", "market": "h2h", "side": "A"}, {"event_id": "e2", "market": "player_points", "side": "Over"}]
+    con.execute("INSERT INTO picks (ts, event_id, market, outcome, entry_price, model_prob, result, clv_excluded, category_scores) VALUES (1,'parlay:e1+e2','parlay','A+B',200.0,0.5,NULL,0,?)", (json.dumps({"legs": legs}),))
+    con.commit()
+    res = cal.grade_unsettled_picks(con, {})
+    row = con.execute("SELECT result, units FROM picks WHERE market='parlay'").fetchone()
+    assert row["result"] == "push", f"void leg should void the parlay -> push, got {row['result']}"
+    assert row["units"] == 0.0
+    assert res["graded"] >= 1
+    # second run must not re-grade or flip it
+    cal.grade_unsettled_picks(con, {})
+    assert con.execute("SELECT result FROM picks WHERE market='parlay'").fetchone()["result"] == "push"

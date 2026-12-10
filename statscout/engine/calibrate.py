@@ -365,23 +365,23 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     # prop_picks may not exist in minimal test schemas — guard on table presence.
                     _has_prop = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone()
                     leg_rows = db.execute(
-                        f"SELECT DISTINCT event_id, result FROM picks WHERE market != 'parlay' AND result IN ('win','loss') AND ({' OR '.join(_conds)})",
+                        f"SELECT DISTINCT event_id, result FROM picks WHERE market != 'parlay' AND result IS NOT NULL AND ({' OR '.join(_conds)})",  # 2026-12-09: scan all settled legs — void/push must reach the completion gate so the parlay settles as push, not skip-forever
                         _params,
                     ).fetchall()
                     if _has_prop:
                         # prop_picks stores the leg side in `side` (not `outcome` like picks)
                         leg_rows += db.execute(
-                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE result IN ('win','loss') AND ({' OR '.join(['(event_id=? AND market=? AND side=?)'] * len(leg_ids))})",
+                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE result IS NOT NULL AND ({' OR '.join(['(event_id=? AND market=? AND side=?)'] * len(leg_ids))})",  # same: void/push legs settle the parlay via the push branch
                             _params,
                         ).fetchall()
                 else:
                     leg_rows = db.execute(
-                        f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IN ('win','loss')",
+                        f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
                         leg_ids,
                     ).fetchall() if leg_ids else []
                     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone():
                         leg_rows += db.execute(
-                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND result IN ('win','loss')",
+                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND result IS NOT NULL",  # scan all settled legs (void/push reach the push branch)
                             leg_ids,
                         ).fetchall() if leg_ids else []
                 if not leg_ids or len(leg_rows) < len(set(leg_ids)):
