@@ -1008,7 +1008,9 @@ def test_credit_caps_cover_full_rotation():
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     n = len(cfg["leagues"]["rotation"])
-    assert n == cfg["leagues"]["daily_sports"]  # rotation length must equal daily_sports — computed, not a literal
+    # 2026-12-10: daily_sports is now a per-run window over the rotation (rotation tail rotates in
+    # via rotation_offset), not equal to it — 16 leagues x 3cr x 3 runs exceeded the 116cr/day pool.
+    assert cfg["leagues"]["daily_sports"] <= n
     # 2026-12-03: real affordability check — sum every per-run cost component from the config
     # itself and assert it fits the workflow per-run cap (260) and the daily cap (300).
     slate = 3 * n
@@ -1016,7 +1018,7 @@ def test_credit_caps_cover_full_rotation():
     total_per_run = slate + cfg["live_odds_cap"] + pinnacle + cfg["odds_history_cap"] + cfg["alt_lines_cap"] + 6 + 16  # prop_alt 6 + scores ~16
     assert total_per_run <= 260, f"worst case {total_per_run}cr exceeds STATSCOUT_BUDGET_PER_RUN=260"
     assert cfg["credit_budget_per_day"] >= total_per_run, "daily cap must cover one full worst-case run"
-    assert cfg["watchlist_credit_cap"] >= 49  # all watchlist leagues funded in one run
+    assert cfg["watchlist_credit_cap"] >= 35  # 2026-12-10: trimmed to 35 to fit the 116cr/day pace; rotation spreads leagues across runs
     assert cfg["watchlist_events_per_sport"] >= 1  # multi-event prop expansion is configured
 
 

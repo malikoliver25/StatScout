@@ -1,5 +1,5 @@
-alt_lines_cap: 12  # 3cr/event from the Odds API pool; post-Dec-1 pool (2900/mo) key-shops alt lines for CLV on spreads AND totals (avg CLV currently -1.83)
-prop_alt_lines_cap: 6  # 3cr/event: alternate prop points (Over 24.5/25.5/26.5...) on top DFS props for CLV key-shopping; same <30cr day-remainder guard as alt_lines_cap
+alt_lines_cap: 6  # 2026-12-10: was 12 — alt-line key-shopping halved; CLV reference still works on a sample.
+prop_alt_lines_cap: 3  # 2026-12-10: was 6 — prop alt-point shopping halved.
 backfill_results: true
 bankroll:
   bankroll_units: 100
@@ -34,7 +34,7 @@ house_rules:
     exclude_shootout: true
 leagues:
   slots_per_day: 3  # matches the 3 permanent StartCalendarInterval entries (10:30/14:00/19:30 ET); unfunded slots cost 0 credits under day-level pacing
-  daily_sports: 16  # 2026-12-03: back to 16 — mma/boxing returned to the rotation now that h2h is re-enabled (off_markets emptied), so they have a shippable game market again (+6cr/run slate spend)
+  daily_sports: 8  # 2026-12-10: was 16 — 16 leagues x 3cr x 3 runs = 144cr/day slate alone, over the 116cr/day pool pace. 8 leagues/run = 72cr/day slate + ~35 watchlist + 9 live + pins/hist leaves headroom; rotation spreads all 16 leagues across days.
   rotation:
   - basketball_nba
   - americanfootball_nfl
@@ -54,7 +54,7 @@ leagues:
   - mma_mixed_martial_arts
   - boxing_boxing
   # new 2026-12-08: tennis + golf (game picks / outrights; props added via watchlist_events below)
-live_odds_cap: 48  # 2026-12-02: was 6 — live refresh for ALL 16 leagues in one run (3cr each), so a day with games live in every league still gets in-play lines.
+live_odds_cap: 9  # 2026-12-10: was 48 — live refresh was 48cr/run x 3 = 144cr/day, a third of the 3500cr/mo pool on in-play lines alone. 9cr funds 3 leagues/run prioritized to those with confirmed in-progress games; the 2026-12-02 in-play-first sort already targets them.
 llm_summarize: true
 max_parlay_legs: 3  # 2026-12-03: 2 -> 3 on user re-enable; still far from the 0W-16L 4-leg era
 max_pick_price: -500
@@ -102,10 +102,10 @@ max_props_per_event: 3  # 2026-12-09: at most 3 props per GAME in the digest (wa
 rank_by: win_prob
 sport_backfill_budget: 30
 steam_lag_min: 120
-odds_history_cap: 20  # was 60 — with 16 leagues slated (48cr/run) the day pace (~96cr post-reset) can't also fund 60cr of history; keep CLV sampling cheap
+odds_history_cap: 10  # 2026-12-10: was 20 — history sampling halved; CLV still measured, cheaper.
 trend_gate: true
 use_team_ratings: true
-watchlist_credit_cap: 49  # 2026-12-02: was 24 — at 24 the rotated watchlist funded only ~6 of 14 leagues per run, so EPL/LaLiga/SerieA/Bundesliga/Ligue1/NHL/MLS props rarely shipped. Full 14-league coverage costs 49cr (sum of all per-league market counts).
+watchlist_credit_cap: 35  # 2026-12-10: was 49 — prop watchlist trimmed to fit the 116cr/day pace alongside slate+eu.  # 2026-12-02: was 24 — at 24 the rotated watchlist funded only ~6 of 14 leagues per run, so EPL/LaLiga/SerieA/Bundesliga/Ligue1/NHL/MLS props rarely shipped. Full 14-league coverage costs 49cr (sum of all per-league market counts).
 watchlist_events_per_sport: 8  # 2026-12-09: 5->8 — at 49cr watchlist budget, 7cr/event funds 7 NBA games; cap 8 covers full NBA slate (15 games needs 105cr, still unfundable) and full EPL/LaLiga slates (10 games = 70cr). Big leagues (NCAAB 160, NCAAF 65) stay credit-bound, not cap-bound — cap only sets the ceiling.
 
 watchlist_events:
