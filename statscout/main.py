@@ -3385,7 +3385,7 @@ def run(cfg, notify=True):
     # pregame fills the remainder — selection priority ONLY, every candidate already passed the
     # same gates (edge/prob/price/kill-list) above. Live picks will be graded via the new picks.live
     # column, so the "live always wins" hypothesis becomes measurable instead of anecdotal.
-    deduped = sorted(best_by_event.values(), key=lambda c: (bool(c.get("live")), c["model_prob"]), reverse=True)[:10]  # cap 10, but fewer is fine — never pad
+    deduped = sorted(best_by_event.values(), key=lambda c: (bool(c.get("live")), c["model_prob"]), reverse=True)[:15]  # cap 15 (was 10, 2026-12-09: stakes are Kelly-capped at 3% bankroll each so a higher cap adds volume, not per-pick risk); fewer is fine — never pad
     final = deduped
     # exposure caps: max 2 picks per sport and max 40% of the digest from one event's side
     # (prevents one slate from dominating; parlays already haircut same-game legs)
@@ -3393,8 +3393,8 @@ def run(cfg, notify=True):
     _capped = []
     for c in final:
         sp = c.get("sport", "")
-        if _by_sport.get(sp, 0) >= 2:
-            continue  # max 2 picks per sport
+        if _by_sport.get(sp, 0) >= 3:
+            continue  # max 3 picks per sport (was 2, 2026-12-09)
         _by_sport[sp] = _by_sport.get(sp, 0) + 1
         _capped.append(c)
     # note: one-pick-per-event is already guaranteed by best_by_event dedup above, so no per-event cap is needed here
@@ -3566,6 +3566,14 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if (p.get("sport") or p.get("sport_key") or "") not in _off_sports]
         if _n0 != len(prop_cands):
             print(f"FILTER props_off_sports={sorted(_off_sports)}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)}, stashed for paper)")
+    # 2026-12-09: per-market kill list for props (ledger: player_assists 1W-9L -8.4u, player_goal_scorer_anytime 0W-5L).
+    _off_mkts = set(cfg.get("props_off_markets") or [])
+    if _off_mkts:
+        _n0 = len(prop_cands)
+        _paper_prop_kills += [p for p in prop_cands if (p.get("market") or "") in _off_mkts]
+        prop_cands = [p for p in prop_cands if (p.get("market") or "") not in _off_mkts]
+        if _n0 != len(prop_cands):
+            print(f"FILTER props_off_markets={sorted(_off_mkts)}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)}, stashed for paper)")
     # prop player himself is Out/IR/Doubtful -> the prop voids (zero minutes); never ship it.
     # Nov 30: 5 LaVine props shipped and all voided on a DNP — injury flags were in ctx but unused here.
     _inj = last_ctx.get("injury_flags") or []
@@ -3729,8 +3737,8 @@ def run(cfg, notify=True):
                 continue
             _seen_events[_ev] = _seen_events.get(_ev, 0) + 1
         _picked.append(p)
-        if len(_picked) >= 10:
-            break
+        if len(_picked) >= 14:
+            break  # prop digest cap 14 (was 10, 2026-12-09)
     dfs = _picked  # cap 10, per-player cap applied, never pad
     # Alternate prop lines for the top DFS props: the /events/{id}/odds endpoint with the prop's
     # own market key returns alternate points (Over 24.5 vs 25.5 vs 26.5...) — key-number shopping

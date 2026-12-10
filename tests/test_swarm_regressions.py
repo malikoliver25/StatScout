@@ -825,7 +825,7 @@ def test_floors_match_ledger_grid_search_and_cap_is_wired():
     assert cfg["min_model_prob"] == 0.56  # user-set 2026-12-01 floor (was 0.55); cap unchanged
     assert cfg["max_model_prob"] == 0.90
     assert cfg["min_model_prob_totals"] == 0.66
-    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.62  # 2026-12-02: raised to 0.62 — shipped props at mp 0.68-0.77 on -110..-166 were the overconfident tail; revisit once prop_picks grades n>=30
+    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.60  # 2026-12-09 re-mined (n=33 graded): mp 0.60-0.68 = 5W-2L +3.3u; <0.60 = 0W-17L stays blocked
     src = pathlib.Path("statscout/main.py").read_text()
     assert 'cfg.get("max_model_prob")' in src  # the cap is actually read
 
@@ -2306,7 +2306,7 @@ def test_max_props_per_event_cap():
     assert "max_props_per_event" in src and "_seen_events" in src
     import yaml
     cfg = yaml.safe_load(open("statscout/config.yaml"))
-    assert cfg.get("max_props_per_event") == 2
+    assert cfg.get("max_props_per_event") == 3  # 2026-12-09: 2->3, per-player cap still 1 and digest cap bounds total
 
 
 def test_props_family_sql_parens():

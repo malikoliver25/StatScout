@@ -90,14 +90,15 @@ pinnacle_cadence_min: 30
 pinnacle_pregame_min: 10
 pinnacle_region: eu
 props_min_edge: 0.03  # reverted: 0 graded prop picks exist, so raising this was untested; prop model caps ~0.58. Revisit after Dec 1 when props actually ship and grade.
-props_max_edge: 0.15  # edge CEILING tightened 2026-12-03 from 0.12 after first graded prop ledger (n=30): edge>=0.20 went 2W-11L (-8.58u), 0.15-0.20 went 8W-8L (-1.7u); only <0.15 is profitable. Model overpredicts at the tail.
-props_max_raw_edge: 0.15  # same ceiling but vs RAW breakeven_pct(price), not devigged implied — devigging a -160 pair yields 0.50 implied, so devigged edge overstates true edge by the vig. Defaults to props_max_edge.
+props_max_edge: 0.22  # 2026-12-09 re-mined with NBA prop ledger (n=33): mp>=0.62 at edge 0.15-0.25 went 9W-5L (+3.4u) — REB/PR win at edge 0.17-0.21; edge>0.25 still 0W-6L (-6u), stays blocked. Old 0.15 ceiling was set when the ledger was all-soccer.
+props_max_raw_edge: 0.22  # mirrors props_max_edge (2026-12-09); same ceiling but vs RAW breakeven_pct(price), not devigged implied — devigging a -160 pair yields 0.50 implied, so devigged edge overstates true edge by the vig. Defaults to props_max_edge.
 max_edge_raw: 0.15  # game pick gate: raw edge ceiling (vs RAW breakeven_pct(price)), not devigged implied — devigging a -160 pair yields 0.50 implied, so devigged edge overstates true edge by the vig. Mirrors props_max_raw_edge.
 props_max_cv: 0.45  # prop variance gate: CV (stddev/avg from gamelog) above this blocks the prop regardless of edge — high-variance scorers bust lines more often
-props_min_model_prob: 0.62  # raised 2026-12-02: prop ledger 0 graded, but today's shipped props at mp 0.68-0.77 with raw-implied breakevens 0.62-0.85 are the unproven tail (devigging makes their edge look bigger than it is). Game ledger mp 0.60+ = 53.8% win / +0.49u (n=13); 0.50-0.56 = 42.3% / +5.03u (n=26). Revisit once prop_picks grades n>=30.
+props_min_model_prob: 0.60  # 2026-12-09 re-mined (n=33 graded props): mp 0.60-0.68 graded 5W-2L (+3.3u); mp<0.60 graded 0W-17L (-17u), stays blocked.
 props_off_sports: [soccer_epl, soccer_spain_la_liga, soccer_germany_bundesliga, soccer_italy_serie_a, soccer_france_ligue_one, soccer_usa_mls, soccer_uefa_champs_league]  # 2026-12-07: POST-FIX graded soccer props are 0W-12L (-12u, avg mp 0.52, avg edge 0.21) — flat mp 0.518 from the player-stats path means no real edge; the n>=20 post-fix bar is now met and it is negative. Re-enable only on a positive post-fix bin.
 max_props_per_player: 1  # one prop per player in the digest — same player's REB 3.5 + REB 2.5 are one correlated bet; keep his best, free the slot for another player. Raise to 2+ if you want combos (PRA + PTS same player) back.
-max_props_per_event: 2  # 2026-12-05: at most 2 props per GAME in the digest — same-game props are correlated through game script/pace/injuries (one blowout voids a slate of overs). 0 disables. Set 1 to be strict.
+props_off_markets: [player_assists, player_goal_scorer_anytime]  # 2026-12-09: ledger player_assists 1W-9L (-8.4u) across all edge bins; goal_scorer_anytime 0W-5L. Kill the market, reclaim digest slots for REB/PR which win.
+max_props_per_event: 3  # 2026-12-05: at most 2 props per GAME in the digest — same-game props are correlated through game script/pace/injuries (one blowout voids a slate of overs). 0 disables. Set 1 to be strict.
 rank_by: win_prob
 sport_backfill_budget: 30
 steam_lag_min: 120
@@ -105,7 +106,8 @@ odds_history_cap: 20  # was 60 — with 16 leagues slated (48cr/run) the day pac
 trend_gate: true
 use_team_ratings: true
 watchlist_credit_cap: 49  # 2026-12-02: was 24 — at 24 the rotated watchlist funded only ~6 of 14 leagues per run, so EPL/LaLiga/SerieA/Bundesliga/Ligue1/NHL/MLS props rarely shipped. Full 14-league coverage costs 49cr (sum of all per-league market counts).
-watchlist_events_per_sport: 3  # auto-filled watchlist entries scan up to this many upcoming events per sport per run (budget-capped by watchlist_credit_cap)
+watchlist_events_per_sport: 5  # 2026-12-09: 3->5 — watchlist_credit_cap=49 already funds 14 leagues; the per-sport event cap was the binding constraint on NFL/NHL/NCAAB prop volume (only NBA props shipped)
+
 watchlist_events:
 - event: ''
   label: NBA
