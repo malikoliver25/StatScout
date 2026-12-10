@@ -1074,6 +1074,10 @@ def run(cfg, notify=True):
     print("RUN start", flush=True)  # liveness marker — local runs were silently blocking pre-fetch
     import time as _t
     _DEADLINE = _t.monotonic() + cfg.get("max_run_seconds", 20 * 60)  # ponytail: wall-clock bound so a slow ESPN/Odds day can't wedge the job past the slot window; loops check _t.monotonic() > _DEADLINE and degrade to cache/free sources
+    import os as _os2
+    # 2026-12-10: publish the wall-clock deadline so the ESPN roster fan-out degrades whole
+    # (neutral baselines) instead of silently truncating to a partial roster.
+    _os2.environ["STATSCOUT_FETCH_DEADLINE"] = str(_DEADLINE)
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
     backfill = cfg.get("backfill_results", True)

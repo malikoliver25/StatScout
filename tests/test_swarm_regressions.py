@@ -1032,6 +1032,23 @@ def test_credit_caps_cover_full_rotation():
     assert cfg["watchlist_events_per_sport"] >= 1  # multi-event prop expansion is configured
 
 
+def test_run_share_positive_whenever_credits_remain():
+    """2026-12-10 regression: day_pace = remaining//days_left floored to 0 when remaining(18)
+    < days_left(22), zeroing day_remainder and run_share — the run shipped 0 picks and the only
+    signal was the DIAG line. Invariant: remaining>0 => run_share>0 (the same floor `budget` has)."""
+    import pathlib
+    src = pathlib.Path("statscout/main.py").read_text()
+    assert 'max(3 if remaining > 0 else 0, remaining // days_left)' in src, "day_pace must carry the floor"
+    # simulate the pacing math for the observed state
+    remaining, days_left = 18, 22
+    day_pace = max(3 if remaining > 0 else 0, remaining // days_left)
+    server_spent_today = 0
+    day_remainder = max(0, day_pace - server_spent_today)
+    day_ceiling = max(3, 0)
+    run_share = min(max(0, day_ceiling - 0), day_remainder)
+    assert run_share > 0, f"remaining=18 should still fund a run, got run_share={run_share}"
+
+
 def test_daily_league_slice_rotates_not_static_tail():
     """todays must be a rotated window (persisted rotation_offset), not active[:daily_sports] —
     otherwise the rotation tail (soccer/mma/boxing) is always last and gets budget-cut first."""

@@ -277,12 +277,24 @@ def player_season_stats(league_key):
         # collect rosters (parallel per team), then athlete stats (parallel per player) —
         # ~500 calls sequential would take minutes; parallel(8) is ~30s, cached 24h
         tlist = teams(league_key, limit=1000) or []  # NCAAB has 365 teams; limit=100 silently dropped most rosters
-        # 2026-12-10: cap fan-out — 365 teams x 8s timeout / 8 workers can block ~6min when ESPN
-        # handshakes stall, wedging the whole run past its slot. 60 teams covers every rotation league's
-        # top rosters; player stats still come from the cached layer after first success.
-        tlist = tlist[:60]
+        # 2026-12-10: do NOT silently truncate the roster list — a partial roster ships partial
+        # baselines that look authoritative. Instead bound the PHASE by wall-clock: if the fan-out
+        # can't finish within the budget, skip it entirely and degrade to neutral baselines
+        # (the docstring already promises that on failure). Deadline passed in via env from main.
+        import os as _os
+        _deadline = float(_os.getenv("STATSCOUT_FETCH_DEADLINE", "0") or 0)
+        _t0 = _t.time()
         with ThreadPoolExecutor(max_workers=8) as ex:
-            rosters = list(ex.map(lambda t: _safe(_get, f"{SITE}/{sport}/{lg}/teams/{(t.get('team') or {}).get('id')}/roster?limit=50") or {}, tlist))
+            futs = [ex.submit(lambda t=t: _safe(_get, f"{SITE}/{sport}/{lg}/teams/{(t.get('team') or {}).get('id')}/roster?limit=50") or {}) for t in tlist]
+            rosters = []
+            for f in futs:
+                if _deadline and _t.time() > _deadline:
+                    for _f in futs: _f.cancel()
+                    rosters = None  # signal: degraded, do not build partial baselines
+                    break
+                rosters.append(f.result())
+        if rosters is None:
+            return {}  # cold-cache + time pressure: neutral baseline, warm run fills the cache
         players, seen = [], set()
         for ros in rosters:
             for a in ros.get("athletes") or []:
