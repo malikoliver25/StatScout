@@ -855,15 +855,27 @@ def _redact(s: str) -> str:
 
 
 def public_fade_ok(c, pb_map, threshold=0.80):
-    """True unless public betting % on OUR side of a two-way market >= threshold (line inflated)."""
+    """True unless public betting % on OUR side of a two-way market >= threshold (line inflated).
+    2026-12-09: money% vs ticket% divergence overrides — if sharp money (money%) is >=10pts
+    on the OPPONENT's side while tickets lean our way, the line hasn't moved yet but the smart
+    money is against us: still fade. If money% is on OUR side, public lopsidedness is confirmed
+    and the fade stands."""
     ep = (pb_map or {}).get(c.get("event_id"))
     if not ep:
         return True
     side = (c.get("side_team") or c.get("side") or "")
     teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
     if len(teams) == 2:
-        pct = ep.get("away") if side == teams[1] else ep.get("home")  # teams = "home vs away" (main.py:1074 joins home first)
+        our_key = "away" if side == teams[1] else "home"
+        opp_key = "home" if our_key == "away" else "away"
+        pct = ep.get(our_key)
         if pct is not None and pct >= threshold:
+            # money% heavy on the opponent = pre-steam against us -> fade regardless
+            opp_money = ep.get(f"{opp_key}_money")
+            our_money = ep.get(f"{our_key}_money")
+            if isinstance(opp_money, (int, float)) and isinstance(our_money, (int, float)):
+                if float(opp_money) - float(our_money) >= 0.10:
+                    return False  # sharp money already on the other side
             return False
     return True
 
