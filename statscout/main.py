@@ -2825,15 +2825,20 @@ def run(cfg, notify=True):
     # watchlist entries with a blank event id are auto-filled with the first live event of that sport
     # 2026-12-03: rest/density for watchlist prop events (previously slate-only, so the prop rest block was dead)
     from .engine.calibrate import _normalize_team as _nwl
-    try:
-        _wl_entries0 = cfg.get("watchlist_events") or [{}]
-        _wl_sport = _wl_entries0[0].get("sport", "")
-        _wl_rest_map, _wl_density_map, _ = _rest_days(_wl_sport) if _wl_sport else ({}, {}, {})
-        _wl_rest_map = {_nwl(k): v for k, v in _wl_rest_map.items()}
-        _wl_density_map = {_nwl(k): v for k, v in _wl_density_map.items()}
-    except Exception as _wl_e:
-        import sys as _sys; print(f"WARN watchlist rest/density disabled: {type(_wl_e).__name__}", file=_sys.stderr)
-        _wl_rest_map, _wl_density_map = {}, {}
+    # 2026-12-10: build rest/density maps PER SPORT (memoized) — the old code used entry[0]'s
+    # sport only, so prop rest/density context was silently missing for the other 13 leagues.
+    _wl_rest_by_sport, _wl_density_by_sport = {}, {}
+    def _wl_rest_density(sport):
+        if sport not in _wl_rest_by_sport:
+            try:
+                _r, _d, _ = _rest_days(sport) if sport else ({}, {}, {})
+                _wl_rest_by_sport[sport] = {_nwl(k): v for k, v in _r.items()}
+                _wl_density_by_sport[sport] = {_nwl(k): v for k, v in _d.items()}
+            except Exception as _wl_e:
+                import sys as _sys; print(f"WARN watchlist rest/density disabled for {sport}: {type(_wl_e).__name__}", file=_sys.stderr)
+                _wl_rest_by_sport[sport] = {}
+                _wl_density_by_sport[sport] = {}
+        return _wl_rest_by_sport[sport], _wl_density_by_sport[sport]
     prop_cands = []
     wl_credits = 0
     wl_cap = cfg.get("watchlist_credit_cap", 6)
@@ -2993,12 +2998,13 @@ def run(cfg, notify=True):
             if len(_parts) >= 2:
                 ev["home_team"], ev["away_team"] = _parts[0], _parts[1]
                 ev["game"]["home_team"], ev["game"]["away_team"] = _parts[0], _parts[1]
+                _rmap, _dmap = _wl_rest_density(w["sport"])  # ev["sport"] is w["sport"] (set at :2989); memoized once per event
                 for _sk, _tm in (("home_team", _parts[0]), ("away_team", _parts[1])):
                     _tnw = _nwl(_tm)
-                    if _tnw in _wl_rest_map:
-                        ev["game"][f"rest_{_sk}"] = _wl_rest_map[_tnw]
-                    if _tnw in _wl_density_map:
-                        ev["game"][f"density_{_sk}"] = _wl_density_map[_tnw]
+                    if _tnw in _rmap:
+                        ev["game"][f"rest_{_sk}"] = _rmap[_tnw]
+                    if _tnw in _dmap:
+                        ev["game"][f"density_{_sk}"] = _dmap[_tnw]
             _cev_ev = next((e for e in events if e.get("id") == w.get("event")), None) if events else None
             if _cev_ev and _cev_ev.get("game", {}).get("weather"):
                 ev.setdefault("game", {})["weather"] = _cev_ev["game"]["weather"]
