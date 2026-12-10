@@ -3663,6 +3663,7 @@ def run(cfg, notify=True):
         if _n0 != len(prop_cands):
             print(f"FILTER props_max_cv={_props_max_cv}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} high-CV)")
     if max_prop_price is not None:
+        _paper_prop_kills += [p for p in prop_cands if (p.get("best_price") or p["price"]) > max_prop_price]  # 2026-12-09: shadow the above-ceiling band
         prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) <= max_prop_price]  # was raw price only — now line-shopped
     min_prop_price = cfg.get("min_prop_price")
     if min_prop_price is not None:
@@ -3670,6 +3671,7 @@ def run(cfg, notify=True):
         # unproven tail (game ledger -160 zone: n=2). Same prob at -140 pays MORE per unit, so blocking
         # -160 costs nothing if the model is right and saves a lot if it's overstated.
         _n0 = len(prop_cands)
+        _paper_prop_kills += [p for p in prop_cands if (p.get("best_price") or p["price"]) < min_prop_price]  # 2026-12-09: shadow the heavy-juice band
         prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) >= min_prop_price]
         if _n0 != len(prop_cands):
             print(f"FILTER min_prop_price={min_prop_price}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} heavy-juice)")
@@ -3692,17 +3694,10 @@ def run(cfg, notify=True):
                 continue  # ungradeable without a player name (same rule as real logging)
             if calibrate._normalize_team(_p.get("prop_player") or "") in _out_players:
                 continue  # prop would void on DNP — not valid evidence
-            if _prop_bad and _p.get("market", "") in _prop_bad:
-                continue
-            # 2026-12-09: do NOT re-apply the edge gates here — gate-dropped candidates are
-            # stashed precisely to be shadow-graded. They are paper=1/stake=0 and every
-            # calibration/CLV/bankroll query excludes paper rows, so they cannot corrupt live stats.
-            if _raw_cap is not None and (_p.get("model_prob", 0.0) - om.breakeven_pct(_p.get("best_price") or _p.get("price") or -110)) > _raw_cap:
-                continue
-            if max_prop_price is not None and (_p.get("best_price") or _p.get("price") or 0) > max_prop_price:
-                continue
-            if min_prop_price is not None and (_p.get("best_price") or _p.get("price") or 0) < min_prop_price:
-                continue
+            # 2026-12-09: do NOT re-apply ANY gate here (kill-list, edge, raw-edge cap, price band,
+            # mp floor) — gate-dropped candidates are stashed precisely to be shadow-graded.
+            # paper=1/stake=0 and every calibration/CLV/bankroll query excludes paper rows, so
+            # they cannot corrupt live stats. Only player-out / no-player skips remain (ungradeable).
             try:
                 if db.execute("SELECT 1 FROM prop_picks WHERE event_id=? AND market=? AND side=? AND paper=1 AND date(ts,'unixepoch')=date('now') LIMIT 1",
                               (_p["event_id"], _p.get("market", "player_props"), _p.get("side", ""))).fetchone():
