@@ -67,6 +67,39 @@ def scoreboard(league_key, date=None):
         return {"_espn_error": True}  # fetch failed — distinguishable from a genuine empty slate ([] events)
     return d
 
+
+def live_minute(league_key, espn_event_id):
+    """Soccer in-play match minute (float) from the free scoreboard, or None.
+    2026-12-10 (#12 late-goal minutes), fixed 2026-12-10 after live-payload check:
+    - state lives at status.type.state (main.py _is_actually_live path), not status.state
+    - soccer displayClock counts UP and is "67'" / "67'+2'" (minutes + apostrophe), NOT mm:ss
+    - elapsed = (period-1)*45 + clock_minutes; soccer halves are a constant 45 min (format.regulation.periods is the half COUNT, not minutes)"""
+    try:
+        sb = scoreboard(league_key) or {}
+        ev = next((x for x in sb.get("events") or [] if str(x.get("id")) == str(espn_event_id)), None)
+        if not ev:
+            return None
+        comp = (ev.get("competitions") or [{}])[0]
+        st = comp.get("status") or {}
+        if ((st.get("type") or {}).get("state")) != "in":
+            return None
+        period = int(st.get("period") or 1)
+        # format.regulation.periods is the COUNT of halves (2), not minutes per half —
+        # the payload has no minutes-per-period field, so the half length is the constant 45.
+        half = 45.0
+        # sanity cap: never trust period beyond the declared number of regulation periods (+OT)
+        _n_periods = int(((comp.get("format") or {}).get("regulation") or {}).get("periods") or 2)
+        period = min(period, _n_periods + 2)
+        clock = str(st.get("displayClock") or "0'")
+        try:
+            clock_min = float(clock.replace("'", "").replace("+", "").strip() or 0)
+        except Exception:
+            clock_min = 0.0
+        elapsed = (period - 1) * half + clock_min
+        return max(0.0, min(120.0, elapsed))
+    except Exception:
+        return None
+
 def news(league_key):
     sport, lg = SPORT_MAP[league_key]
     d = _safe(_get, f"{SITE}/{sport}/{lg}/news")
@@ -787,6 +820,23 @@ def yesterday_bullpen_usage(league_key, date_iso):
     except Exception:
         pass
     _YESTERDAY_BULLPEN_CACHE[(league_key, date_iso)] = (_t.time(), out)
+    return out
+
+def bullpen_usage_3day(league_key, today_iso=None):
+    """2026-12-10: 3-day rolling relief IP/appearances per team = sum of yesterday_bullpen_usage
+    over the last 3 finished days (each day cached 24h, so this is ~3 scoreboard calls on day 1).
+    Returns {team: {"relief_ip_3d": float, "relief_app_3d": int}}. {} on failure."""
+    import datetime as _dt
+    if today_iso is None:
+        today_iso = _dt.datetime.now(_dt.timezone.utc).date().isoformat()
+    out = {}
+    for _d in range(1, 4):
+        _iso = (_dt.date.fromisoformat(today_iso) - _dt.timedelta(days=_d)).isoformat()
+        _day = yesterday_bullpen_usage(league_key, _iso) or {}
+        for _k, _rec in _day.items():
+            _o = out.setdefault(_k, {"relief_ip_3d": 0.0, "relief_app_3d": 0})
+            _o["relief_ip_3d"] += float(_rec.get("relief_ip") or 0.0)
+            _o["relief_app_3d"] += int(_rec.get("relief_app") or 0)
     return out
 
 _YESTERDAY_STARTER_IP_CACHE = {}

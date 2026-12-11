@@ -98,6 +98,67 @@ def _platt_fit(db, ledger: str, family: str):
     return a, b
 
 
+_WF_CACHE = {}
+
+
+def walk_forward_cert(db, ledger: str = "picks", min_train: int = 30, min_test: int = 10):
+    """2026-12-10 (#17): walk-forward pre-live certification per market family.
+    Fit Platt on rows graded BEFORE the 80/20 split point (result_graded_ts), then measure
+    held-out Brier on the tail. A family ships uncalibrated-only if its held-out Brier beats
+    the raw-model baseline (arXiv 2303.06021: WF certification > in-sample, +603% IS vs
+    -82.6% WF example). Returns {family: {"ok","n_train","n_test","brier_wf","brier_raw"}}."""
+    import time as _t, math as _m
+    ck = (id(db), ledger)
+    if ck in _WF_CACHE and _t.time() - _WF_CACHE[ck][0] < 300:
+        return _WF_CACHE[ck][1]
+    # 2026-12-10: minimal test schemas lack result_graded_ts — fall back to ts, else no cert (empty).
+    _cols = {r[1] for r in db.execute(f"PRAGMA table_info({ledger})").fetchall()}
+    _ts_col = "result_graded_ts" if "result_graded_ts" in _cols else ("ts" if "ts" in _cols else None)
+    if _ts_col is None:
+        return {}
+    rows = db.execute(
+        f"SELECT model_prob, result, market, {_ts_col} AS gts FROM {ledger} "
+        f"WHERE result IN ('win','loss') AND model_prob IS NOT NULL AND {_ts_col} IS NOT NULL{_not_paper(db, ledger)} "
+        f"ORDER BY {_ts_col}"
+    ).fetchall()
+    out = {}
+    if len(rows) >= min_train + min_test:
+        cut = int(len(rows) * 0.8)
+        train, test = rows[:cut], rows[cut:]
+        from collections import defaultdict as _dd
+        fam_train = _dd(list); fam_test = _dd(list)
+        for r in train:
+            fam_train[_market_family(r["market"] or "")].append(r)
+        for r in test:
+            fam_test[_market_family(r["market"] or "")].append(r)
+        for fam, tr in fam_train.items():
+            if len(tr) < min_train:
+                continue
+            pts = [(_m.log(max(1e-4, min(1 - 1e-4, float(r["model_prob"]))) / max(1e-4, 1 - min(1 - 1e-4, float(r["model_prob"])))), 1.0 if str(r["result"]).strip().lower() == "win" else 0.0) for r in tr]
+            a, b = 1.0, 0.0
+            for _ in range(500):
+                ga = gb = 0.0
+                for lp, y in pts:
+                    z = a * lp + b
+                    pr = 1.0 / (1.0 + _m.exp(-max(-30, min(30, z))))
+                    e = pr - y; ga += e * lp; gb += e
+                a -= 0.1 * ga / len(pts); b -= 0.1 * gb / len(pts)
+            te = fam_test.get(fam, [])
+            if len(te) < min_test:
+                continue
+            brier_wf = brier_raw = 0.0
+            for r in te:
+                p = max(1e-4, min(1 - 1e-4, float(r["model_prob"])))
+                y = 1.0 if str(r["result"]).strip().lower() == "win" else 0.0
+                lp = _m.log(p / (1 - p))
+                pw = 1.0 / (1.0 + _m.exp(-max(-30, min(30, a * lp + b))))
+                brier_wf += (pw - y) ** 2; brier_raw += (p - y) ** 2
+            brier_wf /= len(te); brier_raw /= len(te)
+            out[fam] = {"ok": brier_wf <= brier_raw, "n_train": len(tr), "n_test": len(te), "brier_wf": round(brier_wf, 4), "brier_raw": round(brier_raw, 4)}
+    _WF_CACHE[ck] = (_t.time(), out)
+    return out
+
+
 _SCORE_CACHE = {}
 
 
@@ -271,8 +332,16 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
             _bin_cal = max(be, min(1.0, be + l))
         # 2026-12-09: small-n path — Platt (2-param sigmoid on logit scale) is stable at n>=MIN_LEDGER
         # where binned remapping overfits; blend it in with weight growing toward n=100.
+        # 2026-12-10 (#17): walk-forward gate on the Platt blend — a family whose held-out
+        # Brier does NOT beat the raw baseline has no proven calibration, so skip the Platt
+        # blend and fall through to the bin-calibrated value. Fail-open is DELIBERATE and only
+        # about the cert itself: a family with no cert entry (blank family, or train/test
+        # below min n) keeps the blend. NOTE: _platt_fit's MIN_LEDGER guard counts the FULL
+        # family ledger (no time split), so it does NOT protect the thin case — the blend
+        # weight _w_p below also uses the full row count, held-out tail included.
         _platt = _platt_fit(db, ledger, fam)
-        if _platt is not None:
+        _wf17 = walk_forward_cert(db, ledger).get(fam) if fam else None
+        if _platt is not None and (_wf17 is None or _wf17["ok"]):
             _a, _b = _platt
             import math as _m
             _lp = max(-20.0, min(20.0, _m.log(max(model_prob, 1e-6) / max(1 - model_prob, 1e-6))))

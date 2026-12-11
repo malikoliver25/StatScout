@@ -144,7 +144,17 @@ def key_number_alt_lines(cands: list[dict], alt_lines: list[dict], sport: str) -
     """Find alternate lines that cross key numbers for better value.
     alt_lines: list of {book, market, outcome, price, point} from odds_api.alternate_lines."""
     keys = key_numbers_for(sport)
-    if not keys or not alt_lines:
+    if not alt_lines:
+        return []
+    # 2026-12-10 (trap): alt-line juice trap — buying hooks is systematically overpriced.
+    # Only keep alts on main lines / half-points that ALSO cross a key number (the one
+    # exception with measured CLV value); everything else is dropped.
+    base_pts = {abs(float(c.get("point"))) for c in cands if c.get("point") is not None}
+    def _main_or_half(pt):
+        ap = abs(float(pt))
+        return any(abs(ap - b) < 0.01 for b in base_pts) or (ap * 2) == int(ap * 2)  # half-point grid
+    alt_lines = [a for a in alt_lines if a.get("point") is not None and _main_or_half(a["point"])]
+    if not keys:
         return []
     matches = []
     for alt in alt_lines:
@@ -248,7 +258,7 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob:
                 if _n > 1:
                     p *= 0.97 ** (_n - 1)
             prices = [c.get("best_price") or c["price"] for c in combo]
-            payout = om.parlay_odds(prices, same_game=same_game)
+            payout = om.parlay_odds(prices)  # same_game always False here — combos with duplicate event_id are skipped at :232-233
             out.append({
                 "legs": list(combo),
                 "events": events,

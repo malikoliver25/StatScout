@@ -88,7 +88,7 @@ def test_calibrate_thin_ledger_returns_raw():
     assert calibrate.calibrate(con, 0.62) == 0.62  # below MIN_LEDGER: raw, not remapped
     # at/above MIN_LEDGER the lift calibration applies: be(0.60) + lift(+0.40) = 1.0
     con.execute("INSERT INTO picks VALUES (0.62, 0.60, 'win', 'spreads')")
-    assert calibrate.calibrate(con, 0.62, market="spreads") == 1.0
+    assert calibrate.calibrate(con, 0.62, market="spreads") > 0.95  # at/above MIN_LEDGER: lift+Platt blend ≈ 1.0 (2026-12-10: WF cert empty on ts-less schema -> fail-open blend)
 
 
 def test_key_rotation_drains_sequentially():
@@ -778,7 +778,7 @@ def test_totals_gated_by_clv_leak_and_mp_floor():
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     assert cfg["min_model_prob_totals"] == 0.66
     src = pathlib.Path("statscout/main.py").read_text()
-    assert "_CLV_LEAK_MIN_N = 5" in src
+    assert "_CLV_LEAK_MIN_N = 15" in src  # raised 2026-12-10 (swarm #18): Wilson CI gate needs n to exclude 0
     assert '"total" in c.get("market"' in src
 
 
@@ -789,7 +789,7 @@ def test_clv_leak_thresholds_are_per_market_and_unit_aware():
     import pathlib
     src = pathlib.Path("statscout/main.py").read_text()
     block = src[src.index("_CLV_LEAK_MIN_N"):src.index("def _clv_ok")]
-    assert '_CLV_LEAK_MIN_N = 5' in block
+    assert '_CLV_LEAK_MIN_N = 15' in block  # 2026-12-10: raised from 5 for the Wilson CI gate
     assert 'mkt == "totals"' in block and '-2.0' in block
     assert 'mkt == "spreads"' in block and 'vol' in block
     # functional check of the threshold logic
@@ -1308,11 +1308,11 @@ def test_calibration_per_market_family():
     from statscout.engine import calibrate as C
     fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
     db = sqlite3.connect(path); db.row_factory = sqlite3.Row
-    db.execute("CREATE TABLE picks (model_prob REAL, implied_prob REAL, result TEXT, market TEXT)")
+    db.execute("CREATE TABLE picks (model_prob REAL, implied_prob REAL, result TEXT, market TEXT, ts REAL)")
     # 40 spreads rows (all wins) + 40 totals rows (all losses) at the same prob/bin — opposite lifts
     for i in range(40):
-        db.execute("INSERT INTO picks VALUES (?,?,?,?)", (0.80, 0.55, "win", "spreads"))
-        db.execute("INSERT INTO picks VALUES (?,?,?,?)", (0.80, 0.55, "loss", "totals"))
+        db.execute("INSERT INTO picks VALUES (?,?,?,?,?)", (0.80, 0.55, "win", "spreads", 1000.0 + i))
+        db.execute("INSERT INTO picks VALUES (?,?,?,?,?)", (0.80, 0.55, "loss", "totals", 1000.0 + i))
     db.commit()
     C._BIN_CACHE.clear()
     sp = C.calibrate(db, 0.80, market="spreads")
@@ -1486,7 +1486,8 @@ def test_btts_consumer_uses_xg():
     # find the btts candidate's model prob
     found = [c for c in out if c.get("market") == "btts"]
     assert found, "btts side missing from score_slate output"
-    assert abs(found[0]["model_prob"] - exp) < 0.02, f"btts prob {found[0]['model_prob']} != Poisson {exp:.3f}"
+    _lg = 0.513  # soccer_epl BTTS league prior (score.py _BTTS_LEAGUE, 2026-12-10 swarm #11)
+    assert abs(found[0]["model_prob"] - (0.75 * exp + 0.25 * _lg)) < 0.02, f"btts prob {found[0]['model_prob']} != shrinkage blend of Poisson {exp:.3f} and league {_lg}"
 
 
 def test_sanitize_keeps_action_label_keys():
@@ -1588,7 +1589,8 @@ def test_btts_arm_skipped_when_understat_unavailable():
     us = {"teamsData": {"A": {"xG": 2.0, "xGA": 0.5, "xPTS": 2.2}, "B": {"xG": 1.8, "xGA": 1.0, "xPTS": 1.1}}}
     mp_data = _run(us)
     exp = (1 - math.exp(-2.0)) * (1 - math.exp(-1.8))
-    assert abs(mp_data - exp) < 0.02, f"with data, btts mp must be the Poisson {exp:.3f}, got {mp_data}"
+    _lg = 0.513  # 2026-12-10 (swarm #11): league prior shrinks mp 25% toward the EPL BTTS base rate
+    assert abs(mp_data - (0.75 * exp + 0.25 * _lg)) < 0.02, f"with data, btts mp must be the shrinkage blend {exp:.3f}->{0.75*exp+0.25*_lg:.3f}, got {mp_data}"
     assert mp_data != 0.5
     os.unlink(path)
 
@@ -2296,7 +2298,7 @@ def test_umpire_season_bias_cached_shape():
 def test_gust_drag_overs_only():
     # 2026-12-05: gust-spread drag must hit overs only; unders must NOT lose the same magnitude
     src = open("statscout/engine/score.py").read()
-    assert "if side == \"over\":\n            base -= 0.015" in src
+    assert 'if str(game.get("side_role") or side or "").lower() == "over":\n            base -= 0.015' in src  # 2026-12-10: reads side_role — `side` is prop-only on game totals
 
 
 def test_live_trigger_guards_nonfloat_point():

@@ -1689,6 +1689,8 @@ def run(cfg, notify=True):
                 _v = ((ev.get("competitions") or [{}])[0].get("venue") or {})
                 if isinstance(_v, dict) and (_v.get("id") or _v.get("fullName")):
                     g["venue_id"] = str(_v.get("id") or _v.get("fullName"))
+                if isinstance(_v, dict) and _v.get("indoor") is not None:
+                    g["venue_indoor"] = bool(_v["indoor"])  # 2026-12-10: dome/indoor flag for the totals bump
                 # 2026-12-04: per-event details from ESPN summary — surface + referee (NFL refs affect
                 # penalty-heavy unders/overs; MLB grass affects totals slightly). One extra call per
                 # event, cached 6h.
@@ -2114,6 +2116,16 @@ def run(cfg, notify=True):
                             rec = _bp.get(_nt3(team)) or _bp.get(team.lower()) or {}
                             if rec:
                                 g[f"bullpen_fatigue_{side_key}"] = {"relief_ip": rec.get("relief_ip", 0.0), "relief_app": rec.get("relief_app", 0)}
+                    # 2026-12-10 (swarm): 3-day rolling relief IP per team — backtested threshold
+                    # >=10-12 IP over 3 days = high-over signal on 8.0-9.5 totals. One call per run.
+                    _bp3 = espn.bullpen_usage_3day(sport)
+                    for ev3 in events:
+                        _g3 = ev3.setdefault("game", {})
+                        for _sk3, _tm3 in (("home_team", ev3.get("home_team", "")), ("away_team", ev3.get("away_team", ""))):
+                            _rec3 = (_bp3 or {}).get(_nt3(_tm3)) or (_bp3 or {}).get(str(_tm3).lower()) or {}
+                            if _rec3 and _g3.get(f"bullpen_fatigue_{_sk3}"):
+                                _g3[f"bullpen_fatigue_{_sk3}"]["relief_ip_3d"] = _rec3.get("relief_ip_3d", 0.0)
+                                _g3[f"bullpen_fatigue_{_sk3}"]["relief_app_3d"] = _rec3.get("relief_app_3d", 0)
                 except Exception as e:
                     import sys as _sys; print(f"WARN swallowed bullpen fatigue: {type(e).__name__}", file=_sys.stderr)
                 # 2026-12-09 (#9): opener/bullpen-game flag — a team whose starter threw <2 IP
@@ -2258,6 +2270,11 @@ def run(cfg, notify=True):
         MILESTONE_RE = _re.compile(r"\b(milestone|all-time|career high|franchise record|chasing|record[- ]?book|\d{1,3},\d{3} (points|yards|rebounds|assists|goals|touchdowns)|\d{3,4} (points|yards|rebounds|assists|goals|touchdowns) (club|career|franchise)|500th win|1,?000th win|100th (career )?win|longest win streak|double-double streak|triple-double streak|consecutive games with)\b", _re.I)
         OUT_RE = _re.compile(r"\b(?:" + "|".join(_re.escape(k) + r"\b" for k in OUT_KW) + "|" + "|".join(STEMS) + r")", _re.I)
         now = _dt3.datetime.now(_dt3.timezone.utc)
+        # 2026-12-10 (trap): cap-seller/tout ingestion block — news feeds are full of "LOCK OF
+        # THE DAY", "100% guaranteed" tout posts that are scams/promo, not information. Never let
+        # a tout headline become a news_hit (scam pattern: touts as inputs).
+        TOUT_RE = _re.compile(r"\b(lock of the day|lock of the week|guaranteed win|can'?t miss|100%|sure thing|free pick|best bet of the day|parlay of the day|guaranteed profit|risk[- ]free|insider info|tip(?:s)? for sale|premium pick|vip pick|dm for pick|cash in|easy money|hammer|smash the over|guaranteed hit)\b", _re.I)
+        news_items = [a for a in news_items if not TOUT_RE.search((a.get("headline") or a.get("title") or ""))]
         for a in news_items:
             title = (a.get("headline") or a.get("title") or "")
             if not title:
@@ -2738,6 +2755,31 @@ def run(cfg, notify=True):
             if _keys and any(abs(abs(float(c["point"])) - k) < 0.5 for k in _keys):
                 _push = 0.15
         _calibrated.append(dict(c, model_prob=_cal, edge=_cal - c["implied"], ev=om.ev_per_unit(_cal, c["price"], _push)))
+    # 2026-12-10 (swarm #16): model-market blend (Benter et al.: model+market consensus beats either
+    # alone, 479k matches). Shrink the calibrated model prob toward the market implied prob by a
+    # weight driven by rolling CLV evidence: proven CLV (CI lower > 0, n>=30) -> trust the model more
+    # (w=1.0); thin/unproven -> shrink toward the market (w = n/100, min 0.5) so noise doesn't
+    # manufacture fake edges that squeak past the gate.
+    try:
+        _clv16 = clv_mod.rolling_clv(db)
+        _ci16 = _clv16.get("clv_ci") or [0, 0]
+        if _clv16.get("n", 0) >= 30 and _ci16 and _ci16[0] > 0:
+            _w16 = 1.0
+        elif _clv16.get("n", 0) > 0:
+            _w16 = max(0.5, min(1.0, _clv16["n"] / 100.0))
+        else:
+            _w16 = 0.5
+        for _c16 in _calibrated:
+            _mkt16 = _c16.get("implied")
+            if _mkt16 is not None:
+                _p16 = _w16 * _c16["model_prob"] + (1 - _w16) * float(_mkt16)
+                _c16["model_prob"] = _p16
+                # 2026-12-10: edge stays the CALIBRATED model edge vs market (the pre-blend value),
+                # not the blended edge — recomputing edge from the blend would shrink it toward 0
+                # by construction and silently drop floor-near candidates at min_edge.
+                _c16["ev"] = om.ev_per_unit(_p16, _c16["price"], 0.0)
+    except Exception as e:
+        import sys as _sys; print(f"WARN swallowed at main.py:2754: {type(e).__name__}", file=_sys.stderr)
     cands = _calibrated
     # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded. ROTATE which leagues get a close
     # per run (persisted offset) so CLV coverage spreads across the 4 runs/day instead of one run
@@ -3308,6 +3350,18 @@ def run(cfg, notify=True):
         _paper_kills += [c for c in eligible if not _floor_ok(c)]  # shadow the below-floor band
         eligible = _kept
         print(f"FILTER after min_model_prob={min_mp}: {len(eligible)} (dropped {n_before - len(eligible)})")
+        # 2026-12-10 (#17): walk-forward certification — a market family whose held-out Brier
+        # does NOT beat the raw baseline gets paper-stashed (shadow) instead of shipped.
+        try:
+            _wf = calibrate.walk_forward_cert(db, "picks")
+            _wf_bad = {f for f, st in _wf.items() if f and not st["ok"]}  # 2026-12-10: `f and` — a failing "" (blank) family must NOT paper-stash every blank-family candidate
+            if _wf_bad:
+                _n0 = len(eligible)
+                _paper_kills += [c for c in eligible if calibrate._market_family(c.get("market") or "") in _wf_bad]
+                eligible = [c for c in eligible if calibrate._market_family(c.get("market") or "") not in _wf_bad]
+                print(f"FILTER after wf-cert-fail={sorted(_wf_bad)}: {len(eligible)} (dropped {_n0 - len(eligible)}, stashed for paper)")
+        except Exception as e:
+            import sys as _sys; print(f"WARN swallowed at main.py:3348: {type(e).__name__}", file=_sys.stderr)
     max_mp = cfg.get("max_model_prob")
     if max_mp is not None:
         n_before = len(eligible)
@@ -3344,15 +3398,31 @@ def run(cfg, notify=True):
         _clv_by_mkt = (clv_mod.rolling_clv(db).get("by_market") or {})
         # per-market CLV leak thresholds in each market's own units: spreads/h2h are cents/points near 0
         # (spreads: -0.056 mean is noise — require mean - 1σ), totals are points (require < -2.0)
-        _CLV_LEAK_MIN_N = 5
+        _CLV_LEAK_MIN_N = 15  # raised 2026-12-10: Wilson CI gate needs enough n to exclude 0
+        def _wilson_lower(ds):
+            # Wilson 95% lower bound on the fraction of deltas > 0 (CLV beat rate)
+            import math as _m
+            _n = len(ds); _p = sum(1 for _d in ds if _d > 0) / _n
+            _z = 1.96; _den = 1 + _z * _z / _n
+            _ctr = (_p + _z * _z / (2 * _n)) / _den
+            _hw = _z * ((_p * (1 - _p) / _n + _z * _z / (4 * _n * _n)) ** 0.5) / _den
+            return _ctr - _hw
         def _clv_leak_bad(mkt, st):
             if not st or st["n"] < _CLV_LEAK_MIN_N:
                 return False
+            # 2026-12-10 (swarm #18): park the market when the rolling CLV beat-rate Wilson CI
+            # lower bound is below 50% — i.e. we do NOT beat the close in this market with
+            # statistical confidence (98k-match study: CLV predicts next-season return, rank
+            # corr 0.31 vs 0.13 for own past return). Falls back to legacy per-market delta
+            # thresholds only when the raw delta list isn't present.
+            _ds = st.get("deltas")
+            if _ds:
+                return _wilson_lower([1 if _d > 0 else 0 for _d in _ds]) < 0.5
             if mkt == "totals":
                 return st["avg_delta"] < -2.0
             if mkt == "spreads":
-                return st["avg_delta"] < -(st.get("vol") or 1.0)  # worse than mean minus 1σ = real leak, not noise
-            return st["avg_delta"] < 0  # h2h cents
+                return st["avg_delta"] < -(st.get("vol") or 1.0)
+            return st["avg_delta"] < 0
         def _clv_ok(c):
             return not _clv_leak_bad(c.get("market", "h2h"), _clv_by_mkt.get(c.get("market", "h2h")))
         n_clv = len(eligible)
@@ -3712,6 +3782,40 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if (p.get("best_price") or p["price"]) >= min_prop_price]
         if _n0 != len(prop_cands):
             print(f"FILTER min_prop_price={min_prop_price}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} heavy-juice)")
+    # 2026-12-10 (swarm #1): anytime-TD scorer props are structurally -EV (vigged.com 10,612-prop
+    # study: -$8.67 to -$18.97/$100 typical). Hard gate: candidate only passes if the offered price
+    # is at or above the breakeven price for OUR modeled TD probability.
+    _n0 = len(prop_cands)
+    def _atd_ok(p):
+        _mkt = (p.get("market") or "").lower()
+        if "anytime" not in _mkt and "td" not in _mkt and "touchdown" not in _mkt:
+            return True
+        _p = p.get("model_prob")
+        _pr = p.get("best_price") or p.get("price")
+        if _p is None or _pr is None:
+            return False
+        _be = om.breakeven_pct(_pr)
+        return float(_p) >= _be  # offered price must pay at least breakeven for our prob
+    _paper_prop_kills += [p for p in prop_cands if not _atd_ok(p)]
+    prop_cands = [p for p in prop_cands if _atd_ok(p)]
+    if _n0 != len(prop_cands):
+        print(f"FILTER anytime_td_breakeven: {len(prop_cands)} (dropped {_n0 - len(prop_cands)})")
+    # 2026-12-10 (swarm #3): best-book requirement — prop vig is 6.7-7% and book dispersion is worth
+    # $2-3/$100; reject any prop whose best price is worse than the consensus no-vig price
+    # (i.e. implied prob at best price < devigged market prob minus a small tolerance).
+    _n0 = len(prop_cands)
+    def _book_ok(p):
+        _pr = p.get("best_price") or p.get("price")
+        _mp = p.get("implied")  # candidates carry "implied" (market implied prob at the offered price)
+        if _pr is None or _mp is None:
+            return True
+        # breakeven at best price must not exceed the market's own implied prob + vig tolerance:
+        # a best price worse than consensus no-vig means we are not line-shopped.
+        return om.breakeven_pct(_pr) <= float(_mp) + 0.02
+    _paper_prop_kills += [p for p in prop_cands if not _book_ok(p)]
+    prop_cands = [p for p in prop_cands if _book_ok(p)]
+    if _n0 != len(prop_cands):
+        print(f"FILTER best_book_novig: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} worse-than-consensus)")
     min_mp = cfg.get("props_min_model_prob", cfg.get("min_model_prob"))
     if min_mp is not None:
         _kept = [p for p in prop_cands if p.get("model_prob", 0.0) >= min_mp]

@@ -57,7 +57,9 @@ def rolling_clv(db, limit=500, ledger: str = "picks") -> dict:
     per_market = {}
     for m, ds in by_mkt.items():
         mu = sum(ds) / len(ds)
-        per_market[m] = {"n": len(ds), "avg_delta": mu, "vol": (sum((d - mu) ** 2 for d in ds) / len(ds)) ** 0.5}
+        # 2026-12-10: keep the raw deltas so callers can compute a real Wilson CI over the
+        # per-market CLV beat rate (a mean alone can't be turned into Bernoulli trials).
+        per_market[m] = {"n": len(ds), "avg_delta": mu, "vol": (sum((d - mu) ** 2 for d in ds) / len(ds)) ** 0.5, "deltas": ds}
     n_excluded = db.execute("SELECT COUNT(*) c FROM picks WHERE clv_excluded=1" + not_paper(db, "picks")).fetchone()["c"]
     # 2026-12-09: Wilson 95% CI on clv_pct — a gate/pick type is only "proven" if the LOWER
     # bound is > 0, not just the point estimate (n=43 can't separate 0.55 from 0.50 otherwise).
