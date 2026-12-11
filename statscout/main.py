@@ -2800,15 +2800,19 @@ def run(cfg, notify=True):
     _calibrated = []
     for c in cands:
         _cal = calibrate.calibrate(db, c["model_prob"], market=c.get("market", ""))  # one ledger scan per candidate, not three; per-market-family bins
-        # 2026-12-09 (#17): push-adjusted EV — a spread on a key margin (NFL 3/7 pushes ~14-17%)
-        # returns stake, so cash EV uses p_win*(1-push). Binary markets pass push=0.
+        # 2026-12-11: push probability for key numbers
         _push = 0.0
         if c.get("market") in ("spreads", "alternate_spreads") and c.get("point") is not None:
             from .engine.picks import key_numbers_for as _knf  # defined in picks.py:123; odds_math only has the KEY_NUMBERS table
             _keys = _knf(c.get("sport") or "") or []
             if _keys and any(abs(abs(float(c["point"])) - k) < 0.5 for k in _keys):
                 _push = 0.15
-        _calibrated.append(dict(c, model_prob=_cal, edge=_cal - c["implied"], ev=om.ev_per_unit(_cal, c["price"], _push)))
+        # 2026-12-11: use get_push_prob for more precise push probability
+        from statscout.engine import odds_math as _om
+        _pp = _om.get_push_prob(c.get("sport", ""), c.get("market", ""), c.get("point"))
+        if _pp > _push:
+            _push = _pp
+        _calibrated.append(dict(c, model_prob=_cal, edge=_om.push_adjusted_edge(_cal, c["implied"], _push), ev=om.ev_per_unit(_cal, c["price"], _push)))
     # 2026-12-10 (swarm #16): model-market blend (Benter et al.: model+market consensus beats either
     # alone, 479k matches). Shrink the calibrated model prob toward the market implied prob by a
     # weight driven by rolling CLV evidence: proven CLV (CI lower > 0, n>=30) -> trust the model more
@@ -3374,6 +3378,68 @@ def run(cfg, notify=True):
         if _n0 != len(eligible):
             print(f"FILTER after clv_confirm_bps={_clv_bps}: {len(eligible)} (dropped {_n0 - len(eligible)} CLV-against)")
         _n0 = len(eligible)
+        # 2026-12-11: middling engine — scan alt lines for middle windows on key numbers
+        _middle = cfg.get("middling", {})
+        if _middle.get("enabled", True):
+            _min_gap = _middle.get("min_gap", 0.5)
+            _key_nums = _middle.get("key_numbers", {})
+            for c in eligible:
+                _ev_id = c.get("event_id")
+                _mkt = c.get("market", "h2h")
+                _side = c.get("side") or c.get("outcome") or ""
+                if not (_ev_id and _side):
+                    continue
+                # Collect lines from all books for this event/market/side
+                try:
+                    _lines = db.execute("""
+                        SELECT book, price, point FROM odds_snapshots
+                        WHERE event_id=? AND market=? AND outcome=?
+                        AND ts IN (SELECT MAX(ts) FROM odds_snapshots i
+                                   WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome
+                                   GROUP BY i.book)
+                    """, (_ev_id, _mkt, _side)).fetchall()
+                    if len(_lines) >= 2:
+                        _lines_parsed = [(r["book"], r["point"], r["price"]) for r in _lines if r["point"] is not None]
+                        if len(_lines_parsed) >= 2:
+                            from statscout.engine import odds_math as _om
+                            _middles = _om.find_middles(_lines_parsed, c.get("sport", ""), c.get("market", "h2h"))
+                            if _middles:
+                                c["middles"] = _middles
+                                # Boost edge if middle found
+                                _best_middle = _middles[0]
+                                if _best_middle.get("ev", 0) > 0.02:
+                                    c["edge"] = c.get("edge", 0) + _best_middle["ev"]
+                                    c["middle"] = _best_middle
+                except Exception:
+                    pass
+        # 2026-12-11: arbitrage scanner — scan for cross-book arb opportunities
+        _arb = cfg.get("arbitrage", {})
+        if _arb.get("enabled", True):
+            _min_profit = _arb.get("min_profit", 0.01)
+            for c in eligible:
+                _ev_id = c.get("event_id")
+                _mkt = c.get("market", "h2h")
+                _side = c.get("side") or c.get("outcome") or ""
+                if not (_ev_id and _side):
+                    continue
+                try:
+                    _lines = db.execute("""
+                        SELECT book, outcome, price FROM odds_snapshots
+                        WHERE event_id=? AND market=?
+                        AND ts IN (SELECT MAX(ts) FROM odds_snapshots i
+                                   WHERE i.event_id=o.event_id AND i.market=o.market
+                                   GROUP BY i.book, i.outcome)
+                    """, (_ev_id, _mkt)).fetchall()
+                    if len(_lines) >= 3:
+                        from statscout.engine import odds_math as _om
+                        _arb_lines = [(r["book"], r["outcome"], r["price"]) for r in _lines if r["price"] is not None]
+                        if len(_arb_lines) >= 3:
+                            _arbs = _om.find_arbitrage(_arb_lines, _min_profit)
+                            if _arbs:
+                                c["arbitrage"] = _arbs[0]
+                                c["edge"] = c.get("edge", 0) + _arbs[0].get("profit_margin", 0)
+                except Exception:
+                    pass
         # edge ceiling (mirrors props_max_edge): edge>=0.20 on game picks went 32-40% win / -6.4u
         # (n=27, avg model 0.83 vs actual ~0.33) — the model overpredicts at the tail. The Dec 1
         # digest shipped NCAAB totals at edge +24-33% (mp 74-83%) in exactly this zone.

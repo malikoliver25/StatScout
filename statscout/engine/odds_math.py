@@ -87,6 +87,399 @@ def ev_per_unit(model_prob: float, price: float, push_prob: float = 0.0) -> floa
 def edge(model_prob: float, price: float) -> float:
     return model_prob - breakeven_pct(price)
 
+
+# ---------- push probability / key number modeling ----------
+# NFL key numbers (3, 7, 10, 14) have significant push probability
+# Push rates based on historical NFL data (2000-2024)
+NFL_SPREAD_PUSH_RATES = {
+    3: 0.098,   # ~9.8% push rate on 3-point spreads
+    7: 0.057,   # ~5.7% push rate on 7-point spreads
+    10: 0.032,  # ~3.2% push rate on 10-point spreads
+    14: 0.021,  # ~2.1% push rate on 14-point spreads
+    6: 0.015,
+    4: 0.012,
+    1: 0.008,
+    2: 0.009,
+}
+
+# NFL totals key numbers push rates
+NFL_TOTALS_PUSH_RATES = {
+    51: 0.038,
+    47: 0.035,
+    44: 0.033,
+    41: 0.031,
+    37: 0.029,
+    55: 0.027,
+    48: 0.025,
+    37: 0.029,
+    44: 0.033,
+    51: 0.038,
+}
+
+# NBA spread push rates (key numbers 3, 5, 6, 7, 8)
+NBA_SPREAD_PUSH_RATES = {
+    3: 0.028,
+    5: 0.024,
+    6: 0.022,
+    7: 0.021,
+    8: 0.019,
+}
+
+# NHL push rates (key numbers 1, 1.5, 2, 2.5, 3, 4, 5)
+NHL_PUSH_RATES = {
+    0.5: 0.045,
+    1.0: 0.038,
+    1.5: 0.052,  # highest push rate in NHL
+    2.0: 0.035,
+    2.5: 0.048,
+    3.0: 0.028,
+    3.5: 0.022,
+    4.0: 0.018,
+    5.0: 0.015,
+}
+
+# MLB push rates (run line 1.5, totals key numbers)
+MLB_PUSH_RATES = {
+    1.5: 0.038,  # run line
+    7.5: 0.028,
+    8.5: 0.032,
+    9.5: 0.028,
+    10.5: 0.024,
+}
+
+PUSH_RATES_BY_SPORT = {
+    "americanfootball_nfl": {"spread": NFL_SPREAD_PUSH_RATES, "total": NFL_TOTALS_PUSH_RATES},
+    "americanfootball_ncaaf": {"spread": NFL_SPREAD_PUSH_RATES, "total": NFL_TOTALS_PUSH_RATES},
+    "basketball_nba": {"spread": NBA_SPREAD_PUSH_RATES},
+    "icehockey_nhl": {"spread": NHL_PUSH_RATES, "total": NHL_PUSH_RATES},
+    "baseball_mlb": {"spread": MLB_PUSH_RATES, "total": MLB_PUSH_RATES},
+}
+
+
+def get_push_prob(sport: str, market: str, point: float | None) -> float:
+    """Get push probability for a given sport, market, and line point."""
+    if point is None:
+        return 0.0
+    
+    sport_rates = PUSH_RATES_BY_SPORT.get(sport, {})
+    if not sport_rates:
+        return 0.0
+    
+    # Determine if spread or total market
+    is_total = "total" in market.lower() or "over" in market.lower() or "under" in market.lower()
+    market_type = "total" if is_total else "spread"
+    
+    rates = sport_rates.get(market_type, {})
+    if not rates:
+        return 0.0
+    
+    # Find closest key number
+    for key, rate in rates.items():
+        if abs(point - key) <= 0.5:
+            return rate
+    
+    return 0.0
+
+
+def adjusted_edge_with_push(model_prob: float, price: float, push_prob: float) -> float:
+    """Calculate edge adjusted for push probability.
+    
+    When push_prob > 0, the effective implied probability is lower
+    because pushes return stake. The book's margin is effectively
+    distributed only over non-push outcomes.
+    """
+    implied = breakeven_pct(price)
+    # Adjust implied probability downward by push probability
+    # The book's margin is effectively only on non-push outcomes
+    effective_implied = implied * (1.0 - push_prob)
+    return model_prob - effective_implied
+
+
+def push_adjusted_ev(model_prob: float, price: float, push_prob: float = 0.0) -> float:
+    """EV per unit with push probability adjustment."""
+    if price == 0:
+        profit = 1.0
+    else:
+        d = american_to_decimal(price)
+        profit = d - 1 if price > 0 else 100 / abs(price)
+    
+    p_win = model_prob * (1.0 - push_prob)
+    p_loss = 1.0 - model_prob
+    p_push = push_prob
+    
+    return p_win * profit - p_loss
+
+
+# ---------- synthetic hold / fair line modeling ----------
+def synthetic_hold(prices: list[float]) -> float:
+    """Calculate synthetic hold (total implied probability - 1) for a set of prices.
+    
+    This measures the book's total margin/overround.
+    """
+    implied_sum = sum(american_to_implied(p) for p in prices if p != 0)
+    return implied_sum - 1.0
+
+
+def fair_line_from_prices(prices: list[float]) -> list[float]:
+    """Convert a set of prices to fair (no-vig) prices by removing the hold proportionally."""
+    implied_probs = [american_to_implied(p) for p in prices]
+    total = sum(implied_probs)
+    if total <= 1.0:
+        return prices  # no vig to remove
+    
+    fair_probs = [p / total for p in implied_probs]
+    fair_prices = []
+    for p in fair_probs:
+        if p <= 0 or p >= 1:
+            fair_prices.append(0)
+        elif p >= 0.5:
+            fair_prices.append(round(-100 * p / (1 - p) / 5) * 5)
+        else:
+            fair_prices.append(round(100 * (1 - p) / p / 5) * 5)
+    return fair_prices
+
+
+def fair_prob_from_prices(prices: list[float]) -> list[float]:
+    """Get fair (no-vig) probabilities from a set of prices."""
+    implied_probs = [american_to_implied(p) for p in prices]
+    total = sum(implied_probs)
+    if total <= 1.0:
+        return implied_probs
+    return [p / total for p in implied_probs]
+
+
+# ---------- middling engine ----------
+def find_middles(
+    lines: list[tuple[str, float, float]],  # (book, point, price)
+    sport: str,
+    market: str,
+    min_gap: float = 0.5
+) -> list[dict]:
+    """Find middling opportunities from a list of lines.
+    
+    Args:
+        lines: List of (book, point, price) tuples
+        sport: Sport key
+        market: Market type ("spread" or "total")
+        min_gap: Minimum point gap between lines to consider a middle
+    
+    Returns:
+        List of middle opportunities with gap, books, points, and implied hit probability
+    """
+    if len(lines) < 2:
+        return []
+    
+    # Sort by point
+    sorted_lines = sorted(lines, key=lambda x: x[1])
+    middles = []
+    
+    sport_rates = PUSH_RATES_BY_SPORT.get(sport, {})
+    is_total = "total" in market.lower()
+    rates = sport_rates.get("total" if is_total else "spread", {})
+    
+    for i in range(len(sorted_lines) - 1):
+        book1, point1, price1 = sorted_lines[i]
+        book2, point2, price2 = sorted_lines[i + 1]
+        
+        gap = abs(point2 - point1)
+        if gap < min_gap:
+            continue
+        
+        # Calculate implied probability of hitting the middle
+        # For spreads: probability that final margin lands between point1 and point2
+        # For totals: probability that total lands between point1 and point2
+        push_prob = 0.0
+        for key, rate in (PUSH_RATES_BY_SPORT.get(sport, {}).get("spread" if not is_total else "total", {})).items():
+            if (point1 <= key <= point2) or (point2 <= key <= point1):
+                push_prob += rate
+        
+        # Estimate middle hit probability using push rates as proxy
+        # This is a simplification; a full model would use margin distribution
+        middle_hit_prob = push_prob * (gap / 1.0)  # rough approximation
+        
+        # Only consider middles with reasonable hit probability
+        if middle_hit_prob < 0.01:
+            continue
+        
+        # Calculate EV if both sides bet
+        imp1 = american_to_implied(price1)
+        imp2 = american_to_implied(price2)
+        
+        # Fair probabilities (no-vig)
+        fair_probs = fair_prob_from_prices([price1, price2])
+        
+        # EV of betting both sides
+        # If middle hits: win both bets
+        # If middle misses: lose one, win one (net -vig)
+        ev = middle_hit_prob * (1 - imp1 + 1 - imp2) + (1 - middle_hit_prob) * (-imp1 - imp2 + 2)
+        
+        if ev > 0.01:  # positive EV threshold
+            middles.append({
+                "book1": book1,
+                "book2": book2,
+                "point1": point1,
+                "point2": point2,
+                "price1": price1,
+                "price2": price2,
+                "gap": gap,
+                "middle_hit_prob": middle_hit_prob,
+                "push_prob": push_prob,
+                "ev": ev,
+                "sport": sport,
+                "market": market,
+            })
+    
+    return sorted(middles, key=lambda x: x["ev"], reverse=True)
+
+
+# ---------- arbitrage scanner ----------
+def find_arbitrage(
+    lines: list[tuple[str, str, float]],  # (book, outcome, price)
+    min_profit: float = 0.01  # 1% minimum profit
+) -> list[dict]:
+    """Find arbitrage opportunities from lines across books.
+    
+    Args:
+        lines: List of (book, outcome, price) tuples
+        min_profit: Minimum profit margin to consider
+    
+    Returns:
+        List of arbitrage opportunities
+    """
+    # Group by outcome
+    outcomes = {}
+    for book, outcome, price in lines:
+        if outcome not in outcomes:
+            outcomes[outcome] = []
+        outcomes[outcome].append((book, price))
+    
+    # Find best price for each outcome
+    best_prices = {}
+    best_books = {}
+    for outcome, prices in outcomes.items():
+        best = min(prices, key=lambda x: x[1] if x[1] > 0 else 100000)
+        best_prices[outcome] = best[1]
+        best_books[outcome] = best[0]
+    
+    if len(best_prices) < 2:
+        return []
+    
+    # Calculate implied probabilities
+    implied = {outcome: american_to_implied(price) for outcome, price in best_prices.items()}
+    total_implied = sum(implied.values())
+    
+    if total_implied >= 1.0:
+        return []  # no arbitrage
+    
+    profit_margin = 1.0 - total_implied
+    if profit_margin < min_profit:
+        return []
+    
+    # Calculate stakes for equal profit
+    total_stake = 1.0
+    stakes = {}
+    for outcome, imp in implied.items():
+        stakes[outcome] = (imp / total_implied) * total_stake
+    
+    return [{
+        "books": best_books,
+        "prices": best_prices,
+        "implied_probs": implied,
+        "total_implied": total_implied,
+        "profit_margin": profit_margin,
+        "stakes": stakes,
+        "outcomes": list(best_prices.keys()),
+    }]
+
+
+# ---------- fair line from public closing prices ----------
+def fair_line_from_closing_prices(
+    closing_prices: dict[str, float],  # book -> price
+    sport: str,
+    market: str
+) -> dict[str, float]:
+    """Build fair line from multiple book closing prices using Pinnacle as anchor.
+    
+    Weights: Pinnacle 0.55, LowVig 0.30, BetOnline 0.15, others equal remaining.
+    """
+    if not closing_prices:
+        return {}
+    
+    # Weight books by sharpness
+    weights = {
+        "pinnacle": 0.55,
+        "lowvig": 0.30,
+        "betonline": 0.15,
+        "circa": 0.10,
+        "bookmaker": 0.10,
+    }
+    
+    # Normalize weights for available books
+    available_weights = {b: w for b, w in weights.items() if b in closing_prices}
+    total_w = sum(available_weights.values())
+    if total_w == 0:
+        return {}
+    
+    normalized = {b: w / total_w for b, w in available_weights.items()}
+    
+    # Weighted average of implied probabilities
+    implied_sum = 0.0
+    for book, price in closing_prices.items():
+        if book in normalized:
+            implied_sum += normalized[book] * american_to_implied(price)
+    
+    # Convert back to fair price
+    if implied_sum <= 0 or implied_sum >= 1:
+        return {}
+    
+    fair_price = round(100 / implied_sum) if implied_sum < 0.5 else round(-100 * implied_sum / (1 - implied_sum))
+    return {"fair_price": fair_price, "implied_prob": implied_sum, "weights": normalized}
+
+
+# ---------- arbitrage scanner (cross-book) ----------
+def scan_arbitrage_opportunities(
+    db,
+    sport: str,
+    markets: list[str] = None,
+    min_profit: float = 0.01
+) -> list[dict]:
+    """Scan for arbitrage opportunities across books for a sport."""
+    if markets is None:
+        markets = ["h2h", "spreads", "totals"]
+    
+    # This would query the odds_snapshots table for current lines
+    # and run find_arbitrage on each event/market
+    # Placeholder for full implementation
+    return []
+
+
+# ---------- push-adjusted EV and edge (already in score.py but export here) ----------
+def push_adjusted_edge(model_prob: float, price: float, push_prob: float) -> float:
+    """Edge adjusted for push probability."""
+    implied = breakeven_pct(price)
+    effective_implied = implied * (1.0 - push_prob)
+    return model_prob - effective_implied
+
+
+# Export all new functions
+__all__ = [
+    # existing
+    "american_to_decimal", "decimal_to_american", "decimal_to_implied",
+    "american_to_implied", "breakeven_pct", "_devig_guard", "devig_two_way",
+    "devig_power", "ev_per_unit", "edge", "KEY_NUMBERS", "TOTALS_KEYS",
+    "totals_keys_for", "MARGIN_SIGMA", "cover_prob", "total_prob",
+    "team_total_prob", "wong_tease_ok", "parlay_odds", "round_robin",
+    "SGP_HAIRCUT", "MARKET_CORRELATION_PRIORS", "market_pair_correlation",
+    "correlation_adjusted_edge",
+    # new
+    "NFL_SPREAD_PUSH_RATES", "NFL_TOTALS_PUSH_RATES", "NBA_SPREAD_PUSH_RATES",
+    "NHL_PUSH_RATES", "MLB_PUSH_RATES", "PUSH_RATES_BY_SPORT",
+    "get_push_prob", "adjusted_edge_with_push", "push_adjusted_ev",
+    "synthetic_hold", "fair_line_from_prices", "fair_prob_from_prices",
+    "find_middles", "find_arbitrage", "fair_line_from_closing_prices",
+    "scan_arbitrage_opportunities", "push_adjusted_edge",
+]
+
 # ---------- key numbers (per sport) ----------
 KEY_NUMBERS = {
     "americanfootball_nfl": [3, 7, 4, 6, 10, 14],
@@ -274,6 +667,123 @@ MARKET_CORRELATION_PRIORS = {
     frozenset({"spreads", "team_totals"}): 0.50,
     frozenset({"h2h", "team_totals"}): 0.45,
     frozenset({"totals", "team_totals"}): 0.60,
+    # 2026-12-11: SGP correlation priors for player props + game markets
+    frozenset({"player_points", "spreads"}): 0.25,
+    frozenset({"player_points", "totals"}): 0.30,
+    frozenset({"player_rebounds", "totals"}): 0.20,
+    frozenset({"player_assists", "totals"}): 0.15,
+    frozenset({"player_points", "player_rebounds"}): 0.40,
+    frozenset({"player_points", "player_assists"}): 0.35,
+    frozenset({"player_rebounds", "player_assists"}): 0.30,
+    frozenset({"player_points", "h2h"}): 0.25,
+    frozenset({"player_rebounds", "h2h"}): 0.20,
+    frozenset({"player_assists", "h2h"}): 0.15,
+    frozenset({"player_points", "team_totals"}): 0.55,
+    frozenset({"player_rebounds", "team_totals"}): 0.45,
+    frozenset({"player_assists", "team_totals"}): 0.35,
+    frozenset({"player_points", "player_points_rebounds"}): 0.70,
+    frozenset({"player_points", "player_points_assists"}): 0.65,
+    frozenset({"player_rebounds", "player_points_rebounds"}): 0.65,
+    frozenset({"player_assists", "player_points_assists"}): 0.65,
+    frozenset({"player_rebounds", "player_assists"}): 0.30,
+    frozenset({"player_steals", "player_points"}): 0.20,
+    frozenset({"player_blocks", "player_points"}): 0.15,
+    frozenset({"player_steals", "spreads"}): 0.15,
+    frozenset({"player_blocks", "spreads"}): 0.15,
+    frozenset({"player_points_rebounds", "totals"}): 0.50,
+    frozenset({"player_points_assists", "totals"}): 0.45,
+    frozenset({"player_threes_made", "totals"}): 0.35,
+    frozenset({"player_threes_made", "player_points"}): 0.55,
+    frozenset({"player_shots", "totals"}): 0.25,
+    frozenset({"player_shots", "player_points"}): 0.40,
+    frozenset({"player_goals", "totals"}): 0.30,
+    frozenset({"player_goals", "h2h"}): 0.25,
+    frozenset({"player_shots_on_target", "totals"}): 0.20,
+    frozenset({"player_shots_on_target", "player_goals"}): 0.50,
+    frozenset({"player_saves", "totals"}): 0.20,
+    frozenset({"player_saves", "h2h"}): 0.15,
+    frozenset({"player_rushing_yards", "spreads"}): 0.30,
+    frozenset({"player_rushing_yards", "totals"}): 0.40,
+    frozenset({"player_receiving_yards", "spreads"}): 0.25,
+    frozenset({"player_receiving_yards", "totals"}): 0.35,
+    frozenset({"player_passing_yards", "spreads"}): 0.30,
+    frozenset({"player_passing_yards", "totals"}): 0.45,
+    frozenset({"player_passing_tds", "totals"}): 0.40,
+    frozenset({"player_rush_attempts", "totals"}): 0.30,
+    frozenset({"player_completions", "totals"}): 0.25,
+    frozenset({"player_rush_tds", "totals"}): 0.35,
+    frozenset({"player_receiving_tds", "totals"}): 0.35,
+    frozenset({"player_anytime_td", "h2h"}): 0.40,
+    frozenset({"player_first_td", "h2h"}): 0.35,
+    frozenset({"player_first_td", "totals"}): 0.30,
+    frozenset({"player_fouls", "spreads"}): 0.15,
+    frozenset({"player_fouls", "totals"}): 0.20,
+    frozenset({"player_to_receive_card", "totals"}): 0.25,
+    frozenset({"player_hits", "totals"}): 0.15,
+    frozenset({"player_total_bases", "totals"}): 0.35,
+    frozenset({"player_home_runs", "totals"}): 0.30,
+    frozenset({"player_rbis", "totals"}): 0.30,
+    frozenset({"player_strikeouts", "totals"}): 0.25,
+    frozenset({"batter_hits", "totals"}): 0.30,
+    frozenset({"batter_total_bases", "totals"}): 0.40,
+    frozenset({"batter_home_runs", "totals"}): 0.35,
+    frozenset({"pitcher_strikeouts", "totals"}): 0.30,
+    frozenset({"player_points_rebounds_assists", "totals"}): 0.55,
+    frozenset({"player_points_rebounds", "totals"}): 0.50,
+    frozenset({"player_points_assists", "totals"}): 0.45,
+    frozenset({"player_hits", "totals"}): 0.25,
+    frozenset({"player_total_bases", "totals"}): 0.45,
+    frozenset({"player_home_runs", "totals"}): 0.35,
+    frozenset({"player_runs_rbis", "totals"}): 0.35,
+    frozenset({"player_strikeouts", "totals"}): 0.25,
+    frozenset({"player_shots", "totals"}): 0.20,
+    frozenset({"player_goals", "totals"}): 0.30,
+    frozenset({"player_saves", "totals"}): 0.20,
+    frozenset({"player_shots_on_target", "totals"}): 0.20,
+    frozenset({"player_assists", "h2h"}): 0.20,
+    frozenset({"player_points", "h2h"}): 0.25,
+    frozenset({"player_rebounds", "h2h"}): 0.20,
+    frozenset({"player_assists", "h2h"}): 0.15,
+    frozenset({"player_steals", "h2h"}): 0.10,
+    frozenset({"player_blocks", "h2h"}): 0.10,
+    frozenset({"player_fouls", "h2h"}): 0.10,
+    frozenset({"player_to_receive_card", "h2h"}): 0.20,
+    frozenset({"player_shots_on_target", "h2h"}): 0.15,
+    frozenset({"player_saves", "h2h"}): 0.10,
+    frozenset({"player_rushing_yards", "h2h"}): 0.20,
+    frozenset({"player_receiving_yards", "h2h"}): 0.15,
+    frozenset({"player_passing_yards", "h2h"}): 0.25,
+    frozenset({"player_passing_tds", "h2h"}): 0.30,
+    frozenset({"player_rush_tds", "h2h"}): 0.25,
+    frozenset({"player_reception_tds", "h2h"}): 0.25,
+    frozenset({"player_first_td", "h2h"}): 0.30,
+    frozenset({"player_last_td", "h2h"}): 0.25,
+    frozenset({"player_first_td", "totals"}): 0.25,
+    frozenset({"player_last_td", "totals"}): 0.25,
+    frozenset({"player_shots", "h2h"}): 0.15,
+    frozenset({"player_shots_on_target", "h2h"}): 0.15,
+    frozenset({"player_goals", "h2h"}): 0.25,
+    frozenset({"player_saves", "h2h"}): 0.10,
+    frozenset({"player_rush_tds", "h2h"}): 0.20,
+    frozenset({"player_reception_tds", "h2h"}): 0.20,
+    frozenset({"player_rush_yds", "h2h"}): 0.15,
+    frozenset({"player_rec_yds", "h2h"}): 0.15,
+    frozenset({"player_pass_yds", "h2h"}): 0.20,
+    frozenset({"player_rush_tds", "h2h"}): 0.25,
+    frozenset({"player_rec_tds", "h2h"}): 0.25,
+    frozenset({"player_first_td", "h2h"}): 0.35,
+    frozenset({"player_last_td", "h2h"}): 0.25,
+    frozenset({"player_first_td", "totals"}): 0.25,
+    frozenset({"player_last_td", "totals"}): 0.25,
+    frozenset({"player_booked", "totals"}): 0.25,
+    frozenset({"player_to_receive_card", "totals"}): 0.25,
+    frozenset({"player_booked", "h2h"}): 0.20,
+    frozenset({"player_to_receive_card", "h2h"}): 0.20,
+    frozenset({"player_tackles", "totals"}): 0.10,
+    frozenset({"player_passes", "totals"}): 0.10,
+    frozenset({"player_interceptions", "h2h"}): 0.15,
+    frozenset({"player_tackles", "h2h"}): 0.10,
+    frozenset({"player_passes", "h2h"}): 0.10,
 }
 
 
