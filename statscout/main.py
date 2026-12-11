@@ -2812,7 +2812,7 @@ def run(cfg, notify=True):
         _pp = _om.get_push_prob(c.get("sport", ""), c.get("market", ""), c.get("point"))
         if _pp > _push:
             _push = _pp
-        _calibrated.append(dict(c, model_prob=_cal, edge=_om.push_adjusted_edge(_cal, c["implied"], _push), ev=om.ev_per_unit(_cal, c["price"], _push)))
+        _calibrated.append(dict(c, model_prob=_cal, edge=_cal - c["implied"], ev=om.ev_per_unit(_cal, c["price"], _push)))
     # 2026-12-10 (swarm #16): model-market blend (Benter et al.: model+market consensus beats either
     # alone, 479k matches). Shrink the calibrated model prob toward the market implied prob by a
     # weight driven by rolling CLV evidence: proven CLV (CI lower > 0, n>=30) -> trust the model more

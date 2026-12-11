@@ -178,36 +178,10 @@ def get_push_prob(sport: str, market: str, point: float | None) -> float:
     return 0.0
 
 
-def adjusted_edge_with_push(model_prob: float, price: float, push_prob: float) -> float:
-    """Calculate edge adjusted for push probability.
-    
-    When push_prob > 0, the effective implied probability is lower
-    because pushes return stake. The book's margin is effectively
-    distributed only over non-push outcomes.
-    """
-    implied = breakeven_pct(price)
-    # Adjust implied probability downward by push probability
-    # The book's margin is effectively only on non-push outcomes
-    effective_implied = implied * (1.0 - push_prob)
-    return model_prob - effective_implied
-
-
-def push_adjusted_ev(model_prob: float, price: float, push_prob: float = 0.0) -> float:
-    """EV per unit with push probability adjustment."""
-    if price == 0:
-        profit = 1.0
-    else:
-        d = american_to_decimal(price)
-        profit = d - 1 if price > 0 else 100 / abs(price)
-    
-    p_win = model_prob * (1.0 - push_prob)
-    p_loss = 1.0 - model_prob
-    p_push = push_prob
-    
-    return p_win * profit - p_loss
-
-
-# ---------- synthetic hold / fair line modeling ----------
+# 2026-12-11: push probability functions moved to main.py edge calculation
+# push probability affects EV calculation via ev_per_unit(), but edge remains
+# model_prob - implied_prob (standard definition). The push probability is
+# passed to ev_per_unit() which correctly models stake returned on push.
 def synthetic_hold(prices: list[float]) -> float:
     """Calculate synthetic hold (total implied probability - 1) for a set of prices.
     
@@ -471,11 +445,10 @@ __all__ = [
     # new
     "NFL_SPREAD_PUSH_RATES", "NFL_TOTALS_PUSH_RATES", "NBA_SPREAD_PUSH_RATES",
     "NHL_PUSH_RATES", "MLB_PUSH_RATES", "PUSH_RATES_BY_SPORT",
-    "get_push_prob", "adjusted_edge_with_push", "push_adjusted_ev",
+    "get_push_prob",
     "synthetic_hold", "fair_line_from_prices", "fair_prob_from_prices",
     "find_middles", "find_arbitrage", "fair_line_from_closing_prices",
-    "scan_arbitrage_opportunities", "push_adjusted_edge",
-    "adjusted_edge_with_push",
+    "scan_arbitrage_opportunities",
     # core functions
     "cover_prob", "total_prob", "team_total_prob",
     "wong_tease_ok", "parlay_odds", "round_robin",
