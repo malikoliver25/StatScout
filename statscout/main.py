@@ -3588,13 +3588,20 @@ def run(cfg, notify=True):
         n_edge = sum(1 for c in cands if c["edge"] >= min_edge)
         pool = [c for c in cands if c["edge"] >= min_edge]
         n_mp = sum(1 for c in pool if c.get("model_prob", 0) >= (min_mp or 0))
+        # 2026-12-11: log best rejected candidates for audit (config: show_best_rejected, min_edge_log)
+        _show_rej = cfg.get("show_best_rejected", False)
+        _min_log = cfg.get("min_edge_log", 0.005)
+        if _show_rej:
+            _near = [c for c in cands if c["edge"] >= _min_log]
+            if _near:
+                _best = max(_near, key=lambda x: x["edge"])
+                failures.append(f"BEST REJECTED: {_best['sport']} {_best['side']} {_best['market']} edge={_best['edge']:.3f} mp={_best.get('model_prob',0):.3f} price={_best['price']} — reason: {'edge<min' if _best['edge'] < min_edge else 'mp<min' if _best.get('model_prob',0) < (min_mp or 0) else 'price/stale'}")
         if n_edge == 0:
             failures.append(f"SLATE PRESENT, NOTHING SHIPPED: no pick cleared min_edge={min_edge} ({len(cands)} cands, all below edge)")
         elif n_mp == 0:
             failures.append(f"SLATE PRESENT, NOTHING SHIPPED: no pick cleared min_model_prob={min_mp} ({n_edge} passed edge, 0 passed prob floor)")
         else:
             failures.append(f"SLATE PRESENT, NOTHING SHIPPED: no pick survived price/stale filters ({n_mp} passed edge+prob)")
-    # Alternate lines for top FINAL picks (after selection/filtering)
     alt_cap = cfg.get("alt_lines_cap", 0)
     # thin-pool guard: alt lines are CLV decoration — never let them compete with slate/watchlist when the day's pace remainder is under 30cr
     if alt_cap > 0 and day_remainder is not None and day_remainder < 30:
@@ -4286,7 +4293,14 @@ def run(cfg, notify=True):
                 _until_txt = _dt_h.datetime.fromtimestamp(float(_until), _dt_h.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if _until else "?"
                 telegram.push("StatScout: halted by stop-loss", f"No picks this run — stop-loss active until {_until_txt}. Resume after expiry.", priority=4, tags="warning")
             else:
-                telegram.push("StatScout: no picks today", "All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.", priority=2)
+                import random as _rand
+                _ZERO_QUOTES = [
+                    "When the edge doesn't clear the math, the correct stake is zero. Kelly doesn't negotiate — neither do we.",
+                    "Every pick service pushes action. We push edge. Some days the market is fair — that's not a failure, that's the filter working.",
+                    "No Edge isn't a miss — it's the gate doing its job. We don't force bets to fill a card. We pass until the math says yes."
+                ]
+                _quote = _rand.choice(_ZERO_QUOTES)
+                telegram.push("StatScout: no picks today", f"All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.\n\n<i>\"{_quote}\"</i>", priority=2, parse_mode="HTML")
         if final == [] and dfs == [] and _funded and quota_out is False and cands:
             # funded run that scored candidates but shipped none — louder than a filter day, so a silent bug doesn't hide behind "filter day"
             telegram.push("StatScout: funded run shipped 0 picks", f"run_share={run_share:.0f}, {len(cands)} candidates scored, 0 survived filters — check edge floor / price caps / stop-loss vs slate quality.", priority=5, tags="warning")

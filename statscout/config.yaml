@@ -220,4 +220,10 @@ weights:
   props_matchup: 0.55
   props_context: 0.10
   props_roster_news: 0.20
+  props_matchup: 0.55
+  props_context: 0.10
+  props_roster_news: 0.20
   props_market_clv: 0.15
+# 2026-12-11: zero-pick day audit — log best rejected candidate for post-hoc review
+show_best_rejected: true
+min_edge_log: 0.005
