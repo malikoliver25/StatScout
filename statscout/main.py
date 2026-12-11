@@ -4343,6 +4343,15 @@ def run(cfg, notify=True):
                 _cmp = calibrate.compare_models(db)
                 if _cmp["b"]["n"] > 0 and _cmp["a"]["n"] > 0 and _cmp["delta"].get("win_rate") is not None:
                     lines.append(f"model v2 vs v1: WR {_cmp['a']['win_rate']:.1%}->{_cmp['b']['win_rate']:.1%} (n={_cmp['a']['n']}/{_cmp['b']['n']}), CLV {_cmp['a'].get('avg_clv') or 0:+.3f}->{_cmp['b'].get('avg_clv') or 0:+.3f}")
+                # 2026-12-11: add calibration metrics to digest (Brier score, log-loss, ECE proxy)
+                _scores = calibrate.prob_scores(db, "picks", "", 1000)
+                if _scores:
+                    lines.append(f"calibration: Brier {_scores['brier']:.4f} | log-loss {_scores['log_loss']:.4f} | n={_scores['n']} | mean_prob {_scores['mean_prob']:.3f}")
+                    # per-family Brier
+                    for _fam in ("h2h", "spreads", "totals", "props"):
+                        _fs = calibrate.prob_scores(db, "picks", _fam, 500)
+                        if _fs and _fs["n"] >= 30:
+                            lines.append(f"  {_fam}: Brier {_fs['brier']:.4f} n={_fs['n']} win% {_fs['win_rate']:.1%} mean_p {_fs['mean_prob']:.3f}")
             except Exception as e:
                 import sys as _sys; print(f"WARN swallowed at main.py:2543: {type(e).__name__}", file=_sys.stderr)
             if not telegram.push("StatScout results", "\n".join(lines), priority=3):

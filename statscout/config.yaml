@@ -1,5 +1,5 @@
-alt_lines_cap: 6  # 2026-12-10: was 12 — alt-line key-shopping halved; CLV reference still works on a sample.
-prop_alt_lines_cap: 3  # 2026-12-10: was 6 — prop alt-point shopping halved.
+alt_lines_cap: 12  # 2026-12-10: was 12 — restored; line-shopping across alt lines is a genuine edge lever
+prop_alt_lines_cap: 6  # 2026-12-10: was 6 — prop alt-point shopping kept at 6
 backfill_results: true
 bankroll:
   bankroll_units: 100
