@@ -3652,6 +3652,7 @@ def run(cfg, notify=True):
     # pregame fills the remainder — selection priority ONLY, every candidate already passed the
     # same gates (edge/prob/price/kill-list) above. Live picks will be graded via the new picks.live
     # column, so the "live always wins" hypothesis becomes measurable instead of anecdotal.
+    deduped = sorted(best_by_event.values(), key=lambda c: (bool(c.get("live")), c["model_prob"]), reverse=True)[:15]
     # 2026-12-11: circuit breaker / pause rules (steam-bot style 4-trigger)
     _circuit = cfg.get("circuit_breaker", {})
     if _circuit.get("enabled", True):

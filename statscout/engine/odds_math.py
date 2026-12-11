@@ -90,7 +90,7 @@ def edge(model_prob: float, price: float) -> float:
 
 # ---------- push probability / key number modeling ----------
 # NFL key numbers (3, 7, 10, 14) have significant push probability
-# Push rates based on historical NFL data (2000-2024)
+# Push rates based on Pinnacle closing lines 2000-2025 margins
 NFL_SPREAD_PUSH_RATES = {
     3: 0.098,   # ~9.8% push rate on 3-point spreads
     7: 0.057,   # ~5.7% push rate on 7-point spreads
@@ -104,16 +104,13 @@ NFL_SPREAD_PUSH_RATES = {
 
 # NFL totals key numbers push rates
 NFL_TOTALS_PUSH_RATES = {
-    51: 0.038,
-    47: 0.035,
-    44: 0.033,
+    37: 0.029,
     41: 0.031,
-    37: 0.029,
-    55: 0.027,
-    48: 0.025,
-    37: 0.029,
     44: 0.033,
+    47: 0.035,
+    48: 0.025,
     51: 0.038,
+    55: 0.027,
 }
 
 # NBA spread push rates (key numbers 3, 5, 6, 7, 8)
@@ -478,6 +475,12 @@ __all__ = [
     "synthetic_hold", "fair_line_from_prices", "fair_prob_from_prices",
     "find_middles", "find_arbitrage", "fair_line_from_closing_prices",
     "scan_arbitrage_opportunities", "push_adjusted_edge",
+    "adjusted_edge_with_push",
+    # core functions
+    "cover_prob", "total_prob", "team_total_prob",
+    "wong_tease_ok", "parlay_odds", "round_robin",
+    "SGP_HAIRCUT", "MARKET_CORRELATION_PRIORS",
+    "market_pair_correlation", "correlation_adjusted_edge",
 ]
 
 # ---------- key numbers (per sport) ----------

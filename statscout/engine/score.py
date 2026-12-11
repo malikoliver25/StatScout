@@ -82,18 +82,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _hard = False  # 2026-12-04: set True by the prop own-injury hard-zero; bypasses the stack clamp
     pstats, stat_key, pt, side, pmin, avg = {}, "", None, "", None, None  # defined for real inside the prop branch; neutral defaults for game picks — pmin/avg are read on ALL paths (~227, ~248, ~256) so they must be defaulted here, not only inside `if prop_player`
     _pp = str(game.get("prop_player") or "")  # prop_player as str; game picks -> "" so .lower() never crashes
-    # 2026-12-11: sharp-book primary architecture — Pinnacle/devig as truth anchor
-    _ev_id = game.get("event_id") or ""
-    _mkt = game.get("market", "h2h")
-    _side = game.get("side_team") or ""
-    _sharp_prob = None
-    if db and _ev_id and _side:
-        from . import sharp_book as _sb
-        _sharp = _sb.get_sharp_prob(db, _ev_id, _mkt, _side)
-        if _sharp is not None:
-            _sharp_prob = _sharp
-    # player props: baseline = player's season average vs the prop line — the only real
-    _pp = str(game.get("prop_player") or "")  # prop_player as str; game picks -> "" so .lower() never crashes
     # player props: baseline = player's season average vs the prop line — the only real
     # signal available for props (watchlist game dicts carry no matchup/context data)
     if game.get("prop_player"):  # watchlist props AND live in-play player props
