@@ -789,6 +789,71 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         _fc0 = game.get("fightcanon") or {}
         if (_fc0 and not _fc0.get("_unavailable")) or game.get("boxrec_ratings"):
             _free += 0.005
+        # 2026-12-11: newly wired free sources (forwarded in main.py:2552-2557)
+        # NFL: nflverse weather (temp/wind/roof) -> totals context
+        _nfl_wx = game.get("nfl_weather") or {}
+        if _nfl_wx and sport == "americanfootball_nfl":
+            _gid = game.get("event_id") or game.get("espn_event_id") or ""
+            _wx = _nfl_wx.get(_gid) or {}
+            _wind = _wx.get("wind")
+            if _wind and float(_wind) >= 15:
+                _free -= 0.02  # high wind -> under lean
+            _roof = _wx.get("roof")
+            if _roof in ("closed", "dome", "retractable"):
+                _free += 0.01  # indoor neutralizes wind
+        # NFL: nflverse injuries -> roster arm
+        _nfl_inj = game.get("nfl_injuries") or []
+        if _nfl_inj and sport == "americanfootball_nfl":
+            _home_qb = str(game.get("qb_home_team") or "").strip().lower()
+            _away_qb = str(game.get("qb_away_team") or "").strip().lower()
+            for _inj in _nfl_inj:
+                _nm = str(_inj.get("name", "")).strip().lower()
+                _st = str(_inj.get("status", "")).strip().lower()
+                if _st in ("out", "doubtful", "injured reserve") and (_nm == _home_qb or _nm == _away_qb):
+                    _free -= 0.03  # starting QB out -> fade that side
+                    break
+        # CFBD: drives EPA/success rate -> pace/efficiency confirmation
+        _cfbd_drv = game.get("cfbd_drives") or []
+        if _cfbd_drv and sport == "americanfootball_ncaaf":
+            _hdrv = next((d for d in _cfbd_drv if d.get("offense") == st), {})
+            _adrv = next((d for d in _cfbd_drv if d.get("offense") == opp), {})
+            _he = _hdrv.get("epa"); _ae = _adrv.get("epa")
+            if _he is not None and _ae is not None:
+                _free += max(-0.02, min(0.02, (float(_he) - float(_ae)) * 0.1))
+        # MLB: Savant run value + pitch arsenal -> pitcher quality confirmation
+        _rv = game.get("savant_run_value") or []
+        _ars = game.get("savant_arsenal") or []
+        if _rv and _ars and sport == "baseball_mlb":
+            # run value: negative = good for pitcher; whiff% from arsenal
+            _hp = str(game.get("starter_expected_home_team") or "").strip()
+            _ap = str(game.get("starter_expected_away_team") or "").strip()
+            _hrv = next((r for r in _rv if _hp.lower() in str(r.get("player_name", "")).lower()), {})
+            _arv = next((r for r in _rv if _ap.lower() in str(r.get("player_name", "")).lower()), {})
+            _hrv_val = _hrv.get("run_value_per_100"); _arv_val = _arv.get("run_value_per_100")
+            if _hrv_val is not None and _arv_val is not None:
+                _free += max(-0.02, min(0.02, (float(_arv_val) - float(_hrv_val)) * 0.01))
+        # NHL: NST team table (situation xG) + EDGE leaders -> matchup confirmation
+        _nst = game.get("nst_team") or []
+        _edge = game.get("nhl_edge_top") or {}
+        if _nst and _edge and sport == "icehockey_nhl":
+            _hnst = next((t for t in _nst if st.upper() in str(t.get("Team", "")).upper()), {})
+            _anst = next((t for t in _nst if opp.upper() in str(t.get("Team", "")).upper()), {})
+            _hxg = _hnst.get("xGF%"); _axg = _anst.get("xGF%")
+            if _hxg is not None and _axg is not None:
+                _free += max(-0.02, min(0.02, (float(_hxg) - float(_axg)) / 100.0))
+            # EDGE: shotAttemptsOver90 (offensive pressure) vs opp
+            _edge_cat = _edge.get("shotAttemptsOver90") or {}
+            _hedge = _edge_cat.get(st.upper()); _aedge = _edge_cat.get(opp.upper())
+            if _hedge and _aedge:
+                _free += max(-0.01, min(0.01, (float(_hedge.get("value") or 0) - float(_aedge.get("value") or 0)) * 0.01))
+        # NFL: snap counts -> props participation signal
+        _snaps = game.get("nfl_snap_counts") or {}
+        if _snaps and sport == "americanfootball_nfl":
+            _hname = str(game.get("qb_home_team") or "").strip()
+            _aname = str(game.get("qb_away_team") or "").strip()
+            _hsnap = _snaps.get(_hname, {}).get("offense_pct"); _asnap = _snaps.get(_aname, {}).get("offense_pct")
+            if _hsnap is not None and _asnap is not None:
+                _free += max(-0.01, min(0.01, (float(_hsnap) - float(_asnap)) / 100.0))
         if _free:
             base = max(0.05, min(0.95, base + _free))  # ponytail: simple clamped nudge, no logit round-trip
     # opponent quality (SOS-lite): a team's record is only as good as its opponents.
