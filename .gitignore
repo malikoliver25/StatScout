@@ -17,3 +17,5 @@ QUOTA-RUNBOOK.md
 logs/.slot-fire.lock
 graphify-out/
 statscout.db.bak-*
+
+:memory:
