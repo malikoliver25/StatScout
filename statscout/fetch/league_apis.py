@@ -129,12 +129,13 @@ def mlb_umpire_season_bias(season=2026):
             }
     except Exception:
         pass
-    _UMPIRE_BIAS_CACHE[ck] = (_t.time(), out)
-    try:
-        from .. import db as _dbmod
-        _dbmod.cache_set(None, f"umpire_bias:{season}", out)
-    except Exception:
-        pass
+    if out:
+        _UMPIRE_BIAS_CACHE[ck] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
+            _dbmod.cache_set(None, f"umpire_bias:{season}", out)
+        except Exception:
+            pass
     return out
 
 
@@ -517,11 +518,12 @@ def cfbd_games(year=2026, season_type="regular"):
                                      "homeTeam": g.get("homeTeam"), "awayTeam": g.get("awayTeam")}
     except Exception:
         pass
-    _CFBD_GAMES_CACHE[ck] = (_t.time(), out)
-    try:
-        _dbmod.cache_set(None, f"cfbd_games:{year}:{season_type}", out)
-    except Exception:
-        pass
+    if out:
+        _CFBD_GAMES_CACHE[ck] = (_t.time(), out)
+        try:
+            _dbmod.cache_set(None, f"cfbd_games:{year}:{season_type}", out)
+        except Exception:
+            pass
     return out
 
 
@@ -555,11 +557,12 @@ def cfbd_games(year=2026, season_type="regular"):
                                      "homeTeam": g.get("homeTeam"), "awayTeam": g.get("awayTeam")}
     except Exception:
         pass
-    _CFBD_GAMES_CACHE[ck] = (_t.time(), out)
-    try:
-        _dbmod.cache_set(None, f"cfbd_games:{year}:{season_type}", out)
-    except Exception:
-        pass
+    if out:
+        _CFBD_GAMES_CACHE[ck] = (_t.time(), out)
+        try:
+            _dbmod.cache_set(None, f"cfbd_games:{year}:{season_type}", out)
+        except Exception:
+            pass
     return out
 
 
@@ -741,13 +744,13 @@ def cfbd_lines(year=2026, week=None):
                 out[str(g["id"])] = {"home": g.get("homeTeam"), "away": g.get("awayTeam"), "moves": moves}
     except Exception:
         pass
-    _CFBD_LINES_CACHE[ck] = (_t.time(), out)
-    try:
-        from .. import db as _dbmod
-        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+    if out:
+        _CFBD_LINES_CACHE[ck] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
             _dbmod.cache_set(None, f"cfbd_lines:{year}:{week}", out)
-    except Exception:
-        pass
+        except Exception:
+            pass
     return out
 
 

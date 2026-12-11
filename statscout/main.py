@@ -542,15 +542,10 @@ def _prev_game_margin(sport, days_back=3):
 
 # 2026-12-04: static US game-relevant holidays -> (month, day). Free, no API.
 _US_HOLIDAYS = {
- (11, 4, 4): "Thanksgiving", (11, 26): "Thanksgiving",  # 4th Thu Nov (2026: Nov 26)
- (12, 25): "Christmas", (12, 24): "Christmas Eve", (1, 1): "New Year",
- (7, 4): "July 4", (9, 1): "Labor Day", (2, 1): "Super Bowl",
+    (11, 4, 4): "Thanksgiving", (11, 26): "Thanksgiving",  # 4th Thu Nov (2026: Nov 26)
+    (12, 25): "Christmas", (12, 24): "Christmas Eve", (1, 1): "New Year",
+    (7, 4): "July 4", (9, 1): "Labor Day", (2, 1): "Super Bowl",
 }
-
-
-# 2026-12-04: static US game-relevant holidays (free, no API)
-_US_HOLIDAYS = {(11, 26): "Thanksgiving", (12, 24): "Christmas Eve", (12, 25): "Christmas", (1, 1): "New Year", (7, 4): "July 4"}
-
 
 def _team_history(sport, days_back=60, last_n=10):
     """Walk ESPN scoreboards back `days_back` days (parallel, 8 workers — 60 days ≈ 8 rounds,
@@ -655,13 +650,6 @@ def _team_history(sport, days_back=60, last_n=10):
                         break
                 venue_streak[vk] = n
         # 2026-12-04: per-venue H2H (record at THIS stadium) + surface split (indoor vs outdoor)
-        venue_h2h = {}
-        for g in gs:
-            if len(g) >= 7 and g[6]:
-                key = (g[6], g[1])
-                w, l = venue_h2h.get(key, (0, 0))
-                venue_h2h[key] = (w + (1 if g[2] else 0), l + (0 if g[2] else 1))
-        # 2026-12-04: per-venue H2H (record at THIS stadium vs this opponent)
         venue_h2h = {}
         for g in gs:
             if len(g) >= 7 and g[6]:

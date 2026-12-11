@@ -1247,46 +1247,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         ctx_score -= 0.05
     # lookahead: next game vs a strong opponent within 7d -> possible rest today (small, unvalidated)
     nxt = game.get("next_opp")
-
-    # 2026-12-11: fixture congestion vs team's OWN baseline (football-data.co.uk)
-    # congestion signal = (congested_perf - baseline_perf) / baseline_sd; threshold ≤ -0.75 = lean under / fade favorite
-    if sport.startswith("soccer"):
-        _congestion = game.get("congestion_home") if game.get("side_role") == "home" else game.get("congestion_away")
-        if _congestion is not None and _congestion <= -0.75:
-            ctx_score -= 0.04  # team significantly worse in congested fixtures vs own baseline
-        elif _congestion is not None and _congestion >= 0.75:
-            ctx_score += 0.03  # team handles congestion well
-
-    # 2026-12-11: soccer referee card/penalty tendency
-    # ref_card_rate = crew cards/game vs league avg; >1 = strict, <1 = lenient
-    if sport.startswith("soccer"):
-        _rcr = game.get("ref_card_rate")
-        if _rcr is not None and isinstance(_rcr, (int, float)):
-            if _rcr >= 1.2:
-                ctx_score += 0.03  # strict ref → more cards → over on cards totals
-            elif _rcr <= 0.8:
-                ctx_score -= 0.03  # lenient ref → fewer cards → under on cards totals
-    tm = game.get("travel_miles")
-    if tm and tm >= 1500:
-        ctx_score -= 0.10  # cross-country+ trip
-    elif tm and tm >= 500:
-        ctx_score -= 0.05
-    # lookahead: next game vs a strong opponent within 7d -> possible rest today (small, unvalidated)
-    nxt = game.get("next_opp")
     dtn = game.get("days_until_next")
     if nxt and dtn is not None and dtn <= 7:
         opp_rec = (game.get("standings") or {}).get(nxt, {})
         if opp_rec.get("win_pct", 0.5) >= 0.60:
             ctx_score -= 0.04
-    # 2026-12-05: letdown spot — team won its last game by >=14 (emotional high): starters may
-    # coast, cover suffers. Small penalty on the side. NFL/NCAAF only.
-    if game.get("letdown") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
-        ctx_score -= 0.04
-    # 2026-12-05: short-week spot — prev game was a loss >=10 AND next game is <=3d out:
-    # banged up on a quick turnaround -> small penalty. (Not the classic "sandwich game";
-    # flag name kept for continuity with main.py.)
-    if game.get("sandwich") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
-        ctx_score -= 0.05
     # 2026-12-07: B2B-on-the-road / 3-in-4 totals fatigue (betbetter.world 5,897 games: 2nd-night
     # teams win ~44%, outscored ~2.0-2.7pts; ATS is ~coin-flip so the edge is totals/props, not
     # spread). Totals drag when our side is the tired one; opp tired -> slight over lean.

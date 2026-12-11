@@ -273,13 +273,13 @@ def team_season_advanced(league_key, season=2026):
                     fut.cancel()
     except Exception:
         pass
-    _TEAM_ADV_CACHE[ck] = (_t.time(), out)
-    try:
-        from .. import db as _dbmod
-        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+    if out:
+        _TEAM_ADV_CACHE[ck] = (_t.time(), out)
+        try:
+            from .. import db as _dbmod
             _dbmod.cache_set(None, f"team_adv:v2:{league_key}:{season}", out)
-    except Exception:
-        pass
+        except Exception:
+            pass
     return out
 
 
@@ -677,7 +677,8 @@ def boxscore_player_stats(league_key, espn_event_id):
                     out[pname] = entry
     except Exception:
         pass
-    _BOX_CACHE[(league_key, espn_event_id)] = (_t.time(), out)
+    if out:
+        _BOX_CACHE[(league_key, espn_event_id)] = (_t.time(), out)
     return out
 
 
@@ -708,7 +709,8 @@ def event_details(league_key, espn_event_id):
                     out["umpire_hp"] = o["fullName"]
     except Exception:
         pass
-    _EVENT_DETAIL_CACHE[(league_key, espn_event_id)] = (_t.time(), out)
+    if out:
+        _EVENT_DETAIL_CACHE[(league_key, espn_event_id)] = (_t.time(), out)
     return out
 
 
@@ -754,7 +756,8 @@ def event_inactives(league_key, espn_event_id):
                 out.append(f"{ath} ({pos}): {st}" if pos else f"{ath}: {st}")
     except Exception:
         pass
-    _EVENT_DETAIL_CACHE[("inactives",) + key] = (_t.time(), out)
+    if out:
+        _EVENT_DETAIL_CACHE[("inactives",) + key] = (_t.time(), out)
     return out
 
 
@@ -821,7 +824,8 @@ def yesterday_bullpen_usage(league_key, date_iso):
                             rec["relief_app"] += 1
     except Exception:
         pass
-    _YESTERDAY_BULLPEN_CACHE[(league_key, date_iso)] = (_t.time(), out)
+    if out:
+        _YESTERDAY_BULLPEN_CACHE[(league_key, date_iso)] = (_t.time(), out)
     return out
 
 def bullpen_usage_3day(league_key, today_iso=None):
@@ -889,5 +893,6 @@ def yesterday_starting_pitcher_ip(league_key, date_iso):
                         out[_tabbr] = ip
     except Exception:
         pass
-    _YESTERDAY_STARTER_IP_CACHE[ck] = (_t.time(), out)
+    if out:
+        _YESTERDAY_STARTER_IP_CACHE[ck] = (_t.time(), out)
     return out

@@ -230,13 +230,13 @@ def bluesky_signals(league_key, limit=25):
                 continue
     except Exception:
         pass
-    _BSKY_CACHE[league_key] = (time.time(), out)
-    try:
-        from .. import db as _dbmod
-        if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
+    if out:
+        _BSKY_CACHE[league_key] = (time.time(), out)
+        try:
+            from .. import db as _dbmod
             _dbmod.cache_set(None, f"bsky:{league_key}", out)
-    except Exception:
-        pass
+        except Exception:
+            pass
     return out
 
 
