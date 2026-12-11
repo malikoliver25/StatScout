@@ -793,7 +793,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # NFL: nflverse weather (temp/wind/roof) -> totals context
         _nfl_wx = game.get("nfl_weather") or {}
         if _nfl_wx and sport == "americanfootball_nfl":
-            _gid = game.get("event_id") or game.get("espn_event_id") or ""
+            _gid = game.get("nfl_game_id") or ""
             _wx = _nfl_wx.get(_gid) or {}
             _wind = _wx.get("wind")
             if _wind and float(_wind) >= 15:
