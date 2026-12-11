@@ -3602,6 +3602,7 @@ def run(cfg, notify=True):
             failures.append(f"SLATE PRESENT, NOTHING SHIPPED: no pick cleared min_model_prob={min_mp} ({n_edge} passed edge, 0 passed prob floor)")
         else:
             failures.append(f"SLATE PRESENT, NOTHING SHIPPED: no pick survived price/stale filters ({n_mp} passed edge+prob)")
+    # Alternate lines for top FINAL picks (after selection/filtering)
     alt_cap = cfg.get("alt_lines_cap", 0)
     # thin-pool guard: alt lines are CLV decoration — never let them compete with slate/watchlist when the day's pace remainder is under 30cr
     if alt_cap > 0 and day_remainder is not None and day_remainder < 30:
@@ -4300,7 +4301,7 @@ def run(cfg, notify=True):
                     "No Edge isn't a miss — it's the gate doing its job. We don't force bets to fill a card. We pass until the math says yes."
                 ]
                 _quote = _rand.choice(_ZERO_QUOTES)
-                telegram.push("StatScout: no picks today", f"All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.\n\n<i>\"{_quote}\"</i>", priority=2, parse_mode="HTML")
+                telegram.push("StatScout: no picks today", f"All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.\n\n\"{_quote}\"", priority=2)
         if final == [] and dfs == [] and _funded and quota_out is False and cands:
             # funded run that scored candidates but shipped none — louder than a filter day, so a silent bug doesn't hide behind "filter day"
             telegram.push("StatScout: funded run shipped 0 picks", f"run_share={run_share:.0f}, {len(cands)} candidates scored, 0 survived filters — check edge floor / price caps / stop-loss vs slate quality.", priority=5, tags="warning")
