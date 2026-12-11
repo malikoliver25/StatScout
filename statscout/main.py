@@ -1804,14 +1804,16 @@ def run(cfg, notify=True):
                             if _ct:
                                 _d = _dt18.datetime.fromisoformat(str(_ct).replace("Z", "+00:00"))
                                 _wk18 = (_d.date() - _dt18.date(2026, 9, 4)).days // 7 + 1
-                        if _wk18:
-                            g["nfl_week"] = int(_wk18)
-                            # nflverse game_id format: 2026_01_KC_BUF (season_week_home_away)
+                        # 2026-12-11: set nfl_week and nfl_game_id for ALL NFL events (needed for nfl_weather lookup)
+                        if sport == "americanfootball_nfl" and _ct:
+                            _d = _dt18.datetime.fromisoformat(str(_ct).replace("Z", "+00:00"))
+                            _wk = (_d.date() - _dt18.date(2026, 9, 4)).days // 7 + 1
+                            g["nfl_week"] = int(_wk)
                             _abbr = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "").upper() for t in (espn.teams(sport) or []) if t.get("team", {}).get("abbreviation")}
                             _ht_abbr = _abbr.get(ev.get("home_team", ""), "")
                             _at_abbr = _abbr.get(ev.get("away_team", ""), "")
                             if _ht_abbr and _at_abbr:
-                                g["nfl_game_id"] = f"2026_{int(_wk18):02d}_{_ht_abbr}_{_at_abbr}"
+                                g["nfl_game_id"] = f"2026_{int(_wk):02d}_{_ht_abbr}_{_at_abbr}"
                         if _wk18 and int(_wk18) >= 18:
                             _st = standings_map.get(sport) or {}
                             for _tm in (ev.get("home_team", ""), ev.get("away_team", "")):

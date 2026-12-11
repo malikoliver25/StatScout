@@ -815,11 +815,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # CFBD: drives EPA/success rate -> pace/efficiency confirmation
         _cfbd_drv = game.get("cfbd_drives") or []
         if _cfbd_drv and sport == "americanfootball_ncaaf":
-            _hdrv = next((d for d in _cfbd_drv if d.get("offense") == st), {})
-            _adrv = next((d for d in _cfbd_drv if d.get("offense") == opp), {})
-            _he = _hdrv.get("epa"); _ae = _adrv.get("epa")
-            if _he is not None and _ae is not None:
-                _free += max(-0.02, min(0.02, (float(_he) - float(_ae)) * 0.1))
+            # aggregate by team: cfbd_drives returns flat list of all drives
+            _home_epa = 0.0; _away_epa = 0.0; _home_n = 0; _away_n = 0
+            for _d in _cfbd_drv:
+                _off = str(_d.get("offense", ""))
+                if _off == st:
+                    _home_epa += float(_d.get("epa", 0) or 0); _home_n += 1
+                elif _off == opp:
+                    _away_epa += float(_d.get("epa", 0) or 0); _away_n += 1
+            if _home_n and _away_n:
+                _he = _home_epa / _home_n; _ae = _away_epa / _away_n
+                _free += max(-0.02, min(0.02, (_he - _ae) * 0.1))
         # MLB: Savant run value + pitch arsenal -> pitcher quality confirmation
         _rv = game.get("savant_run_value") or []
         _ars = game.get("savant_arsenal") or []
@@ -849,9 +855,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # NFL: snap counts -> props participation signal
         _snaps = game.get("nfl_snap_counts") or {}
         if _snaps and sport == "americanfootball_nfl":
-            _hname = str(game.get("qb_home_team") or "").strip()
-            _aname = str(game.get("qb_away_team") or "").strip()
-            _hsnap = _snaps.get(_hname, {}).get("offense_pct"); _asnap = _snaps.get(_aname, {}).get("offense_pct")
+            _home_qb = str(game.get("qb_home_team") or "").strip().lower()
+            _away_qb = str(game.get("qb_away_team") or "").strip().lower()
+            _hsnap = _snaps.get(_home_qb, {}).get("off_snap_pct")
+            _asnap = _snaps.get(_away_qb, {}).get("off_snap_pct")
             if _hsnap is not None and _asnap is not None:
                 _free += max(-0.01, min(0.01, (float(_hsnap) - float(_asnap)) / 100.0))
         if _free:
