@@ -114,9 +114,31 @@ steam_lag_min: 120
 odds_history_cap: 10  # 2026-12-10: was 20 — history sampling halved; CLV still measured, cheaper.
 trend_gate: true
 use_team_ratings: true
-watchlist_credit_cap: 35  # 2026-12-10: was 49 — prop watchlist trimmed to fit the 116cr/day pace alongside slate+eu.  # 2026-12-02: was 24 — at 24 the rotated watchlist funded only ~6 of 14 leagues per run, so EPL/LaLiga/SerieA/Bundesliga/Ligue1/NHL/MLS props rarely shipped. Full 14-league coverage costs 49cr (sum of all per-league market counts).
-watchlist_events_per_sport: 8  # 2026-12-09: 5->8 — at 49cr watchlist budget, 7cr/event funds 7 NBA games; cap 8 covers full NBA slate (15 games needs 105cr, still unfundable) and full EPL/LaLiga slates (10 games = 70cr). Big leagues (NCAAB 160, NCAAF 65) stay credit-bound, not cap-bound — cap only sets the ceiling.
-
+# 2026-12-11: circuit breaker / pause rules (steam-bot style 4-trigger)
+circuit_breaker:
+  enabled: true
+  daily_loss_limit: -5.0
+  consecutive_loss_limit: 5
+  clv_negative_streak: 10
+  calibration_drift_limit: 0.05
+# 2026-12-11: per-league volatility for dynamic EV threshold (steam-bot style)
+league_volatility:
+  americanfootball_nfl: 0.10
+  americanfootball_ncaaf: 0.15
+  basketball_nba: 0.08
+  basketball_ncaab: 0.12
+  basketball_wnba: 0.12
+  icehockey_nhl: 0.05
+  baseball_mlb: 0.07
+  soccer_epl: 0.10
+  soccer_spain_la_liga: 0.10
+  soccer_germany_bundesliga: 0.10
+  soccer_italy_serie_a: 0.10
+  soccer_france_ligue_one: 0.10
+  soccer_usa_mls: 0.12
+  soccer_uefa_champs_league: 0.15
+  mma_mixed_martial_arts: 0.20
+  boxing_boxing: 0.20
 watchlist_events:
 - event: ''
   label: NBA

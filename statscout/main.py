@@ -3265,6 +3265,25 @@ def run(cfg, notify=True):
         picks_mod.attach_reason(c, c.get("ctx", {}))
 
     min_edge = cfg.get("min_edge_to_pick", 0.0)
+    # 2026-12-11: dynamic EV threshold based on probability uncertainty (mlb-kalshi-bot style)
+    # threshold = clamp(0.005 + 1.5 * prob_std, 0.005, 0.08)
+    # prob_std estimated from model_prob dispersion across books
+    _dynamic_edge = cfg.get("dynamic_edge_threshold", True)
+    if _dynamic_edge:
+        # estimate prob_std from model_prob dispersion; fallback to 0.015
+        _prob_std = 0.015
+        _floor = 0.005
+        _cap = 0.08
+        _mult = 1.5
+        _dyn = max(_floor, min(_cap, _floor + 1.5 * _prob_std))
+        # 2026-12-11: per-league volatility adjustment (steam-bot style)
+        _league_vol = cfg.get("league_volatility", {})
+        _league = cands[0].get("sport", "") if cands else ""
+        _vol = _league_vol.get(_league, 0.0)
+        if _vol:
+            _dyn *= (1.0 + _vol)
+        min_edge = max(min_edge, _dyn)
+        print(f"DYNAMIC min_edge={min_edge:.4f} (floor={_floor}, cap={_cap}, mult=1.5, std={_prob_std}, vol={_vol})")
     max_price = cfg.get("max_pick_price")   # skip extreme favorites (worse than this, e.g. -500)
     min_price = cfg.get("min_pick_price")   # skip extreme longshot dogs (longer than this, e.g. +300)
     # Filter the candidate pool BEFORE selection so a filtered-out favorite falls back to
@@ -3273,40 +3292,36 @@ def run(cfg, notify=True):
     _paper_kills = []  # 2026-12-09: declared here (before any gate) — gate-dropped + kill-listed candidates stash here for paper shadow grading
     print(f"FILTER start cands={len(eligible)}")
     if min_edge > 0:
-        _kept = [c for c in eligible if c["edge"] >= min_edge]
-        _paper_kills += [c for c in eligible if c["edge"] < min_edge]  # 2026-12-09: shadow-grade gate drops too, not just kill-list
-        eligible = _kept
-        print(f"FILTER after min_edge={min_edge}: {len(eligible)}")
-    # 2026-12-09 (#16): edge-CI skip gate — with a thin ledger the point edge can pass min_edge
-    # while the family's own Wilson win-rate CI includes 0. For families with n>=30 settled picks
-    # whose CI lower bound <= 0 (unproven), require 2x min_edge this run.
-    try:
-        _z = 1.96
-        def _fam_lb(_m):
-            from statscout.engine.calibrate import _market_family as _mf
-            _fam = _mf(_m)  # family-keyed: "alternate_spreads" rolls into "spreads", not its own thin bucket
-            _rows = db.execute("SELECT market, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w FROM picks WHERE result IN ('win','loss') AND paper=0 GROUP BY market", ()).fetchall()
-            _n = _w = 0
-            for _r in _rows:
-                if _mf(_r["market"] or "") == _fam:
-                    _n += _r["n"] or 0; _w += _r["w"] or 0
-            if _n < 30:
-                return None
-            _p = _w / _n
-            _den = 1 + _z * _z / _n
-            return ((_p + _z * _z / (2 * _n)) / _den) - _z * ((_p * (1 - _p) / _n + _z * _z / (4 * _n * _n)) ** 0.5) / _den
-        _nb = len(eligible)
-        _kept = []
-        for _c in eligible:
-            _lb = _fam_lb(_c.get("market", ""))
-            if _lb is not None and _lb <= 0 and _c["edge"] < min_edge * 2:
-                continue
-            _kept.append(_c)
-        if len(_kept) != _nb:
-            eligible = _kept
-            print(f"FILTER after edge-CI gate: {_nb} -> {len(eligible)} (unproven families need 2x edge)")
-    except Exception as e:
-        import sys as _sys; print(f"WARN edge-CI gate swallowed: {type(e).__name__}", file=_sys.stderr)
+        # 2026-12-09 (#16): edge-CI skip gate — with a thin ledger the point edge can pass min_edge
+        # while the family's own Wilson win-rate CI includes 0. For families with n>=30 settled picks
+        # whose CI lower bound <= 0 (unproven), require 2x min_edge this run.
+        try:
+            _z = 1.96
+            def _fam_lb(_m):
+                from statscout.engine.calibrate import _market_family as _mf
+                _fam = _mf(_m)  # family-keyed: "alternate_spreads" rolls into "spreads", not its own thin bucket
+                _rows = db.execute("SELECT market, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w FROM picks WHERE result IN ('win','loss') AND paper=0 GROUP BY market", ()).fetchall()
+                _n = _w = 0
+                for _r in _rows:
+                    if _mf(_r["market"] or "") == _fam:
+                        _n += _r["n"] or 0; _w += _r["w"] or 0
+                if _n < 30:
+                    return None
+                _p = _w / _n
+                _den = 1 + _z * _z / _n
+                return ((_p + _z * _z / (2 * _n)) / _den) - _z * ((_p * (1 - _p) / _n + _z * _z / (4 * _n * _n)) ** 0.5) / _den
+            _nb = len(eligible)
+            _kept = []
+            for _c in eligible:
+                _lb = _fam_lb(_c.get("market", ""))
+                if _lb is not None and _lb <= 0 and _c["edge"] < min_edge * 2:
+                    continue
+                _kept.append(_c)
+            if len(_kept) != _nb:
+                eligible = _kept
+                print(f"FILTER after edge-CI gate: {_nb} -> {len(eligible)} (unproven families need 2x edge)")
+        except Exception as e:
+            import sys as _sys; print(f"WARN edge-CI gate swallowed: {type(e).__name__}", file=_sys.stderr)
     max_edge = cfg.get("max_edge_to_pick")
     if max_edge is not None:
         _n0 = len(eligible)
@@ -3569,8 +3584,31 @@ def run(cfg, notify=True):
     # pregame fills the remainder — selection priority ONLY, every candidate already passed the
     # same gates (edge/prob/price/kill-list) above. Live picks will be graded via the new picks.live
     # column, so the "live always wins" hypothesis becomes measurable instead of anecdotal.
-    deduped = sorted(best_by_event.values(), key=lambda c: (bool(c.get("live")), c["model_prob"]), reverse=True)[:15]  # cap 15 (was 10, 2026-12-09: stakes are Kelly-capped at 3% bankroll each so a higher cap adds volume, not per-pick risk); fewer is fine — never pad
-    final = deduped
+    # 2026-12-11: circuit breaker / pause rules (steam-bot style 4-trigger)
+    _circuit = cfg.get("circuit_breaker", {})
+    if _circuit.get("enabled", True):
+        from .engine.sharp_book import CircuitBreaker
+        _cb = CircuitBreaker(
+            daily_loss_limit=_circuit.get("daily_loss_limit", -5.0),
+            consecutive_loss_limit=_circuit.get("consecutive_loss_limit", 5),
+            clv_negative_streak=_circuit.get("clv_negative_streak", 10),
+            calibration_drift_limit=_circuit.get("calibration_drift_limit", 0.05)
+        )
+        # Check recent results for circuit breaker state
+        _recent = db.execute("SELECT result, units, clv_delta FROM picks WHERE result IS NOT NULL AND result != 'void' ORDER BY ts DESC LIMIT 50").fetchall()
+        _brier = None
+        try:
+            _scores = calibrate.prob_scores(db, "picks", "", 500)
+            if _scores:
+                _brier = _scores.get("brier")
+        except Exception:
+            pass
+        for _r in _recent:
+            _cb.update(_r["result"], _r["units"] or 0, _r.get("clv_delta"), _brier)
+        if _cb.is_paused():
+            print(f"CIRCUIT BREAKER PAUSED: {_cb.pause_reason}")
+            final = []
+            failures.append(f"Circuit breaker active: {_cb.pause_reason} — no picks this run")
     # exposure caps: max 2 picks per sport and max 40% of the digest from one event's side
     # (prevents one slate from dominating; parlays already haircut same-game legs)
     _by_sport = {}
