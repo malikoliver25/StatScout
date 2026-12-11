@@ -3292,9 +3292,11 @@ def run(cfg, notify=True):
     _paper_kills = []  # 2026-12-09: declared here (before any gate) — gate-dropped + kill-listed candidates stash here for paper shadow grading
     print(f"FILTER start cands={len(eligible)}")
     if min_edge > 0:
-        # 2026-12-09 (#16): edge-CI skip gate — with a thin ledger the point edge can pass min_edge
-        # while the family's own Wilson win-rate CI includes 0. For families with n>=30 settled picks
-        # whose CI lower bound <= 0 (unproven), require 2x min_edge this run.
+        _kept = [c for c in eligible if c["edge"] >= min_edge]
+        _paper_kills += [c for c in eligible if c["edge"] < min_edge]  # 2026-12-09: shadow-grade gate drops too, not just kill-list
+        eligible = _kept
+        print(f"FILTER after min_edge={min_edge}: {len(eligible)}")
+    # 2026-12-09 (#16): edge-CI skip gate — with a thin ledger the point edge can pass min_edge
         try:
             _z = 1.96
             def _fam_lb(_m):
