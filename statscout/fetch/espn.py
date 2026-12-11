@@ -390,6 +390,8 @@ def player_season_stats(league_key):
                         "SOCCER_GOALS": per.get("avgGoals"),
                         "SOCCER_SHOTS": per.get("avgShots") or per.get("avgShotsOnGoal"),
                         "XG": per.get("avgExpectedGoals") or per.get("avgXg") or per.get("avgxG"),
+                        # 2026-12-11: NBA usage rate (offensive load %) for usage-cliff signal
+                        "USAGE": per.get("usageRate"),
                     }
                     # 2026-12-03: soccer core stats arrive as SEASON TOTALS (totalGoals, shotAssists,
                     # appearances), not avg* — derive per-game rates here. shotAssists is ESPN's

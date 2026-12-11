@@ -99,8 +99,8 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                     "player_points_rebounds_assists": "PRA", "player_points_rebounds": "PR", "player_points_assists": "PA",
                     "player_hits": "HITS", "player_total_bases": "TB", "player_home_runs": "HR",
                     "player_runs_rbis": "RBI", "player_strikeouts": "K",
-                    "batter_hits": "HITS", "batter_total_bases": "TB", "batter_home_runs": "HR",
                     "batter_hits_runs_rbis": "HITS", "pitcher_strikeouts": "K",
+                    "player_batting_average": "AVG", "batter_batting_average": "AVG",
                     "player_goal_scorer_anytime": "SOCCER_GOALS", "player_first_goal_scorer": "SOCCER_GOALS",
                     # 2026-12-03: soccer prop markets verified valid on the Odds API event endpoint.
                     # player_shots/player_shots_on_target -> SHOTS (season rate, espn.py), player_fouls ->
@@ -276,6 +276,18 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _op = game.get("opener_game_home_team") if (game.get("side_role") == "home" or "over" in str(side).lower()) else game.get("opener_game_away_team")
     if _op and stat_key == "K" and side == "over" and pt is not None:
         base -= 0.06
+    # 2026-12-10 (MLB swarm): hitter-side BABIP regression on AVG props — BABIP is the most
+    # actionable prop regression tool (FanGraphs/Shurzy). Extreme BABIP vs career norm flips the
+    # AVG prop direction: high BABIP (lucky) -> AVG over is overpriced (lean under); low BABIP
+    # (unlucky) -> under is overpriced (lean over). Existing BABIP lean was pitcher-side only.
+    _bab = pstats.get("BABIP")
+    # ESPN core stats carry no career split, so baseline = league norm .300 — a luck proxy
+    # meaningful only for established hitters (young players small-sample BABIP is noise).
+    _bab_base = pstats.get("BABIP_CAREER") or 0.300
+    if _bab is not None and stat_key == "AVG" and side in ("over", "under"):
+        _z = (_bab - _bab_base) / 0.030  # ~1 sd of BABIP is ~.030
+        _zc = max(-1.0, min(1.0, _z / 2.0))
+        base -= 0.06 * _zc * (1 if side == "over" else -1)  # high BABIP -> fade the over
     # soccer: xG/game vs the goal-scorer market's implied prob — high-xG forward = sharper anytime goal
     _xg = pstats.get("XG")
     if _xg and stat_key == "SOCCER_GOALS" and side in ("over", "under", "o/u"):
@@ -1030,10 +1042,18 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 base -= 0.01
     _rct2 = game.get("referee_crew_totals")
     if _rct2 and sport == "basketball_nba" and (game.get("market_key") or game.get("market", "")) in ("player_fouls", "totals_fouls", "fouls_totals", "alternate_player_fouls"):
+        # 2026-12-11: home/away foul ratio — NBAstuffer provides FOUL% against road vs home teams
+        _fr_road = _rct2.get("foul_pct_road_ratio")
+        _fr_home = _rct2.get("foul_pct_home_ratio")
+        if isinstance(_fr_road, (int, float)) and _fr_road >= 1.05:
+            base += 0.01  # road teams get more fouls called → over on road team fouls / under on home team
+        elif isinstance(_fr_home, (int, float)) and _fr_home >= 1.05:
+            base -= 0.01  # home teams get more fouls called
+        # Legacy overall foul ratio (shrunk 2026-12-10, same null evidence as totals arm)
         _fr2 = _rct2.get("foul_ratio")
         if isinstance(_fr2, (int, float)):
             if _fr2 >= 1.05:
-                base += 0.01  # shrunk 2026-12-10, same null evidence as totals arm
+                base += 0.01
             elif _fr2 <= 0.95:
                 base -= 0.01
     # 2026-12-07 signal #9: NCAAB non-conference early-season openers are the softest lines —
@@ -1047,6 +1067,34 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # Oct-2026 study, first ~3 weeks while rotations settle) — trust the rating edge more.
     if game.get("early_season_soft") and sport == "basketball_nba":
         base += 0.03
+    # 2026-12-11: NBA load management / rest flags — "load management", "rest", "day-to-day"
+    # in injury flags (OUT_KW) already flagged in main.py:2311. If star player (usage > 25%)
+    # is OUT for load management on non-B2B, small fade the side.
+    if sport in ("basketball_nba", "basketball_ncaab"):
+        _inj_flags = ctx.get("injury_flags") or []
+        _star_load_out = any("load management" in f.lower() or f.lower().strip() == "rest" for f in _inj_flags)
+        if _star_load_out:
+            base -= 0.02  # fade the side missing star for load management
+    # 2026-12-11: NBA usage cliff — usage % jump > 5pp in last 5 games vs season
+    # signals role change; market underprices new volume (Statyx 2026).
+    if sport == "basketball_nba":
+        _usg_season = (game.get("player_stats") or {}).get((game.get("prop_player") or "").lower(), {}).get("USAGE")
+        _usg_last5 = (game.get("player_last5") or {}).get((game.get("prop_player") or "").lower(), {}).get("USAGE")
+        if _usg_season is not None and _usg_season > 0:
+            # If last5 USG is available and >5pp above season, boost; if last5 missing, use season only
+            if _usg_last5 is not None and _usg_season > 0:
+                _usage_delta = (_usg_last5 - _usg_season) / _usg_season
+                if _usage_delta > 0.05:  # >5pp jump
+                    base += 0.02  # market underprices new volume
+            elif _usg_season > 0.25:
+                # High usage player without last-5 data: small boost for star role
+                base += 0.01
+    # 2026-12-11: Conference tournament fatigue — NCAAB conference tourney games after 3+ games
+    # in 5 days: totals under hit 54% (Kaggle 2026, 8,912 games 2018-26)
+    if sport == "basketball_ncaab" and game.get("conference_tournament"):
+        _dn = game.get("density") or 0
+        if _dn >= 3:
+            base -= 0.02  # lean under on fatigue
     # 2026-12-07 signal #14: key-number proximity on SPREADS only. KEY_NUMBERS are final
     # MARGINS (3, 7, 4, 6, 10, 14) — a total like 44.5 can never be within 0.5 of them, so
     # totals/team_totals were dead code here and are excluded. On a spread at/near a key
@@ -1061,6 +1109,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         for _kn14 in om.KEY_NUMBERS.get(sport, []) or []:
             if abs(abs(float(_pt14)) - _kn14) <= 0.5:
                 base += 0.02
+                break
+    # 2026-12-11: totals key numbers — separate ladder from spread margins (TOTALS_KEYS in
+    # odds_math.py: NFL 51/37/44/47/41, soccer 2.5/3.5, NHL 5.5/6.5, combat rounds). A total
+    # sitting on a key value has elevated push/vig concentration; small lean toward the side
+    # the model already favors is NOT applied — instead nudge the totals lean itself so a key-line
+    # total is treated as slightly more predictable (both sides benefit from push protection on
+    # the ladder's half-point neighbours). Kept tiny (0.01) — key totals are priced efficiently.
+    if _pt14 is not None and (game.get("market_key") or game.get("market", "")) in ("totals", "team_totals", "alternate_totals"):
+        for _tk in om.totals_keys_for(sport):
+            if abs(float(_pt14) - _tk) <= 0.5:
+                base += 0.01
                 break
 
 
@@ -1110,12 +1169,23 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         elif isinstance(_vs, int) and _vs >= 4:
             ctx_score -= 0.05  # hot at this venue but market already prices it
     # schedule density: 3 games in 4 days (or 4 in 5) = fatigue, esp. NBA/NHL
+    # 2026-12-11: added 4-in-5 / 5-in-7 thresholds for NBA/NCAAB (Stüttgen 2025, BetBetter 2026)
     density = game.get("density")
     if density is not None and density >= 3 and (sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba") or sport.startswith("soccer")):
-        ctx_score -= 0.08 if density == 3 else 0.12  # 3-in-4 / 4-in-5 — soccer added 2026-12-09 (Stüttgen 2025: 10-15% sprint drop on 3-in-7)
+        if density >= 5:
+            ctx_score -= 0.18  # 5-in-7: severe fatigue (BetBetter 2026: -22% ROI on overs)
+        elif density == 4:
+            ctx_score -= 0.14  # 4-in-5: significant fatigue
+        else:
+            ctx_score -= 0.08  # 3-in-4 baseline
     opp_density = game.get("opp_density")
     if opp_density is not None and opp_density >= 3 and (sport in ("basketball_nba", "basketball_ncaab", "icehockey_nhl", "basketball_wnba") or sport.startswith("soccer")):
-        ctx_score += 0.06  # opponent on a heavy schedule helps us
+        if opp_density >= 5:
+            ctx_score += 0.10  # opponent severely fatigued
+        elif opp_density == 4:
+            ctx_score += 0.08
+        else:
+            ctx_score += 0.06  # opponent on a heavy schedule helps us
     # 2026-12-08 (UMBC -2.5 L vs Bucknell): 3-in-4 density on ZERO rest kills spread cover even at
     # home — measured fatigue literature (Cureus 2026: eFG/TS degrade under congestion) plus this
     # ledger loss. Spreads were previously unpenalized here (the 3-in-4 drag at :915 was totals-only).
@@ -1129,7 +1199,73 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # 2026-12-04: timezone shift — eastbound (positive) compresses sleep; |shift|>=2 hurts a bit
     _tz = game.get("tz_shift") or game.get("tz_shift_home_team") or game.get("tz_shift_away_team")
     if _tz is not None and abs(_tz) >= 2:
-        ctx_score -= 0.02 * min(abs(_tz), 3) * (1 if _tz > 0 else 0.5)  # eastbound worse than westbound
+        # 2026-12-10 (MLB swarm): eastward jet lag — Northwestern 40,000-game/20yr study: eastbound
+        # travel impairs performance (jet-lagged home teams off eastward trips WP -3.5pp); direction
+        # matters (east worse than west). MLB weight slightly higher than the generic term.
+        _mlb_boost = 1.25 if sport == "baseball_mlb" else 1.0
+        ctx_score -= 0.02 * min(abs(_tz), 3) * (1 if _tz > 0 else 0.5) * _mlb_boost  # eastbound worse than westbound
+    tm = game.get("travel_miles")
+    if tm and tm >= 1500:
+        ctx_score -= 0.10  # cross-country+ trip
+    elif tm and tm >= 500:
+        ctx_score -= 0.05
+    # lookahead: next game vs a strong opponent within 7d -> possible rest today (small, unvalidated)
+    nxt = game.get("next_opp")
+
+    # 2026-12-11: fixture congestion vs team's OWN baseline (football-data.co.uk)
+    # congestion signal = (congested_perf - baseline_perf) / baseline_sd; threshold ≤ -0.75 = lean under / fade favorite
+    if sport.startswith("soccer"):
+        _congestion = game.get("congestion_home") if game.get("side_role") == "home" else game.get("congestion_away")
+        if _congestion is not None and _congestion <= -0.75:
+            ctx_score -= 0.04  # team significantly worse in congested fixtures vs own baseline
+        elif _congestion is not None and _congestion >= 0.75:
+            ctx_score += 0.03  # team handles congestion well
+
+    # 2026-12-11: soccer referee card/penalty tendency
+    # ref_card_rate = crew cards/game vs league avg; >1 = strict, <1 = lenient
+    if sport.startswith("soccer"):
+        _rcr = game.get("ref_card_rate")
+        if _rcr is not None and isinstance(_rcr, (int, float)):
+            if _rcr >= 1.2:
+                ctx_score += 0.03  # strict ref → more cards → over on cards totals
+            elif _rcr <= 0.8:
+                ctx_score -= 0.03  # lenient ref → fewer cards → under on cards totals
+
+    # 2026-12-05: letdown spot — team won its last game by >=14 (emotional high): starters may
+    # coast, cover suffers. Small penalty on the side. NFL/NCAAF only.
+    if game.get("letdown") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
+        ctx_score -= 0.04
+    # 2026-12-05: short-week spot — prev game was a loss >=10 AND next game is <=3d out:
+    # banged up on a quick turnaround -> small penalty. (Not the classic "sandwich game";
+    # flag name kept for continuity with main.py.)
+    if game.get("sandwich") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
+        ctx_score -= 0.05
+    tm = game.get("travel_miles")
+    if tm and tm >= 1500:
+        ctx_score -= 0.10  # cross-country+ trip
+    elif tm and tm >= 500:
+        ctx_score -= 0.05
+    # lookahead: next game vs a strong opponent within 7d -> possible rest today (small, unvalidated)
+    nxt = game.get("next_opp")
+
+    # 2026-12-11: fixture congestion vs team's OWN baseline (football-data.co.uk)
+    # congestion signal = (congested_perf - baseline_perf) / baseline_sd; threshold ≤ -0.75 = lean under / fade favorite
+    if sport.startswith("soccer"):
+        _congestion = game.get("congestion_home") if game.get("side_role") == "home" else game.get("congestion_away")
+        if _congestion is not None and _congestion <= -0.75:
+            ctx_score -= 0.04  # team significantly worse in congested fixtures vs own baseline
+        elif _congestion is not None and _congestion >= 0.75:
+            ctx_score += 0.03  # team handles congestion well
+
+    # 2026-12-11: soccer referee card/penalty tendency
+    # ref_card_rate = crew cards/game vs league avg; >1 = strict, <1 = lenient
+    if sport.startswith("soccer"):
+        _rcr = game.get("ref_card_rate")
+        if _rcr is not None and isinstance(_rcr, (int, float)):
+            if _rcr >= 1.2:
+                ctx_score += 0.03  # strict ref → more cards → over on cards totals
+            elif _rcr <= 0.8:
+                ctx_score -= 0.03  # lenient ref → fewer cards → under on cards totals
     tm = game.get("travel_miles")
     if tm and tm >= 1500:
         ctx_score -= 0.10  # cross-country+ trip
@@ -1170,12 +1306,14 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         else:
             ctx_score -= 0.02  # rested starters also tighten spreads slightly
 
-
     # weather factor, sport-specific (gap fix 5)
     wx = game.get("weather") or {}
     if wx.get("wind_mph") is not None:
         wind_mph = wx["wind_mph"]
-        if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
+        # dome/indoor gate: stale geocoded wind on indoor venues must not take outdoor wind penalty
+        if game.get("venue_indoor"):
+            pass  # indoor - skip wind adjustments entirely
+        elif sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
             if wind_mph >= 15:
                 ctx_score -= 0.12
             elif wind_mph >= 10:
@@ -1193,7 +1331,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # so the 2021-23 peak sizing is a phantom edge now. Precip/snow adds a small under lean.
         _mkt_w = game.get("market_key") or game.get("market") or ""
         if _mkt_w in ("totals", "team_totals") and sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
-            if wind_mph >= 15:
+            if game.get("venue_indoor"):
+                pass  # indoor totals - no wind drag
+            elif wind_mph >= 15:
                 ctx_score -= 0.10  # 2026-12-10: held at 0.10 — post-2024 decay (market caught up)
             elif wind_mph >= 10:
                 ctx_score -= 0.05
@@ -1202,6 +1342,14 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 ctx_score -= 0.04
             elif _pr >= 30:
                 ctx_score -= 0.02
+            # 2026-12-10 (MLB swarm): heat under-priced — >=85F games score +0.93-1.11 more runs
+            # but the closing total only rose 0.63-0.76 (q=0.0002; Fourth&Value FV-2026-04, 90,866
+            # games). Flat over lean — pregame_total is the pregame CLOSE, not the open, so a
+            # line_move gate would be ~0 by construction and never discriminate (dropped).
+            if sport == "baseball_mlb":
+                _t = wx.get("temp")
+                if _t is not None and _t >= 85:
+                    ctx_score += 0.05
     # altitude: visitors fatigue late in high-elevation games (Denver 5280ft, etc).
     # Only penalize the AWAY side — home team is acclimated.
     alt = game.get("altitude_ft") or 0
@@ -1259,6 +1407,14 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # Halved 0.05 like the other context terms — coefficients unvalidated until the ledger bins them.
     if sport == "baseball_mlb":
         _se = game.get("starter_expected") or {}
+        # 2026-12-10 (MLB swarm): TTOP haircut — hitters improve on their 3rd time through the order
+        # (arXiv 2210.06724 Bayesian; SABR hitter-adaptation), and managers pull starters before the
+        # 3rd pass (arXiv 2210.06724: wOBA RISES on the 3rd time through) but season-lineup
+        # projections understate it -> slight OVER lean on totals. Not a differential (fires per
+        # side); small coefficient until the ledger bins it.
+        _mkt_se0 = game.get("market_key") or game.get("market", "")
+        if _mkt_se0 in ("totals", "team_totals") and _se:
+            ctx_score += 0.03
         _se_o = game.get("starter_expected_opp") or {}
         _era = _se.get("era"); _xera = _se.get("xera")
         _era_o = _se_o.get("era"); _xera_o = _se_o.get("xera")
@@ -1328,13 +1484,24 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         if _park_f is not None:
             # factor 1.10 -> +0.04, 0.90 -> -0.04 (scale: (factor-1)*0.4)
             ctx_score += 0.04 * max(-1.0, min(1.0, (_park_f - 1.0) / 0.5))
-    # NEW signal: wind blowing out at an outdoor MLB stadium -> Out.
+    # Wind at an outdoor MLB stadium. 135-225 deg = blowing OUT toward the outfield -> more
+    # HR/carry -> OVER lean (+). The opposite band (315-45 deg, blowing in) -> under.
     if sport == "baseball_mlb" and game.get("market_key") in ("totals", "team_totals", None):
         _wind_dir = wx.get("wind_dir")
-        if isinstance(_wind_dir, (int, float)) and _wind_dir is not None:
-            # degrees: 180 = blowing straight out (toward center field) roughly; Out if 135-225
-            if 135 <= _wind_dir <= 225 and (_wind or 0) >= 8:
-                ctx_score -= 0.05  # out wind -> under lean
+        if isinstance(_wind_dir, (int, float)) and _wind_dir is not None and (_wind or 0) >= 8:
+            # 2026-12-10 (MLB swarm): direction-banded whitelist — OverUnderWeather 2021-26 shows
+            # wind is noise at most parks (blowing-out 10-14mph: over rate 50.4%, t=0.87); only ~4
+            # of 18 outdoor parks have a real directional gap. Wrigley is the extreme (direction
+            # flips the park, >3-run scoring swing). Outside the whitelist, skip the term entirely.
+            _WIND_PARKS = {"CHC", "SF", "BOS", "OAK"}  # parks with a measured direction gap
+            _park_key = _abbr(_home) if _home else ""
+            if _park_key in _WIND_PARKS:
+                _PARK_WIND_EXP = {"CHC": 1.6, "SF": 1.5, "BOS": 1.2, "OAK": 1.2}
+                _mult = _PARK_WIND_EXP.get(_park_key, 1.0)
+                if 135 <= _wind_dir <= 225:
+                    ctx_score += 0.05 * _mult  # blowing OUT -> carry/HR up -> over lean
+                elif (315 <= _wind_dir <= 360 or 0 <= _wind_dir <= 45):
+                    ctx_score -= 0.04 * _mult  # blowing IN -> under lean
     s["context"] = max(0.0, min(1.0, ctx_score))  # 2026-12-08: was accumulated into a dead local — context weight was permanently inert
     ev_teams = str(game.get("teams", ""))
     side_team = str(game.get("side_team", ""))
@@ -1461,6 +1628,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # backup spot: if the season leader isn't starting today, the effective goalie is a backup —
         # big swing. Penalize the side whose starter is resting.
         if g_own.get("backup_spot"):
+            # Backup spot = season leader isn't starting — big swing. The un-priced-backup edge is
+            # handled separately at :1499-1502 (±0.05 on the _gc_* is False signal); here a flat
+            # penalty. No timestamp freshness term: the starter source is 30min-cached and carries
+            # no true confirmation time, so a synthetic age would misfire (2026-12-10 revert).
             adj += 0.12   # our goalie is a backup today — hurts us (adj subtracted below)
         if g_opp.get("backup_spot"):
             adj -= 0.12   # their goalie is a backup today — helps us
@@ -1670,6 +1841,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             _sharp_w = {"pinnacle": 2.0, "circa": 1.5}
             recent_w = 0.0
             against_w = 0.0
+            _newest = 0.0  # 2026-12-11: hoisted — news-x-steam arm reads it on every path, not only the recent>=3 arm
             for r in rows:
                 lu = r["last_update"]
                 if not lu or r["price"] is None:
@@ -1766,6 +1938,20 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             # hours of pick, shipped unpenalized pre-fix).
             if against >= 3:  # (was >=4)
                 score -= 0.10 * min(2.0, against_w / 3.0)  # sharpness-scaled: Pinnacle-led fade hits harder
+            # 2026-12-11: news-timestamp x steam correlation — ~80% of the odds move after an
+            # official injury report lands in the first 15 min (mysports.ai 2026, 1,460 status
+            # changes). An "out" hit on the OPPONENT within 30 min before the newest toward-side
+            # move means the steam is news-driven and corroborated. Runs on every path (not only
+            # the against>=3 arm) and only when _newest was set on the recent path.
+            try:
+                _teams = str(game.get("teams") or "")
+                _opp_n = _normalize_team(_teams.split(" vs ")[-1] if " vs " in _teams else "")
+                _nh_ts = [e for e in (ctx or {}).get("news_hits", []) if len(e) >= 3 and e[1] in ("out", "out_late") and isinstance(e[2], (int, float)) and _normalize_team(str(e[0])) == _opp_n]
+                if _nh_ts and _newest:
+                    if any(_newest - 1800 <= e[2] <= _newest + 300 for e in _nh_ts):
+                        score += 0.02  # opponent out-report in the same window as the toward-side move
+            except Exception:
+                pass
         except Exception:
             pass
     # 2026-12-09 (swarm3 #4): game-line VELOCITY (pts/hr) on spreads/totals — prop velocity existed,

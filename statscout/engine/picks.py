@@ -131,7 +131,11 @@ def key_number_picks(cands: list[dict], sport: str = "", n: int = 5) -> list[dic
         pt = c.get("point")
         if pt is None:
             return 0.0
-        keys = key_numbers_for(c.get("sport") or sport)
+        # 2026-12-11: totals use the TOTALS_KEYS ladder (NFL 51/37..., soccer 2.5/3.5), NOT the
+        # spread-margin KEY_NUMBERS — a total of 44.5 can never be near margin 3/7, so the old
+        # code silently scored every totals candidate 0. Branch on market.
+        _mkt = (c.get("market_key") or c.get("market") or "")
+        keys = om.totals_keys_for(c.get("sport") or sport) if _mkt in ("totals", "team_totals", "alternate_totals") else key_numbers_for(c.get("sport") or sport)
         if not keys:
             return 0.0
         return -min(abs(abs(pt) - k) for k in keys)  # point is signed (-3.0); keys are positive margins

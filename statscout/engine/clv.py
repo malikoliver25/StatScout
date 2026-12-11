@@ -39,12 +39,14 @@ def rolling_clv(db, limit=500, ledger: str = "picks") -> dict:
     """CLV% overall plus per-market avg_delta (spreads/totals in points, h2h in cents —
     different scales, so never blend them into one avg). ledger="prop_picks" reads the prop table."""
     _tbl = "prop_picks" if ledger == "prop_picks" else "picks"
+    _cols = {r[1] for r in db.execute(f"PRAGMA table_info({_tbl})").fetchall()}
+    _close_sel = ", pinnacle_close_ts" if "pinnacle_close_ts" in _cols else ""
     rows = db.execute(
-        f"SELECT clv_delta, clv_excluded, market, ts FROM {_tbl} WHERE clv_delta IS NOT NULL AND clv_excluded=0" + not_paper(db, _tbl) + " ORDER BY ts DESC LIMIT ?",
+        f"SELECT clv_delta, clv_excluded, market, ts{_close_sel} FROM {_tbl} WHERE clv_delta IS NOT NULL AND clv_excluded=0" + not_paper(db, _tbl) + " ORDER BY ts DESC LIMIT ?",
         (limit,),
     ).fetchall()
     if not rows:
-        return {"n": 0, "clv_pct": None, "avg_delta": None, "volatility": None, "by_market": {}}
+        return {"n": 0, "clv_pct": None, "avg_delta": None, "volatility": None, "by_market": {}, "by_age_bucket": {"same_day": {"n": 0, "beat": 0}, ">24h": {"n": 0, "beat": 0}}}
     deltas = [r["clv_delta"] for r in rows]
     n = len(deltas)
     be = sum(1 for d in deltas if d > 0)
@@ -75,16 +77,10 @@ def rolling_clv(db, limit=500, ledger: str = "picks") -> dict:
     _by_age = {"same_day": {"n": 0, "beat": 0}, ">24h": {"n": 0, "beat": 0}}
     import time as _t
     _now = _t.time()
-    _cols = {r[1] for r in db.execute(f"PRAGMA table_info({_tbl})").fetchall()}
-    _has_close = "pinnacle_close_ts" in _cols
-    rows2 = db.execute(
-        f"SELECT clv_delta, ts{', pinnacle_close_ts' if _has_close else ''} FROM {_tbl} WHERE clv_delta IS NOT NULL AND clv_excluded=0" + not_paper(db, _tbl) + " ORDER BY ts DESC LIMIT ?",
-        (limit,),
-    ).fetchall()
-    for _r in rows2:
+    for _r in rows:  # same result set as the main query — no second fetch (2026-12-10 dedup)
         if _r["ts"] is None:
             continue
-        _cts = float(_r["pinnacle_close_ts"]) if (_has_close and _r["pinnacle_close_ts"]) else _now
+        _cts = float(_r["pinnacle_close_ts"]) if ("pinnacle_close_ts" in _cols and _r["pinnacle_close_ts"]) else _now
         _hrs_to_close = (_cts - float(_r["ts"])) / 3600.0
         _b = "same_day" if _hrs_to_close < 24 else ">24h"
         _by_age[_b]["n"] += 1

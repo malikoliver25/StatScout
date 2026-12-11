@@ -98,8 +98,12 @@ def _player_stats(sport):
             from .engine.calibrate import _normalize_team as _nt
             for name, st in (_la2.torvik_player_advanced() or {}).items():
                 out.setdefault(name, {}).update({"usage": st["usage"], "ortg": st["ortg"], "drtg": st["drtg"], "school": st.get("school", "")})
+        if sport == "basketball_nba":
+            # stats.nba.com per-100-possessions includes USG% (usage rate)
+            from statscout.fetch import league_apis as _la5
+            for name, st in (_la5.nba_player_per100() or {}).items():
+                out.setdefault(name, {}).update({"USAGE": st.get("USG")})
         if sport == "americanfootball_nfl":
-            # nflverse pbp receiving per-game (TGT/REC/REC_YDS/AIR_YDS) — target share is the
             # sharpest free WR prop signal; merged over ESPN's basic stats
             from statscout.fetch import league_apis as _la3
             for name, st in (_la3.nfl_player_receiving(2026) or {}).items():
@@ -1538,6 +1542,12 @@ def run(cfg, notify=True):
                 ctx["understat"] = _la.understat_league(sport)
                 ctx["fotmob_fixtures"] = _la.fotmob_fixtures(sport)
                 ctx["fotmob_xg"] = _la.fotmob_xg_table(sport)
+                # 2026-12-11: fixture congestion vs team's OWN baseline (football-data.co.uk)
+                try:
+                    from statscout.fetch import congestion as _cong
+                    ctx["congestion"] = _cong.soccer_congestion()
+                except Exception as e:
+                    import sys as _sys; print(f"WARN congestion: {type(e).__name__}", file=_sys.stderr)
                 # 2026-12-05: FREE corners/cards season averages from football-data.co.uk CSVs (no key).
                 ctx["fd_stats"] = _la.football_data_season_stats(sport)
                 # 2026-12-05: StatsBomb open-data xG for competitions football-data/Understat don't
@@ -1783,6 +1793,11 @@ def run(cfg, notify=True):
                         # teams are from different conferences (best-effort; abstain on miss)
                         elif _m9 in (11, 12) and "cfbd_conference_game" not in g:
                             g["nonconference_early"] = True
+                        # 2026-12-11: conference tournament flag — season.type == 3 indicates
+                        # conference tournament (type 2 = regular, 3 = conference tourney, 4 = NCAA tourney)
+                        _stype = _eev.get("season", {}).get("type")
+                        if _stype == 3:
+                            g["conference_tournament"] = True
                     except Exception as e:
                         import sys as _sys; print(f"WARN swallowed nonconference_early: {type(e).__name__}", file=_sys.stderr)
 
@@ -1989,9 +2004,13 @@ def run(cfg, notify=True):
                         _sl = slice(_idx, (_idx + 3) if _idx is not None else None) if _idx is not None else slice(0, 3)
                         _g3 = gusts[_sl] if gusts else []
                         _p3 = precips[_sl] if precips else []
+                        # Open-Meteo wind direction at kickoff window (degrees)
+                        _wdirs = _omw.get("wind_dir") or []
+                        _wdir = _wdirs[_sl] if _wdirs and _idx is not None else None
+                        _wdir_val = int(round(sum(_wdir) / len(_wdir))) if _wdir else None
                         ev["game"]["weather"] = {
                             "wind_mph": wind_mph,
-                            "wind_dir": fc.get("windDirection"),       # 2026-12-04: degrees, for cross/tailwind
+                            "wind_dir": _wdir_val,        # degrees from Open-Meteo (kickoff window avg)
                             "wind_gust": (fc.get("windGust") or (max(_g3) if _g3 else None)),  # 2026-12-04/05: kickoff-window max
                             "temp": fc.get("temperature"),
                             "condition": fc.get("displayValue"),
@@ -2030,7 +2049,9 @@ def run(cfg, notify=True):
                 if sport == "icehockey_nhl":
                     try:
                         from statscout.fetch import league_apis as _la
+                        from statscout.fetch import nhl_goalies as _ng
                         team_goalies = _la.nhl_team_goalies()
+                        dfo_confirmed = _ng.fetch_nhl_confirmed_goalies()
                         team_strength = _la.nhl_team_strength()  # 1 call/run, 12h cached: gd/cfd/pp/pk per team
                         starters = _la.nhl_today_starters()  # abbr -> probable starter name today (30min cached)
                         gsax_map = _la.moneypuck_goalie_gsax(2026)  # normalized name -> GSAx/game 5v5 (12h cached)
@@ -2050,6 +2071,19 @@ def run(cfg, notify=True):
                                         # confirmed backup/change is the last info edge.
                                         g["goalie_confirmed"] = bool(_st.get("confirmed")) if isinstance(_st, dict) else False
                                         g["backup_spot"] = (starter != g.get("name"))
+                                    # DailyFaceoff override: only upgrade confirmed/confirmed_ts when DFO says Confirmed/Likely
+                                    if abbr in dfo_confirmed:
+                                        dfo = dfo_confirmed[abbr]
+                                        # DFO may have a different starter name than NHL projection
+                                        if dfo.get("confirmed"):
+                                            dfo_name = dfo["name"]
+                                            g["starter_today"] = dfo_name
+                                            g["goalie_confirmed"] = True
+                                            if dfo.get("confirmed_ts") is not None:
+                                                g["goalie_confirmed_ts"] = dfo["confirmed_ts"]  # 2026-12-11: DFO newsCreatedAt provides real confirmation timestamp
+                                            # If DFO starter differs from team leader (season GP leader), stats belong to leader — mark backup
+                                            if dfo_name != g.get("name"):
+                                                g["backup_spot"] = True
                                     # MoneyPuck GSAx for whoever starts: starter_today if known else season leader
                                     gname = _normalize_team(g.get("starter_today") or g.get("name") or "")
                                     if gname in gsax_map:
@@ -2084,6 +2118,28 @@ def run(cfg, notify=True):
                                         _nm = _normalize_team(_gkp.get("name") or "")
                                         if _nm and _nm in _gk:
                                             ev.setdefault("game", {})[f"goalie_{side_key}"] = dict(_gk[_nm], name=_gkp.get("name"))
+                            # Soccer referee lookup via FotMob matchDetails
+                            if _fix and isinstance(_fix, dict) and not _fix.get("_unavailable"):
+                                from statscout.fetch import soccer_referee as _sr
+                                for ev in events:
+                                    _ht, _at = ev.get("home_team", ""), ev.get("away_team", "")
+                                    _mid = next((mid for mid, fx in _fix.items()
+                                                 if isinstance(fx, dict) and
+                                                 {_normalize_team(fx.get("home") or ""), _normalize_team(fx.get("away") or "")} == {_normalize_team(_ht), _normalize_team(_at)}), None)
+                                    if _mid:
+                                        ref_name = _sr.referee_for_fixture(_mid)
+                                        if ref_name:
+                                            ev.setdefault("game", {})["referee"] = ref_name
+                            # Fixture congestion vs team baseline (football-data.co.uk)
+                            _congestion = ctx.get("congestion") or {}
+                            for ev in events:
+                                _ht, _at = ev.get("home_team", ""), ev.get("away_team", "")
+                                _ht_sig = _congestion.get(_ht, {}).get("signal")
+                                _at_sig = _congestion.get(_at, {}).get("signal")
+                                if _ht_sig is not None:
+                                    ev.setdefault("game", {})["congestion_home"] = _ht_sig
+                                if _at_sig is not None:
+                                    ev.setdefault("game", {})["congestion_away"] = _at_sig
                     except Exception as e:
                         import sys as _sys; print(f"WARN soccer GK psxg: {type(e).__name__}", file=_sys.stderr)
             except Exception as e:

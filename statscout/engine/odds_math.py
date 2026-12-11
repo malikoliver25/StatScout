@@ -97,6 +97,37 @@ KEY_NUMBERS = {
     "baseball_mlb": None,  # totals: round/half-run ladder handled separately
 }
 
+# ---------- totals key numbers (per sport) ----------
+# Distinct from KEY_NUMBERS (spread MARGINS): totals cluster on scoring-ladder values.
+# NFL: 51 strongest (1.81x lift vs neighbors, oddsshopper 2026), 37/44/47/41 elevated;
+# margin keys 3/7 never apply to a total. NBA/NCAAB totals ladder ~ every integer is live,
+# so no key set (None) — half-points already avoid pushes. Soccer goals: 2.5/3.5 half-point
+# lines are the standard; O3.0 carries a vig trap (3 is the modal total). NHL goals 5.5/6.5.
+# MLB: round/half-run ladder handled separately (see KEY_NUMBERS comment).
+TOTALS_KEYS = {
+    "americanfootball_nfl": [51, 37, 44, 47, 41],
+    "americanfootball_ncaaf": [45, 41, 48, 51, 38],
+    "basketball_nba": None,
+    "basketball_ncaab": None,
+    "basketball_wnba": None,
+    "icehockey_nhl": None,  # 2026-12-11: 5.5/6.5 are the default posted lines — ~100% of NHL totals match within 0.5, a constant bias not a key signal. Restore only with measured goal-cluster keys.
+    "baseball_mlb": None,
+    "soccer_epl": None,  # 2026-12-11: 2.5/3.5 are the standard lines in every soccer league — default lines, not cluster keys
+    "soccer_spain_la_liga": None,
+    "soccer_germany_bundesliga": None,
+    "soccer_italy_serie_a": None,
+    "soccer_france_ligue_one": None,
+    "soccer_usa_mls": None,
+    "soccer_uefa_champs_league": None,
+    "mma_mixed_martial_arts": None,  # 1.5/2.5 = default round lines, same constant-bias problem
+    "boxing_boxing": None,  # 9.5/10.5 = default round lines
+}
+
+
+def totals_keys_for(sport: str) -> list[float]:
+    """Key TOTAL values per sport (from TOTALS_KEYS). Empty list when the sport has none."""
+    return list(TOTALS_KEYS.get(sport, []) or [])
+
 # ---------- spread/total margin model ----------
 # P(cover) is NOT P(win): the market's spread implied prob is P(margin > point), while the
 # model's model_prob is P(win). Comparing them is a units error that inflates spread edge
