@@ -4070,15 +4070,28 @@ def run(cfg, notify=True):
         # 2026-12-09 (#18): edge-uncertainty haircut — Kelly assumes p known exactly; with p
         # estimated from a thin ledger the optimal fraction is lower. Shrink by the edge's own
         # Wilson se: stake *= edge / (edge + z*se_edge). At edge 0.05, se 0.05 -> ~0.34x.
+        # 2026-12-10 (swarm wave-3 #8): upgrade to the Wilson LOWER bound on the family win rate —
+        # if the CI lower bound is at/below the breakeven implied by the price, the family's edge is
+        # unproven at this n; shrink stake by (lower - be)/(point - be), floored at 0.1 (never 0:
+        # the pick already passed the edge gate, this only sizes it).
         try:
             _e = (p.get("edge") or 0.0)
             if _e > 0:
-                _pfam = db.execute("SELECT COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w FROM picks WHERE market=? AND result IN ('win','loss') AND paper=0", (p.get("market", "h2h"),)).fetchone()
+                _pfam = db.execute("SELECT COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w FROM picks WHERE market=? AND result IN ('win','loss')" + clv_mod.not_paper(db, "picks"), (p.get("market", "h2h"),)).fetchone()
                 if _pfam and _pfam["n"] >= 5:
                     _n = _pfam["n"]; _pw = (_pfam["w"] or 0) / _n
-                    _se = ((_pw * (1 - _pw) / _n) ** 0.5)
-                    if _se > 0:
-                        kelly_stake *= max(0.1, min(1.0, _e / (_e + 1.96 * _se)))
+                    _z = 1.96
+                    _den = 1 + _z * _z / _n
+                    _ctr = (_pw + _z * _z / (2 * _n)) / _den
+                    _hw = _z * ((_pw * (1 - _pw) / _n + _z * _z / (4 * _n * _n)) ** 0.5) / _den
+                    _lo = _ctr - _hw  # Wilson lower bound on family win rate
+                    _be = om.breakeven_pct(entry_price) if entry_price else 0.5
+                    if _lo <= _be:
+                        kelly_stake *= 0.1  # CI spans breakeven -> unproven edge, minimal size
+                    else:
+                        _se = ((_pw * (1 - _pw) / _n) ** 0.5)
+                        if _se > 0:
+                            kelly_stake *= max(0.1, min(1.0, _e / (_e + 1.96 * _se)))
         except Exception as e:
             import sys as _sys; print(f"WARN kelly haircut swallowed: {type(e).__name__}", file=_sys.stderr)
         # 2026-12-09: key-number push adjustment — a spread landing on a key margin (NFL 3/7,

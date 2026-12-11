@@ -29,9 +29,15 @@ BANNED_CLAIMS = [
     "financial security",
     "win every time",
     "never lose",
+    # 2026-12-10 (swarm wave-3 #7): CAP Code s16 bans claims that gambling is LIKELY to win —
+    # not just "guaranteed"-class words. Add implied-win phrasing.
+    "likely to win",
+    "high chance of winning",
+    "almost certain",
+    "near-certain",
 ]
 
-RG_FOOTER = "\n\n⚠️ Gambling involves risk. 18+. Play responsibly."
+RG_FOOTER = "\n\n⚠️ Gambling involves risk. 18+. Play responsibly. Help: 1-800-GAMBLER (US) / GamCare 0808 8020 133 (UK)."  # 2026-12-10: helplines added per LCCP 5.1.10 RG-info proximity
 
 
 def compliance_gate(text: str):

@@ -195,6 +195,17 @@ def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     cand["best_venue"] = best
     cand["best_price"] = venues.get(best) if best else None
     cand["top3_books"] = sorted(venues.items(), key=lambda kv: kv[1], reverse=True)  # all my_books, best first (only ~7 books, stays one line)
+    # 2026-12-10 (swarm wave-3 #1): best-book DISPERSION as a confidence weight — the gap between
+    # the best price and the consensus (median) in implied-prob space is pure execution edge
+    # (Gambeta 34,345 matches: worst->best price moves blind return -4.0% -> -0.6%; prop price
+    # dispersion is widest — 69% of shared props priced differently across books). Larger gap =
+    # softer consensus = more trustworthy that our model sees something the market doesn't.
+    if venues and best is not None:
+        import statistics as _st
+        _med_p = _st.median(venues.values())
+        cand["best_book_dispersion"] = round(abs(om.breakeven_pct(venues[best]) - om.breakeven_pct(_med_p)), 4)
+    else:
+        cand["best_book_dispersion"] = 0.0
     # 2026-12-09 (swarm arb filter): if the best prices across ALL books on both sides of this
     # market sum to < 1 in devigged space, an arb window exists — at least one book is mispriced and
     # any "edge" computed off it is suspect. Flag, don't silently ship. (cand carries the opp side's

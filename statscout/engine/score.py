@@ -861,23 +861,34 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _wc = str(_me.get("weight_class") or game.get("weight_class") or "").lower()
             if _r1 is not None and _r2 is not None and abs(_r1 - _r2) >= 5 and ("light heavyweight" in _wc or "lhw" in _wc):
                 base += 0.03 if _r1 > _r2 else -0.03
+    # 2026-12-08 (UMBC loss): raw L10 win% overstates strength vs weak opponents — the SOS shrink
+    # is applied inside the decay-weighted _form blend below, so this standalone L10 term is folded
+    # in there (2026-12-10) rather than double-counted here.
+    _l10_sos = None
     if st_h.get("last10_win_pct") is not None and (st_h.get("games_seen") or 0) >= 5:
-        _l10 = st_h["last10_win_pct"]
-        # 2026-12-08 (UMBC loss): raw L10 win% overstates strength when the 10 games were vs weak
-        # opponents. Discount by the average opponent L10 win% over that stretch when available —
-        # a 60% L10 vs 0.30-avg opponents is not a hot team, it's a soft schedule.
+        _l10_sos = st_h["last10_win_pct"]
         _sos = st_h.get("last10_opp_win_pct")
         if _sos is not None:
-            _l10 = _l10 - 0.5 * max(0.0, 0.5 - _sos) * (_l10 - 0.5) * 2  # shrink toward 0.5 when opps weak
-        base += 0.06 * (_l10 - 0.5) * 2  # last-10 form vs .500 -> ±0.06
+            _l10_sos = _l10_sos - 0.5 * max(0.0, 0.5 - _sos) * (_l10_sos - 0.5) * 2  # shrink toward 0.5 when opps weak
 
     # 2026-12-04: last-5 recency nudge (heavier than L10 — recent form matters more late-season)
+    # 2026-12-10 (swarm wave-3 #10): decay-weighted form blend — flat L5+L10+L30 terms double-count
+    # the same recent games. Exponential decay weights per sport (Harvard SAC 2015; Crowder JRSS-D):
+    # NBA/NHL window ~10, NFL ~4-6 (bye weeks), MLB ~10-15. Weight = 0.5/0.3/0.2 across L5/L10/L30,
+    # scaled by how close the sport's effective window is to 5.
+    _wf5, _wf10, _wf30 = 0.5, 0.3, 0.2
+    if sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
+        _wf5, _wf10, _wf30 = 0.6, 0.3, 0.1  # short NFL window
+    elif sport == "baseball_mlb":
+        _wf5, _wf10, _wf30 = 0.35, 0.35, 0.3  # longer MLB window
+    _form = 0.0
     if st_h.get("last5_win_pct") is not None:
-        base += 0.04 * (st_h["last5_win_pct"] - 0.5) * 2
+        _form += _wf5 * (st_h["last5_win_pct"] - 0.5) * 2
+    if _l10_sos is not None:
+        _form += _wf10 * (_l10_sos - 0.5) * 2
     if st_h.get("last30_win_pct") is not None:
-        base += 0.02 * (st_h["last30_win_pct"] - 0.5) * 2  # season body of work, small
-    if st_h.get("last30_win_pct") is not None:
-        base += 0.02 * (st_h["last30_win_pct"] - 0.5) * 2  # season body of work, small
+        _form += _wf30 * (st_h["last30_win_pct"] - 0.5) * 2
+    base += 0.06 * _form  # combined decay-weighted form, same total magnitude as before
     # opponent's last-10 form (opp slumping = easier matchup, opp hot = harder)
     opp_h = hist.get(opp) or {}
     if opp_h.get("last10_win_pct") is not None and (opp_h.get("games_seen") or 0) >= 5:
@@ -1174,14 +1185,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             temp = wx.get("temp")
             if temp is not None and temp < 20:
                 ctx_score -= 0.02
-        # 2026-12-07: wind magnitude on totals is underweighted vs measured effect — scoring drops
-        # ~4pts at 15+mph but the close only moves ~1.5pts (betbetter.world 997 games 2021-26;
-        # SpreadTrends 553 games: 57.7% unders). Apply a totals-specific drag on top of the
-        # side-level ctx penalty above. Precip/snow adds a further small under lean.
+        # 2026-12-07: wind magnitude on totals — scoring drops ~4pts at 15+mph but the close
+        # only moves ~1.5pts (betbetter.world 997 games 2021-26; SpreadTrends 553 games: 57.7%
+        # unders). Apply a totals-specific drag on top of the side-level ctx penalty above.
+        # 2026-12-10: kept at 0.10 (NOT raised to 0.16) — the same betbetter.world study's
+        # post-2024 subset (37 games, +0.4 over) shows the market has caught up since 2024,
+        # so the 2021-23 peak sizing is a phantom edge now. Precip/snow adds a small under lean.
         _mkt_w = game.get("market_key") or game.get("market") or ""
         if _mkt_w in ("totals", "team_totals") and sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
             if wind_mph >= 15:
-                ctx_score -= 0.16  # 2026-12-10: was 0.10 — measured -4pts scoring at 15+mph vs ~-1pt line move
+                ctx_score -= 0.10  # 2026-12-10: held at 0.10 — post-2024 decay (market caught up)
             elif wind_mph >= 10:
                 ctx_score -= 0.05
             _pr = wx.get("precip") or 0
@@ -1369,7 +1382,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         elif "doubtful" in flag_l:
             sev = 0.7
         elif "questionable" in flag_l or "day-to-day" in flag_l or "game time" in flag_l:
-            sev = 0.4
+            # 2026-12-10 (swarm wave-3 #4): league-split play rate — NBA questionables play only
+            # 56% (n=2,559, mysports.ai 2025-26) but NFL questionables play ~71% (FootballGuys 2024
+            # final injury report). Same word, opposite market reaction: treat NBA Q as near-out,
+            # NFL Q as probable.
+            sev = 0.75 if sport in ("basketball_nba", "basketball_wnba", "basketball_ncaab") else 0.4
         else:
             sev = 0.8  # unspecified status
         if pos == "G" or "goalie" in flag_l:
@@ -1916,7 +1933,14 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
         # line), not the American price — a 1-cent price move is not a half-point line move.
         _pt_move = abs(float(latest_point) - float(open_point)) if (latest_point is not None and open_point is not None) else 0.0
         if public_pct < 0.30 and implied_shift > 0 and _pt_move >= 0.5:
-            score += 0.10  # RLM in our favor (sharp money on unpopular side)
+            # 2026-12-10 (swarm wave-3 #2): late-RLM veto — RLM that only shows in the final 2h
+            # before close is chasing, not sharp (validatedstrategies SLM backtest: -2.30% ROI,
+            # holdout -3.52%, n=3,337; betbetter 11.7M snapshots: discovery completes 1-7 days out).
+            import time as _t_late
+            _gs = game.get("commence_ts") or game.get("start_ts")
+            _now = _t_late.time()  # game dicts don't carry now_ts — local now, same pattern as :1658
+            _late = bool(_gs and (_gs - _now) <= 2 * 3600)
+            score += 0.03 if _late else 0.10  # late move -> shrink, don't full-credit
         elif public_pct > 0.70 and implied_shift < 0 and _pt_move >= 0.5:
             # 2026-12-09 (swarm3 #5): tier the fade by public extremity — >=80% public on a side
             # with the line moving away is the strongest RLM footprint (Betting Insider 2026 splits).

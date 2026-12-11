@@ -40,7 +40,7 @@ def rolling_clv(db, limit=500, ledger: str = "picks") -> dict:
     different scales, so never blend them into one avg). ledger="prop_picks" reads the prop table."""
     _tbl = "prop_picks" if ledger == "prop_picks" else "picks"
     rows = db.execute(
-        f"SELECT clv_delta, clv_excluded, market FROM {_tbl} WHERE clv_delta IS NOT NULL AND clv_excluded=0" + not_paper(db, _tbl) + " ORDER BY ts DESC LIMIT ?",
+        f"SELECT clv_delta, clv_excluded, market, ts FROM {_tbl} WHERE clv_delta IS NOT NULL AND clv_excluded=0" + not_paper(db, _tbl) + " ORDER BY ts DESC LIMIT ?",
         (limit,),
     ).fetchall()
     if not rows:
@@ -68,7 +68,29 @@ def rolling_clv(db, limit=500, ledger: str = "picks") -> dict:
     _den = 1 + _z * _z / n
     _ctr = (_p + _z * _z / (2 * n)) / _den
     _hw = _z * ((_p * (1 - _p) / n + _z * _z / (4 * n * n)) ** 0.5) / _den
-    return {"n": n, "clv_pct": _p, "clv_ci": [_ctr - _hw, _ctr + _hw], "avg_delta": mean, "volatility": var ** 0.5, "n_excluded": n_excluded, "by_market": per_market}
+    # 2026-12-10 (swarm wave-3 #3): bucket CLV by hours-to-close, not raw age — line discovery
+    # completes 1-7 days out (betbetter 11.7M snapshots), so CLV captured close to kickoff is the
+    # stronger signal. picks carries pinnacle_close_ts (the close capture time); bucket on
+    # (close_ts - ts) = how far before close we entered. Falls back to row age when close_ts is NULL.
+    _by_age = {"same_day": {"n": 0, "beat": 0}, ">24h": {"n": 0, "beat": 0}}
+    import time as _t
+    _now = _t.time()
+    _cols = {r[1] for r in db.execute(f"PRAGMA table_info({_tbl})").fetchall()}
+    _has_close = "pinnacle_close_ts" in _cols
+    rows2 = db.execute(
+        f"SELECT clv_delta, ts{', pinnacle_close_ts' if _has_close else ''} FROM {_tbl} WHERE clv_delta IS NOT NULL AND clv_excluded=0" + not_paper(db, _tbl) + " ORDER BY ts DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    for _r in rows2:
+        if _r["ts"] is None:
+            continue
+        _cts = float(_r["pinnacle_close_ts"]) if (_has_close and _r["pinnacle_close_ts"]) else _now
+        _hrs_to_close = (_cts - float(_r["ts"])) / 3600.0
+        _b = "same_day" if _hrs_to_close < 24 else ">24h"
+        _by_age[_b]["n"] += 1
+        if _r["clv_delta"] > 0:
+            _by_age[_b]["beat"] += 1
+    return {"n": n, "clv_pct": _p, "clv_ci": [_ctr - _hw, _ctr + _hw], "avg_delta": mean, "volatility": var ** 0.5, "n_excluded": n_excluded, "by_market": per_market, "by_age_bucket": _by_age}
 
 
 def per_sport_clv(db) -> dict:

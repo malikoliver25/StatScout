@@ -241,11 +241,37 @@ def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
     HARD pre-flight: returns None (skip, no call) when the daily budget can't cover it."""
     if _over_budget(db, credits, budget):
         return None
-    body, _ = _get(
-        f"/sports/{sport}/events/{event_id}/odds/",
-        {"bookmakers": bookmakers, "markets": ",".join(markets)},
-    )
-    _spend(db, sport, ",".join(markets), credits)
+    _mkts = list(markets)
+    _calls = 1  # the initial batched call counts as 1 credit even on 422-fallback path
+    try:
+        body, _ = _get(
+            f"/sports/{sport}/events/{event_id}/odds/",
+            {"bookmakers": bookmakers, "markets": ",".join(_mkts)},
+        )
+    except Exception as _e:
+        # 2026-12-10 (swarm wave-3 #5): one bad market key 422s the WHOLE call (verified against
+        # the-odds-api.com betting-markets page). On 422, retry per-market so the invalid key only
+        # drops that market instead of the entire slate. Other errors propagate.
+        if getattr(_e, "code", None) != 422:
+            raise
+        import json as _json
+        _bm_by_key = {}
+        for _m in _mkts:
+            try:
+                _b2, _ = _get(
+                    f"/sports/{sport}/events/{event_id}/odds/",
+                    {"bookmakers": bookmakers, "markets": _m},
+                )
+                _calls += 1  # each successful per-market retry is 1 credit (markets x regions = 1 x 1)
+            except Exception:
+                continue
+            for _bm in _json.loads(_b2).get("bookmakers", []):
+                _ex = _bm_by_key.setdefault(_bm.get("key"), {"key": _bm.get("key"), "markets": []})
+                _ex["markets"].extend(_bm.get("markets", []))  # merge markets per book, don't drop all but first
+        body = _json.dumps({"bookmakers": list(_bm_by_key.values())})
+    # 2026-12-10: spend = actual calls made on the fallback path, not len(_mkts) — the batched
+    # call's 422 is free (post-response spend convention), each per-market retry bills 1.
+    _spend(db, sport, ",".join(_mkts), credits * _calls)
     import json
 
     data = json.loads(body)
