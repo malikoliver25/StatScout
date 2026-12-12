@@ -476,7 +476,7 @@ class GameFeatureComputer:
             logger.warning(f"Odds query failed for game features: {e}")
         
         try:
-            params = game_ids + [as_of.date().isoformat()]
+            params = venue_ids + [as_of.date().isoformat()]
             rows = self.db.execute(weather_query, params).fetchall()
             for row in rows:
                 vid = row['venue_id']
@@ -487,9 +487,9 @@ class GameFeatureComputer:
                 game_data[vid]['weather'].append(dict(row))
         except Exception as e:
             logger.warning(f"Weather query failed for game features: {e}")
-        
+
         try:
-            params = game_ids + [as_of.date().isoformat()]
+            params = teams + [as_of.date().isoformat()]
             rows = self.db.execute(injury_query, params).fetchall()
             for row in rows:
                 team = row['team']
@@ -500,9 +500,20 @@ class GameFeatureComputer:
                 game_data[team]['injuries'].append(dict(row))
         except Exception as e:
             logger.warning(f"Injuries query failed for game features: {e}")
-        
+
         # Compute features for each game
         for gid in game_ids:
+            # Extract venue_id and teams from game_id (format: "TEAM1 vs TEAM2")
+            gid_parts = gid.split(' vs ')
+            venue_id = gid_parts[0].strip() if ' vs ' in gid else None
+            teams = [t.strip() for t in gid.split(' vs ')] if ' vs ' in gid else []
+            
+            # Aggregate weather and injuries for this game
+            weather = game_data.get(venue_id, {}).get('weather', []) if venue_id else []
+            injuries = []
+            for team in teams:
+                injuries.extend(game_data.get(team, {}).get('injuries', []))
+            
             data = game_data.get(gid, {})
             features = {}
             
@@ -530,35 +541,29 @@ class GameFeatureComputer:
                     ap = away_odds[0]['price'] if away_odds else -110
                     features[fname] = abs(hp - ap) / 100.0
                 elif fname == 'wind_adjustment':
-                    weather = data.get('weather', [])
                     if weather:
                         wind = weather[0].get('wind_mph', 0)
                         features[fname] = -0.04 if wind >= 15 else 0.0
                     else:
                         features[fname] = 0.0
                 elif fname == 'indoor':
-                    weather = data.get('weather', [])
                     if weather:
                         features[fname] = 1.0 if weather[0].get('is_dome', 0) else 0.0
                     else:
                         features[fname] = 0.0
                 elif fname == 'precipitation':
-                    weather = data.get('weather', [])
                     if weather:
                         features[fname] = weather[0].get('precipitation_prob', 0.0)
                     else:
                         features[fname] = 0.0
                 elif fname == 'temperature':
-                    weather = data.get('weather', [])
                     if weather:
                         features[fname] = weather[0].get('temperature_f', 70.0)
                     else:
                         features[fname] = 70.0
                 elif fname == 'injury_count':
-                    injuries = data.get('injuries', [])
                     features[fname] = len(injuries)
                 elif fname == 'key_injury':
-                    injuries = data.get('injuries', [])
                     features[fname] = 1.0 if any(i.get('confidence', 0) > 0.7 for i in injuries) else 0.0
                 elif fname == 'commence_time_hours':
                     if odds_list:
