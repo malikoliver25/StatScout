@@ -13,7 +13,7 @@ import yaml
 from . import db as dbmod
 from .fetch import odds as odds_api
 from .fetch import espn, context
-from .engine import score, picks as picks_mod, clv as clv_mod, validate, calibrate, glicko2
+from .engine import score, picks as picks_mod, clv as clv_mod, validate, calibrate, glicko2, game_results
 from .engine import odds_math as om
 from .notify import telegram
 from . import llm
@@ -3242,9 +3242,8 @@ def run(cfg, notify=True):
     if prop_grading["graded"]:
         failures.append(f"prop grading: {prop_grading['graded']} graded, {prop_grading['skipped']} skipped, {prop_grading['errors']} errors")
 
-    # Update Glicko2 ratings from newly graded games
-    glicko2.update_ratings_from_picks(db)
-
+    # Update Glicko2 ratings from full game results (unbiased)
+    game_results.update_glicko2_from_game_results(db)
     for c in cands:
         prices = {}
         snap = dbmod.latest_snapshot(db, c["event_id"], c.get("market", "h2h"), c["side"])
