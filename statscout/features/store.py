@@ -26,8 +26,27 @@ import pandas as pd
 import numpy as np
 from contextlib import asynccontextmanager
 
+# Optional: featuretools for automated feature synthesis
+try:
+    import featuretools as ft
+    FEATURETOOLS_AVAILABLE = True
+except ImportError:
+    FEATURETOOLS_AVAILABLE = False
+    ft = None
+
+# Optional: tsfresh for time-series feature extraction
+try:
+    from tsfresh import extract_features
+    from tsfresh.feature_extraction import ComprehensiveFCParameters
+    TSFRESH_AVAILABLE = True
+except ImportError:
+    TSFRESH_AVAILABLE = False
+    extract_features = None
+    ComprehensiveFCParameters = None
+
 import logging
 logger = logging.getLogger(__name__)
+
 
 
 @dataclass
@@ -842,9 +861,225 @@ class FeatureStore:
     @property
     def market_computer(self):
         return self._market_computer
+    
+    # --- Optional: featuretools integration ---
+    
+    def build_entityset_from_odds(self, as_of: datetime, lookback_days: int = 30) -> Any:
+        """
+        Build a featuretools EntitySet from odds_snapshots for automated feature synthesis.
+        Returns EntitySet with entities: events, books, markets, outcomes.
+        """
+        if not FEATURETOOLS_AVAILABLE:
+            raise RuntimeError("featuretools not installed. Install with: pip install featuretools")
+        
+        as_of_ts = as_of.timestamp()
+        lookback_ts = as_of_ts - (lookback_days * 86400)
+        
+        query = """
+            SELECT event_id, sport, book, market, outcome, price, point, ts
+            FROM odds_snapshots
+            WHERE ts BETWEEN ? AND ?
+            ORDER BY ts
+        """
+        
+        df = pd.read_sql_query(query, self.db, params=(lookback_ts, as_of_ts))
+        
+        if df.empty:
+            logger.warning("No odds data found for entityset")
+            return None
+        
+        # Create entityset
+        es = ft.EntitySet(id="odds_data")
+        
+        # Add events entity
+        events_df = df[['event_id', 'sport']].drop_duplicates().reset_index(drop=True)
+        es = es.add_dataframe(
+            dataframe_name="events",
+            dataframe=events_df,
+            index="event_id"
+        )
+        
+        # Add books entity
+        books_df = df[['book']].drop_duplicates().reset_index(drop=True)
+        books_df['book_id'] = range(len(books_df))
+        es = es.add_dataframe(
+            dataframe_name="books",
+            dataframe=books_df,
+            index="book_id"
+        )
+        
+        # Add markets entity
+        markets_df = df[['market']].drop_duplicates().reset_index(drop=True)
+        markets_df['market_id'] = range(len(markets_df))
+        es = es.add_dataframe(
+            dataframe_name="markets",
+            dataframe=markets_df,
+            index="market_id"
+        )
+        
+        # Add observations (odds snapshots) as the main transactional dataframe
+        obs_df = df.copy()
+        obs_df = obs_df.merge(books_df[['book', 'book_id']], on='book')
+        obs_df = obs_df.merge(markets_df[['market', 'market_id']], on='market')
+        obs_df['observation_id'] = range(len(obs_df))
+        es = es.add_dataframe(
+            dataframe_name="observations",
+            dataframe=obs_df,
+            index="observation_id",
+            time_index="ts",
+            logical_types={
+                "price": ft.variable_types.Numeric,
+                "point": ft.variable_types.Numeric,
+            }
+        )
+        
+        # Add relationships
+        es = es.add_relationship("events", "event_id", "observations", "event_id")
+        es = es.add_relationship("books", "book_id", "observations", "book_id")
+        es = es.add_relationship("markets", "market_id", "observations", "market_id")
+        
+        return es
+    
+    def synthesize_features(
+        self,
+        entityset: Any,
+        target_entity: str = "events",
+        max_depth: int = 2,
+        n_jobs: int = 1,
+    ) -> pd.DataFrame:
+        """
+        Run featuretools DFS to synthesize features.
+        Returns feature matrix for target_entity.
+        """
+        if not FEATURETOOLS_AVAILABLE:
+            raise RuntimeError("featuretools not installed")
+        
+        feature_matrix, feature_defs = ft.dfs(
+            entityset=entityset,
+            target_dataframe_name=target_entity,
+            max_depth=max_depth,
+            n_jobs=n_jobs,
+            verbose=True,
+        )
+        
+        logger.info(f"Synthesized {len(feature_defs)} features for {target_entity}")
+        return feature_matrix
+    
+    def extract_tsfresh_features(
+        self,
+        as_of: datetime,
+        lookback_days: int = 30,
+        entity_col: str = "event_id",
+        time_col: str = "ts",
+        value_col: str = "price",
+        n_jobs: int = 1,
+    ) -> pd.DataFrame:
+        """
+        Extract tsfresh time-series features from odds_snapshots.
+        Returns feature matrix with 794+ features per entity.
+        """
+        if not TSFRESH_AVAILABLE:
+            raise RuntimeError("tsfresh not installed. Install with: pip install tsfresh")
+        
+        as_of_ts = as_of.timestamp()
+        lookback_ts = as_of_ts - (lookback_days * 86400)
+        
+        query = f"""
+            SELECT {entity_col}, {time_col}, {value_col}
+            FROM odds_snapshots
+            WHERE {time_col} BETWEEN ? AND ?
+            ORDER BY {entity_col}, {time_col}
+        """
+        
+        df = pd.read_sql_query(query, self.db, params=(lookback_ts, as_of_ts))
+        
+        if df.empty:
+            logger.warning("No odds data found for tsfresh")
+            return pd.DataFrame()
+        
+        # tsfresh requires specific column names
+        df = df.rename(columns={entity_col: 'id', time_col: 'time', value_col: 'value'})
+        
+        # Extract features
+        feature_matrix = extract_features(
+            df,
+            column_id='id',
+            column_sort='time',
+            default_fc_parameters=ComprehensiveFCParameters(),
+            n_jobs=n_jobs,
+            disable_progressbar=True,
+        )
+        
+        logger.info(f"Extracted {feature_matrix.shape[1]} tsfresh features for {feature_matrix.shape[0]} entities")
+        return feature_matrix
+    
+    async def get_enhanced_features(
+        self,
+        entity_type: str,
+        entity_ids: List[str],
+        feature_names: List[str],
+        as_of: Optional[datetime] = None,
+        use_cache: bool = True,
+        use_featuretools: bool = False,
+        use_tsfresh: bool = False,
+        featuretools_config: Optional[Dict] = None,
+        tsfresh_config: Optional[Dict] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """
+        Enhanced feature retrieval with optional featuretools/tsfresh augmentation.
+        """
+        as_of = as_of or datetime.utcnow()
+        
+        # Get base features
+        base_features = await self.get_features(entity_type, entity_ids, feature_names, as_of, use_cache)
+        
+        if not use_featuretools and not use_tsfresh:
+            return base_features
+        
+        # Augment with synthesized features
+        if use_featuretools and FEATURETOOLS_AVAILABLE:
+            try:
+                config = featuretools_config or {}
+                lookback_days = config.get('lookback_days', 30)
+                target_entity = config.get('target_entity', 'events')
+                max_depth = config.get('max_depth', 2)
+                
+                es = self.build_entityset_from_odds(as_of, lookback_days)
+                if es:
+                    feature_matrix = self.synthesize_features(es, target_entity, max_depth)
+                    
+                    # Merge with base features
+                    for eid in entity_ids:
+                        if eid in feature_matrix.index:
+                            for col in feature_matrix.columns:
+                                if col not in base_features.get(eid, {}):
+                                    if eid not in base_features:
+                                        base_features[eid] = {}
+                                    base_features[eid][col] = feature_matrix.loc[eid, col]
+            except Exception as e:
+                logger.warning(f"Featuretools augmentation failed: {e}")
+        
+        if use_tsfresh and TSFRESH_AVAILABLE:
+            try:
+                config = tsfresh_config or {}
+                lookback_days = config.get('lookback_days', 30)
+                entity_col = config.get('entity_col', 'event_id')
+                
+                feature_matrix = self.extract_tsfresh_features(as_of, lookback_days, entity_col)
+                
+                # Merge with base features
+                for eid in entity_ids:
+                    if eid in feature_matrix.index:
+                        for col in feature_matrix.columns:
+                            if col not in base_features.get(eid, {}):
+                                if eid not in base_features:
+                                    base_features[eid] = {}
+                                base_features[eid][col] = feature_matrix.loc[eid, col]
+            except Exception as e:
+                logger.warning(f"Tsfresh augmentation failed: {e}")
+        
+        return base_features
 
-
-# Global feature store instance
 _feature_store: Optional['FeatureStore'] = None
 
 

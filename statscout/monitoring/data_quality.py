@@ -13,11 +13,26 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any, Set
 from collections import defaultdict
 from enum import Enum
-import numpy as np
 from scipy import stats
+import numpy as np
+
+# Optional: evidently for data drift detection
+try:
+    from evidently.report import Report
+    from evidently.metric_preset import DataDriftPreset, DataQualityPreset, TargetDriftPreset
+    from evidently.metrics import ColumnDriftMetric, DatasetDriftMetric, DatasetMissingValuesMetric
+    EVIDENTLY_AVAILABLE = True
+except ImportError:
+    EVIDENTLY_AVAILABLE = False
+    Report = None
+    DataDriftPreset = None
+    DataQualityPreset = None
+    TargetDriftPreset = None
+    ColumnDriftMetric = None
+    DatasetDriftMetric = None
+    DatasetMissingValuesMetric = None
 
 from .. import db as dbmod
-from ..fetch import odds as odds_api
 from ..fetch import async_client as async_fetch
 
 logger = logging.getLogger(__name__)
