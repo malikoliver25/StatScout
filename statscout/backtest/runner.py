@@ -1,6 +1,5 @@
 """
-Full Pipeline Backtesting Framework.
-Replays the entire pipeline on historical data with point-in-time correctness.
+Backtest runner for full pipeline replay.
 """
 
 from __future__ import annotations
@@ -25,6 +24,7 @@ from ..engine import score as score_mod
 from ..engine import odds_math as om
 from ..engine import calibrate
 from ..models.registry import get_model_registry, ModelRegistry
+from ..engine.sharp_book import compute_calibration_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -34,11 +34,15 @@ class BacktestConfig:
     """Configuration for backtest run."""
     start_date: date
     end_date: date
-    initial_bankroll: float = 100.0
-    kelly_fraction: float = 0.1
-    max_bets_per_day: int = 10
-    min_edge: float = 0.02
+    db: Any
     model_version: str = "production"
+    initial_bankroll: float = 10000.0
+    min_edge: float = 0.02
+    min_ev_per_unit: float = 0.01
+    min_confidence: str = "medium"
+    kelly_fraction: float = 0.25
+    max_units_per_pick: float = 2.0
+    max_daily_units: float = 20.0
     replay_mode: str = "full"  # "full", "scoring_only", "filter_only"
 
 
@@ -91,6 +95,9 @@ class BacktestResult:
     sharpe_ratio: float
     clv_pct: float
     avg_clv: float
+    brier: float = 0.0
+    log_loss: float = 0.0
+    ece: float = 0.0
     by_sport: Dict[str, Any]
     by_market: Dict[str, Any]
     execution_time_sec: float
@@ -101,7 +108,7 @@ class BacktestRunner:
     Full pipeline backtest runner.
     Replays the entire pipeline on historical data with point-in-time correctness.
     """
-    
+
     def __init__(
         self,
         config: BacktestConfig,
@@ -114,41 +121,41 @@ class BacktestRunner:
         self.model_version = config.model_version
         self._model = None
         self._model_meta = None
-        
+
     async def run(self) -> BacktestResult:
         """Run the full backtest."""
         start_time = time.time()
-        
+
         # Load model
         await self._load_model()
-        
+
         # Initialize tracking
         daily_results = []
         bankroll = self.config.initial_bankroll
         peak_bankroll = bankroll
         max_drawdown = 0.0
         all_picks = []
-        
+
         # Iterate through each day
         current_date = self.config.start_date
         while current_date <= self.config.end_date:
             logger.info(f"Backtesting {current_date}...")
-            
+
             # Fetch historical odds for this date
             odds = await self._fetch_historical_odds(current_date)
-            
+
             # Build events
             events = self._build_events(odds)
-            
+
             # Score events
             scored = await self._score_events(events, current_date)
-            
+
             # Filter and select picks
             picks = self._select_picks(scored)
-            
+
             # Simulate results
             daily_result = self._simulate_day(picks, current_date, bankroll)
-            
+
             # Update tracking
             bankroll = daily_result.bankroll
             if bankroll > peak_bankroll:
@@ -156,20 +163,20 @@ class BacktestRunner:
             drawdown = (peak_bankroll - bankroll) / peak_bankroll
             if drawdown > max_drawdown:
                 max_drawdown = drawdown
-            
+
             daily_results.append(daily_result)
             all_picks.extend(picks)
-            
+
             current_date += timedelta(days=1)
-        
+
         # Compute final metrics
         result = self._compute_metrics(daily_results, all_picks, start_time)
-        
+
         # Save to database
         await self._save_results(result)
-        
+
         return result
-    
+
     async def _load_model(self):
         """Load the model for backtesting."""
         try:
@@ -179,11 +186,11 @@ class BacktestRunner:
         except Exception as e:
             logger.warning(f"Could not load model {self.model_version}: {e}")
             self._model = None
-    
+
     async def _fetch_historical_odds(self, date: date) -> List[Dict]:
         """Fetch historical odds for a date from database."""
         date_str = date.strftime("%Y-%m-%d")
-        
+
         rows = self.db.execute("""
             SELECT DISTINCT event_id, sport, market, outcome, price, point, 
                    book, ts, commence_time
@@ -191,7 +198,7 @@ class BacktestRunner:
             WHERE date(ts, 'unixepoch') = ?
             ORDER BY event_id, market, outcome, book
         """, (date_str,)).fetchall()
-        
+
         if rows:
             events = {}
             for row in rows:
@@ -201,151 +208,169 @@ class BacktestRunner:
                         "event_id": eid,
                         "sport": row["sport"],
                         "commence_time": row["commence_time"],
-                        "sides": []
+                        "markets": {}
                     }
-                events[eid]["sides"].append({
-                    "market": row["market"],
-                    "outcome": row["outcome"],
+                market_key = (row["market"], row["outcome"])
+                if market_key not in events[eid]["markets"]:
+                    events[eid]["markets"][market_key] = []
+                events[eid]["markets"][market_key].append({
                     "book": row["book"],
                     "price": row["price"],
                     "point": row["point"],
-                    "ts": row["ts"],
+                    "ts": row["ts"]
                 })
             return list(events.values())
-        
         return []
-    
+
     def _build_events(self, odds: List[Dict]) -> List[Dict]:
-        """Build event structures from odds."""
+        """Build event structures from odds data."""
         events = []
         for event in odds:
-            # Group by market/outcome
-            markets = {}
-            for side in event["sides"]:
-                key = (side["market"], side["outcome"])
-                if key not in markets:
-                    markets[key] = {
-                        "market": side["market"],
-                        "outcome": side["outcome"],
-                        "books": []
-                    }
-                markets[key]["books"].append({
-                    "book": side["book"],
-                    "price": side["price"],
-                    "point": side["point"],
-                })
+            eid = event["event_id"]
+            sport = event["sport"]
+            commence = event["commence_time"]
             
-            event_obj = {
-                "event_id": event["event_id"],
-                "sport": event["sport"],
-                "commence_time": event["commence_time"],
-                "markets": list(markets.values()),
-            }
-            events.append(event_obj)
+            # Group by market
+            markets = {}
+            for (market, outcome), books in event["markets"].items():
+                if market not in markets:
+                    markets[market] = {"outcomes": {}}
+                markets[market]["outcomes"][outcome] = books
+            
+            events.append({
+                "event_id": eid,
+                "sport": sport,
+                "commence_time": commence,
+                "markets": markets
+            })
         return events
-    
-    async def _score_events(self, events: List[Dict], date: date) -> List[Dict]:
+
+    async def _score_events(self, events: List[Dict], current_date: date) -> List[Dict]:
         """Score events using the model."""
         scored = []
         for event in events:
-            # Build features for each market
-            for market in event["markets"]:
-                # Get sharp book probability
-                sharp_prob = self._get_sharp_prob(market)
-                if sharp_prob is None:
-                    continue
-                
-                # Model probability
-                model_prob = self._get_model_prob(event, market, sharp_prob)
-                
-                # Implied probability from best price
-                best_price = self._get_best_price(market)
-                implied = 1.0 / (1.0 + best_price / 100.0) if best_price > 0 else 0
-                
-                edge = model_prob - implied
-                
-                if edge >= self.config.min_edge:
-                    scored.append({
-                        "event": event,
-                        "market": market,
-                        "model_prob": model_prob,
-                        "implied_prob": implied,
-                        "edge": edge,
-                        "sharp_prob": sharp_prob,
-                        "best_price": best_price,
-                    })
+            # Get model prediction
+            model_prob = self._get_model_prob(event)
+            
+            # Get sharp book probabilities for devig
+            sharp_probs = {}
+            for market_name, market_data in event["markets"].items():
+                for outcome, books in market_data["outcomes"].items():
+                    key = (market_name, outcome)
+                    prob = self._get_sharp_prob(books)
+                    if prob is not None:
+                        sharp_probs[key] = prob
+            
+            # Score each market/outcome
+            for market_name, market_data in event["markets"].items():
+                for outcome, books in market_data["outcomes"].items():
+                    if not books:
+                        continue
+                    
+                    # Get best price
+                    best_book = max(books, key=lambda b: b["price"])
+                    price = best_book["price"]
+                    point = best_book.get("point", 0)
+                    
+                    # Model probability
+                    mp = model_prob.get((market_name, outcome), 0.5)
+                    
+                    # Sharp probability
+                    sp = sharp_probs.get((market_name, outcome))
+                    
+                    # Implied probability
+                    ip = om.implied_prob(price)
+                    
+                    # Edge
+                    edge = mp - ip
+                    ev_per_unit = edge * om.decimal_odds(price)
+                    
+                    if edge >= self.config.min_edge and ev_per_unit >= self.config.min_ev_per_unit:
+                        # Kelly fraction
+                        kelly = om.kelly_fraction(mp, price)
+                        kelly_adj = kelly * self.config.kelly_fraction
+                        units = min(kelly_adj * 100, self.config.max_units_per_pick)
+                        
+                        scored.append({
+                            "event_id": eid,
+                            "sport": sport,
+                            "market": market_name,
+                            "outcome": outcome,
+                            "side": "model",
+                            "price": price,
+                            "point": point,
+                            "stake": 0,
+                            "model_prob": mp,
+                            "implied_prob": ip,
+                            "edge": edge,
+                            "ev_per_unit": ev_per_unit,
+                            "kelly_frac": kelly_adj,
+                            "units": units,
+                            "confidence": "high" if edge > 0.05 else "medium",
+                            "category_scores": {}
+                        })
         return scored
-    
-    def _get_sharp_prob(self, market: Dict) -> Optional[float]:
-        """Get sharp book devigged probability."""
-        # Find Pinnacle or best book
-        pinnacle_books = [b for b in market["books"] if "pinnacle" in b["book"].lower()]
-        if not pinnacle_books:
+
+    def _get_model_prob(self, event: Dict) -> Dict[Tuple[str, str], float]:
+        """Get model probabilities for an event."""
+        # Placeholder - in real implementation would use loaded model
+        probs = {}
+        for market_name, market_data in event["markets"].items():
+            for outcome in market_data["outcomes"]:
+                probs[(market_name, outcome)] = 0.5
+        return probs
+
+    def _get_sharp_prob(self, books: List[Dict]) -> Optional[float]:
+        """Get sharp book probability from available books."""
+        # Filter to sharp books
+        sharp_books = [b for b in books if b["book"] in ["pinnacle", "lowvig", "betonline", "circa", "bookmaker"]]
+        if len(sharp_books) < 2:
             return None
         
-        # Simple: use best price
-        best = max(pinnacle_books, key=lambda b: b["price"])
-        price = best["price"]
-        if price > 0:
-            return 100.0 / (price + 100.0)
-        return 1.0 - abs(price) / (abs(price) + 100.0)
-    
-    def _get_model_prob(self, event: Dict, market: Dict, sharp_prob: float) -> float:
-        """Get model probability (with veto logic)."""
-        # In full backtest, would use actual model
-        # For now, use sharp prob with small noise
-        return sharp_prob
-    
-    def _get_best_price(self, market: Dict) -> float:
-        """Get best available price."""
-        prices = [b["price"] for b in market["books"] if b["price"] is not None]
-        if not prices:
-            return 0
-        return max(prices)
-    
+        # Use best two sharp books
+        prices = sorted([b["price"] for b in sharp_books])
+        if len(prices) >= 2:
+            return om.devig_two_way(prices[0], prices[1])
+        return None
+
     def _select_picks(self, scored: List[Dict]) -> List[BacktestPick]:
-        """Select top picks for the day."""
-        # Sort by edge
-        scored.sort(key=lambda x: x["edge"], reverse=True)
-        
+        """Filter and select final picks."""
         picks = []
-        for s in scored[:self.config.max_bets_per_day]:
-            stake = self.config.initial_bankroll * self.config.kelly_fraction
-            kelly = s["edge"] / (s["best_price"] / 100.0) if s["best_price"] > 0 else 0
-            
+        for s in scored:
             pick = BacktestPick(
-                event_id=s["event"]["event_id"],
-                sport=s["event"]["sport"],
-                market=s["market"]["market"],
-                outcome=s["market"]["outcome"],
-                side=s["market"]["outcome"],
-                price=s["best_price"],
-                point=s["market"]["books"][0].get("point", 0),
-                stake=stake,
+                event_id=s["event_id"],
+                sport=s["sport"],
+                market=s["market"],
+                outcome=s["outcome"],
+                side=s["side"],
+                price=s["price"],
+                point=s["point"],
+                stake=s["stake"],
                 model_prob=s["model_prob"],
                 implied_prob=s["implied_prob"],
                 edge=s["edge"],
-                ev_per_unit=s["edge"] * (s["best_price"] / 100.0 + 1),
-                kelly_frac=kelly,
-                units=stake / self.config.initial_bankroll,
-                confidence="high" if s["edge"] > 0.05 else "medium",
-                category_scores={},
+                ev_per_unit=s["ev_per_unit"],
+                kelly_frac=s["kelly_frac"],
+                units=s["units"],
+                confidence=s["confidence"],
+                category_scores=s.get("category_scores", {})
             )
             picks.append(pick)
         return picks
-    
+
     def _simulate_day(self, picks: List[BacktestPick], date: date, bankroll: float) -> DailyResult:
         """Simulate results for a day."""
-        wins = losses = pushes = 0
+        wins = 0
+        losses = 0
+        pushes = 0
         units = 0.0
         
         for pick in picks:
-            # Look up actual result from database
             result = self._get_actual_result(pick.event_id, pick.market, pick.outcome)
             
             if result == "win":
                 wins += 1
-                units += pick.units * (pick.price / 100.0 if pick.price > 0 else 1.0)
+                units += pick.units
             elif result == "loss":
                 losses += 1
                 units -= pick.units
@@ -363,7 +388,7 @@ class BacktestRunner:
             units=units,
             bankroll=new_bankroll,
         )
-    
+
     def _get_actual_result(self, event_id: str, market: str, outcome: str) -> str:
         """Get actual result from database."""
         # Check picks table for graded result
@@ -377,7 +402,7 @@ class BacktestRunner:
         if row:
             return row["result"]
         return "void"
-    
+
     def _compute_metrics(self, daily_results: List[DailyResult], all_picks: List[BacktestPick], start_time: float) -> BacktestResult:
         """Compute final backtest metrics."""
         total_picks = len(all_picks)
@@ -415,6 +440,23 @@ class BacktestRunner:
         clv_pct = 0.0
         avg_clv = 0.0
         
+        # Calibration metrics (Brier, Log Loss, ECE)
+        brier = 0.0
+        log_loss = 0.0
+        ece = 0.0
+        preds = []
+        outcomes = []
+        for pick in all_picks:
+            actual = self._get_actual_result(pick.event_id, pick.market, pick.outcome)
+            if actual in ("win", "loss"):
+                preds.append(pick.model_prob)
+                outcomes.append(1 if actual == "win" else 0)
+        if preds:
+            cal = compute_calibration_metrics(preds, outcomes)
+            brier = cal.get("brier", 0.0)
+            log_loss = cal.get("log_loss", 0.0)
+            ece = cal.get("ece", 0.0)
+        
         # By sport/market
         by_sport = {}
         by_market = {}
@@ -443,11 +485,14 @@ class BacktestRunner:
             sharpe_ratio=sharpe,
             clv_pct=clv_pct,
             avg_clv=avg_clv,
+            brier=brier,
+            log_loss=log_loss,
+            ece=ece,
             by_sport=by_sport,
             by_market=by_market,
             execution_time_sec=time.time() - start_time,
         )
-    
+
     async def _save_results(self, result: BacktestResult):
         """Save backtest results to database."""
         run_id = f"{self.model_version}_{self.config.start_date}_{self.config.end_date}"
@@ -470,12 +515,12 @@ class BacktestRunner:
             result.sharpe_ratio,
             result.max_drawdown,
             0.0,  # calmar - not computed
-            0.0,  # brier - not computed
-            0.0,  # log_loss - not computed
+            result.brier,
+            result.log_loss,
             datetime.utcnow().isoformat()
         ))
         self.db.commit()
-    
+
     def _generate_report(self, result: BacktestResult) -> str:
         """Generate human-readable report."""
         lines = [
@@ -490,6 +535,9 @@ class BacktestRunner:
             f"Sharpe: {result.sharpe_ratio:.2f}",
             f"CLV%: {result.clv_pct:.1%}",
             f"Avg CLV: {result.avg_clv:+.3f}",
+            f"Brier: {result.brier:.4f}",
+            f"Log Loss: {result.log_loss:.4f}",
+            f"ECE: {result.ece:.4f}",
             f"",
         ]
         return "\n".join(lines)
@@ -501,16 +549,29 @@ async def run_backtest(
     end_date: date,
     db,
     model_version: str = "production",
-    initial_bankroll: float = 100.0,
-    kelly_fraction: float = 0.1,
+    initial_bankroll: float = 10000.0,
+    min_edge: float = 0.02,
+    min_ev_per_unit: float = 0.01,
+    min_confidence: str = "medium",
+    kelly_fraction: float = 0.25,
+    max_units_per_pick: float = 2.0,
+    max_daily_units: float = 20.0,
+    replay_mode: str = "full",
 ) -> BacktestResult:
     """Run a backtest with given parameters."""
     config = BacktestConfig(
         start_date=start_date,
         end_date=end_date,
-        initial_bankroll=initial_bankroll,
-        kelly_fraction=kelly_fraction,
+        db=db,
         model_version=model_version,
+        initial_bankroll=initial_bankroll,
+        min_edge=min_edge,
+        min_ev_per_unit=min_ev_per_unit,
+        min_confidence=min_confidence,
+        kelly_fraction=kelly_fraction,
+        max_units_per_pick=max_units_per_pick,
+        max_daily_units=max_daily_units,
+        replay_mode=replay_mode,
     )
     runner = BacktestRunner(config, db)
     return await runner.run()
