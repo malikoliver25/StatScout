@@ -21,7 +21,8 @@ pytest-asyncio>=1.5
 # lancedb==0.42.1
 # sentence-transformers==6.3.0
 # High-value free integrations (uncomment to enable; manual install with constraints):
-# nfl-data-py==0.3.3          # Official nflverse play-by-play, NGSC, combine — REQUIRES numpy<2.0, pandas<2.0 (downgrade core stack)
+# sportsdataverse==2.2.0      # Unified NFL/NBA/MLB/CFB data — replaces custom fetchers
+# nfl-data-py==0.2.5          # Official nflverse play-by-play, NGSC, combine — compatible with numpy 2.x / pandas 3.x (0.3.3 requires numpy<2.0, pandas<2.0)
 # nba-api==1.12.0             # Official NBA stats endpoint (play-by-play, lineups, shots) — pure Python, no conflicts
 # cvxpy==1.9.4                # Constrained portfolio optimization (max EV s.t. risk) — needs qdldl, scs, sparsediffpy
 # qdldl==0.1.7                # Solver for cvxpy
