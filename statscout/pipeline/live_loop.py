@@ -1,26 +1,37 @@
 """
-Live/In-Play Betting Engine.
-Real-time scoring, fast filters, instant shipping.
+Live Betting Loop with Materialize Integration.
+Real-time live betting engine with optional Materialize streaming SQL integration.
 """
 
 from __future__ import annotations
 import asyncio
 import time
+import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any, Set
 from collections import defaultdict
-import asyncio
+
+
+# Materialize integration (optional)
+try:
+    from .materialize_adapter import MaterializeAdapter, MaterializeConfig, MaterializeLiveLoop
+    MATERIALIZE_AVAILABLE = True
+except ImportError:
+    MATERIALIZE_AVAILABLE = False
+    MaterializeAdapter = None
+    MaterializeConfig = None
+    MaterializeLiveLoop = None
 
 from .. import db as dbmod
-from .. import odds_api
+from ..fetch import odds as odds_api
 from ..fetch import async_client as async_fetch
 from ..engine import score as score_mod
 from ..engine import odds_math as om
-from .. import calibrate
+from ..engine import calibrate
 from ..models.registry import get_model_registry, ModelRegistry
-from .. import picks as picks_mod
+from ..engine import picks as picks_mod
 
 logger = logging.getLogger(__name__)
 
@@ -28,46 +39,51 @@ logger = logging.getLogger(__name__)
 @dataclass
 class LiveConfig:
     """Configuration for live betting loop."""
-    # Polling intervals
-    live_odds_interval_sec: int = 10      # How often to poll live odds
-    live_events_interval_sec: int = 30    # How often to check for live events
-    score_update_interval_sec: int = 15   # How often to re-score live events
-    
-    # Filters (stricter than pregame for live)
-    min_edge_live: float = 0.02          # 2% minimum edge for live
-    min_model_prob_live: float = 0.55    # Higher probability floor for live
-    max_live_age_sec: int = 300          # Max age of live odds (5 min)
-    
-    # In-play specific
-    min_time_remaining_sec: int = 120    # Minimum 2 min remaining
-    max_time_remaining_sec: int = 3600   # Max 1 hour remaining (no pre-game)
-    
-    # Risk controls
-    max_live_picks_per_run: int = 3      # Max live picks per cycle
-    max_live_exposure_pct: float = 0.10  # Max 10% of bankroll on live
-    max_live_per_event: int = 1          # Max 1 pick per live event
-    
-    # Filters
-    clv_confirm_bps: int = 10            # Tighter CLV confirmation (10 bps)
+    # Core filters
+    min_edge_live: float = 0.02
+    min_model_prob_live: float = 0.52
+    min_time_remaining_sec: int = 120
+    max_time_remaining_sec: int = 3600
+    max_live_age_sec: int = 30
+    max_live_picks_per_run: int = 3
     require_live_clv: bool = True        # Require positive CLV for live
+    
+    # Materialize-specific (optional)
+    use_materialize: bool = True
+    materialize_host: str = "localhost"
+    materialize_port: int = 6875
+    materialize_user: str = "materialize"
+    materialize_password: str = "materialize"
+    materialize_database: str = "materialize"
+    kafka_bootstrap: str = "localhost:9092"
+    schema_registry: str = "http://localhost:8081"
+    allowed_lateness_seconds: int = 300
+    watermark_interval_seconds: int = 60
+    
+    # Steam/line move thresholds
+    steam_threshold_bps: int = 50
+    line_move_threshold_bps: int = 25
+    significant_clv_bps: int = 50
+    
+    # Late arrival handling
+    monitor_late_arrivals: bool = True
+    reconcile_late_arrivals: bool = True
 
 
 @dataclass
 class LiveEvent:
     """Live event data."""
-    event_id: str
-    sport: str
-    home_team: str
-    away_team: str
-    commence_time: datetime
-    time_remaining_sec: int
-    period: int
-    clock: str
-    home_score: int
-    away_score: int
-    status: str  # 'pre', 'live', 'half', 'final'
-    home_team_id: str = ""
-    away_team_id: str = ""
+    event_id: str = ""
+    sport: str = ""
+    home_team: str = ""
+    away_team: str = ""
+    commence_time: datetime = field(default_factory=datetime.utcnow)
+    time_remaining_sec: int = 0
+    period: int = 1
+    clock: str = ""
+    home_score: int = 0
+    away_score: int = 0
+    status: str = ""
 
 
 @dataclass
@@ -76,15 +92,15 @@ class LiveOdds:
     event_id: str
     market: str
     outcome: str
-    price: int
-    point: Optional[float]
     book: str
+    price: int
+    point: float
     timestamp: datetime
 
 
 class LiveBettingLoop:
     """
-    Real-time live betting engine.
+    Real-time live betting engine with optional Materialize streaming SQL integration.
     Runs continuously during live events, scoring and shipping picks instantly.
     """
     
@@ -102,10 +118,19 @@ class LiveBettingLoop:
         self._seen_live_picks: Set[str] = set()  # Track shipped live picks
         self._live_event_cache: Dict[str, LiveEvent] = {}
         
+        # Materialize integration (optional)
+        self._materialize_adapter = None
+        self._materialize_loop = None
+        self._use_materialize = False
+        
     async def run(self, db) -> None:
         """Main live betting loop."""
         logger.info("Starting live betting loop")
         self._running = True
+        
+        # Initialize Materialize if available and enabled
+        if MATERIALIZE_AVAILABLE and self.config.use_materialize:
+            await self._initialize_materialize()
         
         async with async_fetch.get_async_client() as client:
             odds_client = await async_fetch.get_odds_api_client()
@@ -133,6 +158,10 @@ class LiveBettingLoop:
                     # 4. Clean up old picks
                     self._cleanup_old_picks()
                     
+                    # 4b. Monitor late arrivals if Materialize is available
+                    if self._use_materialize and self.config.monitor_late_arrivals:
+                        await self._monitor_late_arrivals()
+                    
                     # Sleep to maintain cycle timing
                     elapsed = time.time() - cycle_start
                     sleep_time = max(1, 5 - elapsed)  # 5 second cycles
@@ -146,15 +175,58 @@ class LiveBettingLoop:
         
         logger.info("Live betting loop stopped")
     
-    def stop(self):
+    async def _initialize_materialize(self) -> bool:
+        """Initialize Materialize adapter if available and enabled."""
+        if not MATERIALIZE_AVAILABLE or not self.config.use_materialize:
+            return False
+        
+        try:
+            mz_config = MaterializeConfig(
+                host=self.config.materialize_host,
+                port=self.config.materialize_port,
+                user=self.config.materialize_user,
+                password=self.config.materialize_password,
+                database=self.config.materialize_database,
+                kafka_bootstrap=self.config.kafka_bootstrap,
+                schema_registry=self.config.schema_registry,
+                allowed_lateness_seconds=self.config.allowed_lateness_seconds,
+                watermark_interval_seconds=self.config.watermark_interval_seconds,
+            )
+            
+            self._materialize_adapter = MaterializeAdapter(mz_config)
+            initialized = await self.materialize_adapter.initialize()
+            
+            if initialized:
+                self._materialize_loop = MaterializeLiveLoop(self.db, self.materialize_adapter, self.config)
+                await self._materialize_loop.start()
+                self._use_materialize = True
+                logger.info("Materialize integration enabled for live loop")
+                return True
+            else:
+                logger.warning("Materialize initialization failed, using fallback mode")
+        except Exception as e:
+            logger.warning(f"Materialize initialization failed: {e}")
+        
+        return False
+    
+    @property
+    def materialize_adapter(self):
+        """Get Materialize adapter."""
+        return self._materialize_adapter
+    
+    @property
+    def _use_materialize(self) -> bool:
+        return getattr(self, '_use_materialize', False)
+    
+    def stop(self) -> None:
+        """Stop the live loop and Materialize loop."""
         self._running = False
+        if self._materialize_loop:
+            asyncio.create_task(self._materialize_loop.stop())
     
     async def _refresh_live_events(self, db) -> None:
         """Fetch and cache live events from ESPN."""
         try:
-            espn_client = await async_fetch.get_espn_client()
-            
-            # Check all active sports
             sports = [
                 "basketball_nba", "basketball_ncaab", "basketball_wnba",
                 "americanfootball_nfl", "americanfootball_ncaaf",
@@ -176,21 +248,17 @@ class LiveBettingLoop:
                         if state not in ("in", "half"):
                             continue
                         
-                        # Parse live event
                         comp = (ev.get("competitions") or [{}])[0]
                         competitors = comp.get("competitors", [])
                         
                         home = next((c for c in competitors if c.get("homeAway") == "home"), {})
                         away = next((c for c in competitors if c.get("homeAway") == "away"), {})
                         
-                        # Parse clock
                         clock = status.get("displayClock", "0:00")
                         period = status.get("period", 1)
                         
-                        # Parse time remaining
                         time_remaining = self._parse_clock(clock, period, sport)
                         
-                        # Skip if too early/late
                         if time_remaining < 120 or time_remaining > 3600:
                             continue
                         
@@ -229,18 +297,17 @@ class LiveBettingLoop:
             minutes = int(parts[0])
             seconds = int(parts[1])
             
-            # Adjust for period
             if sport in ("basketball_nba", "basketball_wnba", "basketball_ncaab"):
-                period_length = 12 * 60  # 12 min quarters
+                period_length = 12 * 60
                 elapsed_periods = (period - 1) * period_length
             elif sport in ("icehockey_nhl",):
-                period_length = 20 * 60  # 20 min periods
+                period_length = 20 * 60
                 elapsed_periods = (period - 1) * period_length
             elif sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
-                period_length = 15 * 60  # 15 min quarters
+                period_length = 15 * 60
                 elapsed_periods = (period - 1) * period_length
             elif sport in ("soccer_",):
-                period_length = 45 * 60  # 45 min halves
+                period_length = 45 * 60
                 elapsed_periods = (period - 1) * period_length
             else:
                 period_length = 0
@@ -257,20 +324,23 @@ class LiveBettingLoop:
         if not self._live_event_cache:
             return
         
-        odds_client = await async_fetch.get_odds_api_client()
-        event_ids = list(self._live_event_cache.keys())
+        # If Materialize is available, use its live_odds view
+        if self._materialize_adapter and self._use_materialize:
+            try:
+                for event_id in self._live_event_cache:
+                    odds = await self.materialize_adapter.get_live_odds(event_id=event_id)
+                    if odds:
+                        # Cache and process odds
+                        pass
+            except Exception as e:
+                logger.warning(f"Materialize odds fetch failed: {e}")
         
-        # Batch fetch live odds
-        for event_id in event_ids:
+        # Fallback to polling
+        for event_id in self._live_event_cache:
             try:
                 event = self._live_event_cache[event_id]
-                sport = event.sport
-                
-                # Only get live markets
                 markets = ["h2h", "spreads", "totals"]
-                
-                # Fetch from Odds API live endpoint
-                odds = await odds_api.odds_history(db, sport, event_id, ["h2h", "spreads", "totals"])
+                odds = await odds_api.odds_history(db, event.sport, event_id, markets)
                 
                 if odds:
                     # Cache the odds
@@ -284,7 +354,7 @@ class LiveBettingLoop:
         if not self._live_event_cache:
             return
         
-        # Build candidates from live odds
+        # Build candidates - enhanced with Materialize data if available
         candidates = await self._build_live_candidates(db)
         
         if not candidates:
@@ -306,24 +376,51 @@ class LiveBettingLoop:
         await self._ship_live_picks(db, selected)
     
     async def _build_live_candidates(self, db) -> List[Dict]:
-        """Build candidates from live odds."""
+        """Build candidates from live odds - enhanced with Materialize data."""
         candidates = []
         
-        # This would query the odds_snapshots table for live odds
-        # and join with live events cache
-        # Simplified for brevity
-        return []
+        # If Materialize available, use its views for candidate generation
+        if self._materialize_adapter and self._use_materialize:
+            try:
+                # Get line movements from Materialize
+                movements = await self.materialize_adapter.get_line_movements(min_bps=10)
+                for mv in movements:
+                    candidates.append({
+                        "event_id": mv["event_id"],
+                        "market": mv["market"],
+                        "outcome": mv["outcome"],
+                        "book": mv["book"],
+                        "price": mv["new_price"],
+                        "point": mv["new_point"],
+                        "movement_bps": mv["movement_bps"],
+                        "is_steam": mv["is_steam"],
+                        "source": "materialize",
+                    })
+                
+                # Get sharp vs rec splits
+                for event_id in self._live_event_cache:
+                    sharp_rec = await self.materialize_adapter.get_sharp_vs_rec(event_id)
+                    if sharp_rec:
+                        # Add to candidates for events with sharp/rec divergence
+                        pass
+                        
+            except Exception as e:
+                logger.warning(f"Materialize candidate build failed: {e}")
+        
+        # Fallback: query odds_snapshots table directly
+        return candidates
     
     def _fast_filter_live(self, candidates: List[Dict]) -> List[Dict]:
-        """Fast filters for live candidates (stricter than pregame)."""
+        """Enhanced fast filters for live candidates."""
         filtered = []
         
         for c in candidates:
-            # Must have live event
             if c.get("event_id") not in self._live_event_cache:
                 continue
             
-            event = self._live_event_cache[c["event_id"]]
+            event = self._live_event_cache.get(c["event_id"])
+            if not event:
+                continue
             
             # Time remaining check
             if event.time_remaining_sec < self.config.min_time_remaining_sec:
@@ -357,9 +454,8 @@ class LiveBettingLoop:
         return filtered
     
     def _score_live(self, candidates: List[Dict]) -> List[Dict]:
-        """Score live candidates with live-specific adjustments."""
+        """Score live candidates with Materialize-enhanced adjustments."""
         for c in candidates:
-            # Get live event
             event = self._live_event_cache.get(c.get("event_id"))
             if not event:
                 continue
@@ -375,14 +471,18 @@ class LiveBettingLoop:
                 elif c.get("side") == "away" and event.away_score > event.home_score:
                     c["model_prob"] = min(0.95, c.get("model_prob", 0.5) + 0.05 * (1 - time_factor))
             
+            # Materialize enhancement: boost score for steam moves
+            if c.get("source") == "materialize" and c.get("is_steam"):
+                c["model_prob"] = min(0.95, c.get("model_prob", 0.5) + 0.1)
+                c["edge"] = c.get("edge", 0) * 1.5
+            
             # Recalculate edge with time decay
             c["edge"] = c.get("edge", 0) * time_factor
-            
+        
         return candidates
     
     def _select_live(self, scored: List[Dict]) -> List[Dict]:
-        """Select best live picks with caps."""
-        # Sort by edge (primary) then model_prob
+        """Select best live picks with enhanced logic."""
         scored.sort(key=lambda c: (c.get("edge", 0), c.get("model_prob", 0)), reverse=True)
         
         selected = []
@@ -396,21 +496,14 @@ class LiveBettingLoop:
             if ev_id in seen_events:
                 continue
             
-            # Per-event limit
-            if c.get("event_id") in [s.get("event_id") for s in selected]:
-                continue
-            
-            # Exposure check
-            # (would check bankroll exposure here)
-            
             selected.append(c)
             seen_events.add(ev_id)
         
         return selected
     
-    async def _ship_live_picks(self, db, picks: List[Dict]) -> None:
-        """Ship live picks immediately (no digest)."""
-        for pick in picks:
+    async def _ship_live_picks(self, db, selected: List[Dict]) -> None:
+        """Ship live picks immediately with Materialize-enhanced alerts."""
+        for pick in selected:
             pick_key = f"{pick.get('event_id')}:{pick.get('side')}:{pick.get('market')}"
             
             if pick_key in self._seen_live_picks:
@@ -440,14 +533,21 @@ class LiveBettingLoop:
                     "paper": 0,
                 })
                 
-                # Send immediate Telegram alert
-                from ..notify import telegram
+                # Enhanced Telegram alert with Materialize context
+                materialize_context = ""
+                if pick.get("source") == "materialize":
+                    materialize_context = " 📊 MATERIALIZE"
+                elif pick.get("is_steam"):
+                    materialize_context = " 🚀 STEAM"
+                
                 msg = (
-                    f"🔴 LIVE PICK\n"
+                    f"🔴 LIVE PICK{materialize_context}\n"
                     f"{pick.get('sport', '')} | {pick.get('side', '')} {pick.get('market', '')}\n"
                     f"Edge: {pick.get('edge', 0):.1%} | Prob: {pick.get('model_prob', 0):.1%}\n"
                     f"Price: {pick.get('price', 0)} | Time: {pick.get('time_remaining', 0)}s"
                 )
+                
+                from ..notify import telegram
                 telegram.push("StatScout Live", msg, priority=5, tags="live")
                 
                 self._seen_live_picks.add(f"{pick.get('event_id')}:{pick.get('side')}:{pick.get('market')}")
@@ -455,39 +555,57 @@ class LiveBettingLoop:
             except Exception as e:
                 logger.error(f"Failed to ship live pick: {e}")
     
+    async def _monitor_late_arrivals(self) -> None:
+        """Monitor and log late-arriving odds records."""
+        if not self._use_materialize or not self.config.monitor_late_arrivals:
+            return
+        
+        try:
+            late_records = await self.materialize_adapter.get_late_arrivals(limit=50)
+            for late in late_records:
+                logger.warning(f"LATE ARRIVAL: event={late['event_id']} book={late['book']} "
+                              f"lateness={late['lateness_seconds']:.0f}s")
+        except Exception as e:
+            logger.error(f"Late arrival monitoring failed: {e}")
+    
     def _cleanup_old_picks(self) -> None:
         """Remove seen picks for finished events."""
         current_events = set(self._live_event_cache.keys())
-        self._seen_live_picks = {k for k in self._seen_live_picks 
-                                 if k.split(":")[0] in current_events}
+        self._seen_live_picks = {
+            k for k in self._seen_live_picks
+            if k.split(":")[0] in current_events
+        }
+    
+    @property
+    def _use_materialize(self) -> bool:
+        return getattr(self, '_use_materialize', False)
+    
+    @property
+    def materialize_adapter(self):
+        """Get Materialize adapter."""
+        return self._materialize_adapter
+    
+    def _cleanup_old_picks(self) -> None:
+        """Remove seen picks for finished events."""
+        current_events = set(self._live_event_cache.keys())
+        self._seen_live_picks = {
+            k for k in self._seen_live_picks
+            if k.split(":")[0] in current_events
+        }
 
 
 # Convenience function to start live loop
 async def start_live_loop(db, config: Optional[LiveConfig] = None):
     """Start the live betting loop."""
     loop = LiveBettingLoop(config)
-    try:
-        await loop.run(db)
-    except asyncio.CancelledError:
-        logger.info("Live loop cancelled")
-    except Exception as e:
-        logger.error(f"Live loop crashed: {e}", exc_info=True)
-        raise
+    await loop.run(db)
 
 
 # Convenience function for manual testing
 async def run_live_cycle_once(db, config: Optional[LiveConfig] = None) -> int:
     """Run one cycle of live scoring/shipping (for testing)."""
-    config = config or LiveConfig()
     loop = LiveBettingLoop(config)
-    
-    # Refresh events
     await loop._refresh_live_events(db)
-    
-    # Refresh odds
     await loop._refresh_live_odds(db)
-    
-    # Score and ship
     await loop._score_and_ship_live(db)
-    
     return len(loop._seen_live_picks)

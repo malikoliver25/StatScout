@@ -6,6 +6,7 @@ automatically retrains and promotes via shadow -> canary -> production pipeline.
 
 from __future__ import annotations
 import asyncio
+import threading
 import hashlib
 import json
 import logging
@@ -19,18 +20,38 @@ from typing import Dict, List, Optional, Any, Tuple
 from enum import Enum
 
 import numpy as np
-import xgboost as xgb
-import lightgbm as lgb
-from sklearn.model_selection import TimeSeriesSplit
-from sklearn.isotonic import IsotonicRegression
-from sklearn.calibration import CalibratedClassifierCV
 
+try:
+    import xgboost as xgb
+    XGB_AVAILABLE = True
+except ImportError:
+    XGB_AVAILABLE = False
+    xgb = None
+
+try:
+    import lightgbm as lgb
+    LGB_AVAILABLE = True
+except ImportError:
+    LGB_AVAILABLE = False
+    lgb = None
+
+try:
+    from sklearn.model_selection import TimeSeriesSplit
+    from sklearn.isotonic import IsotonicRegression
+    from sklearn.calibration import CalibratedClassifierCV
+    SKLEARN_AVAILABLE = True
+except ImportError:
+    SKLEARN_AVAILABLE = False
+    TimeSeriesSplit = None
+    IsotonicRegression = None
+    CalibratedClassifierCV = None
 from .. import db as dbmod
 from ..engine import calibrate
 from ..engine import odds_math as om
 from .registry import ModelRegistry, ModelStatus, ModelMetadata, get_model_registry
 
 logger = logging.getLogger(__name__)
+
 
 
 @dataclass

@@ -1,6 +1,6 @@
 """SQLite schema + queries. One file: statscout.db."""
-import sqlite3
 import os
+import sqlite3
 import time
 import datetime
 
@@ -127,8 +127,117 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(ts);
 CREATE INDEX IF NOT EXISTS idx_alerts_unsent ON alerts(sent, ts);
 CREATE INDEX IF NOT EXISTS idx_alerts_event ON alerts(event_id, market, side, ts);
-"""
 
+-- New tables for advanced features
+CREATE TABLE IF NOT EXISTS execution_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    market TEXT NOT NULL,
+    side TEXT NOT NULL,
+    price REAL,
+    point REAL,
+    stake REAL,
+    model_prob REAL,
+    implied_prob REAL,
+    edge REAL,
+    status TEXT NOT NULL,
+    book TEXT,
+    book_order_id TEXT,
+    error TEXT,
+    created_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_execution_orders_event ON execution_orders(event_id);
+CREATE INDEX IF NOT EXISTS idx_execution_orders_status ON execution_orders(status);
+
+CREATE TABLE IF NOT EXISTS data_quality_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_type TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    message TEXT NOT NULL,
+    source TEXT NOT NULL,
+    details TEXT,
+    timestamp TEXT NOT NULL,
+    acknowledged INTEGER DEFAULT 0,
+    resolved INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_dq_alerts_type ON data_quality_alerts(alert_type);
+CREATE INDEX IF NOT EXISTS idx_dq_alerts_resolved ON data_quality_alerts(resolved);
+
+CREATE TABLE IF NOT EXISTS social_signals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    platform TEXT NOT NULL,
+    content TEXT,
+    author TEXT,
+    author_followers INTEGER,
+    posted_at TEXT,
+    entities TEXT,
+    sentiment REAL,
+    volume INTEGER,
+    sport TEXT,
+    entities_mentioned TEXT,
+    created_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_social_signals_sport ON social_signals(sport);
+CREATE INDEX IF NOT EXISTS idx_social_signals_platform ON social_signals(platform);
+
+CREATE TABLE IF NOT EXISTS backtest_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    start_date TEXT,
+    end_date TEXT,
+    total_picks INTEGER,
+    wins INTEGER,
+    losses INTEGER,
+    pushes INTEGER,
+    win_rate REAL,
+    roi REAL,
+    sharpe REAL,
+    max_drawdown REAL,
+    calmar REAL,
+    brier REAL,
+    log_loss REAL,
+    created_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_backtest_run ON backtest_results(run_id);
+
+-- Weather table for alternative data
+CREATE TABLE IF NOT EXISTS weather (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    venue_id TEXT NOT NULL,
+    venue_name TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    temperature_f REAL,
+    wind_mph REAL,
+    wind_direction INTEGER,
+    humidity REAL,
+    precipitation_prob REAL,
+    condition TEXT,
+    is_dome INTEGER DEFAULT 0,
+    forecast_time TEXT NOT NULL,
+    source TEXT,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_weather_venue ON weather(venue_id, forecast_time);
+CREATE INDEX IF NOT EXISTS idx_weather_sport ON weather(sport);
+
+-- Injuries table for alternative data
+CREATE TABLE IF NOT EXISTS injuries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_name TEXT NOT NULL,
+    team TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    status TEXT NOT NULL,
+    injury_type TEXT,
+    body_part TEXT,
+    expected_return TEXT,
+    source TEXT,
+    confidence REAL,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_injuries_player ON injuries(player_name, team);
+CREATE INDEX IF NOT EXISTS idx_injuries_sport ON injuries(sport);
+"""
 
 def prune(db, days=7):
     """Delete snapshots older than `days` — the Actions cache restores the db across runs, so

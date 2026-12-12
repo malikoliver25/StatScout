@@ -589,7 +589,7 @@ class ModelRegistry:
                 duration_days=(datetime.utcnow() - datetime.fromisoformat(test.created_at)).days,
                 concluded_at=datetime.utcnow(),
             )
-    
+
     def conclude_ab_test(self, test_name: str) -> Optional[ABTestResult]:
         """Conclude an A/B test."""
         result = self.get_ab_test_results(test_name)
@@ -601,12 +601,12 @@ class ModelRegistry:
                         conn.execute("""
                             UPDATE ab_tests SET status=?, concluded_at=?, results=?
                             WHERE name=?
-                        """, ('completed', datetime.utcnow().isoformat(), 
+                        """, ('completed', datetime.utcnow().isoformat(),
                               json.dumps({
                                   'recommendation': result.recommendation,
                                   'p_values': result.p_values,
                                   'significant': result.significant,
-                              }), test_name)
+                              }), test_name))
                         conn.commit()
                 
                 # If promoting treatment, update model status
@@ -614,7 +614,7 @@ class ModelRegistry:
                     self.promote(test.treatment_version, promoted_by=f"ab_test:{test_name}")
         
         return result
-    
+
     def get_traffic_split(self, version: str) -> float:
         """Get traffic split for a model version."""
         return self._traffic_splits.get(version, 1.0 if self._is_production(version) else 0.0)

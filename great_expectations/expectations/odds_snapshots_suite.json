@@ -1,0 +1,127 @@
+{
+  "expectation_suite_name": "odds_snapshots_suite",
+  "expectations": [
+    {
+      "expectation_type": "expect_table_row_count_to_be_between",
+      "kwargs": {
+        "min_value": 1,
+        "max_value": 10000000
+      },
+      "meta": {
+        "notes": "Odds snapshots should have data"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "event_id"
+      },
+      "meta": {
+        "notes": "Every odds snapshot must have an event_id"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "sport"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "book"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "market"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "outcome"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_be_in_set",
+      "kwargs": {
+        "column": "market",
+        "value_set": ["h2h", "spreads", "totals", "team_totals", "player_props"]
+      },
+      "meta": {
+        "notes": "Market must be a known type"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "price"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_be_between",
+      "kwargs": {
+        "column": "price",
+        "min_value": -10000,
+        "max_value": 10000
+      },
+      "meta": {
+        "notes": "American odds should be reasonable"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "ts"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_be_between",
+      "kwargs": {
+        "column": "ts",
+        "min_value": 1577836800,
+        "max_value": 1893456000
+      },
+      "meta": {
+        "notes": "Timestamp should be between 2020 and 2030"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_not_be_null",
+      "kwargs": {
+        "column": "last_update"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_be_between",
+      "kwargs": {
+        "column": "last_update",
+        "min_value": 1577836800,
+        "max_value": 1893456000
+      }
+    },
+    {
+      "expectation_type": "expect_column_distinct_values_to_be_in_set",
+      "kwargs": {
+        "column": "book",
+        "value_set": ["pinnacle", "circa", "betonline", "lowvig", "draftkings", "fanduel", "betmgm", "betrivers", "caesars", "pointsbet", "wynn", "bally"]
+      },
+      "meta": {
+        "notes": "Book should be a known sportsbook"
+      }
+    },
+    {
+      "expectation_type": "expect_column_values_to_be_between",
+      "kwargs": {
+        "column": "point",
+        "min_value": -200,
+        "max_value": 200
+      },
+      "meta": {
+        "notes": "Spread/total points should be reasonable"
+      }
+    }
+  ]
+}

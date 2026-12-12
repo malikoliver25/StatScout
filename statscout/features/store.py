@@ -157,7 +157,21 @@ class TeamFeatureComputer:
     ) -> Dict[str, Dict[str, Any]]:
         """Compute team features."""
         results = {}
+        results = {}
         
+        # Batch fetch from DB
+        team_placeholders = ','.join(['?'] * len(team_ids))
+        query = f"""
+            SELECT team_id, name, sport, 
+                   off_rtg, def_rtg, pace,
+                   home_win_pct, away_win_pct,
+                   last5_win_pct, last10_win_pct,
+                   streak, venue_home_win_pct, venue_away_win_pct
+            FROM team_ratings
+            WHERE team_id IN ({team_placeholders})
+              AND as_of_date <= ?
+            ORDER BY as_of_date DESC
+        """
         # Batch fetch from DB
         placeholders = ','.join(['?'] * len(team_ids))
         query = f"""
@@ -167,7 +181,7 @@ class TeamFeatureComputer:
                    last5_win_pct, last10_win_pct,
                    streak, venue_home_win_pct, venue_away_win_pct
             FROM team_ratings
-            WHERE team_id IN ({','.join(['?']*len(team_ids)))}
+            WHERE team_id IN ({team_placeholders})
               AND as_of_date <= ?
             ORDER BY as_of_date DESC
         """
@@ -227,7 +241,7 @@ class PlayerFeatureComputer:
                    MIN, USAGE, TOV, PF,
                    RZ_TGT, RZ_TD, RZ_REC
             FROM player_stats
-            WHERE player_id IN ({','.join(['?']*len(player_ids)))}
+            WHERE player_id IN ({player_placeholders})
               AND season = (
                   SELECT MAX(season) FROM player_stats 
                   WHERE player_id = player_stats.player_id
@@ -285,7 +299,7 @@ class GameFeatureComputer:
             LEFT JOIN weather w ON g.event_id = w.event_id
             LEFT JOIN injuries i ON g.event_id = i.event_id
             LEFT JOIN opening_lines o ON g.event_id = o.event_id
-            WHERE g.id IN ({','.join(['?']*len(game_ids))})
+            WHERE g.id IN ({game_placeholders})
         """
         
         rows = self.db.execute(query, game_ids).fetchall()
@@ -345,7 +359,7 @@ class MarketFeatureComputer:
             FROM markets m
             LEFT JOIN opening_lines o ON m.id = o.market_id
             LEFT JOIN latest_lines l ON m.id = l.market_id
-            WHERE m.id IN ({','.join(['?']*len(market_ids))})
+            WHERE m.id IN ({market_placeholders})
         """
         
         rows = self.db.execute(query, market_ids).fetchall()
@@ -420,7 +434,7 @@ class FeatureCache:
             ','.join(sorted(feature_names)),
             as_of.date().isoformat(),
             as_of.hour,  # Hourly granularity
-        )
+        ]
         key_str = '|'.join(str(p) for p in key_parts)
         return hashlib.sha256(key_str.encode()).hexdigest()[:32]
     

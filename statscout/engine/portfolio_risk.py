@@ -125,7 +125,7 @@ class CorrelationEstimator:
         """Compute correlation from historical results."""
         try:
             # Get results for both market types
-            rows = dbmod.execute("""
+            rows = self.db.execute("""
                 SELECT p1.result as r1, p2.result as r2,
                        p1.units as u1, p2.units as u2
                 FROM picks p1

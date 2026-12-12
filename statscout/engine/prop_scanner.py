@@ -13,13 +13,13 @@ from typing import Dict, List, Optional, Any, Tuple
 from collections import defaultdict
 
 from .. import db as dbmod
-from .. import odds_api
+from ..fetch import odds as odds_api
 from ..fetch import async_client as async_fetch
 from ..engine import score as score_mod
 from ..engine import odds_math as om
 from ..engine import calibrate
 from ..models.registry import get_model_registry
-from .. import picks as picks_mod
+from ..engine import picks as picks_mod
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +207,7 @@ class PropScanner:
             market_key = f"player_{market}" if not market.startswith("player_") else market
             
             # Query database for this event/market
-            rows = dbmod.execute("""
+            rows = self.db.execute("""
                 SELECT outcome, price, point, book, market
                 FROM odds_snapshots
                 WHERE event_id = ? AND market = ?
@@ -325,7 +325,7 @@ class PropScanner:
         side = prop.get("side", "over")
         
         # Try to get from player_stats table
-        rows = dbmod.execute("""
+        rows = self.db.execute("""
             SELECT * FROM player_stats 
             WHERE LOWER(player_name) = ? AND sport = ?
         """, (player, sport)).fetchone()
