@@ -55,6 +55,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - run: python -m pytest tests/ -v
       - run: python -c "import os; print('ODDS_API_KEY set:', bool(os.environ.get('ODDS_API_KEY')), 'ODDS_API_KEYS count:', len([k for k in os.environ.get('ODDS_API_KEYS','').split(',') if k]))"
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
