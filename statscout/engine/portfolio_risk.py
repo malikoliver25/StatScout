@@ -285,9 +285,6 @@ class PortfolioRiskManager:
             capped_kelly = position.kelly_fraction * (edge / self.config.kelly_cap_at_edge)
             if position.kelly_fraction > capped_kelly:
                 violations.append(f"Kelly {position.kelly_fraction:.1%} capped at {capped_kelly:.1%} for edge {edge:.1%}")
-        if hasattr(position, 'event_id') and position.event_id:
-            if stale_check:
-                violations.append(stale_check)
         
         return len(violations) == 0, violations
     
