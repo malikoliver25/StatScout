@@ -2315,18 +2315,19 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     # 2026-12-07 signal #4: steam-lag at MY books — >=3 non-my books moved toward our side in
     # the last 30min but every my_book row is older than that window -> we hold the pre-steam
     # price (pure CLV). Chasing after the move is the losing version (upside.tools backtest).
+    import time as _t5, datetime as _dt12
+    _now5 = _t5.time()
     if db is not None and game.get("event_id") and open_price is not None:
         try:
-            import time as _t5, datetime as _dt12
             _my = {b.strip().lower() for b in (game.get("my_books") or [])}
             rows = db.execute(
                 "SELECT book, price, last_update FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=?",
                 (game["event_id"], market, side_team),
             ).fetchall()
-            _now5 = _t5.time()
             _open_be = om.breakeven_pct(open_price)
             _sharp_moved = 0
             _my_stale = False
+            _max_shift_bps = 0.0
             for r in rows:
                 lu = r["last_update"]
                 if not lu or r["price"] is None:
@@ -2337,6 +2338,9 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                     continue
                 _rec = _now5 - lu_ts <= 1800
                 _toward = om.breakeven_pct(r["price"]) > _open_be
+                _shift_bps = (om.breakeven_pct(r["price"]) - _open_be) * 10000.0
+                if _toward:
+                    _max_shift_bps = max(_max_shift_bps, _shift_bps)
                 if _rec and _toward and str(r["book"]).lower() not in _my:
                     _sharp_moved += 1
                 if str(r["book"]).lower() in _my and (not _rec or not _toward):
@@ -2346,8 +2350,8 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             _baseline_bps = om.STEAM_BASELINE_MOVE_BPS.get(_sport, 100)
             _threshold_bps = _baseline_bps * om.STEAM_MULTIPLIER
             # Only award steam bonus if sharp books moved enough to exceed sport noise floor
-            if _sharp_moved >= 3 and _my_stale:
-                score += 0.08  # sharp books moved, ours haven't repriced yet
+            if _sharp_moved >= 3 and _my_stale and _max_shift_bps >= _threshold_bps:
+                score += 0.08  # sharp books moved enough, ours haven't repriced yet
         except Exception:
             pass
 
