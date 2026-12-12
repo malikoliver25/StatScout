@@ -15,6 +15,7 @@ from collections import defaultdict
 from enum import Enum
 from scipy import stats
 import numpy as np
+import pandas as pd
 
 # Optional: evidently for data drift detection
 try:
@@ -22,8 +23,9 @@ try:
     from evidently.metric_preset import DataDriftPreset, DataQualityPreset, TargetDriftPreset
     from evidently.metrics import ColumnDriftMetric, DatasetDriftMetric, DatasetMissingValuesMetric
     EVIDENTLY_AVAILABLE = True
-except ImportError:
+except ImportError as e:
     EVIDENTLY_AVAILABLE = False
+    _evidently_import_error = e
     Report = None
     DataDriftPreset = None
     DataQualityPreset = None
@@ -32,11 +34,13 @@ except ImportError:
     DatasetDriftMetric = None
     DatasetMissingValuesMetric = None
 
-from .. import db as dbmod
-from ..fetch import async_client as async_fetch
-
 logger = logging.getLogger(__name__)
 
+if not EVIDENTLY_AVAILABLE:
+    logger.warning(f"Evidently not available: {_evidently_import_error}")
+
+from .. import db as dbmod
+from ..fetch import async_client as async_fetch
 
 class AlertSeverity(Enum):
     INFO = "info"
@@ -364,6 +368,128 @@ class DataQualityMonitor:
     # --- Distribution Monitoring ---
     
     async def _check_distribution_shift(self) -> List:
+        """Detect distribution shift in model inputs using KS test and Evidently."""
+        alerts = []
+        
+        if not self.config.enable_distribution_monitoring:
+            return alerts
+        
+        try:
+            # Get recent model inputs
+            current_features = self._get_current_feature_distributions()
+            
+            if not self._baseline_distributions:
+                # Initialize baseline
+                self._baseline_distributions = current_features
+                return alerts
+            
+            # Compare each feature
+            for feature_name, current_values in current_features.items():
+                if feature_name not in self._baseline_distributions:
+                    continue
+                
+                baseline = self._baseline_distributions[feature_name]
+                current = current_values
+                
+                if len(current) < 100 or len(baseline) < 100:
+                    continue
+                
+                # KS test
+                ks_stat, p_value = stats.ks_2samp(baseline, current)
+                
+                if p_value < self.config.distribution_ks_threshold:
+                    alerts.append(DataQualityAlert(
+                        alert_type="distribution_shift",
+                        severity=AlertSeverity.WARNING,
+                        message=f"Distribution shift detected in {feature_name} (KS p={p_value:.4f})",
+                        source="feature_store",
+                        details={
+                            "feature": feature_name,
+                            "ks_statistic": ks_stat,
+                            "p_value": p_value,
+                            "baseline_mean": np.mean(baseline),
+                            "current_mean": np.mean(current),
+                            "baseline_std": np.std(baseline),
+                            "current_std": np.std(current)
+                        }
+                    ))
+            
+            # Evidently drift detection (if available)
+            if EVIDENTLY_AVAILABLE:
+                try:
+                    # Build reference and current datasets
+                    reference_data = pd.DataFrame({
+                        k: v for k, v in self._baseline_distributions.items()
+                        if len(v) >= 100
+                    })
+                    current_data = pd.DataFrame({
+                        k: v for k, v in current_features.items()
+                        if len(v) >= 100
+                    })
+                    
+                    if len(reference_data) > 0 and len(current_data) > 0:
+                        # Align columns
+                        common_cols = list(set(reference_data.columns) & set(current_data.columns))
+                        if common_cols:
+                            reference_data = reference_data[common_cols]
+                            current_data = current_data[common_cols]
+                            
+                            # Run Evidently drift report
+                            report = Report(metrics=[
+                                DataDriftPreset(),
+                                DatasetDriftMetric(),
+                            ])
+                            report.run(reference_data=reference_data, current_data=current_data)
+                            
+                            # Parse results
+                            result = report.as_dict()
+                            for metric in result.get('metrics', []):
+                                if metric.get('metric') == 'DatasetDriftMetric':
+                                    if metric.get('result', {}).get('dataset_drift'):
+                                        drift_score = metric['result'].get('drift_score', 0)
+                                        alerts.append(DataQualityAlert(
+                                            alert_type="evidently_drift",
+                                            severity=AlertSeverity.WARNING,
+                                            message=f"Evidently detected dataset drift (score={drift_score:.3f})",
+                                            source="evidently",
+                                            details={
+                                                "drift_score": drift_score,
+                                                "n_features": len(common_cols),
+                                                "reference_size": len(reference_data),
+                                                "current_size": len(current_data)
+                                            }
+                                        ))
+                                elif metric.get('metric') == 'ColumnDriftMetric':
+                                    col = metric.get('result', {}).get('column_name')
+                                    if col and metric.get('result', {}).get('drift_detected'):
+                                        alerts.append(DataQualityAlert(
+                                            alert_type="evidently_column_drift",
+                                            severity=AlertSeverity.WARNING,
+                                            message=f"Evidently detected drift in {col}",
+                                            source="evidently",
+                                            details={
+                                                "column": col,
+                                                "drift_score": metric['result'].get('drift_score', 0),
+                                                "stattest": metric['result'].get('stattest_name', '')
+                                            }
+                                        ))
+                except Exception as e:
+                    logger.warning(f"Evidently drift detection failed: {e}")
+            
+            # Update baseline with exponential moving average
+            for feature_name, current_values in current_features.items():
+                if feature_name in self._baseline_distributions:
+                    self._baseline_distributions[feature_name] = (
+                        0.9 * np.array(self._baseline_distributions[feature_name]) + 
+                        0.1 * np.array(current_values)
+                    ).tolist()
+                else:
+                    self._baseline_distributions[feature_name] = current_values
+                    
+        except Exception as e:
+            logger.warning(f"Distribution shift check failed: {e}")
+        
+        return alerts
         """Detect distribution shift in model inputs using KS test."""
         alerts = []
         
