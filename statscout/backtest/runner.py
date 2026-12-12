@@ -65,6 +65,7 @@ class BacktestPick:
     units: float
     confidence: str
     category_scores: Dict[str, float] = field(default_factory=dict)
+    actual_result: Optional[str] = None
 
 
 @dataclass
@@ -367,6 +368,7 @@ class BacktestRunner:
         
         for pick in picks:
             result = self._get_actual_result(pick.event_id, pick.market, pick.outcome)
+            pick.actual_result = result  # Cache for later calibration
             
             if result == "win":
                 wins += 1
@@ -440,14 +442,14 @@ class BacktestRunner:
         clv_pct = 0.0
         avg_clv = 0.0
         
-        # Calibration metrics (Brier, Log Loss, ECE)
+        # Calibration metrics (Brier, Log Loss, ECE) - reuse cached actual_result
         brier = 0.0
         log_loss = 0.0
         ece = 0.0
         preds = []
         outcomes = []
         for pick in all_picks:
-            actual = self._get_actual_result(pick.event_id, pick.market, pick.outcome)
+            actual = pick.actual_result  # Reuse cached result from _simulate_day
             if actual in ("win", "loss"):
                 preds.append(pick.model_prob)
                 outcomes.append(1 if actual == "win" else 0)
