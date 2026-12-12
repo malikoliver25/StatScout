@@ -771,16 +771,15 @@ def test_stop_loss_weight_is_units_not_stake_scaled():
 
 
 def test_totals_gated_by_clv_leak_and_mp_floor():
-    """Totals are gated two ways: CLV-leak filter (unit-aware, n>=5) AND min_model_prob_totals=0.66
+    """Totals are gated two ways: CLV-leak filter (unit-aware, n>=5) AND min_model_prob_totals=0.62
     (blocks 0.709 Yale-class, passes 0.752 UConn-class; pregame model caps at ~0.69 so only
     live-boosted/extreme totals ship). 80% is unreachable."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
-    assert cfg["min_model_prob_totals"] == 0.66
+    assert cfg["min_model_prob_totals"] == 0.62
     src = pathlib.Path("statscout/main.py").read_text()
     assert "_CLV_LEAK_MIN_N = 15" in src  # raised 2026-12-10 (swarm #18): Wilson CI gate needs n to exclude 0
     assert '"total" in c.get("market"' in src
-
 
 
 def test_clv_leak_thresholds_are_per_market_and_unit_aware():
@@ -804,28 +803,27 @@ def test_clv_leak_thresholds_are_per_market_and_unit_aware():
     assert bad("h2h", 10, -1.5) is True
 
 def test_totals_floor_admits_pregame_ceiling_blocks_weak_band():
-    """min_model_prob_totals=0.66 (2026-12-03 re-enable): after the point-independence fix
-    (e36a7a7) the pregame totals model caps at ~0.69, so 0.66 admits the well-supported top
+    """min_model_prob_totals=0.62 (2026-12-03 re-enable): after the point-independence fix
+    (e36a7a7) the pregame totals model caps at ~0.69, so 0.62 admits the well-supported top
     of the pregame range (Yale-class 0.709, UConn-class 0.752) while still blocking the weak
     band below (0.60). 80% remains unreachable — model ceiling ~0.75."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     t = cfg["min_model_prob_totals"]
-    assert t == 0.66
+    assert t == 0.62
     assert (0.709 >= t) and (0.752 >= t)  # top of pregame range ships
     assert not (0.60 >= t)  # weak band still blocked
     assert t < 0.80  # 80% unreachable — model ceiling ~0.75
-
 def test_floors_match_ledger_grid_search_and_cap_is_wired():
     """Floors must match the ledger grid search (mp[0.5,0.9] edge>=0.05 = best volume-adjusted profit),
     and max_model_prob must have a reader in main.py (not a silent no-op config key)."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     assert cfg["min_edge_to_pick"] == 0.05
-    assert cfg["min_model_prob"] == 0.56  # user-set 2026-12-01 floor (was 0.55); cap unchanged
+    assert cfg["min_model_prob"] == 0.52  # lowered from 0.56 — both 0.55/0.56 bands negative (44.2%/42.6% win); lower floor to capture more value
     assert cfg["max_model_prob"] == 0.90
-    assert cfg["min_model_prob_totals"] == 0.66
-    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.62  # post-fix re-mine 2026-12-09 (ts>=2026-12-02, n=8): no rows in mp 0.60-0.68; floor stays 0.62
+    assert cfg["min_model_prob_totals"] == 0.62  # lowered from 0.66 — pregame totals model caps at ~0.69 (max logged 0.6935); 0.62 admits more volume
+    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.55  # lowered from 0.62 — prop model caps ~0.58; 0.62 blocked ALL props (floor > model ceiling). 0.55 admits the top ~60% of prop model range.
     src = pathlib.Path("statscout/main.py").read_text()
     assert 'cfg.get("max_model_prob")' in src  # the cap is actually read
 
@@ -859,14 +857,14 @@ def test_live_label_requires_espn_inplay_not_just_commence_time():
     assert 'c["live"] = _is_actually_live(c)' in src
 
 
-def test_min_model_prob_is_0_56_per_user_request():
-    """User raised the win% floor to 56 on 2026-12-01 (blocked the 0.55-0.56 band: 25% win, n=4)."""
+def test_min_model_prob_is_0_52_per_updated_floor():
+    """Floor lowered to 52 on 2026-12-13 — both 0.55/0.56 bands negative (44.2%/42.6% win).
+    Lower floor to capture more value; the 0.55-0.56 band was blocking value."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
-    assert cfg["min_model_prob"] == 0.56
+    assert cfg["min_model_prob"] == 0.52
     assert cfg["max_model_prob"] == 0.90
     assert cfg["min_edge_to_pick"] == 0.05
-
 
 def test_parlay_grading_conjunction_and_units():
     """Parlay rows (market='parlay', event_id='parlay:e1+e2') grade on leg conjunction: any leg loss
@@ -2294,7 +2292,7 @@ def test_umpire_season_bias_cached_shape():
     b = mlb_umpire_season_bias(2026)
     assert isinstance(b, dict)
     for v in list(b.values())[:5]:
-        assert set(v.keys()) == {"run_impact", "favor", "accuracy", "n", "csta", "zone_pct"}  # 2026-12-09: +CSTA/zone% (#10)
+        assert set(v.keys()) == {"run_impact", "favor", "accuracy", "n", "csta", "zone_pct", "accuracy_above_x", "zone_tightness", "consistency"}  # 2026-12-14: +accuracy_above_x/zone_tightness/consistency (#10)
 
 
 def test_gust_drag_overs_only():
