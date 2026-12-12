@@ -212,6 +212,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                         base -= 0.03 * _blow_sev * (1 if side == "over" else -1) * (1.0 if stat_key != "PTS" else 0.5)
                     if _team_fav >= 15 and stat_key == "PTS" and side == "over":
                         # projected big LOSER: points overs bust (25% reach own avg in 20+ losses)
+                        base -= 0.08 * _blow_sev
         # 2026-12-13: NBA late-scratch usage redistribution — apply minute absorption from scratches
         # If a starter is scratched, the highest-usage remaining player absorbs their minutes
         if sport == "basketball_nba" and game.get("_scratch_bumps"):
@@ -228,6 +229,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                         if stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "BLK", "STL", "TO", "PRA", "PR", "PA"):
                             # Scale the line by the minute multiplier for counting stats
                             base += 0.10 * max(-1.0, min(1.0, (_min_mult - 1.0) * 5.0)) * (1 if side == "over" else -1)
+
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
         _usg = pstats.get("usage")
         if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
@@ -1413,6 +1415,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 _impact += _pos_impact  # scratch on opponent helps us
         # Convert point impact to context score adjustment (~0.025 per point)
         if _impact != 0:
+            ctx_score += _impact * 0.025
         # 2026-12-13: NBA late-scratch usage redistribution — when a starter is scratched,
         # redistribute their minutes/usage to the highest-usage remaining rotation player.
         # Uses player_last5 minutes share and player_stats USAGE to project the bump.
