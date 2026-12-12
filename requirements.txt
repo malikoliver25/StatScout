@@ -20,17 +20,19 @@ pytest-asyncio>=1.5
 # feast==0.69.0
 # lancedb==0.42.1
 # sentence-transformers==6.3.0
-# High-value free integrations (uncomment to enable):
-# sportsdataverse==2.2.0      # Unified NFL/NBA/MLB/CFB data — replaces custom fetchers
-# nfl-data-py==0.2.5          # Official nflverse play-by-play, NGSC, combine
-# nba-api==1.5.1              # Official NBA stats endpoint (play-by-play, lineups, shots)
+# High-value free integrations (uncomment to enable; manual install with constraints):
+# nfl-data-py==0.3.3          # Official nflverse play-by-play, NGSC, combine — REQUIRES numpy<2.0, pandas<2.0 (downgrade core stack)
+# nba-api==1.12.0             # Official NBA stats endpoint (play-by-play, lineups, shots) — pure Python, no conflicts
+# cvxpy==1.9.4                # Constrained portfolio optimization (max EV s.t. risk) — needs qdldl, scs, sparsediffpy
+# qdldl==0.1.7                # Solver for cvxpy
+# scs==3.2.4                  # Solver for cvxpy
+# sparsediffpy==0.10.0        # Solver for cvxpy
 # pybaseball==2.2.5           # Statcast, FG, BRef, Savant — all public MLB data
 # cfbd==0.1.18                # College Football Data API (free tier 1k calls/day)
 # socceraction==1.3.1         # Soccer event/tracking parsers (Wyscout, StatsBomb free)
 # bpl==0.2.1                  # Bradley-Terry, Elo, Glicko2 — proper team ratings
 # pymc==5.16.0                # Bayesian hierarchical models
 # kelly==0.1.0                # Kelly, fractional Kelly, risk-of-ruin
-# cvxpy==1.6.0                # Constrained portfolio optimization (max EV s.t. risk)
 # backtesting==0.3.3          # Event-driven backtests
 # vectorbt==0.27.1            # Vectorized backtests
 # prometheus-client==0.20.0   # Metrics for Grafana Cloud free tier
