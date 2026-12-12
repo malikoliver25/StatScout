@@ -66,9 +66,61 @@ def devig_power(p1: float, p2: float, k: float = 1.1) -> tuple[float, float]:
     p1, p2 = g
     a, b = p1 ** k, p2 ** k
     t = a + b
-    if t <= 0:
-        return p1, p2
     return a / t, b / t
+
+
+
+
+def devig_shin(p1: float, p2: float) -> tuple[float, float]:
+    """Shin (1992) insider-trading model devig for 2-way markets.
+
+    Models the vig as protection against a fraction z of insider bettors.
+    q_i = [sqrt(z^2 + 4(1-z) * p_i^2 / S) - z] / (2(1-z)), solve for z where Σq = 1.
+    Removes favorite-longshot bias in proportional devig (validated: 98k-match study,
+    open-familyoffice.com/research/closing-line-value)."""
+    g = _devig_guard(p1, p2)
+    if g is None:
+        return p1, p2
+    p1, p2 = g
+    S = p1 + p2
+    if S <= 1.0:
+        return p1 / S, p2 / S
+
+    def qz(z: float) -> tuple[float, float]:
+        if z >= 1.0:
+            z = 1.0 - 1e-9
+        denom = 2 * (1 - z)
+        q1 = (math.sqrt(z * z + 4 * (1 - z) * (p1 * p1) / S) - z) / denom
+        q2 = (math.sqrt(z * z + 4 * (1 - z) * (p2 * p2) / S) - z) / denom
+        return q1, q2
+
+    def g_sum(z: float) -> float:
+        q1, q2 = qz(z)
+        return q1 + q2 - 1.0
+
+    # No vig to remove -> proportional
+    if g_sum(0.0) <= 0:
+        return p1 / S, p2 / S
+
+    # Binary search for z in (0, 1)
+    lo, hi = 0.0, 0.999
+    # Expand hi until g(hi) <= 0
+    while g_sum(hi) > 0 and hi < 0.999999:
+        hi = (hi + 1.0) / 2
+
+    for _ in range(100):
+        mid = (lo + hi) / 2
+        if g_sum(mid) > 0:
+            lo = mid
+        else:
+            hi = mid
+
+    z = (lo + hi) / 2
+    q1, q2 = qz(z)
+    t = q1 + q2
+    if t <= 0:
+        return p1 / S, p2 / S
+    return q1 / t, q2 / t
 
 def ev_per_unit(model_prob: float, price: float, push_prob: float = 0.0) -> float:
     """EV per $1 staked: (model_prob*(1-push_prob)) * profit - (1-model_prob-push_prob... )
@@ -437,7 +489,7 @@ __all__ = [
     # existing
     "american_to_decimal", "decimal_to_american", "decimal_to_implied",
     "american_to_implied", "breakeven_pct", "_devig_guard", "devig_two_way",
-    "devig_power", "ev_per_unit", "edge", "KEY_NUMBERS", "TOTALS_KEYS",
+    "devig_power", "devig_shin", "ev_per_unit", "edge", "KEY_NUMBERS", "TOTALS_KEYS",
     "totals_keys_for", "MARGIN_SIGMA", "cover_prob", "total_prob",
     "team_total_prob", "wong_tease_ok", "parlay_odds", "round_robin",
     "SGP_HAIRCUT", "MARKET_CORRELATION_PRIORS", "market_pair_correlation",

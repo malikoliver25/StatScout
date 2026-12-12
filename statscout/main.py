@@ -3273,22 +3273,26 @@ def run(cfg, notify=True):
     # 2026-12-11: dynamic EV threshold based on probability uncertainty (mlb-kalshi-bot style)
     # threshold = clamp(0.005 + 1.5 * prob_std, 0.005, 0.08)
     # prob_std estimated from model_prob dispersion across books
-    _dynamic_edge = cfg.get("dynamic_edge_threshold", True)
     if _dynamic_edge:
-        # estimate prob_std from model_prob dispersion; fallback to 0.015
+        # 2026-12-11: per-league volatility adjustment (steam-bot style)
+        # Compute base dynamic threshold
         _prob_std = 0.015
         _floor = 0.005
         _cap = 0.08
         _mult = 1.5
-        _dyn = max(_floor, min(_cap, _floor + 1.5 * _prob_std))
-        # 2026-12-11: per-league volatility adjustment (steam-bot style)
+        _base_dyn = max(_floor, min(_cap, _floor + 1.5 * _prob_std))
         _league_vol = cfg.get("league_volatility", {})
-        _league = cands[0].get("sport", "") if cands else ""
-        _vol = _league_vol.get(_league, 0.0)
-        if _vol:
-            _dyn *= (1.0 + _vol)
-        min_edge = max(min_edge, _dyn)
-        print(f"DYNAMIC min_edge={min_edge:.4f} (floor={_floor}, cap={_cap}, mult=1.5, std={_prob_std}, vol={_vol})")
+        # Apply per-candidate: each candidate gets its own sport's volatility multiplier
+        def _dyn_min_edge(c):
+            _league = c.get("sport", "")
+            _vol = _league_vol.get(_league, 0.0)
+            _dyn = _base_dyn * (1.0 + _vol) if _vol else _base_dyn
+            return max(min_edge, _dyn)
+        # Store function for use in filtering loop
+        _get_dyn_min_edge = _dyn_min_edge
+        print(f"DYNAMIC min_edge base={_base_dyn:.4f} (floor={_floor}, cap={_cap}, mult=1.5, std={_prob_std})")
+    else:
+        _get_dyn_min_edge = lambda c: min_edge
     max_price = cfg.get("max_pick_price")   # skip extreme favorites (worse than this, e.g. -500)
     min_price = cfg.get("min_pick_price")   # skip extreme longshot dogs (longer than this, e.g. +300)
     # Filter the candidate pool BEFORE selection so a filtered-out favorite falls back to
@@ -3297,10 +3301,10 @@ def run(cfg, notify=True):
     _paper_kills = []  # 2026-12-09: declared here (before any gate) — gate-dropped + kill-listed candidates stash here for paper shadow grading
     print(f"FILTER start cands={len(eligible)}")
     if min_edge > 0:
-        _kept = [c for c in eligible if c["edge"] >= min_edge]
-        _paper_kills += [c for c in eligible if c["edge"] < min_edge]  # 2026-12-09: shadow-grade gate drops too, not just kill-list
+        _kept = [c for c in eligible if c["edge"] >= _get_dyn_min_edge(c)]
+        _paper_kills += [c for c in eligible if c["edge"] < _get_dyn_min_edge(c)]  # 2026-12-09: shadow-grade gate drops too, not just kill-list
         eligible = _kept
-        print(f"FILTER after min_edge={min_edge}: {len(eligible)}")
+        print(f"FILTER after min_edge (dynamic per-sport): {len(eligible)}")
     # 2026-12-09 (#16): edge-CI skip gate — with a thin ledger the point edge can pass min_edge
         try:
             _z = 1.96
@@ -4391,7 +4395,7 @@ def run(cfg, notify=True):
             failures.append(_redact(f"alert drain: {e}"))
         if not telegram.digest(final):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
-        if not telegram.dfs_digest(dfs, event_notes):
+        if not telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob")):
             failures.append("Telegram props digest push failed (see telegram: log line above for HTTP status/body)")
         if (parlays or _teaser) and not telegram.parlay_digest(parlays, teaser=_teaser):
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")

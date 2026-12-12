@@ -23,6 +23,29 @@ def test_devig():
     assert approx(p1, 0.5) and approx(p2, 0.5)
     assert approx(p1 + p2, 1.0)
 
+    # Shin: symmetric market must match proportional (exactly 0.5/0.5)
+    s1, s2 = om.devig_shin(om.breakeven_pct(-110), om.breakeven_pct(-110))
+    assert approx(s1, 0.5) and approx(s2, 0.5)
+    assert approx(s1 + s2, 1.0)
+
+    # Heavy favorite -500/+400: Shin should shade favorite MORE than proportional
+    # (reduces longshot bias: proportional overstates dog prob, understates favorite)
+    # Proportional: 0.8333/1.0333=0.8065, 0.2/1.0333=0.1935
+    # Shin reduces longshot bias -> favorite prob HIGHER, dog prob LOWER
+    pf, pd = om.devig_two_way(om.breakeven_pct(-500), om.breakeven_pct(400))
+    sf, sd = om.devig_shin(om.breakeven_pct(-500), om.breakeven_pct(400))
+    # Shin shifts probability TO favorite, FROM dog vs proportional
+    assert sf > pf, f"Shin favorite {sf:.4f} should be > proportional {pf:.4f}"
+    assert sd < pd, f"Shin dog {sd:.4f} should be < proportional {pd:.4f}"
+    assert approx(sf + sd, 1.0)
+
+    # Moderate favorite -200/+170
+    pf, pd = om.devig_two_way(om.breakeven_pct(-200), om.breakeven_pct(170))
+    sf, sd = om.devig_shin(om.breakeven_pct(-200), om.breakeven_pct(170))
+    assert sf > pf
+    assert sd < pd
+    assert approx(sf + sd, 1.0)
+
 
 def test_ev_and_edge():
     # model 60% on a -110: edge = 0.60 - 0.5238 = +7.6%; EV = 0.6*0.909 - 0.4 = +0.145

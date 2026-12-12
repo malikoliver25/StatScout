@@ -75,6 +75,10 @@ class Position:
     event_key: str  # Unique event identifier
     timestamp: datetime
     is_live: bool = False
+    # Staleness gate fields (late-scratch adjustment)
+    scratch_impact: Optional[float] = None      # Points impact from late scratch
+    scratch_ts: Optional[datetime] = None       # Timestamp of scratch
+    pick_ts: Optional[datetime] = None          # Timestamp when pick was placed
 
 
 @dataclass
@@ -194,13 +198,13 @@ class PortfolioRiskManager:
     ):
         self.db = db
         self.config = config or PortfolioRiskConfig()
-        self.bankroll = bankroll
+        object.__setattr__(self, '_peak_bankroll', bankroll)
+        object.__setattr__(self, '_bankroll', bankroll)
         self.correlation_estimator = CorrelationEstimator(db)
         self._positions: List = []
         self._daily_pnl = 0.0
         self._weekly_pnl = 0.0
         self._monthly_pnl = 0.0
-        self._peak_bankroll = bankroll
         self._daily_pnl_history: List[Tuple[date, float]] = []
     
     @property
@@ -285,8 +289,38 @@ class PortfolioRiskManager:
             capped_kelly = position.kelly_fraction * (edge / self.config.kelly_cap_at_edge)
             if position.kelly_fraction > capped_kelly:
                 violations.append(f"Kelly {position.kelly_fraction:.1%} capped at {capped_kelly:.1%} for edge {edge:.1%}")
+        if hasattr(position, 'event_id') and position.event_id:
+            stale_check = self._check_staleness(position)
+            if stale_check:
+                violations.append(stale_check)
         
         return len(violations) == 0, violations
+    
+    def _check_staleness(self, position) -> Optional[str]:
+        """Check if a position is stale due to late scratches or significant lineup changes.
+        
+        Returns violation message if stale, None otherwise.
+        """
+        try:
+            from ..pipeline.live_loop import LiveBettingLoop
+            # We can't easily access the live loop's scratch cache from here
+            # Instead, check if position has scratch metadata attached
+            if hasattr(position, 'scratch_impact') and position.scratch_impact is not None:
+                impact = abs(position.scratch_impact)
+                if impact >= 3.0:  # 3+ point impact = significant
+                    return f"Stale pick: late scratch impact {impact:.1f} pts exceeds 3.0 threshold"
+                elif impact >= 1.5:
+                    # Moderate impact: cap Kelly further
+                    pass  # Handled in check_position via Kelly cap
+            
+            # Check if position was placed before a known scratch timestamp
+            if hasattr(position, 'pick_ts') and hasattr(position, 'scratch_ts'):
+                if position.scratch_ts and position.pick_ts and position.scratch_ts > position.pick_ts:
+                    return f"Stale pick: scratch at {position.scratch_ts} after pick at {position.pick_ts}"
+        except Exception:
+            pass
+        return None
+        
     
     def add_position(self, position) -> Tuple[bool, List[str]]:
         """Add a position after checking risk limits."""

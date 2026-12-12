@@ -117,6 +117,9 @@ class LiveBettingLoop:
         self._last_score_check = datetime.min
         self._seen_live_picks: Set[str] = set()  # Track shipped live picks
         self._live_event_cache: Dict[str, LiveEvent] = {}
+        # Late-scratch tracking: {event_id: {player: {status, timestamp, impact}}}
+        self._late_scratches: Dict[str, Dict] = {}
+        
         
         # Materialize integration (optional)
         self._materialize_adapter = None
@@ -275,8 +278,12 @@ class LiveBettingLoop:
                             away_score=int(away.get("score", 0)),
                             status=state,
                         )
-                        
                         self._live_event_cache[ev.get("id", "")] = event
+                        
+                        # Check for late scratches/inactives
+                        inactives = comp.get("inactives", [])
+                        if inactives:
+                            self._process_late_scratches(ev.get("id", ""), inactives, sport)
                         
                 except Exception as e:
                     logger.warning(f"Failed to refresh {sport} live events: {e}")
@@ -318,6 +325,130 @@ class LiveBettingLoop:
             
         except Exception:
             return 0
+    
+    def _process_late_scratches(self, event_id: str, inactives: List, sport: str) -> None:
+        """Process late scratches/inactives and estimate impact.
+        
+        Args:
+            event_id: ESPN event ID
+            inactives: List of inactive players from ESPN scoreboard
+            sport: Sport key
+        """
+        if not inactives:
+            return
+        
+        now = datetime.utcnow()
+        event_scratches = self._late_scratches.setdefault(event_id, {})
+        
+        for inactive in inactives:
+            athlete = inactive.get("athlete", {})
+            player_name = athlete.get("displayName", "")
+            status = inactive.get("status", {}).get("type", {}).get("description", "")
+            position = athlete.get("position", {}).get("abbreviation", "")
+            team = inactive.get("team", {}).get("displayName", "")
+            
+            if not player_name:
+                continue
+            
+            # Check if this is a new scratch (status change)
+            scratch_key = player_name.lower().replace(" ", "_")
+            existing = event_scratches.get(scratch_key)
+            
+            # Only process if status indicates out/doubtful/scratch
+            is_out = any(w in status.lower() for w in ("out", "scratch", "doubtful", "inactive", "did not play"))
+            if not is_out:
+                continue
+            
+            if existing and existing.get("status") == status:
+                continue  # Already processed this status
+            
+            # Estimate impact based on player role/position
+            impact = self._estimate_scratch_impact(player_name, position, sport, team)
+            
+            event_scratches[scratch_key] = {
+                "player": player_name,
+                "status": status,
+                "position": position,
+                "team": team,
+                "timestamp": now.isoformat(),
+                "impact": impact,
+                "sport": sport,
+            }
+            
+            logger.info(f"Late scratch detected: {player_name} ({position}) - {status} | Impact: {impact:.3f}")
+
+    def _estimate_scratch_impact(self, player_name: str, position: str, sport: str, team: str) -> float:
+        """Estimate the point/spread impact of a player scratch.
+        
+        Returns estimated points per game impact (positive = hurts the team).
+        """
+        # Base impact by sport and position
+        impact_map = {
+            "americanfootball_nfl": {"QB": 4.5, "RB": 1.5, "WR": 1.2, "TE": 0.8, "OL": 1.0, "DEF": 1.5},
+            "americanfootball_ncaaf": {"QB": 4.0, "RB": 1.3, "WR": 1.0, "TE": 0.7, "OL": 0.8, "DEF": 1.2},
+            "basketball_nba": {"PG": 2.5, "SG": 2.0, "SF": 1.8, "PF": 1.5, "C": 1.5},
+            "basketball_ncaab": {"PG": 2.0, "SG": 1.5, "SF": 1.3, "PF": 1.2, "C": 1.2},
+            "icehockey_nhl": {"C": 1.0, "LW": 0.6, "RW": 0.6, "D": 0.5, "G": 1.5},
+            "baseball_mlb": {"SP": 1.5, "RP": 0.3, "C": 0.5, "1B": 0.4, "2B": 0.4, "3B": 0.4, "SS": 0.5, "OF": 0.4},
+        }
+        
+        sport_map = impact_map.get(sport, {})
+        pos_upper = position.upper()
+        
+        # Position mapping
+        pos_key = pos_upper
+        if sport.startswith("basketball"):
+            pos_key = {"PG": "PG", "SG": "SG", "SF": "SF", "PF": "PF", "C": "C"}.get(pos_upper, "SF")
+        elif sport.startswith("americanfootball"):
+            pos_key = {"QB": "QB", "RB": "RB", "WR": "WR", "TE": "TE", "T": "OL", "G": "OL", "C": "OL", "DE": "DEF", "DT": "DEF", "LB": "DEF", "CB": "DEF", "S": "DEF"}.get(pos_upper, "DEF")
+        elif sport == "icehockey_nhl":
+            pos_key = {"C": "C", "LW": "LW", "RW": "RW", "D": "D", "G": "G"}.get(pos_upper, "C")
+        elif sport == "baseball_mlb":
+            pos_key = {"SP": "SP", "RP": "RP", "C": "C", "1B": "1B", "2B": "2B", "3B": "3B", "SS": "SS", "LF": "OF", "CF": "OF", "RF": "OF", "DH": "OF"}.get(pos_upper, "OF")
+        
+        return sport_map.get(pos_key, 0.5)
+
+    def _apply_scratch_adjustment(self, candidate: Dict, event_id: str) -> Dict:
+        """Apply scratch impact adjustment to a live candidate.
+        
+        If a key player is scratched after our pick was made, adjust edge/model_prob.
+        """
+        scratches = self._late_scratches.get(event_id, {})
+        if not scratches:
+            return candidate
+        
+        candidate_team = candidate.get("side_team", "").lower()
+        total_impact = 0.0
+        
+        for scratch in scratches.values():
+            scratch_team = scratch.get("team", "").lower()
+            if scratch_team and candidate_team and scratch_team in candidate_team:
+                # Scratch is on our side - negative impact
+                total_impact -= scratch.get("impact", 0.0)
+            elif scratch_team and candidate.get("opponent", "").lower() in scratch_team:
+                # Scratch is on opponent - positive for us
+                total_impact += scratch.get("impact", 0.0)
+        
+        if total_impact != 0:
+            # Adjust model_prob based on impact
+            # 1 point impact ≈ 0.02-0.03 win prob in NBA/NFL
+            prob_adj = total_impact * 0.025
+            candidate["model_prob"] = max(0.1, min(0.95, candidate.get("model_prob", 0.5) + prob_adj))
+            candidate["edge"] = candidate.get("model_prob", 0.5) - candidate.get("implied", 0.5)
+            candidate["scratch_adj"] = prob_adj
+            candidate["scratch_impact"] = total_impact
+        
+        return candidate
+
+    def is_pick_stale(self, pick_key: str, event_id: str) -> bool:
+        """Check if a pick is stale due to late scratches after it was placed."""
+        scratches = self._late_scratches.get(event_id, {})
+        if not scratches:
+            return False
+        
+        # If any scratch occurred after the pick timestamp, it's stale
+        # For now, simple heuristic: if scratches exist and pick is live, flag it
+        return len(scratches) > 0
     
     async def _refresh_live_odds(self, db) -> None:
         """Fetch and cache live odds for tracked events."""

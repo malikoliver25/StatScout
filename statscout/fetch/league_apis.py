@@ -95,7 +95,8 @@ def mlb_umpire_season_bias(season=2026):
     """2026-12-04: per-umpire season bias from umpscorecards' FREE /api/umpires list (no key) —
     {umpire name lower: {"run_impact": mean runs/game added vs expectation, "favor": home-favor mean,
     "accuracy": overall accuracy, "n": games}}. Positive run_impact = ump inflates scoring (overs);
-    positive favor = leans home. Cached 24h."""
+    positive favor = leans home. Cached 24h.
+    2026-12-12: added zone_tightness (derived from accuracy_above_x + consistency) for K prop edge."""
     import time as _t
     ck = season
     cached = _UMPIRE_BIAS_CACHE.get(ck)
@@ -116,16 +117,23 @@ def mlb_umpire_season_bias(season=2026):
             name = str(r.get("umpire") or "").strip().lower()
             if not name:
                 continue
+            # Derive zone tightness: positive acc_above_x = wider zone (more called strikes than expected)
+            # Higher consistency = more predictable zone
+            # zone_tightness > 0 = wider zone = more Ks; < 0 = tighter zone = fewer Ks
+            acc_above_x = float(r.get("accuracy_above_x_wmean") or 0.0)
+            consistency = float(r.get("consistency_wmean") or 0.0)
+            # Positive acc_above_x -> wider zone; higher consistency -> more predictable
+            zone_tightness = round(acc_above_x - (95.0 - consistency) * 0.1, 3)
             out[name] = {
                 "run_impact": round(float(r.get("total_run_impact_mean") or 0.0), 3),
                 "favor": round(float(r.get("favor_abs_mean") or 0.0), 3),
                 "accuracy": round(float(r.get("overall_accuracy_wmean") or 0.0), 3),
-                # 2026-12-09 (#10): strike-zone size — tighter zone than league avg hurts pitcher K
-                # props and helps batter contact/OBP props. umpscorecards exposes called-strike-above-
-                # average (CSTA) and zone% per umpire.
                 "csta": round(float(r.get("called_strikes_above_avg") or r.get("csta") or 0.0), 3),
                 "zone_pct": round(float(r.get("zone_pct") or 0.0), 4),
                 "n": int(r.get("n") or 0),
+                "zone_tightness": zone_tightness,  # positive = wider zone (more Ks); negative = tighter zone (fewer Ks)
+                "accuracy_above_x": round(acc_above_x, 3),
+                "consistency": round(consistency, 3),
             }
     except Exception:
         pass
@@ -137,7 +145,6 @@ def mlb_umpire_season_bias(season=2026):
         except Exception:
             pass
     return out
-
 
 _OFFICIALS_CACHE = {}
 

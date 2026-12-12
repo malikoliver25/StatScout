@@ -66,12 +66,11 @@ def sharp_devig(
     if len(implied_probs) < MIN_SHARP_BOOKS:
         return None
     
-    # Power devig (k=1.1) - corrects longshot bias
+    # Shin devig (1992) - insider-trading model, removes favorite-longshot bias more effectively
+    # (98k-match study: proportional devig biases CLV vs favorites/longshots; Shin removes most bias)
     avg_imp = sum(implied_probs) / len(implied_probs)
     complement_imp = 1.0 - avg_imp
-    
-    # Power devig
-    p1, p2 = om.devig_power(avg_imp, complement_imp, k=1.1)
+    p1, p2 = om.devig_shin(avg_imp, complement_imp)
     return p1
 
 

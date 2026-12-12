@@ -131,7 +131,8 @@ def espn_market_implied(db, event_id: str, market: str):
         return None
     names = list(prices.keys())
     p1, p2 = om.breakeven_pct(prices[names[0]]), om.breakeven_pct(prices[names[1]])
-    d1, d2 = om.devig_two_way(p1, p2)
+    # Shin devig (1992) - removes favorite-longshot bias per 98k-match study
+    d1, d2 = om.devig_shin(p1, p2)
     return {names[0]: d1, names[1]: d2}
 
 

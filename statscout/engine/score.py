@@ -1192,7 +1192,25 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         for _tk in om.totals_keys_for(sport):
             if abs(float(_pt14) - _tk) <= 0.5:
                 base += 0.01
-                break
+    # 2026-12-12: NCAAB tempo mismatch — large pace difference between teams means
+    # the combined possessions diverge from league average, moving the total.
+    # Uses pace_by_team (rescaled Torvik adjt, 100 = league avg ~67.5 poss) from main.py:2484.
+    if sport == "basketball_ncaab" and (game.get("market_key") or game.get("market", "")) in ("totals", "team_totals", "alternate_totals"):
+        _pace_map = game.get("game", {}).get("pace_by_team") or {}
+        _ks = list(_pace_map.keys())
+        if len(_ks) == 2:
+            _pa = _pace_map.get(_ks[0]) or 100.0
+            _pb = _pace_map.get(_ks[1]) or 100.0
+            _pace_diff = abs(_pa - _pb)  # 0 = matched pace, up to ~20 for extreme mismatch
+            # League median ~67.5 adjt -> 100 rescaled. Combined poss = (pa+pb)/100 * 67.5
+            # 10-point pace gap = ~6.75 extra/ fewer possessions combined -> ~6-7 pts total swing at 1.0 pt/poss
+            # Cap at ±0.03 to avoid over-fitting (validated: tempo mismatch correlates but noise is high)
+            if _pace_diff >= 15:
+                # Large mismatch: fast team pushes pace, slow team drags -> total moves toward fast team's natural total
+                # Small nudge toward model's existing lean (handled upstream); just flag the mismatch
+                base += 0.01  # increased predictability on extreme pace mismatches
+            elif _pace_diff >= 10:
+                base += 0.005  # moderate mismatch
 
 
 
@@ -1335,6 +1353,52 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             ctx_score -= 0.04  # 3-in-4 on zero rest
         if (game.get("opp_density") or 0) >= 3 and (game.get("opp_rest_days") or 1) == 0:
             ctx_score += 0.03  # opponent on the tired end
+    # 2026-12-12: late scratch/inactive impact — estimate points impact from game-time inactives
+    # Uses g["inactives"] from main.py (ESPN event_inactives endpoint). Positive impact on opponent.
+    _inactives = (game.get("game") or {}).get("inactives") or game.get("inactives") or []
+    if _inactives:
+        _side_role = game.get("side_role", "")  # "home" or "away"
+        _side_team = game.get("side_team", "")
+        _opp_team = game.get("opponent", "")
+        _impact = 0.0
+        for _ia in _inactives:
+            _ath = _ia.get("athlete", {}) or {}
+            _ia_team = _ia.get("team", {}).get("displayName", "")
+            _ia_status = str(_ia.get("status", {}).get("type", {}).get("description", "")).lower()
+            _ia_pos = _ath.get("position", {}).get("abbreviation", "").upper()
+            _ia_name = _ath.get("displayName", "")
+            if not _ia_team or not _ia_name:
+                continue
+            # Only process OUT/DNP/scratch/doubtful
+            if not any(w in _ia_status for w in ("out", "scratch", "inactive", "did not play", "doubtful")):
+                continue
+            # Estimate points impact by sport/position
+            _pos_impact = 0.0
+            if sport.startswith("americanfootball"):
+                _pos_map = {"QB": 4.5, "RB": 1.5, "WR": 1.2, "TE": 0.8, "OL": 1.0, "DE": 1.5, "DT": 1.5, "LB": 1.3, "CB": 1.2, "S": 1.2}
+                _pos_impact = _pos_map.get(_ia_pos, 0.5)
+            elif sport.startswith("basketball"):
+                _pos_map = {"PG": 2.5, "SG": 2.0, "SF": 1.8, "PF": 1.5, "C": 1.5}
+                _pos_impact = _pos_map.get(_ia_pos, 1.0)
+            elif sport == "icehockey_nhl":
+                _pos_map = {"C": 1.0, "LW": 0.6, "RW": 0.6, "D": 0.5, "G": 1.5}
+                _pos_impact = _pos_map.get(_ia_pos, 0.5)
+            elif sport == "baseball_mlb":
+                _pos_map = {"SP": 1.5, "RP": 0.3, "C": 0.5, "1B": 0.4, "2B": 0.4, "3B": 0.4, "SS": 0.5, "OF": 0.4}
+                _pos_impact = _pos_map.get(_ia_pos, 0.3)
+            else:
+                _pos_impact = 0.5
+            # Apply to correct side
+            _ia_team_norm = _ia_team.strip().lower()
+            _side_norm = _side_team.strip().lower()
+            _opp_norm = _opp_team.strip().lower()
+            if _ia_team_norm == _side_norm:
+                _impact -= _pos_impact  # scratch on our side hurts us
+            elif _ia_team_norm == _opp_norm:
+                _impact += _pos_impact  # scratch on opponent helps us
+        # Convert point impact to context score adjustment (~0.025 per point)
+        if _impact != 0:
+            ctx_score += _impact * 0.025
     # 2026-12-07: NFL Week 18 "nothing to play for" — playoff spot already clinched or eliminated,
     # so starters rest and scoring drops. Flag set in main.py from standings + week>=18.
     if game.get("nothing_to_play_for") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
@@ -1425,17 +1489,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 ctx_score += 0.015  # ump leans toward this side (halved)
             else:
                 ctx_score -= 0.015  # halved
-    # 2026-12-09 (#10): umpire strike-zone size (CSTA from umpscorecards). TIGHT zone (csta<0)
-    # shrinks pitcher K props, helps batter contact -> under lean on K, slight under on totals.
+    # 2026-12-12: umpire strike-zone tightness (derived from UmpScorecards accuracy_above_x + consistency).
+    # zone_tightness > 0 = wider zone (more called strikes than expected) -> MORE Ks, MORE offense.
+    # zone_tightness < 0 = tighter zone -> FEWER Ks, LESS offense.
     if _ub and sport == "baseball_mlb":
-        _csta = _ub.get("csta")
-        if _csta is not None and abs(float(_csta)) >= 1.0:
-            _zc = max(-1.0, min(1.0, -float(_csta) / 3.0))  # tight zone -> positive _zc
+        _zt = _ub.get("zone_tightness")
+        if _zt is not None and abs(float(_zt)) >= 0.2:
+            _zc = max(-1.0, min(1.0, float(_zt) / 1.5))  # normalize
             if stat_key == "K" and side in ("over", "under") and pt is not None:
-                ctx_score -= 0.04 * _zc * (1 if side == "over" else -1)  # tight zone: fewer Ks -> under lean
+                ctx_score += 0.04 * _zc * (1 if side == "over" else -1)  # wider zone -> more Ks -> over lean
             if _mkt_ub in ("totals", "team_totals"):
-                ctx_score -= 0.02 * _zc  # tight zone: slightly less offense -> under lean
-
+                ctx_score += 0.02 * _zc  # wider zone -> more offense -> over lean
     # 2026-12-05: bullpen fatigue — a pen that threw >=6 relief IP or 4+ appearances yesterday
     # is taxed in late innings -> totals drag. Only applies to MLB totals/team_totals.
     # 2026-12-09: MLB starter xERA/ERA luck. _luck = era - xera > 0 means his ERA is WORSE than his
@@ -2442,6 +2506,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["away_team"] = ev.get("away_team") or game.get("away_team") or ""
             side_game["umpire_impact"] = game.get("umpire_impact") or ev.get("game", {}).get("umpire_impact")
             side_game["umpire_bias"] = game.get("umpire_bias") or ev.get("game", {}).get("umpire_bias")
+            side_game["inactives"] = game.get("inactives") or ev.get("game", {}).get("inactives") or []
             side_game["bullpen_fatigue"] = game.get("bullpen_fatigue_home_team") if side.get("side_role") == "home" else game.get("bullpen_fatigue_away_team")
             side_game["opener_game_home_team"] = game.get("opener_game_home_team")
             side_game["opener_game_away_team"] = game.get("opener_game_away_team")

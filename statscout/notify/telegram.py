@@ -184,11 +184,12 @@ def digest(picks: list[dict]) -> bool:
     return push("StatScout picks", _text)
 
 
-def dfs_digest(props: list[dict], event_notes: dict | None = None) -> bool:
-    """DFS section: player props ranked by edge (market price), each followed by its event's context note."""
+def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str = "win_prob") -> bool:
+    """DFS section: player props ranked by edge or model_prob per rank_by config, each followed by its event's context note."""
     if not props:
         return True   # nothing to send: not a failure
-    lines = ["StatScout Player Props (ranked by edge):"]
+    _rank_label = "edge" if rank_by == "edge" else "win%"
+    lines = [f"StatScout Player Props (ranked by {_rank_label}):"]
     _last_sport = None
     for p in props:
         s = (p.get("sport") or "other").replace("_", " ").upper()
