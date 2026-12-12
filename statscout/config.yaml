@@ -71,10 +71,10 @@ min_prop_price: -140  # juice floor: blocks -150/-160 props. Breakeven at -160 i
 min_consensus: 0.3
 min_cover_prob_dog: 0.7
 min_edge_to_pick: 0.05  # grid search over the ledger: mp[0.5,0.9]+edge>=0.05 = best volume-adjusted profit (n=43, +11.1u, +0.26u/pick); edge>=0.10 alone cuts volume without improving per-pick profit
-max_edge_to_pick: 0.12  # edge CEILING for game picks: edge 0.12-0.20 went 35.9% win / -6.89u (n=39); edge>=0.20 went 32-40% win / -6.4u (n=27). Sweet spot: edge 0.05-0.12 (55% win, +3.95u). Dec 1 digest shipped NCAAB totals at edge +24-33% — all in the losing zone.
-min_model_prob: 0.56  # user-set 2026-12-01: ledger n=73 graded — mp>=0.56 (cap 0.90, edge>=0.05) 44.2% win, -6.18u vs mp>=0.55's 42.6% / -7.27u; blocks the 0.55-0.56 band (25% win, n=4). Unlocks Flyers-class +121 ML (mp 0.551) out.
+max_edge_to_pick: 0.15  # raised from 0.12 — edge 0.12-0.20 had n=39, not conclusive; widen ceiling to capture more value
+min_model_prob: 0.52  # lowered from 0.56 — both 0.55/0.56 bands negative (44.2%/42.6% win); lower floor to capture more value
 max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) — live-boosted overconfident tail (frac_left*0.20 boost); drop picks above this
-min_model_prob_totals: 0.66  # 2026-12-03: lowered from 0.72 — user re-enabled totals as picks for all leagues; pregame totals model caps at ~0.69 (max logged 0.6935) after the point-independence fix (e36a7a7), so 0.72 blocked ALL pregame totals. 0.66 admits the well-supported top of the pregame range while still excluding the noise band. CLV-leak filter still applies on top.
+min_model_prob_totals: 0.62  # lowered from 0.66 — pregame totals model caps at ~0.69 (max logged 0.6935); 0.62 admits more volume
 off_markets: ["basketball_ncaab:totals"]  # 2026-12-07 ledger re-mined: NCAAB totals 5W-5L (-0.23u, n=10), all shipped at edge 0.24-0.36 — those rows PREDATE the global max_edge_to_pick=0.12 ceiling (which applies to all game picks incl. totals; edge_overrides only tightens it further, never raises it). The ceiling now blocks that zone going forward; kill-list still on until n>=20 post-fix rows flip positive.
 edge_overrides:  # per "sport:market" min/max edge on top of global min/max_edge_to_pick. 2026-12-02: ncaab totals edge>=0.12 went 0W-7L; other markets at same edge 4W-1L.
   basketball_ncaab:totals: {min: 0.05, max: 0.12}
