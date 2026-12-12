@@ -213,23 +213,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                     if _team_fav >= 15 and stat_key == "PTS" and side == "over":
                         # projected big LOSER: points overs bust (25% reach own avg in 20+ losses)
                         base -= 0.08 * _blow_sev
-        # 2026-12-13: NBA late-scratch usage redistribution — apply minute absorption from scratches
-        # If a starter is scratched, the highest-usage remaining player absorbs their minutes
-        if sport == "basketball_nba" and game.get("_scratch_bumps"):
-            _pp = game.get("prop_player", "").lower()
-            _pt2 = _normalize_team(game.get("prop_team") or "")
-            for _bump_key, _bump in game.get("_scratch_bumps", {}).items():
-                _team_norm, _best_name = _bump_key.split(":", 1)
-                if _bump_key.split(":")[0] == _normalize_team(game.get("prop_team") or "").lower() and _best_name.lower() == _pp:
-                    _absorbed_min = _bump.get("absorbed_min", 0.0)
-                    _original_min = _bump.get("original_min", 0.0)
-                    if _original_min > 0 and _absorbed_min > 0:
-                        # Scale projected stats by minute absorption ratio
-                        _min_mult = (_original_min + _absorbed_min) / _original_min
-                        if stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "BLK", "STL", "TO", "PRA", "PR", "PA"):
-                            # Scale the line by the minute multiplier for counting stats
-                            base += 0.10 * max(-1.0, min(1.0, (_min_mult - 1.0) * 5.0)) * (1 if side == "over" else -1)
-
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
         _usg = pstats.get("usage")
         if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
@@ -1416,88 +1399,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # Convert point impact to context score adjustment (~0.025 per point)
         if _impact != 0:
             ctx_score += _impact * 0.025
-        # 2026-12-13: NBA late-scratch usage redistribution — when a starter is scratched,
-        # redistribute their minutes/usage to the highest-usage remaining rotation player.
-        # Uses player_last5 minutes share and player_stats USAGE to project the bump.
-        if sport == "basketball_nba" and _inactives:
-            _side_team_norm = _side_team.strip().lower()
-            _opp_team_norm = _opp_team.strip().lower()
-            _player_stats = game.get("player_stats") or {}
-            _player_last5 = game.get("player_last5") or {}
-            _inactives_by_team = {}
-            for _ia in _inactives:
-                _ath = _ia.get("athlete", {}) or {}
-                _ia_team = _ia.get("team", {}).get("displayName", "")
-                _ia_status = str(_ia.get("status", {}).get("type", {}).get("description", "")).lower()
-                _ia_name = _ath.get("displayName", "")
-                _ia_pos = _ath.get("position", {}).get("abbreviation", "").upper()
-                if not _ia_team or not _ia_name:
-                    continue
-                if any(w in _ia_status for w in ("out", "scratch", "inactive", "did not play", "doubtful")):
-                    _team_norm = _ia_team.strip().lower()
-                    if _team_norm not in _inactives_by_team:
-                        _inactives_by_team[_team_norm] = []
-                    _inactives_by_team[_team_norm].append({
-                        "name": _ia_name,
-                        "pos": _ia_pos,
-                    })
-            # For each team with scratches, redistribute minutes to highest-usage remaining player
-            for _team_norm, _scratches in _inactives_by_team.items():
-                _is_our_team = _team_norm == _side_norm
-                _is_opp_team = _team_norm == _opp_norm
-                if not (_is_our_team or _is_opp_team):
-                    continue
-                # Find scratched players' total MIN share (from player_last5)
-                _total_scratch_min = 0.0
-                _total_scratch_usage = 0.0
-                for _scratch in _scratches:
-                    _scratch_key = _scratch["name"].lower()
-                    _last5 = _player_last5.get(_scratch_key, {})
-                    _min = _last5.get("MIN", 0.0)
-                    _total_scratch_min += _min
-                    # Get usage from player_stats (season USG%)
-                    _stats = _player_stats.get(_scratch_key, {})
-                    _usg = _stats.get("USAGE", 0.0)
-                    _total_scratch_usage += _usg
-                if _total_scratch_min <= 0:
-                    continue
-                # Find remaining rotation players on this team (from player_last5)
-                _team_players = {}
-                for _pname, _last5 in _player_last5.items():
-                    _pstats = _player_stats.get(_pname, {})
-                    _pteam = _pstats.get("team", "").lower()
-                    if _pteam != _team_norm:
-                        continue
-                    # Skip scratched players
-                    if any(_s["name"].lower() == _pname for _s in _scratches):
-                        continue
-                    _min = _last5.get("MIN", 0.0)
-                    _usg = _pstats.get("USAGE", 0.0)
-                    if _min > 0:
-                        _team_players[_pname] = {"min": _min, "usg": _usg}
-                if not _team_players:
-                    continue
-                # Find highest-usage remaining player (will absorb most minutes)
-                _best_player = max(_team_players.items(), key=lambda x: x[1]["usg"])
-                _best_name = _best_player[0]
-                _best_min = _best_player[1]["min"]
-                _best_usg = _best_player[1]["usg"]
-                # Estimate minute absorption: scratched starter's min * (remaining player's usage share)
-                _total_remaining_usg = sum(v["usg"] for v in _team_players.values())
-                if _total_remaining_usg > 0:
-                    _absorption_rate = _best_usg / _total_remaining_usg
-                    _absorbed_min = _total_scratch_min * _absorption_rate
-                    # Now boost the best remaining player's projected stats
-                    # This will be applied in the prop-specific section when evaluating this player
-                    # Store the minute bump for later use in prop scoring
-                    _bump_key = f"{_team_norm}:{_best_name}"
-                    if not hasattr(game, "_scratch_bumps"):
-                        game._scratch_bumps = {}
-                    game._scratch_bumps[_bump_key] = {
-                        "absorbed_min": _absorbed_min,
-                        "original_min": _best_min,
-                        "usg": _best_usg,
-                    }
     # 2026-12-07: NFL Week 18 "nothing to play for" — playoff spot already clinched or eliminated,
     # so starters rest and scoring drops. Flag set in main.py from standings + week>=18.
     if game.get("nothing_to_play_for") and sport in ("americanfootball_nfl", "americanfootball_ncaaf"):
