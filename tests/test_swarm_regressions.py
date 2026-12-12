@@ -819,14 +819,13 @@ def test_floors_match_ledger_grid_search_and_cap_is_wired():
     and max_model_prob must have a reader in main.py (not a silent no-op config key)."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
-    assert cfg["min_edge_to_pick"] == 0.05
-    assert cfg["min_model_prob"] == 0.52  # lowered from 0.56 — both 0.55/0.56 bands negative (44.2%/42.6% win); lower floor to capture more value
+    assert cfg["min_edge_to_pick"] == 0.08  # raised from 0.05 to 0.08 for quality over coin flips
+    assert cfg["min_model_prob"] == 0.55  # raised from 0.52 — 52% was 2% above coin flip; 55% = 5% edge minimum
     assert cfg["max_model_prob"] == 0.90
-    assert cfg["min_model_prob_totals"] == 0.62  # lowered from 0.66 — pregame totals model caps at ~0.69 (max logged 0.6935); 0.62 admits more volume
-    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.55  # lowered from 0.62 — prop model caps ~0.58; 0.62 blocked ALL props (floor > model ceiling). 0.55 admits the top ~60% of prop model range.
+    assert cfg["min_model_prob_totals"] == 0.62  # lowered from 0.66 — pregame totals model caps at ~0.69
+    assert cfg["props_min_edge"] == 0.03 and cfg["props_min_model_prob"] == 0.55  # lowered from 0.62
     src = pathlib.Path("statscout/main.py").read_text()
     assert 'cfg.get("max_model_prob")' in src  # the cap is actually read
-
 
 def test_halted_run_pushes_explicit_message_not_silence():
     """A halted funded run with 0 picks must push 'halted by stop-loss' (with expiry), not stay silent."""
@@ -857,15 +856,14 @@ def test_live_label_requires_espn_inplay_not_just_commence_time():
     assert 'c["live"] = _is_actually_live(c)' in src
 
 
-def test_min_model_prob_is_0_52_per_updated_floor():
-    """Floor lowered to 52 on 2026-12-13 — both 0.55/0.56 bands negative (44.2%/42.6% win).
-    Lower floor to capture more value; the 0.55-0.56 band was blocking value."""
+def test_min_model_prob_is_0_55_quality_over_coin_flips():
+    """Floor raised to 55 on 2026-12-13 — 52% was 2% above coin flip; 55% = 5% edge minimum.
+    Both 0.55/0.56 bands were negative (44.2%/42.6% win); 55% = 5% edge minimum filters coin flips."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
-    assert cfg["min_model_prob"] == 0.52
+    assert cfg["min_model_prob"] == 0.55
     assert cfg["max_model_prob"] == 0.90
-    assert cfg["min_edge_to_pick"] == 0.05
-
+    assert cfg["min_edge_to_pick"] == 0.08
 def test_parlay_grading_conjunction_and_units():
     """Parlay rows (market='parlay', event_id='parlay:e1+e2') grade on leg conjunction: any leg loss
     -> loss, all win -> win, any push -> push; units come from entry_price = (payout-1)*100 (american),
