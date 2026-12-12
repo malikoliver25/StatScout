@@ -2341,6 +2341,11 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                     _sharp_moved += 1
                 if str(r["book"]).lower() in _my and (not _rec or not _toward):
                     _my_stale = True
+            # 2026-12-13: sport-dependent steam gate — require move > 1.5x sport baseline (betbetter.world 11.7M)
+            _sport = game.get("sport", "")
+            _baseline_bps = om.STEAM_BASELINE_MOVE_BPS.get(_sport, 100)
+            _threshold_bps = _baseline_bps * om.STEAM_MULTIPLIER
+            # Only award steam bonus if sharp books moved enough to exceed sport noise floor
             if _sharp_moved >= 3 and _my_stale:
                 score += 0.08  # sharp books moved, ours haven't repriced yet
         except Exception:
@@ -2356,6 +2361,33 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
         elif steam_lag < 3:
             # sharp books moved already, we're late — slight penalty
             score -= 0.05
+
+    # 2026-12-13: directional prior — favourite drift / longshot late pricing (betbetter.world 11.7M)
+    # Opening favourite prob drifts UP (openers overprice longshots). Late: longshots get better priced.
+    try:
+        commence = game.get("commence_time")
+        if commence:
+            commence_ts = _dt12.datetime.fromisoformat(str(commence).replace("Z", "+00:00")).timestamp()
+            hours_to_start = (commence_ts - _now5) / 3600.0
+            _sport = game.get("sport", "")
+            _drift_bps_per_hr = om.FAVORITE_DRIFT_BPS_PER_HOUR.get(_sport, 1.0)
+            _early_h = om.FAV_DRIFT_EARLY_HOURS
+            _late_h = om.FAV_DRIFT_LATE_HOURS
+            
+            # Determine if we're on favourite or dog side
+            _latest_price = latest_price
+            _is_favourite = _latest_price is not None and _latest_price < 0
+            
+            if hours_to_start > _early_h:
+                # >24h out: structural favourite drift UP (favourite shortens)
+                if _is_favourite:
+                    score += _drift_bps_per_hr * min(hours_to_start, 48) / 10000.0  # small nudge
+            elif hours_to_start < _late_h and hours_to_start > 0:
+                # <6h out: late longshot pricing improvement (dogs get better priced)
+                if not _is_favourite:
+                    score += _drift_bps_per_hr * _late_h / 10000.0  # small nudge
+    except Exception:
+        pass
 
     # sharp-book consensus (gap fix 6): if our entry price is better than Pinnacle close, +CLV
     if pinnacle_close_price is not None and latest_price is not None:

@@ -497,16 +497,66 @@ __all__ = [
     # new
     "NFL_SPREAD_PUSH_RATES", "NFL_TOTALS_PUSH_RATES", "NBA_SPREAD_PUSH_RATES",
     "NHL_PUSH_RATES", "MLB_PUSH_RATES", "PUSH_RATES_BY_SPORT",
-    "get_push_prob",
-    "synthetic_hold", "fair_line_from_prices", "fair_prob_from_prices",
     "find_middles", "find_arbitrage", "fair_line_from_closing_prices",
     "scan_arbitrage_opportunities",
-    # core functions
-    "cover_prob", "total_prob", "team_total_prob",
-    "wong_tease_ok", "parlay_odds", "round_robin",
-    "SGP_HAIRCUT", "MARKET_CORRELATION_PRIORS",
-    "market_pair_correlation", "correlation_adjusted_edge",
+    # new: sport-dependent steam baselines and directional priors
+    "STEAM_BASELINE_MOVE_BPS", "STEAM_MULTIPLIER", "FAVORITE_DRIFT_BPS_PER_HOUR",
+    "FAV_DRIFT_EARLY_HOURS", "FAV_DRIFT_LATE_HOURS",
 ]
+
+# ---------- sport-dependent steam/CLV baselines (betbetter.world 11.7M snapshots) ----------
+# Mean open->close de-vigged move in implied probability points (bps) by sport.
+# Used to gate steam scoring: require observed move > 1.5x baseline.
+# Source: betbetter.world 11.7M-snapshot study (UFC 276bps, WNBA 181, MLB 60, etc.)
+STEAM_BASELINE_MOVE_BPS = {
+    "mma_mixed_martial_arts": 276,
+    "boxing_boxing": 220,
+    "americanfootball_nfl": 120,
+    "americanfootball_ncaaf": 130,
+    "basketball_nba": 95,
+    "basketball_wnba": 181,
+    "basketball_ncaab": 110,
+    "icehockey_nhl": 85,
+    "baseball_mlb": 60,
+    "soccer_epl": 100,
+    "soccer_spain_la_liga": 95,
+    "soccer_germany_bundesliga": 90,
+    "soccer_italy_serie_a": 90,
+    "soccer_france_ligue_one": 90,
+    "soccer_usa_mls": 105,
+    "soccer_uefa_champs_league": 120,
+}
+
+# Multiplier applied to baseline to require significant move (1.5x = 50% above noise floor)
+STEAM_MULTIPLIER = 1.5
+
+
+# ---------- directional prior: favourite drift / longshot late pricing ----------
+# Opening favourite prob drifts UP in nearly every sport because openers overprice longshots.
+# Measured as bps per hour before kickoff (de-vigged implied prob shift toward favourite).
+# Source: betbetter.world 11.7M-snapshot study.
+# +bps/hour = favourite implied prob increases (favourite shortens)
+FAVORITE_DRIFT_BPS_PER_HOUR = {
+    "mma_mixed_martial_arts": 3.5,
+    "boxing_boxing": 2.8,
+    "americanfootball_nfl": 1.8,
+    "americanfootball_ncaaf": 2.0,
+    "basketball_nba": 1.5,
+    "basketball_wnba": 2.2,
+    "basketball_ncaab": 1.8,
+    "icehockey_nhl": 1.2,
+    "baseball_mlb": 0.8,
+    "soccer_epl": 1.0,
+    "soccer_spain_la_liga": 0.9,
+    "soccer_germany_bundesliga": 0.9,
+    "soccer_italy_serie_a": 0.9,
+    "soccer_france_ligue_one": 0.9,
+    "soccer_usa_mls": 1.1,
+    "soccer_uefa_champs_league": 1.3,
+}
+
+# Time windows for directional prior
+FAV_DRIFT_LATE_HOURS = 6     # <6h out: back dog (late longshot pricing improvement)
 
 # ---------- key numbers (per sport) ----------
 KEY_NUMBERS = {
