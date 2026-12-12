@@ -279,10 +279,6 @@ class LiveBettingLoop:
                         )
                         self._live_event_cache[ev.get("id", "")] = event
                         
-                        # Check for late scratches/inactives
-                        inactives = comp.get("inactives", [])
-                        if inactives:
-                        
                 except Exception as e:
                     logger.warning(f"Failed to refresh {sport} live events: {e}")
                     
