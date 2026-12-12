@@ -19,3 +19,9 @@ graphify-out/
 statscout.db.bak-*
 
 :memory:
+
+# Generated/optional dependency artifacts
+feast_repo/
+great_expectations/
+*.pyc
+__pycache__/
