@@ -2,6 +2,13 @@
 Feature store for point-in-time correct feature computation.
 Eliminates train/serve skew by ensuring consistent feature computation
 between training and serving.
+
+Rewritten to use real tables from db.py:
+- odds_snapshots (primary market data)
+- picks (graded picks for team/player performance)
+- weather (venue-based, joined on venue_id)
+- injuries (player_name + team based)
+- fetch_cache (for raw data caching)
 """
 
 from __future__ import annotations
@@ -85,7 +92,6 @@ class FeatureRegistry:
     
     def validate_dependencies(self) -> List[str]:
         """Check for circular dependencies."""
-        # Simple cycle detection
         visited = set()
         path = set()
         errors = []
@@ -143,7 +149,7 @@ class FeatureComputer(ABC):
 
 
 class TeamFeatureComputer:
-    """Compute team-level features."""
+    """Compute team-level features from odds_snapshots and picks history."""
     
     def __init__(self, db, cache: 'FeatureCache'):
         self.db = db
@@ -155,45 +161,86 @@ class TeamFeatureComputer:
         as_of: datetime,
         feature_names: List[str],
     ) -> Dict[str, Dict[str, Any]]:
-        """Compute team features."""
-        results = {}
+        """Compute team features from historical odds and graded picks."""
         results = {}
         
-        # Batch fetch from DB
+        if not team_ids:
+            return results
+        
         team_placeholders = ','.join(['?'] * len(team_ids))
-        query = f"""
-            SELECT team_id, name, sport, 
-                   off_rtg, def_rtg, pace,
-                   home_win_pct, away_win_pct,
-                   last5_win_pct, last10_win_pct,
-                   streak, venue_home_win_pct, venue_away_win_pct
-            FROM team_ratings
-            WHERE team_id IN ({team_placeholders})
-              AND as_of_date <= ?
-            ORDER BY as_of_date DESC
-        """
-        # Batch fetch from DB
-        placeholders = ','.join(['?'] * len(team_ids))
-        query = f"""
-            SELECT team_id, name, sport, 
-                   off_rtg, def_rtg, pace,
-                   home_win_pct, away_win_pct,
-                   last5_win_pct, last10_win_pct,
-                   streak, venue_home_win_pct, venue_away_win_pct
-            FROM team_ratings
-            WHERE team_id IN ({team_placeholders})
-              AND as_of_date <= ?
-            ORDER BY as_of_date DESC
+        as_of_ts = as_of.timestamp()
+        
+        # Query 1: Team performance from graded picks
+        # We normalize team names from event_id (format: "TEAM1 vs TEAM2" or similar)
+        pick_query = f"""
+            SELECT 
+                CASE 
+                    WHEN p.side_role = 'home' THEN SUBSTR(p.event_label, 1, INSTR(p.event_label, ' vs ') - 1)
+                    ELSE TRIM(SUBSTR(p.event_label, INSTR(p.event_label, ' vs ') + 4))
+                END as team_name,
+                COUNT(*) as games_played,
+                AVG(CASE WHEN p.result = 'win' THEN 1.0 ELSE 0.0 END) as win_rate,
+                AVG(p.edge) as avg_edge,
+                AVG(p.clv_delta) as avg_clv_delta,
+                AVG(p.model_prob) as avg_model_prob,
+                AVG(p.implied_prob) as avg_implied_prob
+            FROM picks p
+            WHERE p.ts <= ? 
+              AND p.result IS NOT NULL
+              AND p.paper = 0
+              AND (
+                p.event_label LIKE ? 
+                OR p.event_label LIKE ? 
+                OR p.event_label LIKE ?
+              )
+            GROUP BY team_name
         """
         
-        params = team_ids + [as_of.date().isoformat()]
-        rows = self.db.execute(query, params).fetchall()
+        # Also query odds snapshots for team line movement patterns
+        odds_query = f"""
+            SELECT 
+                CASE 
+                    WHEN o.outcome = 'home' THEN SUBSTR(o.event_id, 1, INSTR(o.event_id, ' vs ') - 1)
+                    ELSE TRIM(SUBSTR(o.event_id, INSTR(o.event_id, ' vs ') + 4))
+                END as team_name,
+                AVG(o.price) as avg_price,
+                COUNT(DISTINCT o.book) as book_count,
+                MAX(o.ts) as last_update
+            FROM odds_snapshots o
+            WHERE o.ts <= ?
+              AND o.event_id LIKE ?
+            GROUP BY team_name
+        """
         
-        # Group by team_id, take latest
         team_data = {}
-        for row in rows:
-            if row['team_id'] not in team_data:
-                team_data[row['team_id']] = dict(row)
+        
+        # Fetch picks data
+        try:
+            for team_id in team_ids:
+                like_patterns = [f'%{team_id}%', f'%{team_id} %', f'% {team_id}']
+                params = [as_of_ts] + like_patterns
+                rows = self.db.execute(pick_query, params).fetchall()
+                for row in rows:
+                    team_name = row['team_name']
+                    if team_name not in team_data:
+                        team_data[team_name] = {}
+                    team_data[team_name].update(dict(row))
+        except Exception as e:
+            logger.warning(f"Picks query failed for team features: {e}")
+        
+        # Fetch odds data
+        try:
+            for team_id in team_ids:
+                like_pattern = f'%{team_id}%'
+                params = [as_of_ts, like_pattern]
+                rows = self.db.execute(odds_query, params).fetchall()
+                for row in rows:
+                    team_name = row['team_name']
+                    if team_name not in team_data:
+                        team_data[team_name] = {}
+                    team_data[team_name].update(dict(row))
+        except Exception as e:
+            logger.warning(f"Odds query failed for team features: {e}")
         
         # Compute derived features
         for team_id in team_ids:
@@ -201,14 +248,28 @@ class TeamFeatureComputer:
             features = {}
             
             for fname in feature_names:
-                if fname == 'net_rtg':
-                    features[fname] = data.get('off_rtg', 0) - data.get('def_rtg', 0)
-                elif fname == 'home_away_win_pct_diff':
-                    features[fname] = data.get('home_win_pct', 0.5) - data.get('away_win_pct', 0.5)
-                elif fname == 'form_trend':
-                    features[fname] = data.get('last5_win_pct', 0.5) - data.get('last10_win_pct', 0.5)
-                elif fname in data:
-                    features[fname] = data[fname]
+                if fname == 'win_rate':
+                    features[fname] = data.get('win_rate', 0.5)
+                elif fname == 'games_played':
+                    features[fname] = data.get('games_played', 0)
+                elif fname == 'avg_edge':
+                    features[fname] = data.get('avg_edge', 0.0)
+                elif fname == 'avg_clv_delta':
+                    features[fname] = data.get('avg_clv_delta', 0.0)
+                elif fname == 'avg_model_prob':
+                    features[fname] = data.get('avg_model_prob', 0.5)
+                elif fname == 'avg_implied_prob':
+                    features[fname] = data.get('avg_implied_prob', 0.5)
+                elif fname == 'avg_price':
+                    features[fname] = data.get('avg_price', -110)
+                elif fname == 'book_count':
+                    features[fname] = data.get('book_count', 0)
+                elif fname == 'last_update_hours_ago':
+                    last_update = data.get('last_update')
+                    if last_update:
+                        features[fname] = (as_of_ts - last_update) / 3600.0
+                    else:
+                        features[fname] = 168.0  # 1 week default
                 else:
                     features[fname] = 0.0
             
@@ -218,7 +279,7 @@ class TeamFeatureComputer:
 
 
 class PlayerFeatureComputer:
-    """Compute player-level features."""
+    """Compute player-level features from injuries and picks history."""
     
     def __init__(self, db, cache: 'FeatureCache'):
         self.db = db
@@ -230,40 +291,79 @@ class PlayerFeatureComputer:
         as_of: datetime,
         feature_names: List[str],
     ) -> Dict[str, Dict[str, Any]]:
-        """Compute player features."""
+        """Compute player features from injuries table and prop picks."""
         results = {}
         
-        # Fetch from player_stats table
-        placeholders = ','.join(['?'] * len(player_ids))
-        query = f"""
-            SELECT player_id, sport, PTS, REB, AST, STL, BLK,
-                   FG_PCT, FG3_PCT, FT_PCT,
-                   MIN, USAGE, TOV, PF,
-                   RZ_TGT, RZ_TD, RZ_REC
-            FROM player_stats
-            WHERE player_id IN ({player_placeholders})
-              AND season = (
-                  SELECT MAX(season) FROM player_stats 
-                  WHERE player_id = player_stats.player_id
-              )
+        if not player_ids:
+            return results
+        
+        as_of_ts = as_of.timestamp()
+        player_placeholders = ','.join(['?'] * len(player_ids))
+        
+        # Query injuries for these players
+        injury_query = f"""
+            SELECT player_name, team, status, injury_type, body_part, confidence
+            FROM injuries
+            WHERE player_name IN ({player_placeholders})
+              AND updated_at <= ?
         """
         
-        rows = self.db.execute(query, player_ids).fetchall()
-        player_data = {row['player_id']: dict(row) for row in rows}
+        # Query prop picks for player performance
+        prop_query = f"""
+            SELECT side as player_name, 
+                   AVG(edge) as avg_edge,
+                   AVG(model_prob) as avg_model_prob,
+                   AVG(CASE WHEN result = 'win' THEN 1.0 ELSE 0.0 END) as win_rate,
+                   COUNT(*) as games_played
+            FROM prop_picks
+            WHERE ts <= ?
+              AND result IS NOT NULL
+              AND side IN ({player_placeholders})
+            GROUP BY side
+        """
+        
+        player_data = {}
+        
+        try:
+            params = player_ids + [as_of.date().isoformat()]
+            rows = self.db.execute(injury_query, params).fetchall()
+            for row in rows:
+                key = f"{row['player_name']}|{row['team']}"
+                if key not in player_data:
+                    player_data[key] = {}
+                player_data[key].update(dict(row))
+        except Exception as e:
+            logger.warning(f"Injuries query failed for player features: {e}")
+        
+        try:
+            params = [as_of_ts] + player_ids
+            rows = self.db.execute(prop_query, params).fetchall()
+            for row in rows:
+                key = row['player_name']
+                if key not in player_data:
+                    player_data[key] = {}
+                player_data[key].update(dict(row))
+        except Exception as e:
+            logger.warning(f"Prop picks query failed for player features: {e}")
         
         for pid in player_ids:
             data = player_data.get(pid, {})
             features = {}
             
             for fname in feature_names:
-                if fname == 'usage_rate':
-                    features[fname] = data.get('USAGE', 0.0)
-                elif fname == 'ts_pct':
-                    features[fname] = data.get('FG_PCT', 0.0)  # placeholder
-                elif fname == 'rztgt_per_game':
-                    features[fname] = data.get('RZ_TGT', 0.0)
-                elif fname in data:
-                    features[fname] = data.get(fname, 0.0)
+                if fname == 'injury_status':
+                    status = data.get('status', 'healthy')
+                    features[fname] = 1.0 if status != 'healthy' else 0.0
+                elif fname == 'injury_confidence':
+                    features[fname] = data.get('confidence', 0.0)
+                elif fname == 'avg_edge':
+                    features[fname] = data.get('avg_edge', 0.0)
+                elif fname == 'avg_model_prob':
+                    features[fname] = data.get('avg_model_prob', 0.5)
+                elif fname == 'win_rate':
+                    features[fname] = data.get('win_rate', 0.5)
+                elif fname == 'games_played':
+                    features[fname] = data.get('games_played', 0)
                 else:
                     features[fname] = 0.0
             
@@ -273,7 +373,7 @@ class PlayerFeatureComputer:
 
 
 class GameFeatureComputer:
-    """Compute game-level features from market data and context."""
+    """Compute game-level features from market data, weather, and injuries."""
     
     def __init__(self, db, cache: 'FeatureCache'):
         self.db = db
@@ -285,47 +385,166 @@ class GameFeatureComputer:
         as_of: datetime,
         feature_names: List[str],
     ) -> Dict[str, Dict[str, Any]]:
-        """Compute game-level features."""
+        """Compute game-level features from real tables."""
         results = {}
         
-        # Fetch market data, weather, injuries, etc.
-        placeholders = ','.join(['?'] * len(game_ids))
-        query = f"""
-            SELECT g.*, 
-                   w.wind_mph, w.temp, w.precip,
-                   i.injury_count,
-                   o.open_price, o.open_point
-            FROM games g
-            LEFT JOIN weather w ON g.event_id = w.event_id
-            LEFT JOIN injuries i ON g.event_id = i.event_id
-            LEFT JOIN opening_lines o ON g.event_id = o.event_id
-            WHERE g.id IN ({game_placeholders})
+        if not game_ids:
+            return results
+        
+        game_placeholders = ','.join(['?'] * len(game_ids))
+        as_of_ts = as_of.timestamp()
+        
+        # Query odds snapshots for these games (event_ids)
+        odds_query = f"""
+            SELECT 
+                o.event_id,
+                o.market,
+                o.outcome,
+                o.price,
+                o.point,
+                o.last_update,
+                o.commence_time,
+                AVG(o.price) as avg_price,
+                MIN(o.price) as min_price,
+                MAX(o.price) as max_price,
+                COUNT(DISTINCT o.book) as book_count,
+                MAX(o.ts) as latest_ts
+            FROM odds_snapshots o
+            WHERE o.event_id IN ({game_placeholders})
+              AND o.ts <= ?
+            GROUP BY o.event_id, o.market, o.outcome
         """
         
-        rows = self.db.execute(query, game_ids).fetchall()
-        game_data = {row['id']: dict(row) for row in rows}
+        # Query weather for these games (join on venue_id - we need to extract venue from event_id)
+        # For now, use a simplified query - event_id contains venue info in practice
+        weather_query = f"""
+            SELECT venue_id, temperature_f, wind_mph, humidity, precipitation_prob, 
+                   condition, is_dome, forecast_time
+            FROM weather
+            WHERE venue_id IN ({game_placeholders})
+              AND forecast_time <= ?
+            ORDER BY forecast_time DESC
+        """
         
+        # Query injuries for teams in these games
+        injury_query = f"""
+            SELECT player_name, team, status, confidence
+            FROM injuries
+            WHERE team IN ({game_placeholders})
+              AND updated_at <= ?
+        """
+        
+        game_data = {}
+        
+        try:
+            params = game_ids + [as_of_ts]
+            rows = self.db.execute(odds_query, params).fetchall()
+            for row in rows:
+                eid = row['event_id']
+                if eid not in game_data:
+                    game_data[eid] = {'odds': []}
+                game_data[eid]['odds'].append(dict(row))
+        except Exception as e:
+            logger.warning(f"Odds query failed for game features: {e}")
+        
+        try:
+            params = game_ids + [as_of.date().isoformat()]
+            rows = self.db.execute(weather_query, params).fetchall()
+            for row in rows:
+                vid = row['venue_id']
+                if vid not in game_data:
+                    game_data[vid] = {}
+                if 'weather' not in game_data[vid]:
+                    game_data[vid]['weather'] = []
+                game_data[vid]['weather'].append(dict(row))
+        except Exception as e:
+            logger.warning(f"Weather query failed for game features: {e}")
+        
+        try:
+            params = game_ids + [as_of.date().isoformat()]
+            rows = self.db.execute(injury_query, params).fetchall()
+            for row in rows:
+                team = row['team']
+                if team not in game_data:
+                    game_data[team] = {}
+                if 'injuries' not in game_data[team]:
+                    game_data[team]['injuries'] = []
+                game_data[team]['injuries'].append(dict(row))
+        except Exception as e:
+            logger.warning(f"Injuries query failed for game features: {e}")
+        
+        # Compute features for each game
         for gid in game_ids:
             data = game_data.get(gid, {})
             features = {}
             
+            # Extract odds data
+            odds_list = data.get('odds', [])
+            home_odds = [o for o in odds_list if o.get('outcome') == 'home']
+            away_odds = [o for o in odds_list if o.get('outcome') == 'away']
+            
             for fname in feature_names:
-                if fname == 'wind_adjustment':
-                    wind = data.get('wind_mph', 0)
-                    features[fname] = -0.04 if wind >= 15 else 0.0
-                elif fname == 'indoor':
-                    features[fname] = 1.0 if data.get('indoor') else 0.0
-                elif fname == 'injury_count':
-                    features[fname] = data.get('injury_count', 0)
-                elif fname == 'line_movement':
-                    open_p = data.get('open_price')
-                    curr_p = data.get('price')
-                    if open_p and curr_p:
-                        features[fname] = (curr_p - open_p) / 100.0
+                if fname == 'home_price':
+                    features[fname] = home_odds[0]['price'] if home_odds else -110
+                elif fname == 'away_price':
+                    features[fname] = away_odds[0]['price'] if away_odds else -110
+                elif fname == 'home_point':
+                    features[fname] = home_odds[0]['point'] if home_odds else 0.0
+                elif fname == 'away_point':
+                    features[fname] = away_odds[0]['point'] if away_odds else 0.0
+                elif fname == 'book_count':
+                    features[fname] = max(
+                        home_odds[0]['book_count'] if home_odds else 0,
+                        away_odds[0]['book_count'] if away_odds else 0
+                    )
+                elif fname == 'line_spread':
+                    hp = home_odds[0]['price'] if home_odds else -110
+                    ap = away_odds[0]['price'] if away_odds else -110
+                    features[fname] = abs(hp - ap) / 100.0
+                elif fname == 'wind_adjustment':
+                    weather = data.get('weather', [])
+                    if weather:
+                        wind = weather[0].get('wind_mph', 0)
+                        features[fname] = -0.04 if wind >= 15 else 0.0
                     else:
                         features[fname] = 0.0
-                elif fname in data:
-                    features[fname] = data[fname]
+                elif fname == 'indoor':
+                    weather = data.get('weather', [])
+                    if weather:
+                        features[fname] = 1.0 if weather[0].get('is_dome', 0) else 0.0
+                    else:
+                        features[fname] = 0.0
+                elif fname == 'precipitation':
+                    weather = data.get('weather', [])
+                    if weather:
+                        features[fname] = weather[0].get('precipitation_prob', 0.0)
+                    else:
+                        features[fname] = 0.0
+                elif fname == 'temperature':
+                    weather = data.get('weather', [])
+                    if weather:
+                        features[fname] = weather[0].get('temperature_f', 70.0)
+                    else:
+                        features[fname] = 70.0
+                elif fname == 'injury_count':
+                    injuries = data.get('injuries', [])
+                    features[fname] = len(injuries)
+                elif fname == 'key_injury':
+                    injuries = data.get('injuries', [])
+                    features[fname] = 1.0 if any(i.get('confidence', 0) > 0.7 for i in injuries) else 0.0
+                elif fname == 'commence_time_hours':
+                    if odds_list:
+                        ct = odds_list[0].get('commence_time')
+                        if ct:
+                            try:
+                                commence = datetime.fromisoformat(ct.replace('Z', '+00:00'))
+                                features[fname] = (commence - as_of).total_seconds() / 3600.0
+                            except Exception:
+                                features[fname] = 24.0
+                        else:
+                            features[fname] = 24.0
+                    else:
+                        features[fname] = 24.0
                 else:
                     features[fname] = 0.0
             
@@ -335,7 +554,7 @@ class GameFeatureComputer:
 
 
 class MarketFeatureComputer:
-    """Compute market-level features (odds, line movement, etc.)."""
+    """Compute market-level features from odds_snapshots."""
     
     def __init__(self, db, cache: 'FeatureCache'):
         self.db = db
@@ -350,38 +569,66 @@ class MarketFeatureComputer:
         """Compute market-level features."""
         results = {}
         
-        # Fetch market data
-        placeholders = ','.join(['?'] * len(market_ids))
-        query = f"""
-            SELECT m.*,
-                   o.open_price, o.open_point,
-                   l.price as latest_price, l.point as latest_point
-            FROM markets m
-            LEFT JOIN opening_lines o ON m.id = o.market_id
-            LEFT JOIN latest_lines l ON m.id = l.market_id
-            WHERE m.id IN ({market_placeholders})
-        """
+        if not market_ids:
+            return results
         
-        rows = self.db.execute(query, market_ids).fetchall()
-        market_data = {row['id']: dict(row) for row in rows}
+        # market_ids are event_id|market|outcome combinations
+        as_of_ts = as_of.timestamp()
         
         for mid in market_ids:
-            data = market_data.get(mid, {})
+            parts = mid.split('|')
+            if len(parts) != 3:
+                results[mid] = {fname: 0.0 for fname in feature_names}
+                continue
+            
+            event_id, market, outcome = parts
+            
+            query = """
+                SELECT 
+                    price, point, book, ts,
+                    MIN(price) as min_price,
+                    MAX(price) as max_price,
+                    AVG(price) as avg_price,
+                    COUNT(DISTINCT book) as book_count,
+                    MAX(ts) as latest_ts
+                FROM odds_snapshots
+                WHERE event_id = ? AND market = ? AND outcome = ? AND ts <= ?
+                GROUP BY book
+                ORDER BY ts DESC
+                LIMIT 50
+            """
+            
+            try:
+                rows = self.db.execute(query, (event_id, market, outcome, as_of_ts)).fetchall()
+            except Exception as e:
+                logger.warning(f"Market query failed: {e}")
+                rows = []
+            
             features = {}
             
             for fname in feature_names:
-                if fname == 'line_movement':
-                    open_p = data.get('open_price')
-                    curr_p = data.get('latest_price')
-                    if open_p and curr_p:
-                        features[fname] = (curr_p - open_p) / 100.0
+                if fname == 'avg_price':
+                    features[fname] = np.mean([r['price'] for r in rows]) if rows else -110
+                elif fname == 'price_spread':
+                    prices = [r['price'] for r in rows]
+                    features[fname] = (max(prices) - min(prices)) / 100.0 if prices else 0.0
+                elif fname == 'book_count':
+                    features[fname] = len(set(r['book'] for r in rows))
+                elif fname == 'latest_price':
+                    features[fname] = rows[0]['price'] if rows else -110
+                elif fname == 'latest_point':
+                    features[fname] = rows[0]['point'] if rows else 0.0
+                elif fname == 'hours_since_update':
+                    if rows:
+                        features[fname] = (as_of_ts - rows[0]['ts']) / 3600.0
+                    else:
+                        features[fname] = 168.0
+                elif fname == 'line_movement':
+                    prices = [r['price'] for r in rows]
+                    if len(prices) >= 2:
+                        features[fname] = (prices[0] - prices[-1]) / 100.0
                     else:
                         features[fname] = 0.0
-                elif fname == 'odds_spread':
-                    # Price spread across books
-                    features[fname] = 0.0  # placeholder
-                elif fname in data:
-                    features[fname] = data[fname]
                 else:
                     features[fname] = 0.0
             
@@ -448,30 +695,35 @@ class FeatureCache:
         """Get features from cache (L1 then L2)."""
         key = self._make_key(entity_type, entity_id, feature_names, as_of)
         
-        # L1 check
+        # L1 cache
         if key in self.l1_cache:
             value, ts = self.l1_cache[key]
             if time.time() - ts < 3600:  # 1 hour L1 TTL
-                self._touch_lru(key)
+                self._lru_order.remove(key)
+                self._lru_order.append(key)
                 return value
             else:
                 del self.l1_cache[key]
         
-        # L2 check
+        # L2 cache
         if self.enable_l2:
-            try:
-                row = self.db.execute(
-                    "SELECT value FROM feature_cache WHERE key = ? AND expires_at > ?",
-                    (key, time.time())
-                ).fetchone()
-                if row:
-                    value = pickle.loads(row['value'])
-                    self._set_l1(key, value)
-                    return value
-            except Exception:
-                pass
+            row = self.db.execute(
+                "SELECT value, expires_at FROM feature_cache WHERE key = ?",
+                (key,)
+            ).fetchone()
+            if row and row['expires_at'] > time.time():
+                value = pickle.loads(row['value'])
+                self._put_l1(key, value)
+                return value
         
         return None
+    
+    def _put_l1(self, key: str, value: Any):
+        if len(self.l1_cache) >= self.l1_max_size and self._lru_order:
+            oldest = self._lru_order.pop(0)
+            self.l1_cache.pop(oldest, None)
+        self.l1_cache[key] = (value, time.time())
+        self._lru_order.append(key)
     
     def set(
         self,
@@ -480,100 +732,47 @@ class FeatureCache:
         feature_names: List[str],
         as_of: datetime,
         value: Dict[str, Any],
-    ) -> None:
+    ):
         """Set features in cache (L1 and L2)."""
         key = self._make_key(entity_type, entity_id, feature_names, as_of)
+        self._put_l1(key, value)
         
-        # L1
-        self._set_l1(key, value)
-        
-        # L2
         if self.enable_l2:
-            try:
-                expires = time.time() + self.l2_ttl.total_seconds()
-                self.db.execute(
-                    "INSERT OR REPLACE INTO feature_cache (key, value, created_at, expires_at, version) VALUES (?, ?, ?, ?, ?)",
-                    (key, pickle.dumps(value), time.time(), expires, "1.0")
-                )
-                self.db.commit()
-            except Exception as e:
-                logger.warning(f"L2 cache write failed: {e}")
+            now = time.time()
+            self.db.execute(
+                """INSERT OR REPLACE INTO feature_cache 
+                   (key, value, created_at, expires_at, version)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (key, pickle.dumps(value), now, now + self.l2_ttl.total_seconds(), '1.0')
+            )
+            self.db.commit()
     
-    def _set_l1(self, key: str, value: Dict) -> None:
-        """Set in L1 with LRU eviction."""
-        if len(self.l1_cache) >= self.l1_max_size and key not in self.l1_cache:
-            # Evict LRU
-            if self._lru_order:
-                lru_key = self._lru_order.pop(0)
-                self.l1_cache.pop(lru_key, None)
-        
-        self.l1_cache[key] = (value, time.time())
-        self._touch_lru(key)
-    
-    def _touch_lru(self, key: str):
-        if key in self._lru_order:
-            self._lru_order.remove(key)
-        self._lru_order.append(key)
-    
-    def invalidate(self, entity_type: str, entity_id: str) -> None:
-        """Invalidate all cached features for an entity."""
+    def invalidate(self, entity_type: str, entity_id: str):
+        """Invalidate all cache entries for an entity."""
         prefix = f"{entity_type}|{entity_id}|"
-        
         # L1
         to_delete = [k for k in self.l1_cache if k.startswith(prefix)]
         for k in to_delete:
             del self.l1_cache[k]
             if k in self._lru_order:
                 self._lru_order.remove(k)
-        
         # L2
         if self.enable_l2:
-            try:
-                self.db.execute(
-                    "DELETE FROM feature_cache WHERE key LIKE ?",
-                    (f"{prefix}%",)
-                )
-                self.db.commit()
-            except Exception:
-                pass
-    
-    def clear_expired(self) -> int:
-        """Clear expired L2 entries."""
-        if not self.enable_l2:
-            return 0
-        try:
-            cursor = self.db.execute(
-                "DELETE FROM feature_cache WHERE expires_at <= ?",
-                (time.time(),)
-            )
+            self.db.execute("DELETE FROM feature_cache WHERE key LIKE ?", (f"{prefix}%",))
             self.db.commit()
-            return cursor.rowcount
-        except Exception:
-            return 0
 
-
-# --- Feature Store ---
 
 class FeatureStore:
-    """Central feature store coordinating all feature computation and caching."""
+    """Main feature store interface."""
     
-    def __init__(self, db):
+    def __init__(self, db, config: Optional[Dict] = None):
         self.db = db
-        self.cache = FeatureCache(db)
-        self.registry = FEATURE_REGISTRY
+        self.cache = FeatureCache(db, **(config or {}))
         
-        # Initialize computers
-        self.team_computer = TeamFeatureComputer(db, self.cache)
-        self.player_computer = PlayerFeatureComputer(db, self.cache)
-        self.game_computer = GameFeatureComputer(db, self.cache)
-        self.market_computer = MarketFeatureComputer(db, self.cache)
-        
-        self.computers = {
-            'team': self.team_computer,
-            'player': self.player_computer,
-            'game': self.game_computer,
-            'market': self.market_computer,
-        }
+        self._team_computer = TeamFeatureComputer(db, self.cache)
+        self._player_computer = PlayerFeatureComputer(db, self.cache)
+        self._game_computer = GameFeatureComputer(db, self.cache)
+        self._market_computer = MarketFeatureComputer(db, self.cache)
     
     async def get_features(
         self,
@@ -583,313 +782,82 @@ class FeatureStore:
         as_of: Optional[datetime] = None,
         use_cache: bool = True,
     ) -> Dict[str, Dict[str, Any]]:
-        """Get features for entities, using cache when possible."""
+        """Get features for entities."""
         as_of = as_of or datetime.utcnow()
-        results = {}
-        missing = []
-        missing_ids = []
         
         if use_cache:
+            cached_results = {}
+            missing_ids = []
+            missing_features = feature_names.copy()
+            
             for eid in entity_ids:
-                cached = self.cache.get('team', eid, feature_names, as_of)
+                cached = self.cache.get(entity_type, eid, feature_names, as_of)
                 if cached is not None:
-                    results[eid] = cached
+                    cached_results[eid] = cached
                 else:
                     missing_ids.append(eid)
-        else:
-            missing_ids = entity_ids
-        
-        # Compute missing
-        if missing_ids:
-            computer = self.computers.get(entity_type)
+            
+            if not missing_ids:
+                return cached_results
+            
+            # Compute missing
+            computer = self._get_computer(entity_type)
             if computer:
-                computed = await computer.compute(missing_ids, as_of, feature_names)
-                for eid, features in computed.items():
-                    results[eid] = features
-                    if use_cache:
-                        self.cache.set('team', eid, feature_names, as_of, features)
+                computed = await computer.compute(missing_ids, as_of, missing_features)
+                for eid, feats in computed.items():
+                    self.cache.set(entity_type, eid, missing_features, as_of, feats)
+                cached_results.update(computed)
+            
+            return cached_results
         
-        return results
+        # No cache
+        computer = self._get_computer(entity_type)
+        if computer:
+            return await computer.compute(entity_ids, as_of, feature_names)
+        return {}
     
-    async def get_team_features(
-        self,
-        team_ids: List[str],
-        feature_names: List[str] = None,
-        as_of: Optional[datetime] = None,
-    ) -> Dict[str, Dict[str, Any]]:
-        """Get team features with defaults."""
-        if feature_names is None:
-            feature_names = [
-                'off_rtg', 'def_rtg', 'pace', 'net_rtg',
-                'home_win_pct', 'away_win_pct',
-                'last5_win_pct', 'last10_win_pct',
-                'net_rtg', 'home_away_win_pct_diff', 'form_trend',
-            ]
-        return await self.get_features('team', team_ids, feature_names, as_of)
+    def _get_computer(self, entity_type: str):
+        if entity_type == 'team':
+            return self._team_computer
+        elif entity_type == 'player':
+            return self._player_computer
+        elif entity_type == 'game':
+            return self._game_computer
+        elif entity_type == 'market':
+            return self._market_computer
+        return None
     
-    async def get_player_features(
-        self,
-        player_ids: List[str],
-        feature_names: List[str] = None,
-        as_of: Optional[datetime] = None,
-    ) -> Dict[str, Dict[str, Any]]:
-        """Get player features with defaults."""
-        if feature_names is None:
-            feature_names = [
-                'PTS', 'REB', 'AST', 'STL', 'BLK',
-                'FG_PCT', 'FG3_PCT', 'FT_PCT',
-                'MIN', 'USAGE', 'TOV',
-                'usage_rate', 'ts_pct', 'rztgt_per_game',
-            ]
-        return await self.get_features('player', player_ids, feature_names, as_of)
+    @property
+    def team_computer(self):
+        return self._team_computer
     
-    async def get_game_features(
-        self,
-        game_ids: List[str],
-        feature_names: List[str] = None,
-        as_of: Optional[datetime] = None,
-    ) -> Dict[str, Dict[str, Any]]:
-        """Get game features with defaults."""
-        if feature_names is None:
-            feature_names = [
-                'wind_adjustment', 'indoor', 'injury_count',
-                'line_movement', 'home_team', 'away_team',
-            ]
-        return await self.get_features('game', game_ids, feature_names, as_of)
+    @property
+    def player_computer(self):
+        return self._player_computer
     
-    async def get_market_features(
-        self,
-        market_ids: List[str],
-        feature_names: List[str] = None,
-        as_of: Optional[datetime] = None,
-    ) -> Dict[str, Dict[str, Any]]:
-        """Get market features with defaults."""
-        if feature_names is None:
-            feature_names = [
-                'line_movement', 'odds_spread', 'sharp_side',
-                'steam_indicator', 'reverse_line_movement',
-            ]
-        return await self.get_features('market', market_ids, feature_names, as_of)
+    @property
+    def game_computer(self):
+        return self._game_computer
     
-    def get_feature_vector(
-        self,
-        entity_type: str,
-        entity_id: str,
-        feature_names: List[str],
-        as_of: Optional[datetime] = None,
-    ) -> Optional[FeatureVector]:
-        """Get a single feature vector with metadata."""
-        as_of = as_of or datetime.utcnow()
-        results = asyncio.run(self.get_features(entity_type, [entity_id], feature_names, as_of))
-        features = results.get(entity_id)
-        
-        if features is None:
-            return None
-        
-        return FeatureVector(
-            entity_id=entity_id,
-            entity_type=entity_type,
-            as_of=as_of,
-            features=features,
-            computed_at=datetime.utcnow(),
-        )
-    
-    def invalidate_entity(self, entity_type: str, entity_id: str) -> None:
-        """Invalidate cached features for an entity."""
-        self.cache.invalidate(entity_type, entity_id)
-    
-    def register_feature(self, spec: FeatureSpec) -> None:
-        """Register a new feature specification."""
-        self.registry.register(spec)
-    
-    def get_feature_spec(self, name: str) -> Optional[FeatureSpec]:
-        return self.registry.get(name)
-    
-    def list_features(self, entity_type: str = None) -> List[FeatureSpec]:
-        if entity_type:
-            return self.registry.get_for_entity_type(entity_type)
-        return self.registry.get_all()
+    @property
+    def market_computer(self):
+        return self._market_computer
 
 
-# --- Default Feature Definitions ---
-
-def register_default_features():
-    """Register default feature specifications."""
-    
-    # Team features
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='team_off_rtg',
-        dtype='float',
-        description='Team offensive rating (points per 100 possessions)',
-        min_val=80, max_val=130,
-        computation='team_off_rtg',
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='team_def_rtg',
-        dtype='float',
-        description='Team defensive rating (points allowed per 100 possessions)',
-        min_val=80, max_val=130,
-        computation='team_def_rtg',
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='team_pace',
-        dtype='float',
-        description='Team pace (possessions per game)',
-        min_val=80, max_val=110,
-        computation='team_pace',
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='team_net_rtg',
-        dtype='float',
-        description='Team net rating (off_rtg - def_rtg)',
-        min_val=-20, max_val=20,
-        computation='off_rtg - def_rtg',
-        dependencies=['team_off_rtg', 'team_def_rtg'],
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='team_home_win_pct',
-        dtype='float',
-        description='Team home win percentage',
-        min_val=0, max_val=1,
-        computation='team_home_win_pct',
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='team_away_win_pct',
-        dtype='float',
-        description='Team away win percentage',
-        min_val=0, max_val=1,
-        computation='team_away_win_pct',
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='team_last5_win_pct',
-        dtype='float',
-        description='Team win percentage over last 5 games',
-        min_val=0, max_val=1,
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='team_last10_win_pct',
-        dtype='float',
-        description='Team win percentage over last 10 games',
-        min_val=0, max_val=1,
-    ))
-    
-    # Player features
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='player_usage_rate',
-        dtype='float',
-        description='Player usage rate (% of team possessions used)',
-        min_val=0, max_val=0.5,
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='player_ts_pct',
-        dtype='float',
-        description='Player true shooting percentage',
-        min_val=0, max_val=1,
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='player_rz_tgt',
-        dtype='float',
-        description='Player red zone targets per game',
-        min_val=0, max_val=5,
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='player_xwoba',
-        dtype='float',
-        description='Player expected wOBA',
-        min_val=0.2, max_val=0.5,
-    ))
-    
-    # Game features
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='wind_adjustment',
-        dtype='float',
-        description='Wind impact on totals',
-        min_val=-0.1, max_val=0.05,
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='indoor',
-        dtype='bool',
-        description='Whether game is indoors',
-        computation='game.venue_indoor',
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='injury_count',
-        dtype='int',
-        description='Number of significant injuries for game',
-        min_val=0, max_val=10,
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='line_movement',
-        dtype='float',
-        description='Line movement from open to current (in %)',
-        min_val=-0.2, max_val=0.2,
-    ))
-    
-    # Market features
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='line_movement_pct',
-        dtype='float',
-        description='Line movement from open to current as %',
-        min_val=-0.5, max_val=0.5,
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='odds_spread',
-        dtype='float',
-        description='Spread of odds across books',
-        min_val=0, max_val=100,
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='sharp_side',
-        dtype='bool',
-        description='Whether sharp money is on this side',
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='steam_indicator',
-        dtype='float',
-        description='Steam move indicator (0-1)',
-        min_val=0, max_val=1,
-    ))
-    
-    FEATURE_REGISTRY.register(FeatureSpec(
-        name='reverse_line_movement',
-        dtype='bool',
-        description='Whether line moved opposite to public betting',
-    ))
+# Global feature store instance
+_feature_store: Optional['FeatureStore'] = None
 
 
-# Initialize default features on import
-register_default_features()
+def get_feature_store(db=None) -> 'FeatureStore':
+    """Get or create global feature store."""
+    global _feature_store
+    if _feature_store is None and db is not None:
+        _feature_store = FeatureStore(db)
+    return _feature_store
 
 
-# --- Convenience Functions ---
-
-async def create_feature_store(db) -> FeatureStore:
-    """Create and initialize feature store."""
-    store = FeatureStore(db)
-    return store
-
-
-@asynccontextmanager
-async def feature_store_context(db):
-    """Context manager for feature store."""
-    store = await create_feature_store(db)
-    try:
-        yield store
-    finally:
-        pass  # Cleanup if needed
+async def initialize_feature_store(db) -> 'FeatureStore':
+    """Initialize feature store."""
+    global _feature_store
+    _feature_store = FeatureStore(db)
+    return _feature_store

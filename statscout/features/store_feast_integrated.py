@@ -1,6 +1,13 @@
 """
 Feast-Integrated Feature Store for Statscout.
 Drop-in replacement for existing features/store.py with Feast integration.
+
+Rewritten to use real tables from db.py:
+- odds_snapshots (primary market data)
+- picks (graded picks for team/player performance)
+- weather (venue-based, joined on venue_id)
+- injuries (player_name + team based)
+- fetch_cache (for raw data caching)
 """
 
 from __future__ import annotations
@@ -19,6 +26,18 @@ from contextlib import asynccontextmanager
 
 import logging
 logger = logging.getLogger(__name__)
+
+
+# ============================================================
+# FEAST INTEGRATION
+# ============================================================
+
+try:
+    from .feast_integration import FeastIntegratedFeatureStore, get_feast_integrated_store, initialize_feast_integrated_store
+    FEAST_AVAILABLE = True
+except ImportError:
+    FEAST_AVAILABLE = False
+    logger.warning("Feast integration not available")
 
 
 # ============================================================
@@ -117,18 +136,6 @@ FEATURE_REGISTRY = FeatureRegistry()
 
 
 # ============================================================
-# FEAST INTEGRATION
-# ============================================================
-
-try:
-    from .feast_integration import FeastIntegratedFeatureStore, get_feast_integrated_store, initialize_feast_integrated_store
-    FEAST_AVAILABLE = True
-except ImportError:
-    FEAST_AVAILABLE = False
-    logger.warning("Feast integration not available")
-
-
-# ============================================================
 # FEATURE COMPUTATION ENGINE
 # ============================================================
 
@@ -158,7 +165,7 @@ class FeatureComputer(ABC):
 
 
 class TeamFeatureComputer:
-    """Compute team-level features."""
+    """Compute team-level features from odds_snapshots and picks history."""
     
     def __init__(self, db, cache: 'FeatureCache'):
         self.db = db
@@ -170,31 +177,85 @@ class TeamFeatureComputer:
         as_of: datetime,
         feature_names: List[str],
     ) -> Dict[str, Dict[str, Any]]:
-        """Compute team features."""
+        """Compute team features from historical odds and graded picks."""
         results = {}
         
-        # Batch fetch from DB
+        if not team_ids:
+            return results
+        
         team_placeholders = ','.join(['?'] * len(team_ids))
-        query = f"""
-            SELECT team_id, name, sport, 
-                   off_rtg, def_rtg, pace,
-                   home_win_pct, away_win_pct,
-                   last5_win_pct, last10_win_pct,
-                   streak, venue_home_win_pct, venue_away_win_pct
-            FROM team_ratings
-            WHERE team_id IN ({team_placeholders})
-              AND as_of_date <= ?
-            ORDER BY as_of_date DESC
+        as_of_ts = as_of.timestamp()
+        
+        # Query 1: Team performance from graded picks
+        pick_query = f"""
+            SELECT 
+                CASE 
+                    WHEN p.side_role = 'home' THEN SUBSTR(p.event_label, 1, INSTR(p.event_label, ' vs ') - 1)
+                    ELSE TRIM(SUBSTR(p.event_label, INSTR(p.event_label, ' vs ') + 4))
+                END as team_name,
+                COUNT(*) as games_played,
+                AVG(CASE WHEN p.result = 'win' THEN 1.0 ELSE 0.0 END) as win_rate,
+                AVG(p.edge) as avg_edge,
+                AVG(p.clv_delta) as avg_clv_delta,
+                AVG(p.model_prob) as avg_model_prob,
+                AVG(p.implied_prob) as avg_implied_prob
+            FROM picks p
+            WHERE p.ts <= ? 
+              AND p.result IS NOT NULL
+              AND p.paper = 0
+              AND (
+                p.event_label LIKE ? 
+                OR p.event_label LIKE ? 
+                OR p.event_label LIKE ?
+              )
+            GROUP BY team_name
         """
         
-        params = team_ids + [as_of.date().isoformat()]
-        rows = self.db.execute(query, params).fetchall()
+        # Also query odds snapshots for team line movement patterns
+        odds_query = f"""
+            SELECT 
+                CASE 
+                    WHEN o.outcome = 'home' THEN SUBSTR(o.event_id, 1, INSTR(o.event_id, ' vs ') - 1)
+                    ELSE TRIM(SUBSTR(o.event_id, INSTR(o.event_id, ' vs ') + 4))
+                END as team_name,
+                AVG(o.price) as avg_price,
+                COUNT(DISTINCT o.book) as book_count,
+                MAX(o.ts) as last_update
+            FROM odds_snapshots o
+            WHERE o.ts <= ?
+              AND o.event_id LIKE ?
+            GROUP BY team_name
+        """
         
-        # Group by team_id, take latest
         team_data = {}
-        for row in rows:
-            if row['team_id'] not in team_data:
-                team_data[row['team_id']] = dict(row)
+        
+        # Fetch picks data
+        try:
+            for team_id in team_ids:
+                like_patterns = [f'%{team_id}%', f'%{team_id} %', f'% {team_id}']
+                params = [as_of_ts] + like_patterns
+                rows = self.db.execute(pick_query, params).fetchall()
+                for row in rows:
+                    team_name = row['team_name']
+                    if team_name not in team_data:
+                        team_data[team_name] = {}
+                    team_data[team_name].update(dict(row))
+        except Exception as e:
+            logger.warning(f"Picks query failed for team features: {e}")
+        
+        # Fetch odds data
+        try:
+            for team_id in team_ids:
+                like_pattern = f'%{team_id}%'
+                params = [as_of_ts, like_pattern]
+                rows = self.db.execute(odds_query, params).fetchall()
+                for row in rows:
+                    team_name = row['team_name']
+                    if team_name not in team_data:
+                        team_data[team_name] = {}
+                    team_data[team_name].update(dict(row))
+        except Exception as e:
+            logger.warning(f"Odds query failed for team features: {e}")
         
         # Compute derived features
         for team_id in team_ids:
@@ -202,14 +263,35 @@ class TeamFeatureComputer:
             features = {}
             
             for fname in feature_names:
-                if fname == 'net_rtg':
-                    features[fname] = data.get('off_rtg', 0) - data.get('def_rtg', 0)
+                if fname == 'win_rate':
+                    features[fname] = data.get('win_rate', 0.5)
+                elif fname == 'games_played':
+                    features[fname] = data.get('games_played', 0)
+                elif fname == 'avg_edge':
+                    features[fname] = data.get('avg_edge', 0.0)
+                elif fname == 'avg_clv_delta':
+                    features[fname] = data.get('avg_clv_delta', 0.0)
+                elif fname == 'avg_model_prob':
+                    features[fname] = data.get('avg_model_prob', 0.5)
+                elif fname == 'avg_implied_prob':
+                    features[fname] = data.get('avg_implied_prob', 0.5)
+                elif fname == 'avg_price':
+                    features[fname] = data.get('avg_price', -110)
+                elif fname == 'book_count':
+                    features[fname] = data.get('book_count', 0)
+                elif fname == 'last_update_hours_ago':
+                    last_update = data.get('last_update')
+                    if last_update:
+                        features[fname] = (as_of_ts - last_update) / 3600.0
+                    else:
+                        features[fname] = 168.0  # 1 week default
+                elif fname == 'net_rtg':
+                    # Placeholder for backward compatibility
+                    features[fname] = 0.0
                 elif fname == 'home_away_win_pct_diff':
-                    features[fname] = data.get('home_win_pct', 0.5) - data.get('away_win_pct', 0.5)
+                    features[fname] = 0.0
                 elif fname == 'form_trend':
-                    features[fname] = data.get('last5_win_pct', 0.5) - data.get('last10_win_pct', 0.5)
-                elif fname in data:
-                    features[fname] = data[fname]
+                    features[fname] = 0.0
                 else:
                     features[fname] = 0.0
             
@@ -219,7 +301,7 @@ class TeamFeatureComputer:
 
 
 class PlayerFeatureComputer:
-    """Compute player-level features."""
+    """Compute player-level features from injuries and picks history."""
     
     def __init__(self, db, cache: 'FeatureCache'):
         self.db = db
@@ -231,40 +313,85 @@ class PlayerFeatureComputer:
         as_of: datetime,
         feature_names: List[str],
     ) -> Dict[str, Dict[str, Any]]:
-        """Compute player features."""
+        """Compute player features from injuries table and prop picks."""
         results = {}
         
-        # Fetch from player_stats table
+        if not player_ids:
+            return results
+        
+        as_of_ts = as_of.timestamp()
         player_placeholders = ','.join(['?'] * len(player_ids))
-        query = f"""
-            SELECT player_id, sport, PTS, REB, AST, STL, BLK,
-                   FG_PCT, FG3_PCT, FT_PCT,
-                   MIN, USAGE, TOV, PF,
-                   RZ_TGT, RZ_TD, RZ_REC
-            FROM player_stats
-            WHERE player_id IN ({player_placeholders})
-              AND season = (
-                  SELECT MAX(season) FROM player_stats 
-                  WHERE player_id = player_stats.player_id
-              )
+        
+        # Query injuries for these players
+        injury_query = f"""
+            SELECT player_name, team, status, injury_type, body_part, confidence
+            FROM injuries
+            WHERE player_name IN ({player_placeholders})
+              AND updated_at <= ?
         """
         
-        rows = self.db.execute(query, player_ids).fetchall()
-        player_data = {row['player_id']: dict(row) for row in rows}
+        # Query prop picks for player performance
+        prop_query = f"""
+            SELECT side as player_name, 
+                   AVG(edge) as avg_edge,
+                   AVG(model_prob) as avg_model_prob,
+                   AVG(CASE WHEN result = 'win' THEN 1.0 ELSE 0.0 END) as win_rate,
+                   COUNT(*) as games_played
+            FROM prop_picks
+            WHERE ts <= ?
+              AND result IS NOT NULL
+              AND side IN ({player_placeholders})
+            GROUP BY side
+        """
+        
+        player_data = {}
+        
+        try:
+            params = player_ids + [as_of.date().isoformat()]
+            rows = self.db.execute(injury_query, params).fetchall()
+            for row in rows:
+                key = f"{row['player_name']}|{row['team']}"
+                if key not in player_data:
+                    player_data[key] = {}
+                player_data[key].update(dict(row))
+        except Exception as e:
+            logger.warning(f"Injuries query failed for player features: {e}")
+        
+        try:
+            params = [as_of_ts] + player_ids
+            rows = self.db.execute(prop_query, params).fetchall()
+            for row in rows:
+                key = row['player_name']
+                if key not in player_data:
+                    player_data[key] = {}
+                player_data[key].update(dict(row))
+        except Exception as e:
+            logger.warning(f"Prop picks query failed for player features: {e}")
         
         for pid in player_ids:
             data = player_data.get(pid, {})
             features = {}
             
             for fname in feature_names:
-                if fname == 'usage_rate':
-                    features[fname] = data.get('USAGE', 0.0)
+                if fname == 'injury_status':
+                    status = data.get('status', 'healthy')
+                    features[fname] = 1.0 if status != 'healthy' else 0.0
+                elif fname == 'injury_confidence':
+                    features[fname] = data.get('confidence', 0.0)
+                elif fname == 'avg_edge':
+                    features[fname] = data.get('avg_edge', 0.0)
+                elif fname == 'avg_model_prob':
+                    features[fname] = data.get('avg_model_prob', 0.5)
+                elif fname == 'win_rate':
+                    features[fname] = data.get('win_rate', 0.5)
+                elif fname == 'games_played':
+                    features[fname] = data.get('games_played', 0)
+                elif fname == 'usage_rate':
+                    features[fname] = 0.0
                 elif fname == 'ts_pct':
-                    features[fname] = data.get('FG_PCT', 0.0)  # placeholder
+                    features[fname] = 0.0
                 elif fname == 'rztgt_per_game':
-                    features[fname] = data.get('RZ_TGT', 0.0)
-                elif fname in data:
-                    features[fname] = data.get(fname, 0.0)
+                    features[fname] = 0.0
                 else:
                     features[fname] = 0.0
             
@@ -274,7 +401,7 @@ class PlayerFeatureComputer:
 
 
 class GameFeatureComputer:
-    """Compute game-level features from market data and context."""
+    """Compute game-level features from market data, weather, and injuries."""
     
     def __init__(self, db, cache: 'FeatureCache'):
         self.db = db
@@ -286,50 +413,177 @@ class GameFeatureComputer:
         as_of: datetime,
         feature_names: List[str],
     ) -> Dict[str, Dict[str, Any]]:
-        """Compute game-level features."""
+        """Compute game-level features from real tables."""
         results = {}
         
-        # Fetch market data, weather, injuries, etc.
+        if not game_ids:
+            return results
+        
         game_placeholders = ','.join(['?'] * len(game_ids))
-        query = f"""
-            SELECT g.*, 
-                   w.wind_mph, w.temp, w.precip,
-                   i.injury_count,
-                   o.open_price, o.open_point
-            FROM games g
-            LEFT JOIN weather w ON g.event_id = w.event_id
-            LEFT JOIN injuries i ON g.event_id = i.event_id
-            LEFT JOIN opening_lines o ON g.event_id = o.event_id
-            WHERE g.id IN ({game_placeholders})
+        as_of_ts = as_of.timestamp()
+        
+        # Query odds snapshots for these games (event_ids)
+        odds_query = f"""
+            SELECT 
+                o.event_id,
+                o.market,
+                o.outcome,
+                o.price,
+                o.point,
+                o.last_update,
+                o.commence_time,
+                AVG(o.price) as avg_price,
+                MIN(o.price) as min_price,
+                MAX(o.price) as max_price,
+                COUNT(DISTINCT o.book) as book_count,
+                MAX(o.ts) as latest_ts
+            FROM odds_snapshots o
+            WHERE o.event_id IN ({game_placeholders})
+              AND o.ts <= ?
+            GROUP BY o.event_id, o.market, o.outcome
         """
         
-        rows = self.db.execute(query, game_ids).fetchall()
-        game_data = {row['id']: dict(row) for row in rows}
+        # Query weather for these games (join on venue_id)
+        weather_query = f"""
+            SELECT venue_id, temperature_f, wind_mph, humidity, precipitation_prob, 
+                   condition, is_dome, forecast_time
+            FROM weather
+            WHERE venue_id IN ({game_placeholders})
+              AND forecast_time <= ?
+            ORDER BY forecast_time DESC
+        """
         
+        # Query injuries for teams in these games
+        injury_query = f"""
+            SELECT player_name, team, status, confidence
+            FROM injuries
+            WHERE team IN ({game_placeholders})
+              AND updated_at <= ?
+        """
+        
+        game_data = {}
+        
+        try:
+            params = game_ids + [as_of_ts]
+            rows = self.db.execute(odds_query, params).fetchall()
+            for row in rows:
+                eid = row['event_id']
+                if eid not in game_data:
+                    game_data[eid] = {'odds': []}
+                game_data[eid]['odds'].append(dict(row))
+        except Exception as e:
+            logger.warning(f"Odds query failed for game features: {e}")
+        
+        try:
+            params = game_ids + [as_of.date().isoformat()]
+            rows = self.db.execute(weather_query, params).fetchall()
+            for row in rows:
+                vid = row['venue_id']
+                if vid not in game_data:
+                    game_data[vid] = {}
+                if 'weather' not in game_data[vid]:
+                    game_data[vid]['weather'] = []
+                game_data[vid]['weather'].append(dict(row))
+        except Exception as e:
+            logger.warning(f"Weather query failed for game features: {e}")
+        
+        try:
+            params = game_ids + [as_of.date().isoformat()]
+            rows = self.db.execute(injury_query, params).fetchall()
+            for row in rows:
+                team = row['team']
+                if team not in game_data:
+                    game_data[team] = {}
+                if 'injuries' not in game_data[team]:
+                    game_data[team]['injuries'] = []
+                game_data[team]['injuries'].append(dict(row))
+        except Exception as e:
+            logger.warning(f"Injuries query failed for game features: {e}")
+        
+        # Compute features for each game
         for gid in game_ids:
             data = game_data.get(gid, {})
             features = {}
             
+            # Extract odds data
+            odds_list = data.get('odds', [])
+            home_odds = [o for o in odds_list if o.get('outcome') == 'home']
+            away_odds = [o for o in odds_list if o.get('outcome') == 'away']
+            
             for fname in feature_names:
-                if fname == 'wind_adjustment':
-                    wind = data.get('wind_mph', 0)
-                    features[fname] = -0.5 * wind if wind > 15 else 0.0
+                if fname == 'home_price':
+                    features[fname] = home_odds[0]['price'] if home_odds else -110
+                elif fname == 'away_price':
+                    features[fname] = away_odds[0]['price'] if away_odds else -110
+                elif fname == 'home_point':
+                    features[fname] = home_odds[0]['point'] if home_odds else 0.0
+                elif fname == 'away_point':
+                    features[fname] = away_odds[0]['point'] if away_odds else 0.0
+                elif fname == 'book_count':
+                    features[fname] = max(
+                        home_odds[0]['book_count'] if home_odds else 0,
+                        away_odds[0]['book_count'] if away_odds else 0
+                    )
+                elif fname == 'line_spread':
+                    hp = home_odds[0]['price'] if home_odds else -110
+                    ap = away_odds[0]['price'] if away_odds else -110
+                    features[fname] = abs(hp - ap) / 100.0
+                elif fname == 'wind_adjustment':
+                    weather = data.get('weather', [])
+                    if weather:
+                        wind = weather[0].get('wind_mph', 0)
+                        features[fname] = -0.04 if wind >= 15 else 0.0
+                    else:
+                        features[fname] = 0.0
+                elif fname == 'indoor':
+                    weather = data.get('weather', [])
+                    if weather:
+                        features[fname] = 1.0 if weather[0].get('is_dome', 0) else 0.0
+                    else:
+                        features[fname] = 0.0
+                elif fname == 'precipitation':
+                    weather = data.get('weather', [])
+                    if weather:
+                        features[fname] = weather[0].get('precipitation_prob', 0.0)
+                    else:
+                        features[fname] = 0.0
+                elif fname == 'temperature':
+                    weather = data.get('weather', [])
+                    if weather:
+                        features[fname] = weather[0].get('temperature_f', 70.0)
+                    else:
+                        features[fname] = 70.0
+                elif fname == 'injury_count':
+                    injuries = data.get('injuries', [])
+                    features[fname] = len(injuries)
+                elif fname == 'key_injury':
+                    injuries = data.get('injuries', [])
+                    features[fname] = 1.0 if any(i.get('confidence', 0) > 0.7 for i in injuries) else 0.0
+                elif fname == 'commence_time_hours':
+                    if odds_list:
+                        ct = odds_list[0].get('commence_time')
+                        if ct:
+                            try:
+                                commence = datetime.fromisoformat(ct.replace('Z', '+00:00'))
+                                features[fname] = (commence - as_of).total_seconds() / 3600.0
+                            except Exception:
+                                features[fname] = 24.0
+                        else:
+                            features[fname] = 24.0
+                    else:
+                        features[fname] = 24.0
                 elif fname == 'home_field_advantage':
-                    features[fname] = 2.5  # Default HFA
-                elif fname == 'injury_impact':
-                    features[fname] = -0.5 * data.get('injury_count', 0)
+                    features[fname] = 2.5
                 elif fname == 'travel_fatigue':
-                    features[fname] = 0.0  # Placeholder
+                    features[fname] = 0.0
                 elif fname == 'rest_advantage':
-                    features[fname] = 0.0  # Placeholder
+                    features[fname] = 0.0
                 elif fname == 'matchup_history':
-                    features[fname] = 0.0  # Placeholder
+                    features[fname] = 0.0
                 elif fname == 'market_efficiency':
-                    features[fname] = 0.0  # Placeholder
+                    features[fname] = 0.0
                 elif fname == 'sharp_consensus':
-                    features[fname] = 0.0  # Placeholder
-                elif fname in data:
-                    features[fname] = data[fname]
+                    features[fname] = 0.0
                 else:
                     features[fname] = 0.0
             
@@ -348,91 +602,108 @@ class FeatureCache:
     def __init__(self, db, default_ttl: timedelta = timedelta(hours=1)):
         self.db = db
         self.default_ttl = default_ttl
-        self._memory_cache: Dict[str, Tuple[Any, float]] = {}  # key -> (value, expiry)
-        self._db_cache_prefix = "feature_cache_"
+        self._l1_cache: Dict[str, Tuple[Any, float]] = {}
+        self._l1_max_size = 10000
+        self._lru_order: List[str] = []
+        
+        self._init_l2()
+    
+    def _init_l2(self):
+        """Initialize L2 persistent cache table."""
+        self.db.execute("""
+            CREATE TABLE IF NOT EXISTS feature_cache (
+                key TEXT PRIMARY KEY,
+                value BLOB NOT NULL,
+                created_at REAL NOT NULL,
+                expires_at REAL NOT NULL,
+                version TEXT DEFAULT '1.0'
+            )
+        """)
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_feature_cache_expires ON feature_cache(expires_at)")
+        self.db.commit()
     
     def _make_key(self, entity_type: str, entity_id: str, feature_names: List[str], as_of: datetime) -> str:
-        """Generate cache key."""
-        feature_hash = hashlib.md5('|'.join(sorted(feature_names)).encode()).hexdigest()[:8]
-        return f"{self._db_cache_prefix}{entity_type}:{entity_id}:{feature_hash}:{as_of.date().isoformat()}"
+        """Create deterministic cache key."""
+        key_parts = [
+            entity_type,
+            entity_id,
+            ','.join(sorted(feature_names)),
+            as_of.date().isoformat(),
+            as_of.hour,
+        ]
+        key_str = '|'.join(str(p) for p in key_parts)
+        return hashlib.sha256(key_str.encode()).hexdigest()[:32]
     
-    async def get(self, key: str) -> Optional[Any]:
-        """Get from memory cache first, then DB."""
-        # Memory cache
-        if key in self._memory_cache:
-            value, expiry = self._memory_cache[key]
-            if time.time() < expiry:
+    def get(
+        self,
+        entity_type: str,
+        entity_id: str,
+        feature_names: List[str],
+        as_of: datetime,
+    ) -> Optional[Dict[str, Any]]:
+        """Get features from cache (L1 then L2)."""
+        key = self._make_key(entity_type, entity_id, feature_names, as_of)
+        
+        # L1 cache
+        if key in self._l1_cache:
+            value, ts = self._l1_cache[key]
+            if time.time() - ts < 3600:
+                self._lru_order.remove(key)
+                self._lru_order.append(key)
                 return value
             else:
-                del self._memory_cache[key]
+                del self._l1_cache[key]
         
-        # DB cache
-        try:
-            row = self.db.execute(
-                "SELECT payload FROM fetch_cache WHERE k = ?", (key,)
-            ).fetchone()
-            if row:
-                payload = pickle.loads(row['payload'])
-                if payload['expiry'] > time.time():
-                    self._memory_cache[key] = (payload['value'], payload['expiry'])
-                    return payload['value']
-        except Exception:
-            pass
+        # L2 cache
+        row = self.db.execute(
+            "SELECT value, expires_at FROM feature_cache WHERE key = ?",
+            (key,)
+        ).fetchone()
+        if row and row['expires_at'] > time.time():
+            value = pickle.loads(row['value'])
+            self._put_l1(key, value)
+            return value
         
         return None
     
-    async def set(self, key: str, value: Any, ttl: timedelta = None) -> None:
-        """Set in cache."""
-        ttl = ttl or self.default_ttl
-        expiry = time.time() + ttl.total_seconds()
-        
-        # Memory cache
-        self._memory_cache[key] = (value, expiry)
-        
-        # DB cache
-        try:
-            payload = pickle.dumps({'value': value, 'expiry': expiry})
-            self.db.execute(
-                "INSERT OR REPLACE INTO fetch_cache (k, ts, payload) VALUES (?, ?, ?)",
-                (key, time.time(), payload)
-            )
-            self.db.commit()
-        except Exception:
-            pass
+    def _put_l1(self, key: str, value: Any):
+        if len(self._l1_cache) >= self._l1_max_size and self._lru_order:
+            oldest = self._lru_order.pop(0)
+            self._l1_cache.pop(oldest, None)
+        self._l1_cache[key] = (value, time.time())
+        self._lru_order.append(key)
     
-    async def get_or_compute(
+    def set(
         self,
         entity_type: str,
-        entity_ids: List[str],
+        entity_id: str,
         feature_names: List[str],
         as_of: datetime,
-        computer: Callable,
-        ttl: timedelta = None,
-    ) -> Dict[str, Dict[str, Any]]:
-        """Get from cache or compute if missing."""
-        results = {}
-        missing_ids = []
+        value: Dict[str, Any],
+    ):
+        """Set features in cache (L1 and L2)."""
+        key = self._make_key(entity_type, entity_id, feature_names, as_of)
+        self._put_l1(key, value)
         
-        # Check cache for each entity
-        for eid in entity_ids:
-            key = self._make_key(entity_type, eid, feature_names, as_of)
-            cached = await self.get(key)
-            if cached is not None:
-                results[eid] = cached
-            else:
-                missing_ids.append(eid)
-        
-        # Compute missing
-        if missing_ids:
-            computed = await computer(missing_ids, as_of, feature_names)
-            results.update(computed)
-            
-            # Cache results
-            for eid, features in computed.items():
-                key = self._make_key(entity_type, eid, feature_names, as_of)
-                await self.set(key, features)
-        
-        return results
+        now = time.time()
+        self.db.execute(
+            """INSERT OR REPLACE INTO feature_cache 
+               (key, value, created_at, expires_at, version)
+               VALUES (?, ?, ?, ?, ?)""",
+            (key, pickle.dumps(value), now, now + self.default_ttl.total_seconds(), '1.0')
+        )
+        self.db.commit()
+    
+    def invalidate(self, entity_type: str, entity_id: str):
+        """Invalidate all cache entries for an entity."""
+        prefix = f"{entity_type}|{entity_id}|"
+        to_delete = [k for k in self._l1_cache if k.startswith(prefix)]
+        for k in to_delete:
+            del self._l1_cache[k]
+            if k in self._lru_order:
+                self._lru_order.remove(k)
+        self.db.execute("DELETE FROM feature_cache WHERE key LIKE ?", (f"{prefix}%",))
+        self.db.commit()
 
 
 # ============================================================
@@ -441,187 +712,67 @@ class FeatureCache:
 
 class FeastEnabledFeatureStore:
     """
-    Feature store with optional Feast integration.
-    Automatically uses Feast if available, falls back to SQLite.
+    Feast-enabled feature store that combines local computation with Feast online store.
+    Falls back to local computation when Feast is unavailable.
     """
     
-    def __init__(self, db, cache=None):
+    def __init__(self, db, feast_repo_path: str = None):
         self.db = db
-        self.cache = FeatureCache(db) if cache is None else cache
-        
-        # Legacy computers
-        self.team_computer = TeamFeatureComputer(db, self.cache)
-        self.player_computer = PlayerFeatureComputer(db, self.cache)
-        self.game_computer = GameFeatureComputer(db, self.cache)
-        
-        # Feast integration
+        self.feast_repo_path = feast_repo_path
+        self._local_store = FeatureStore(db)
         self._feast_store = None
-        self._feast_available = False
-        self._use_feast = True
-        self._initialized = False
-    
-    async def initialize(self, use_feast: bool = True) -> bool:
-        """Initialize feature store with optional Feast."""
-        self._use_feast = use_feast
         
-        if self._use_feast:
+        if FEAST_AVAILABLE and feast_repo_path:
             try:
-                from .feast_integration import initialize_feast_integrated_store
-                self._feast_store = await initialize_feast_integrated_store(self.db)
-                self._feast_available = self._feast_store.is_feast_available
-                if self._feast_available:
-                    logger.info("Feast-enabled feature store initialized")
-                    return True
-                else:
-                    logger.warning("Feast not available, using legacy mode")
+                self._feast_store = initialize_feast_integrated_store(feast_repo_path, db)
             except Exception as e:
-                logger.warning(f"Feast initialization failed: {e}")
+                logger.warning(f"Failed to initialize Feast store: {e}")
+    
+    async def get_features(
+        self,
+        entity_type: str,
+        entity_ids: List[str],
+        feature_names: List[str],
+        as_of: Optional[datetime] = None,
+        use_cache: bool = True,
+        use_feast: bool = True,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Get features, preferring Feast online store if available."""
+        if use_feast and self._feast_store:
+            try:
+                return await self._feast_store.get_features(entity_type, entity_ids, feature_names, as_of)
+            except Exception as e:
+                logger.warning(f"Feast feature retrieval failed, falling back to local: {e}")
         
-        self._use_feast = False
-        self._initialized = True
-        return True
+        return await self._local_store.get_features(entity_type, entity_ids, feature_names, as_of, use_cache)
+    async def materialize_to_feast(self, entity_type: str, entity_ids: List[str], feature_names: List[str], as_of: datetime):
+        """Materialize computed features to Feast online store."""
+        if not self._feast_store:
+            logger.warning("Feast store not available for materialization")
+            return False
+        
+        features = await self._local_store.get_features(entity_type, entity_ids, feature_names, as_of, use_cache=False)
+        try:
+            return await self._feast_store.materialize(features)
+        except Exception as e:
+            logger.error(f"Feast materialization failed: {e}")
+            return False
     
     @property
-    def use_feast(self) -> bool:
-        return self._use_feast and hasattr(self, '_feast_store') and self._feast_store is not None
+    def team_computer(self):
+        return self._local_store.team_computer
     
-    async def compute_team_features(
-        self,
-        team_ids: List[str],
-        as_of: datetime,
-        feature_names: List[str],
-    ) -> Dict[str, Dict[str, Any]]:
-        """Compute team features with Feast fallback."""
-        if self.use_feast:
-            try:
-                from .feast_integration import get_feast_integrated_store
-                feast_store = get_feast_integrated_store(self.db)
-                if feast_store.is_feast_available:
-                    return await feast_store.compute_team_features(team_ids, as_of, feature_names)
-            except Exception as e:
-                logger.debug(f"Feast team features failed, falling back: {e}")
-        
-        return await self.team_computer.compute(team_ids, as_of, feature_names)
+    @property
+    def player_computer(self):
+        return self._local_store.player_computer
     
-    async def compute_player_features(
-        self,
-        player_ids: List[str],
-        as_of: datetime,
-        feature_names: List[str],
-    ) -> Dict[str, Dict[str, Any]]:
-        """Compute player features with Feast fallback."""
-        if self.use_feast:
-            try:
-                from .feast_integration import get_feast_integrated_store
-                feast_store = get_feast_integrated_store(self.db)
-                if feast_store.is_feast_available:
-                    return await feast_store.compute_player_features(player_ids, as_of, feature_names)
-            except Exception as e:
-                logger.debug(f"Feast player features failed, falling back: {e}")
-        
-        return await self.player_computer.compute(player_ids, as_of, feature_names)
+    @property
+    def game_computer(self):
+        return self._local_store.game_computer
     
-    async def compute_game_features(
-        self,
-        game_ids: List[str],
-        as_of: datetime,
-        feature_names: List[str],
-    ) -> Dict[str, Dict[str, Any]]:
-        """Compute game features with Feast fallback."""
-        if self.use_feast:
-            try:
-                from .feast_integration import get_feast_integrated_store
-                feast_store = get_feast_integrated_store(self.db)
-                if feast_store.is_feast_available:
-                    return await feast_store.compute_game_features(game_ids, as_of, feature_names)
-            except Exception as e:
-                logger.debug(f"Feast game features failed, falling back: {e}")
-        
-        return await self.game_computer.compute(game_ids, as_of, feature_names)
-    
-    async def get_training_dataset(
-        self,
-        start_date: datetime,
-        end_date: datetime,
-        feature_service: str = "training",
-    ) -> pd.DataFrame:
-        """Get training dataset with point-in-time correctness."""
-        if self.use_feast:
-            try:
-                from .feast_integration import get_feast_integrated_store
-                feast_store = get_feast_integrated_store(self.db)
-                if feast_store.is_feast_available:
-                    return await feast_store.get_training_dataset(start_date, end_date)
-            except Exception as e:
-                logger.debug(f"Feast training data failed, falling back: {e}")
-        
-        # Legacy fallback
-        return await self._build_training_legacy(start_date, end_date)
-    
-    async def _build_training_legacy(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
-        """Legacy training dataset construction."""
-        query = """
-            SELECT event_id, ts
-            FROM picks
-            WHERE result IN ('win', 'loss', 'push')
-              AND ts BETWEEN ? AND ?
-            ORDER BY ts
-        """
-        entity_df = pd.read_sql_query(
-            query, self.db.connection,
-            params=(start_date.timestamp(), end_date.timestamp())
-        )
-        
-        if entity_df.empty:
-            return pd.DataFrame()
-        
-        entity_df['event_timestamp'] = pd.to_datetime(entity_df['ts'], unit='s')
-        
-        features_list = []
-        for _, row in entity_df.iterrows():
-            game_id = row['event_id']
-            as_of = pd.Timestamp(row['event_timestamp']).to_pydatetime()
-            
-            game_features = await self.compute_game_features(
-                [game_id],
-                as_of,
-                ["wind_adjustment", "home_field_advantage", "injury_impact",
-                 "travel_fatigue", "rest_advantage", "matchup_history",
-                 "market_efficiency", "sharp_consensus"]
-            )
-            
-            feature_row = {
-                "event_id": game_id,
-                "event_timestamp": as_of,
-            }
-            feature_row.update(game_features.get(game_id, {}))
-            features_list.append(feature_row)
-        
-        return pd.DataFrame(features_list)
-    
-    async def push_odds_update(
-        self,
-        event_id: str,
-        book: str,
-        market: str,
-        outcome: str,
-        price: int,
-        point: float,
-        last_update: float,
-        commence_time: float,
-    ) -> bool:
-        """Push real-time odds update."""
-        try:
-            from .feast_integration import get_feast_integrated_store
-            feast_store = get_feast_integrated_store(self.db)
-            if feast_store.is_feast_available:
-                return await feast_store.push_odds_update(
-                    event_id, book, market, outcome, price, point,
-                    last_update, commence_time
-                )
-        except Exception:
-            pass
-        return False
+    @property
+    def market_computer(self):
+        return self._local_store.market_computer
 
 
 # ============================================================
@@ -630,184 +781,100 @@ class FeastEnabledFeatureStore:
 
 class FeatureStore:
     """
-    Unified feature store with optional Feast integration.
-    Maintains full backward compatibility with existing code.
+    Main feature store interface - unified API for feature retrieval.
+    Uses local computation with optional Feast integration.
     """
     
-    def __init__(self, db, cache=None, use_feast: bool = True):
+    def __init__(self, db, config: Optional[Dict] = None, feast_repo_path: str = None):
         self.db = db
-        self.cache = FeatureCache(db) if cache is None else cache
+        self.cache = FeatureCache(db, **(config or {}))
+        self._feast_repo_path = feast_repo_path
         
-        # Legacy computers (always available)
-        self.team_computer = TeamFeatureComputer(db, self.cache)
-        self.player_computer = PlayerFeatureComputer(db, self.cache)
-        self.game_computer = GameFeatureComputer(db, self.cache)
+        self._team_computer = TeamFeatureComputer(db, self.cache)
+        self._player_computer = PlayerFeatureComputer(db, self.cache)
+        self._game_computer = GameFeatureComputer(db, self.cache)
+        self._market_computer = MarketFeatureComputer(db, self.cache)
         
-        # Feast integration
-        self._use_feast = True
-        self._feast_initialized = False
+        # Feast integration (optional)
+        self._feast_enabled = FEAST_AVAILABLE and feast_repo_path
+        if self._feast_enabled:
+            self._feast_store = FeastEnabledFeatureStore(db, feast_repo_path)
     
-    async def initialize(self, use_feast: bool = True) -> bool:
-        """Initialize feature store."""
-        if not self._initialized:
-            if use_feast:
-                try:
-                    from .feast_integration import initialize_feast_integrated_store
-                    self._feast_store = await initialize_feast_integrated_store(self.db)
-                    self._feast_available = self._feast_store.is_feast_available
-                    self._feast_initialized = True
-                    logger.info(f"Feature store initialized (Feast: {self._feast_available})")
-                except Exception as e:
-                    logger.warning(f"Feast initialization failed: {e}")
-            self._initialized = True
-        return True
-    
-    @property
-    def is_feast_available(self) -> bool:
-        return getattr(self, '_feast_available', False)
-    
-    # --- Team Features ---
-    async def compute_team_features(
-        self, team_ids: List[str], as_of: datetime, feature_names: List[str]
-    ) -> Dict[str, Dict[str, Any]]:
-        if self.is_feast_available:
-            try:
-                from .feast_integration import get_feast_integrated_store
-                feast_store = get_feast_integrated_store(self.db)
-                if feast_store.is_feast_available:
-                    return await feast_store.compute_team_features(team_ids, feature_names, datetime.utcnow())
-            except Exception as e:
-                logger.debug(f"Feast team features failed: {e}")
-        return await TeamFeatureComputer(self.db, self.cache).compute(team_ids, as_of, feature_names)
-    
-    # --- Player Features ---
-    async def compute_player_features(
-        self, player_ids: List[str], as_of: datetime, feature_names: List[str]
-    ) -> Dict[str, Dict[str, Any]]:
-        if self._feast_available:
-            try:
-                from .feast_integration import get_feast_integrated_store
-                feast_store = get_feast_integrated_store(self.db)
-                if feast_store.is_feast_available:
-                    return await feast_store.compute_player_features(player_ids, feature_names, datetime.utcnow())
-            except Exception as e:
-                logger.debug(f"Feast player features failed: {e}")
-        return await PlayerFeatureComputer(self.db, self.cache).compute(player_ids, as_of, feature_names)
-    
-    # --- Game Features ---
-    async def compute_game_features(
-        self, game_ids: List[str], as_of: datetime, feature_names: List[str]
-    ) -> Dict[str, Dict[str, Any]]:
-        if self.is_feast_available:
-            try:
-                from .feast_integration import get_feast_integrated_store
-                feast_store = get_feast_integrated_store(self.db)
-                if feast_store.is_feast_available:
-                    return await feast_store.compute_game_features(game_ids, as_of, feature_names)
-            except Exception as e:
-                logger.debug(f"Feast game features failed: {e}")
-        return await GameFeatureComputer(self.db, self.cache).compute(game_ids, as_of, feature_names)
-    
-    # --- Training Data ---
-    async def get_training_dataset(
-        self, start_date: datetime, end_date: datetime, feature_service: str = "training"
-    ) -> pd.DataFrame:
-        if self.is_feast_available:
-            try:
-                from .feast_integration import get_feast_integrated_store
-                feast_store = get_feast_integrated_store(self.db)
-                if feast_store.is_feast_available:
-                    return await feast_store.get_training_dataset(start_date, end_date)
-            except Exception as e:
-                logger.debug(f"Feast training data failed: {e}")
-        
-        # Legacy fallback
-        return await self._build_training_legacy(start_date, end_date)
-    
-    async def _build_training_legacy(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
-        """Legacy training dataset construction."""
-        query = """
-            SELECT event_id, ts
-            FROM picks
-            WHERE result IN ('win', 'loss', 'push')
-              AND ts BETWEEN ? AND ?
-            ORDER BY ts
-        """
-        entity_df = pd.read_sql_query(
-            query, self.db.connection,
-            params=(start_date.timestamp(), end_date.timestamp())
-        )
-        
-        if entity_df.empty:
-            return pd.DataFrame()
-        
-        entity_df['event_timestamp'] = pd.to_datetime(entity_df['ts'], unit='s')
-        
-        features_list = []
-        for _, row in entity_df.iterrows():
-            game_id = row['event_id']
-            as_of = pd.Timestamp(row['event_timestamp']).to_pydatetime()
-            
-            game_features = await self.compute_game_features(
-                [game_id],
-                as_of,
-                ["wind_adjustment", "home_field_advantage", "injury_impact",
-                 "travel_fatigue", "rest_advantage", "matchup_history",
-                 "market_efficiency", "sharp_consensus"]
-            )
-            
-            feature_row = {
-                "event_id": game_id,
-                "event_timestamp": as_of,
-            }
-            feature_row.update(game_features.get(game_id, {}))
-            features_list.append(feature_row)
-        
-        return pd.DataFrame(features_list)
-    
-    # --- Push Updates ---
-    async def push_odds_update(
+    async def get_features(
         self,
-        event_id: str,
-        book: str,
-        market: str,
-        outcome: str,
-        price: int,
-        point: float,
-        last_update: float,
-        commence_time: float,
-    ) -> bool:
-        """Push real-time odds update to Feast."""
-        try:
-            from .feast_integration import get_feast_integrated_store
-            feast_store = get_feast_integrated_store(self.db)
-            if feast_store.is_feast_available:
-                return await feast_store.push_odds_update(
-                    event_id, book, market, outcome, price, point,
-                    last_update, commence_time
-                )
-        except Exception:
-            pass
-        return False
+        entity_type: str,
+        entity_ids: List[str],
+        feature_names: List[str],
+        as_of: Optional[datetime] = None,
+        use_cache: bool = True,
+        use_feast: bool = True,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Get features for entities."""
+        as_of = as_of or datetime.utcnow()
+        
+        # Try Feast first if enabled
+        if use_feast and self._feast_enabled:
+            try:
+                return await self._feast_store.get_features(entity_type, entity_ids, feature_names, as_of, use_cache)
+            except Exception as e:
+                logger.warning(f"Feast feature retrieval failed, falling back to local: {e}")
+        
+        # Local computation with cache
+        if use_cache:
+            cached_results = {}
+            missing_ids = []
+            
+            for eid in entity_ids:
+                cached = self.cache.get(entity_type, eid, feature_names, as_of)
+                if cached is not None:
+                    cached_results[eid] = cached
+                else:
+                    missing_ids.append(eid)
+            
+            if not missing_ids:
+                return cached_results
+            
+            computer = self._get_computer(entity_type)
+            if computer:
+                computed = await computer.compute(missing_ids, as_of, feature_names)
+                for eid, feats in computed.items():
+                    self.cache.set(entity_type, eid, feature_names, as_of, feats)
+                cached_results.update(computed)
+            
+            return cached_results
+        
+        # No cache
+        computer = self._get_computer(entity_type)
+        if computer:
+            return await computer.compute(entity_ids, as_of, feature_names)
+        return {}
     
-    # --- Legacy Computers (for direct access) ---
+    def _get_computer(self, entity_type: str):
+        if entity_type == 'team':
+            return self._team_computer
+        elif entity_type == 'player':
+            return self._player_computer
+        elif entity_type == 'game':
+            return self._game_computer
+        elif entity_type == 'market':
+            return self._market_computer
+        return None
+    
     @property
     def team_computer(self):
-        if not hasattr(self, '_team_computer'):
-            self._team_computer = TeamFeatureComputer(self.db, self.cache)
         return self._team_computer
     
     @property
     def player_computer(self):
-        if not hasattr(self, '_player_computer'):
-            self._player_computer = PlayerFeatureComputer(self.db, self.cache)
         return self._player_computer
     
     @property
     def game_computer(self):
-        if not hasattr(self, '_game_computer'):
-            self._game_computer = GameFeatureComputer(self.db, self.cache)
         return self._game_computer
+    
+    @property
+    def market_computer(self):
+        return self._market_computer
 
 
 # ============================================================
@@ -818,24 +885,23 @@ _feature_store: Optional['FeatureStore'] = None
 
 
 def get_feature_store(
-    db,
-    cache=None,
-    use_feast: bool = True,
+    db=None,
+    config: Optional[Dict] = None,
+    feast_repo_path: str = None,
 ) -> 'FeatureStore':
     """Get or create global feature store."""
     global _feature_store
-    if _feature_store is None:
-        _feature_store = FeatureStore(db, cache)
-        # Note: async initialize must be called separately
+    if _feature_store is None and db is not None:
+        _feature_store = FeatureStore(db, config, feast_repo_path)
     return _feature_store
 
 
 async def initialize_feature_store(
     db,
-    cache=None,
-    use_feast: bool = True,
+    config: Optional[Dict] = None,
+    feast_repo_path: str = None,
 ) -> 'FeatureStore':
     """Initialize feature store."""
-    store = FeatureStore(db, cache)
-    await store.initialize(use_feast=True)
-    return store
+    global _feature_store
+    _feature_store = FeatureStore(db, config, feast_repo_path)
+    return _feature_store
