@@ -55,11 +55,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: python -m pytest tests/ -v
-      - run: python -c "import os; print('ODDS_API_KEY set:', bool(os.environ.get('ODDS_API_KEY')), 'ODDS_API_KEYS count:', len([k for k in os.environ.get('ODDS_API_KEYS','').split(',') if k]))"
-        env:
-          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
-          ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
+      - run: python -m pytest -v
       - run: python -m statscout.main
         env:
           STATSCOUT_BUDGET_PER_RUN: "260"  # 2026-12-02: was 130 — full 16-league worst case per run = slate 48 + watchlist 49 + live 48 + pinnacle eu 48 + hist 20 + alt 12 + prop_alt 6 + scores 16 ≈ 247; day-level pace (day_remainder) still caps each run at ~116cr/day server-side.

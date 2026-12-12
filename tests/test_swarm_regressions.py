@@ -1029,7 +1029,9 @@ def test_credit_caps_cover_full_rotation():
     import pathlib as _pl
     src = _pl.Path("statscout/main.py").read_text()
     assert "day_remainder)" in src and "min(max(0, day_ceiling - dbmod.daily_credits(db)), day_remainder)" in src
-    assert cfg["watchlist_events_per_sport"] >= 1  # multi-event prop expansion is configured
+    # watchlist_events is a list of dicts, find NBA entry
+    nba_entry = next((e for e in cfg["watchlist_events"] if e.get("sport") == "basketball_nba"), None)
+    assert nba_entry is not None and nba_entry.get("events_n", 0) >= 1  # multi-event prop expansion is configured
 
 
 def test_run_share_positive_whenever_credits_remain():
