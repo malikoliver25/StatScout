@@ -25,3 +25,5 @@ feast_repo/
 great_expectations/
 *.pyc
 __pycache__/
+
+.DS_Store
