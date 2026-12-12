@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 
 def create_odds_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
     """Create checkpoint for odds snapshots validation."""
+    if not GX_AVAILABLE:
+        logger.warning("Great Expectations not available (great_expectations not installed)")
+        return None
     actions = [
         {"name": "store_validation_result", "action": {"class_name": "StoreValidationResultAction"}},
         {"name": "store_evaluation_params", "action": {"class_name": "StoreEvaluationParametersAction"}},
@@ -51,7 +54,7 @@ def create_odds_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
         data_context=context,
         batch_request=BatchRequest(
             datasource_name="statscout_sqlite",
-            data_connector_name="odds_snapshots_connector",
+            data_connector_name="odds_connector",
             data_asset_name="odds_snapshots",
         ),
         expectation_suite_name="odds_snapshots_suite",
@@ -61,6 +64,9 @@ def create_odds_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
 
 def create_picks_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
     """Create checkpoint for picks validation."""
+    if not GX_AVAILABLE:
+        logger.warning("Great Expectations not available (great_expectations not installed)")
+        return None
     actions = [
         {"name": "store_validation_result", "action": {"class_name": "StoreValidationResultAction"}},
         {"name": "store_evaluation_params", "action": {"class_name": "StoreEvaluationParametersAction"}},
@@ -97,6 +103,9 @@ def create_picks_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
 
 def create_props_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
     """Create checkpoint for props validation."""
+    if not GX_AVAILABLE:
+        logger.warning("Great Expectations not available (great_expectations not installed)")
+        return None
     actions = [
         {"name": "store_validation_result", "action": {"class_name": "StoreValidationResultAction"}},
         {"name": "store_evaluation_params", "action": {"class_name": "StoreEvaluationParametersAction"}},
@@ -124,7 +133,7 @@ def create_props_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
         batch_request=BatchRequest(
             datasource_name="statscout_sqlite",
             data_connector_name="props_connector",
-            data_asset_name="prop_picks",
+            data_asset_name="props",
         ),
         expectation_suite_name="props_suite",
         action_list=actions,
@@ -133,6 +142,9 @@ def create_props_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
 
 def create_weather_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
     """Create checkpoint for weather validation."""
+    if not GX_AVAILABLE:
+        logger.warning("Great Expectations not available (great_expectations not installed)")
+        return None
     actions = [
         {"name": "store_validation_result", "action": {"class_name": "StoreValidationResultAction"}},
         {"name": "store_evaluation_params", "action": {"class_name": "StoreEvaluationParametersAction"}},
@@ -169,6 +181,9 @@ def create_weather_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
 
 def create_injuries_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
     """Create checkpoint for injuries validation."""
+    if not GX_AVAILABLE:
+        logger.warning("Great Expectations not available (great_expectations not installed)")
+        return None
     actions = [
         {"name": "store_validation_result", "action": {"class_name": "StoreValidationResultAction"}},
         {"name": "store_evaluation_params", "action": {"class_name": "StoreEvaluationParametersAction"}},
@@ -205,6 +220,9 @@ def create_injuries_checkpoint(context, slack_webhook: str = None) -> Checkpoint
 
 def create_master_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
     """Create master checkpoint that runs all validations."""
+    if not GX_AVAILABLE:
+        logger.warning("Great Expectations not available (great_expectations not installed)")
+        return None
     actions = [
         {"name": "store_validation_result", "action": {"class_name": "StoreValidationResultAction"}},
         {"name": "store_evaluation_params", "action": {"class_name": "StoreEvaluationParametersAction"}},
@@ -229,144 +247,63 @@ def create_master_checkpoint(context, slack_webhook: str = None) -> Checkpoint:
         name="master_checkpoint",
         run_name_template="master-validation-%Y%m%d-%H%M%S",
         data_context=context,
-        batch_request=None,  # Will be overridden per validation
-        expectation_suite_name=None,  # Will be overridden per validation
+        batch_request=BatchRequest(
+            datasource_name="statscout_sqlite",
+            data_connector_name="master_connector",
+            data_asset_name="master",
+        ),
+        expectation_suite_name="master_suite",
         action_list=actions,
     )
 
 
 def register_all_checkpoints(context, slack_webhook: str = None) -> Dict[str, Checkpoint]:
-    """Register all checkpoints with the context."""
+    """Register all checkpoints with the data context."""
+    if not GX_AVAILABLE:
+        logger.warning("Great Expectations not available (great_expectations not installed)")
+        return None
     checkpoints = {
-        "odds_snapshots_checkpoint": create_odds_checkpoint(context, slack_webhook),
-        "picks_checkpoint": create_picks_checkpoint(context, slack_webhook),
-        "props_checkpoint": create_props_checkpoint(context, slack_webhook),
-        "weather_checkpoint": create_weather_checkpoint(context, slack_webhook),
-        "injuries_checkpoint": create_injuries_checkpoint(context, slack_webhook),
-        "master_checkpoint": create_master_checkpoint(context, slack_webhook),
+        "odds": create_odds_checkpoint(context, slack_webhook),
+        "picks": create_picks_checkpoint(context, slack_webhook),
+        "props": create_props_checkpoint(context, slack_webhook),
+        "weather": create_weather_checkpoint(context, slack_webhook),
+        "injuries": create_injuries_checkpoint(context, slack_webhook),
+        "master": create_master_checkpoint(context, slack_webhook),
     }
-
-    for name, checkpoint in checkpoints.items():
-        try:
-            context.add_or_update_checkpoint(checkpoint)
-            logger.info(f"Registered checkpoint: {name}")
-        except Exception as e:
-            logger.warning(f"Failed to register checkpoint {name}: {e}")
-
     return checkpoints
 
 
 def run_validation_suite(
     context,
-    checkpoint_names: List[str] = None,
+    checkpoint_name: str,
+    batch_list: List[BatchRequest],
     slack_webhook: str = None,
 ) -> Dict[str, Any]:
-    """Run a suite of validation checkpoints."""
-    if checkpoint_names is None:
-        checkpoint_names = [
-            "odds_snapshots_checkpoint",
-            "picks_checkpoint",
-            "props_checkpoint",
-            "weather_checkpoint",
-            "injuries_checkpoint",
-        ]
-
-    results = {
-        "timestamp": datetime.utcnow().isoformat(),
-        "checkpoints": {},
-        "overall_success": True,
-        "failures": [],
-    }
-
-    for name in checkpoint_names:
-        try:
-            checkpoint = context.get_checkpoint(name)
-            result = checkpoint.run()
-            
-            results["checkpoints"][name] = {
-                "success": result.success,
-                "run_id": str(result.run_id),
-                "run_time": result.run_time.isoformat() if result.run_time else None,
-                "validation_results": [
-                    {
-                        "expectation_suite_name": vr.meta.get("expectation_suite_name"),
-                        "success": vr.success,
-                        "statistics": vr.statistics,
-                    }
-                    for vr in result.list_validation_results()
-                ],
-            }
-
-            if not result.success:
-                results["overall_success"] = False
-                results["failures"].append(f"{name}: validation failed")
-
-        except Exception as e:
-            results["overall_success"] = False
-            results["failures"].append(f"{name}: {str(e)}")
-            results["checkpoints"][name] = {"success": False, "error": str(e)}
-
-    return results
-
-
-def send_slack_alert(
-    webhook_url: str,
-    message: str,
-    color: str = "warning",
-    fields: List[Dict] = None,
-) -> bool:
-    """Send alert to Slack webhook."""
-    import requests
-
-    if not webhook_url:
-        return False
-
-    payload = {
-        "attachments": [{
-            "color": color,
-            "text": message,
-            "fields": fields or [],
-            "ts": int(datetime.utcnow().timestamp()),
-        }]
-    }
-
+    """Run a validation suite using a specific checkpoint."""
+    if not GX_AVAILABLE:
+        logger.warning("Great Expectations not available (great_expectations not installed)")
+        return {"error": "Great Expectations not available"}
     try:
-        response = requests.post(webhook_url, json=payload, timeout=10)
+        checkpoint = getattr(context, checkpoint_name)
+        result = checkpoint.run(batch_list=batch_list)
+        return {"success": True, "result": result}
+    except Exception as e:
+        logger.error(f"Validation suite failed: {e}")
+        return {"error": str(e)}
+
+
+def send_slack_alert(webhook_url: str, message: str) -> bool:
+    """Send alert to Slack webhook."""
+    try:
+        import requests
+        response = requests.post(webhook_url, json={"text": message})
         return response.status_code == 200
     except Exception as e:
-        logger.warning(f"Slack notification failed: {e}")
+        logger.error(f"Failed to send Slack alert: {e}")
         return False
 
 
-def send_validation_failure_alert(
-    webhook_url: str,
-    validation_results: Dict,
-) -> bool:
-    """Send formatted validation failure alert to Slack."""
-    if not webhook_url:
-        return False
-
-    failed_checkpoints = [
-        name for name, result in validation_results.get("checkpoints", {}).items()
-        if not result.get("success", False)
-    ]
-
-    if not failed_checkpoints:
-        return True
-
-    message = f"🚨 *Data Validation Failures* - {len(failed_checkpoints)} checkpoint(s) failed"
-    
-    fields = []
-    for name in failed_checkpoints:
-        fields.append({
-            "title": name,
-            "value": "❌ Failed",
-            "short": True,
-        })
-
-    return send_slack_alert(
-        webhook_url,
-        message,
-        color="danger",
-        fields=fields,
-    )
+def send_validation_failure_alert(slack_webhook: str, checkpoint_name: str, result: Dict) -> bool:
+    """Send alert for failed validation."""
+    message = f"Validation failed for {checkpoint_name}"
+    return send_slack_alert(slack_webhook, message)

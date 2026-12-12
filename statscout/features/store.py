@@ -437,23 +437,31 @@ class GameFeatureComputer:
         
         # Query weather for these games (join on venue_id - we need to extract venue from event_id)
         # For now, use a simplified query - event_id contains venue info in practice
+        # Query weather for these games (join on venue_id - extract venue from event_id)
+        # event_id format: "TEAM1 vs TEAM2" where TEAM1 is home team/venue
+        # Extract unique venue_ids from game_ids
+        venue_ids = list(set([gid.split(' vs ')[0].strip() for gid in game_ids if ' vs ' in gid]))
+        venue_placeholders = ','.join(['?'] * len(venue_ids))
         weather_query = f"""
-            SELECT venue_id, temperature_f, wind_mph, humidity, precipitation_prob, 
-                   condition, is_dome, forecast_time
-            FROM weather
-            WHERE venue_id IN ({game_placeholders})
-              AND forecast_time <= ?
-            ORDER BY forecast_time DESC
+            SELECT w.venue_id, w.temperature_f, w.wind_mph, w.humidity, w.precipitation_prob, 
+                   w.condition, w.is_dome, w.forecast_time
+            FROM weather w
+            WHERE w.venue_id IN ({venue_placeholders})
+              AND w.forecast_time <= ?
+            ORDER BY w.forecast_time DESC
         """
-        
-        # Query injuries for teams in these games
+
+        # Query injuries for teams in these games (extract teams from event_id)
+        # event_id format: "TEAM1 vs TEAM2"
+        teams = list(set([t.strip() for gid in game_ids if ' vs ' in gid for t in gid.split(' vs ')]))
+        team_placeholders = ','.join(['?'] * len(teams))
         injury_query = f"""
-            SELECT player_name, team, status, confidence
-            FROM injuries
-            WHERE team IN ({game_placeholders})
-              AND updated_at <= ?
+            SELECT i.player_name, i.team, i.status, i.confidence
+            FROM injuries i
+            WHERE i.team IN ({team_placeholders})
+              AND i.updated_at <= ?
         """
-        
+
         game_data = {}
         
         try:

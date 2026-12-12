@@ -114,6 +114,12 @@ class MaterializeAdapter:
 
     async def initialize(self) -> bool:
         """Initialize Materialize connection pool and create sources."""
+        if not ASYNCPG_AVAILABLE:
+            logger.warning("asyncpg not available (asyncpg not installed)")
+            return False
+        if not PSYCOPG2_AVAILABLE:
+            logger.warning("psycopg2 not available (psycopg2 not installed)")
+            return False
         try:
             # Async connection pool for streaming queries
             self._pool = await asyncpg.create_pool(

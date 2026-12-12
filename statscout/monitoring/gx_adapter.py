@@ -42,7 +42,17 @@ class GXAdapter:
 
     def initialize(self) -> bool:
         """Initialize Great Expectations DataContext."""
+        if not GX_AVAILABLE:
+            logger.warning("Great Expectations not available (great_expectations not installed)")
+            return False
         try:
+            self._context = gx.get_context(context_root_dir=str(self.context_root_dir))
+            self._initialized = True
+            logger.info("Great Expectations context initialized")
+            return True
+        except Exception as e:
+            logger.warning(f"GX initialization failed: {e}")
+            return False
             self._context = gx.get_context(context_root_dir=str(self.context_root_dir))
             self._initialized = True
             logger.info("Great Expectations context initialized")
