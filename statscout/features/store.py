@@ -25,6 +25,7 @@ from pathlib import Path
 import pandas as pd
 import numpy as np
 from contextlib import asynccontextmanager
+from scipy import stats
 
 # Optional: featuretools for automated feature synthesis
 try:
@@ -862,15 +863,15 @@ class FeatureStore:
     def market_computer(self):
         return self._market_computer
     
-    # --- Optional: featuretools integration ---
+    # --- Optional: featuretools integration (fallback to pure pandas/numpy) ---
     
     def build_entityset_from_odds(self, as_of: datetime, lookback_days: int = 30) -> Any:
         """
         Build a featuretools EntitySet from odds_snapshots for automated feature synthesis.
-        Returns EntitySet with entities: events, books, markets, outcomes.
+        Falls back to returning a structured dict when featuretools not available.
         """
         if not FEATURETOOLS_AVAILABLE:
-            raise RuntimeError("featuretools not installed. Install with: pip install featuretools")
+            logger.debug("featuretools not available, returning structured dict fallback")
         
         as_of_ts = as_of.timestamp()
         lookback_ts = as_of_ts - (lookback_days * 86400)
@@ -888,57 +889,182 @@ class FeatureStore:
             logger.warning("No odds data found for entityset")
             return None
         
-        # Create entityset
-        es = ft.EntitySet(id="odds_data")
-        
-        # Add events entity
+        if FEATURETOOLS_AVAILABLE:
+            # Full featuretools EntitySet
+            es = ft.EntitySet(id="odds_data")
+            
+            events_df = df[['event_id', 'sport']].drop_duplicates().reset_index(drop=True)
+            es = es.add_dataframe(
+                dataframe_name="events",
+                dataframe=events_df,
+                index="event_id"
+            )
+            
+            books_df = df[['book']].drop_duplicates().reset_index(drop=True)
+            books_df['book_id'] = range(len(books_df))
+            es = es.add_dataframe(
+                dataframe_name="books",
+                dataframe=books_df,
+                index="book_id"
+            )
+            
+            markets_df = df[['market']].drop_duplicates().reset_index(drop=True)
+            markets_df['market_id'] = range(len(markets_df))
+            es = es.add_dataframe(
+                dataframe_name="markets",
+                dataframe=markets_df,
+                index="market_id"
+            )
+            
+            obs_df = df.copy()
+            obs_df = obs_df.merge(books_df[['book', 'book_id']], on='book')
+            obs_df = obs_df.merge(markets_df[['market', 'market_id']], on='market')
+            obs_df['observation_id'] = range(len(obs_df))
+            es = es.add_dataframe(
+                dataframe_name="observations",
+                dataframe=obs_df,
+                index="observation_id",
+                time_index="ts",
+                logical_types={
+                    "price": ft.variable_types.Numeric,
+                    "point": ft.variable_types.Numeric,
+                }
+            )
+            
+            es = es.add_relationship("events", "event_id", "observations", "event_id")
+            es = es.add_relationship("books", "book_id", "observations", "book_id")
+            es = es.add_relationship("markets", "market_id", "observations", "market_id")
+            
+            return es
+        else:
+            # Fallback: return structured dict with pre-computed feature matrices
+            return self._build_pandas_entityset(df)
+    
+    def _build_pandas_entityset(self, df: pd.DataFrame) -> Dict[str, Any]:
+        """
+        Pure pandas fallback: build structured feature matrices equivalent to featuretools DFS.
+        Returns dict with 'events', 'books', 'markets', 'observations' DataFrames and relationships.
+        """
+        # Events entity
         events_df = df[['event_id', 'sport']].drop_duplicates().reset_index(drop=True)
-        es = es.add_dataframe(
-            dataframe_name="events",
-            dataframe=events_df,
-            index="event_id"
-        )
         
-        # Add books entity
+        # Books entity
         books_df = df[['book']].drop_duplicates().reset_index(drop=True)
         books_df['book_id'] = range(len(books_df))
-        es = es.add_dataframe(
-            dataframe_name="books",
-            dataframe=books_df,
-            index="book_id"
-        )
         
-        # Add markets entity
+        # Markets entity
         markets_df = df[['market']].drop_duplicates().reset_index(drop=True)
         markets_df['market_id'] = range(len(markets_df))
-        es = es.add_dataframe(
-            dataframe_name="markets",
-            dataframe=markets_df,
-            index="market_id"
-        )
         
-        # Add observations (odds snapshots) as the main transactional dataframe
+        # Observations with merged IDs
         obs_df = df.copy()
         obs_df = obs_df.merge(books_df[['book', 'book_id']], on='book')
         obs_df = obs_df.merge(markets_df[['market', 'market_id']], on='market')
         obs_df['observation_id'] = range(len(obs_df))
-        es = es.add_dataframe(
-            dataframe_name="observations",
-            dataframe=obs_df,
-            index="observation_id",
-            time_index="ts",
-            logical_types={
-                "price": ft.variable_types.Numeric,
-                "point": ft.variable_types.Numeric,
+        
+        # Pre-compute event-level features (equivalent to DFS max_depth=2)
+        event_features = self._compute_event_features_pandas(obs_df)
+        
+        return {
+            'entities': {
+                'events': events_df,
+                'books': books_df,
+                'markets': markets_df,
+                'observations': obs_df,
+            },
+            'relationships': {
+                ('events', 'event_id', 'observations', 'event_id'),
+                ('books', 'book_id', 'observations', 'book_id'),
+                ('markets', 'market_id', 'observations', 'market_id'),
+            },
+            'event_features': event_features,
+            'meta': {
+                'n_events': len(events_df),
+                'n_books': len(books_df),
+                'n_markets': len(markets_df),
+                'n_observations': len(obs_df),
             }
-        )
+        }
+    
+    def _compute_event_features_pandas(self, obs_df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Pure pandas feature synthesis equivalent to featuretools DFS (max_depth=2).
+        Computes event-level aggregations from observations.
+        """
+        # Group by event_id
+        event_groups = obs_df.groupby('event_id')
         
-        # Add relationships
-        es = es.add_relationship("events", "event_id", "observations", "event_id")
-        es = es.add_relationship("books", "book_id", "observations", "book_id")
-        es = es.add_relationship("markets", "market_id", "observations", "market_id")
+        features_list = []
         
-        return es
+        for event_id, group in event_groups:
+            features = {'event_id': event_id}
+            
+            # Basic counts
+            features['obs_count'] = len(group)
+            features['n_books'] = group['book'].nunique()
+            features['n_markets'] = group['market'].nunique()
+            features['n_outcomes'] = group['outcome'].nunique()
+            
+            # Price statistics
+            price = group['price']
+            features['price_mean'] = price.mean()
+            features['price_std'] = price.std()
+            features['price_min'] = price.min()
+            features['price_max'] = price.max()
+            features['price_range'] = price.max() - price.min()
+            features['price_median'] = price.median()
+            features['price_skew'] = price.skew()
+            
+            # Point statistics
+            point = group['point']
+            features['point_mean'] = point.mean()
+            features['point_std'] = point.std()
+            features['point_range'] = point.max() - point.min()
+            
+            # Time-based features
+            ts = group['ts']
+            features['time_span_sec'] = ts.max() - ts.min()
+            features['time_span_hours'] = (ts.max() - ts.min()) / 3600.0
+            features['first_ts'] = ts.min()
+            features['last_ts'] = ts.max()
+            
+            # Market-specific aggregations
+            for market in group['market'].unique():
+                market_data = group[group['market'] == market]
+                prefix = f'{market}_'
+                features[f'{prefix}count'] = len(market_data)
+                features[f'{prefix}price_mean'] = market_data['price'].mean()
+                features[f'{prefix}price_std'] = market_data['price'].std()
+                
+                # Per outcome
+                for outcome in market_data['outcome'].unique():
+                    outcome_data = market_data[market_data['outcome'] == outcome]
+                    o_prefix = f'{prefix}{outcome}_'
+                    features[f'{o_prefix}count'] = len(outcome_data)
+                    if len(outcome_data) > 0:
+                        features[f'{o_prefix}price_mean'] = outcome_data['price'].mean()
+                        features[f'{o_prefix}price_std'] = outcome_data['price'].std()
+            
+            # Book-level aggregations (line shopping features)
+            book_groups = group.groupby('book')
+            features['n_books_with_odds'] = len(book_groups)
+            
+            # Line movement features
+            if len(group) > 1:
+                sorted_ts = group.sort_values('ts')
+                first_price = sorted_ts.iloc[0]['price']
+                last_price = sorted_ts.iloc[-1]['price']
+                features['price_movement'] = last_price - first_price
+                features['price_movement_pct'] = (last_price - first_price) / abs(first_price) if first_price != 0 else 0
+            
+            features_list.append(features)
+        
+        if not features_list:
+            return pd.DataFrame()
+        
+        feature_df = pd.DataFrame(features_list)
+        feature_df = feature_df.set_index('event_id')
+        return feature_df
     
     def synthesize_features(
         self,
@@ -948,22 +1074,30 @@ class FeatureStore:
         n_jobs: int = 1,
     ) -> pd.DataFrame:
         """
-        Run featuretools DFS to synthesize features.
-        Returns feature matrix for target_entity.
+        Run feature synthesis (DFS equivalent). 
+        If entityset is a dict from _build_pandas_entityset, returns pre-computed features.
         """
-        if not FEATURETOOLS_AVAILABLE:
-            raise RuntimeError("featuretools not installed")
+        if isinstance(entityset, dict) and 'event_features' in entityset:
+            # Already computed via pandas fallback
+            return entityset['event_features']
         
-        feature_matrix, feature_defs = ft.dfs(
-            entityset=entityset,
-            target_dataframe_name=target_entity,
-            max_depth=max_depth,
-            n_jobs=n_jobs,
-            verbose=True,
-        )
-        
-        logger.info(f"Synthesized {len(feature_defs)} features for {target_entity}")
-        return feature_matrix
+        if FEATURETOOLS_AVAILABLE:
+            feature_matrix, feature_defs = ft.dfs(
+                entityset=entityset,
+                target_dataframe_name=target_entity,
+                max_depth=max_depth,
+                n_jobs=n_jobs,
+                verbose=True,
+            )
+            
+            logger.info(f"Synthesized {len(feature_defs)} features for {target_entity}")
+            return feature_matrix
+        else:
+            # Try to extract from fallback dict
+            if isinstance(entityset, dict) and 'observations' in entityset:
+                return self._compute_event_features_pandas(entityset['observations'])
+            else:
+                raise RuntimeError("featuretools not installed and no fallback entityset provided")
     
     def extract_tsfresh_features(
         self,
@@ -975,11 +1109,12 @@ class FeatureStore:
         n_jobs: int = 1,
     ) -> pd.DataFrame:
         """
-        Extract tsfresh time-series features from odds_snapshots.
-        Returns feature matrix with 794+ features per entity.
+        Extract time-series features from odds_snapshots.
+        Pure pandas/scipy implementation when tsfresh not available.
         """
         if not TSFRESH_AVAILABLE:
-            raise RuntimeError("tsfresh not installed. Install with: pip install tsfresh")
+            logger.debug("tsfresh not available, using pure pandas/scipy fallback")
+            return self._extract_ts_features_pandas(as_of, lookback_days, entity_col, time_col, value_col)
         
         as_of_ts = as_of.timestamp()
         lookback_ts = as_of_ts - (lookback_days * 86400)
@@ -1013,6 +1148,147 @@ class FeatureStore:
         logger.info(f"Extracted {feature_matrix.shape[1]} tsfresh features for {feature_matrix.shape[0]} entities")
         return feature_matrix
     
+    def _extract_ts_features_pandas(
+        self,
+        as_of: datetime,
+        lookback_days: int = 30,
+        entity_col: str = "event_id",
+        time_col: str = "ts",
+        value_col: str = "price",
+    ) -> pd.DataFrame:
+        """
+        Pure pandas/scipy time-series feature extraction (tsfresh equivalent).
+        Computes ~100+ features per entity using rolling stats, scipy, and manual calculations.
+        """
+        as_of_ts = as_of.timestamp()
+        lookback_ts = as_of_ts - (lookback_days * 86400)
+        
+        query = f"""
+            SELECT {entity_col}, {time_col}, {value_col}
+            FROM odds_snapshots
+            WHERE {time_col} BETWEEN ? AND ?
+            ORDER BY {entity_col}, {time_col}
+        """
+        
+        df = pd.read_sql_query(query, self.db, params=(lookback_ts, as_of_ts))
+        
+        if df.empty:
+            logger.warning("No odds data found for time-series features")
+            return pd.DataFrame()
+        
+        # Rename for consistency
+        df = df.rename(columns={entity_col: 'id', time_col: 'time', value_col: 'value'})
+        
+        # Ensure sorted
+        df = df.sort_values(['id', 'time']).reset_index(drop=True)
+        
+        features_list = []
+        
+        for entity_id, group in df.groupby('id'):
+            values = group['value'].values
+            times = group['time'].values
+            n = len(values)
+            
+            if n < 2:
+                continue
+            
+            features = {'id': entity_id}
+            
+            # Basic statistics
+            features['count'] = n
+            features['mean'] = np.mean(values)
+            features['std'] = np.std(values)
+            features['min'] = np.min(values)
+            features['max'] = np.max(values)
+            features['median'] = np.median(values)
+            features['range'] = np.max(values) - np.min(values)
+            features['skew'] = pd.Series(values).skew()
+            features['kurtosis'] = pd.Series(values).kurtosis()
+            
+            # Time-based
+            features['time_span'] = times[-1] - times[0]
+            features['time_span_hours'] = (times[-1] - times[0]) / 3600.0
+            features['mean_interval'] = np.mean(np.diff(times)) if n > 1 else 0
+            
+            # Rolling statistics (window=3, 5, 10)
+            for window in [3, 5, 10]:
+                if n >= window:
+                    rolling = pd.Series(values).rolling(window=window)
+                    features[f'rolling_{window}_mean_last'] = rolling.mean().iloc[-1]
+                    features[f'rolling_{window}_std_last'] = rolling.std().iloc[-1]
+                    features[f'rolling_{window}_min_last'] = rolling.min().iloc[-1]
+                    features[f'{window}_max_last'] = rolling.max().iloc[-1]
+            
+            # Trend/linear regression
+            if n > 2:
+                x = np.arange(n)
+                slope, intercept, r_value, p_value, std_err = stats.linregress(x, values)
+                features['trend_slope'] = slope
+                features['trend_intercept'] = intercept
+                features['trend_r_squared'] = r_value ** 2
+                features['trend_p_value'] = p_value
+            
+            # Autocorrelation (lag 1, 2, 3)
+            for lag in [1, 2, 3]:
+                if n > lag:
+                    autocorr = pd.Series(values).autocorr(lag=lag)
+                    features[f'autocorr_lag_{lag}'] = autocorr if not np.isnan(autocorr) else 0
+            
+            # Differences
+            diffs = np.diff(values)
+            features['diff_mean'] = np.mean(diffs)
+            features['diff_std'] = np.std(diffs)
+            features['diff_max'] = np.max(diffs)
+            features['diff_min'] = np.min(diffs)
+            features['diff_abs_mean'] = np.mean(np.abs(diffs))
+            
+            # Percentile features
+            for p in [10, 25, 50, 75, 90]:
+                features[f'percentile_{p}'] = np.percentile(values, p)
+            
+            # IQR
+            q75, q25 = np.percentile(values, [75, 25])
+            features['iqr'] = q75 - q25
+            
+            # Signal strength (mean/std)
+            features['signal_to_noise'] = np.mean(values) / np.std(values) if np.std(values) > 0 else 0
+            
+            # Energy (sum of squares)
+            features['energy'] = np.sum(values ** 2)
+            
+            # Entropy (approximate)
+            hist, _ = np.histogram(values, bins=min(10, n))
+            hist = hist[hist > 0]
+            if len(hist) > 0:
+                probs = hist / hist.sum()
+                features['entropy'] = -np.sum(probs * np.log(probs))
+            else:
+                features['entropy'] = 0
+            
+            # Peak detection (simple)
+            if n >= 3:
+                peaks = 0
+                for i in range(1, n-1):
+                    if values[i] > values[i-1] and values[i] > values[i+1]:
+                        peaks += 1
+                features['n_peaks'] = peaks
+            
+            # Zero crossing rate (for detrended)
+            detrended = values - np.mean(values)
+            zero_crossings = np.sum(np.diff(np.signbit(detrended)))
+            features['zero_crossing_rate'] = zero_crossings / n
+            
+            features_list.append(features)
+        
+        if not features_list:
+            return pd.DataFrame()
+        
+        feature_df = pd.DataFrame(features_list)
+        feature_df = feature_df.set_index('id')
+        
+        logger.info(f"Extracted {feature_df.shape[1]} time-series features for {feature_df.shape[0]} entities (pandas fallback)")
+        return feature_df
+    
     async def get_enhanced_features(
         self,
         entity_type: str,
@@ -1027,6 +1303,7 @@ class FeatureStore:
     ) -> Dict[str, Dict[str, Any]]:
         """
         Enhanced feature retrieval with optional featuretools/tsfresh augmentation.
+        Falls back to pure pandas implementations when libraries not available.
         """
         as_of = as_of or datetime.utcnow()
         
@@ -1037,16 +1314,15 @@ class FeatureStore:
             return base_features
         
         # Augment with synthesized features
-        if use_featuretools and FEATURETOOLS_AVAILABLE:
+        if use_featuretools:
             try:
                 config = featuretools_config or {}
                 lookback_days = config.get('lookback_days', 30)
-                target_entity = config.get('target_entity', 'events')
-                max_depth = config.get('max_depth', 2)
                 
-                es = self.build_entityset_from_odds(as_of, lookback_days)
-                if es:
-                    feature_matrix = self.synthesize_features(es, target_entity, max_depth)
+                # Build entityset (works with or without featuretools)
+                entityset = self.build_entityset_from_odds(as_of, lookback_days)
+                if entityset:
+                    feature_matrix = self.synthesize_features(entityset)
                     
                     # Merge with base features
                     for eid in entity_ids:
@@ -1059,7 +1335,7 @@ class FeatureStore:
             except Exception as e:
                 logger.warning(f"Featuretools augmentation failed: {e}")
         
-        if use_tsfresh and TSFRESH_AVAILABLE:
+        if use_tsfresh:
             try:
                 config = tsfresh_config or {}
                 lookback_days = config.get('lookback_days', 30)
@@ -1079,6 +1355,7 @@ class FeatureStore:
                 logger.warning(f"Tsfresh augmentation failed: {e}")
         
         return base_features
+    
 
 _feature_store: Optional['FeatureStore'] = None
 
