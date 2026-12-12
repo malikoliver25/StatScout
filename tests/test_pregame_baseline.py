@@ -489,7 +489,7 @@ def test_edge_leaders_real_shape():
 
 def test_worker_file_endpoint_guarded():
     import pathlib
-    src = pathlib.Path('/Users/malikoliver/statscout/deploy/worker/worker.js').read_text()
+    src = pathlib.Path('deploy/worker/worker.js').read_text()
     block = src.split('u.pathname === "/file"')[1].split('\n    }')[0]  # up to the endpoint's closing brace (split('}') truncates at the first inner brace)
     assert 'DEBUG_SECRET' in block and '401' in block, "/file must require the DEBUG_SECRET bearer"
     assert '".."' in block or "'..'" in block, "path traversal must be rejected"
