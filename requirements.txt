@@ -24,9 +24,9 @@ pytest-asyncio>=1.5
 # sportsdataverse==2.2.0      # Unified NFL/NBA/MLB/CFB data — replaces custom fetchers
 # nfl-data-py==0.2.5          # Official nflverse play-by-play, NGSC, combine — compatible with numpy 2.x / pandas 3.x (0.3.3 requires numpy<2.0, pandas<2.0)
 # nba-api==1.12.0             # Official NBA stats endpoint (play-by-play, lineups, shots) — pure Python, no conflicts
-# cvxpy==1.9.4                # Constrained portfolio optimization (max EV s.t. risk) — needs qdldl, scs, sparsediffpy
-# qdldl==0.1.7                # Solver for cvxpy
-# scs==3.2.4                  # Solver for cvxpy
+# cvxpy==1.9.4                # Constrained portfolio optimization (max EV s.t. risk) — needs qdldl>=0.1.7.post0, scs>=3.2.4.post1, sparsediffpy==0.10.0
+# qdldl>=0.1.7.post0          # Solver for cvxpy
+# scs>=3.2.4.post1            # Solver for cvxpy
 # sparsediffpy==0.10.0        # Solver for cvxpy
 # pybaseball==2.2.5           # Statcast, FG, BRef, Savant — all public MLB data
 # cfbd==0.1.18                # College Football Data API (free tier 1k calls/day)
