@@ -53,7 +53,7 @@ jobs:
             statscout-db-latest
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - run: pip install -r requirements.txt
       - run: python -m pytest -v
       - run: python -m statscout.main
@@ -135,7 +135,7 @@ jobs:
             statscout-db
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - run: pip install -r requirements.txt
       - run: python -m statscout.cli backtest --days 30
       - name: Push weekly record card to Telegram
@@ -204,7 +204,7 @@ jobs:
             statscout-db-latest
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - run: pip install -r requirements.txt
       - name: Clear persisted stop-loss halt in the cloud DB
         run: |
@@ -215,6 +215,7 @@ jobs:
           dbmod.commit(db)
           print('halted_until cleared to 0')
           "
+
   season-rollover:
     runs-on: ubuntu-latest
     if: github.event.schedule == '0 9 1 * *' || (github.event_name == 'workflow_dispatch' && github.event.inputs.job == 'rollover')
@@ -231,7 +232,7 @@ jobs:
             statscout-db-latest
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - run: pip install -r requirements.txt
       # same free-source refresh as deploy/season-rollover.sh, minus the local .venv; all caches persist in statscout.db (fetch_cache) which the next daily run restores
       - name: season rollover (free sources)
