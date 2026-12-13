@@ -1,0 +1,566 @@
+"""
+SGP Builder - Same Game Parlay Builder with true correlation.
+High-margin product books hate.
+"""
+from typing import Dict, List, Optional, Any, Tuple
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from collections import defaultdict
+from enum import Enum
+import asyncio
+import json
+import math
+
+from .base import BaseAgent, AgentConfig
+from .event_bus import EventBus, Event, get_event_bus
+from ..domain.models import Pick, Market, MarketType, BetType
+from ..domain.services import calculate_kelly, calculate_edge, implied_probability, decimal_to_american
+from ..notify import send_agent_alert
+from .. import db as dbmod
+
+
+class CorrelationMethod(str, Enum):
+    """Method for calculating correlations."""
+    HISTORICAL = "historical"           # Historical joint outcomes
+    EMPIRICAL = "empirical"             # Empirical from PBP data
+    COPULA = "copula"                   # Copula-based
+    PARAMETRIC = "parametric"           # Parametric (normal/lognormal)
+
+
+@dataclass
+class SGPLeg:
+    """Single leg in an SGP."""
+    pick: 'Pick'
+    units: float = 1.0
+    correlation_group: str = ""  # For grouping correlated legs
+
+
+@dataclass
+class SGP:
+    """Same Game Parlay."""
+    event_id: str
+    sport: str
+    legs: List[SGPLeg] = field(default_factory=list)
+    
+    # True probability (accounting for correlation)
+    true_probability: float = 0.0
+    
+    # Naive probability (independent assumption)
+    naive_probability: float = 0.0
+    
+    # Book odds
+    book_odds: int = 0  # American odds
+    book_decimal: float = 0.0
+    
+    # Edge
+    edge: float = 0.0
+    kelly_units: float = 0.0
+    
+    # Correlation matrix
+    correlation_matrix: List[List[float]] = field(default_factory=list)
+    
+    # Metadata
+    created_at: datetime = field(default_factory=datetime.utcnow)
+    correlation_method: CorrelationMethod = CorrelationMethod.HISTORICAL
+
+
+@dataclass
+class SGPConfig:
+    """Configuration for SGP Builder."""
+    # Minimum requirements
+    min_legs: int = 2
+    max_legs: int = 6
+    min_true_prob: float = 0.10  # 10% minimum true probability
+    min_edge: float = 0.03       # 3% minimum edge
+    min_model_prob: float = 0.55
+    
+    # Correlation settings
+    correlation_method: CorrelationMethod = CorrelationMethod.HISTORICAL
+    min_correlation: float = -0.5
+    max_correlation: float = 0.9
+    
+    # Sizing
+    kelly_fraction: float = 0.25
+    max_kelly: float = 0.25
+    max_units_per_sgp: float = 2.0
+    
+    # Filtering
+    max_correlated_legs: int = 3  # Max legs from same correlation group
+    require_positive_correlation: bool = False
+    
+    # Sourcing
+    use_pbp_for_correlation: bool = True
+    min_joint_samples: int = 50  # Minimum samples for joint probability
+
+
+class SGPBuilderAgent(BaseAgent):
+    """
+    SGP Builder Agent - Builds correlated Same Game Parlays.
+    
+    Books offer terrible SGP odds because they assume independence
+    or use simple correlation models. We use true joint probabilities
+    from PBP data to find edges.
+    """
+    
+    def __init__(self, config: AgentConfig, event_bus=None):
+        super().__init__(config, event_bus)
+        self.sgp_config = SGPConfig(**config.config.get("sgp_builder", {}))
+        self._db = None
+        self._correlation_cache: Dict[str, List[List[float]]] = {}
+        self._joint_prob_cache: Dict[str, float] = {}
+    
+    async def _on_start(self) -> None:
+        """Initialize SGP Builder."""
+        self._db = dbmod.connect()
+        dbmod.migrate(self._db)
+        
+        # Subscribe to events
+        if self.event_bus:
+            self.event_bus.subscribe("picks.generated", self._on_picks_generated)
+            self.event_bus.subscribe("sgp.build_requested", self._on_build_requested)
+        
+        send_agent_alert(
+            self.config.name, "started",
+            "SGP Builder started - building correlated parlays",
+            priority=2
+        )
+    
+    async def _on_stop(self) -> None:
+        send_agent_alert(
+            self.config.name, "stopped",
+            "SGP Builder stopped",
+            priority=2
+        )
+    
+    async def _run_once(self) -> None:
+        """Periodic SGP building for upcoming games."""
+        await self._build_sgps_for_upcoming_games()
+    
+    async def _on_picks_generated(self, event: Event) -> None:
+        """Handle picks from Scout agent."""
+        picks_data = event.data.get("picks", [])
+        if not picks_data:
+            return
+        
+        # Group picks by event
+        picks_by_event = defaultdict(list)
+        for pick_data in picks_data:
+            event_id = pick_data.get("event_id")
+            if event_id:
+                picks_by_event[event_id].append(pick_data)
+        
+        # Build SGPs for each event with multiple picks
+        for event_id, picks in picks_by_event.items():
+            if len(picks) >= self.sgp_config.min_legs:
+                sgps = await self.build_sgps_from_picks(picks)
+                for sgp in sgps:
+                    await self.event_bus.publish("sgp.built", {
+                        "sgp": self._sgp_to_dict(sgp),
+                    })
+    
+    async def _on_build_requested(self, event: Event) -> None:
+        """Handle SGP build request."""
+        request = event.data
+        picks = request.get("picks", [])
+        sgps = await self.build_sgps_from_picks(picks)
+        
+        await self.event_bus.publish("sgp.build_completed", {
+            "request_id": event.correlation_id,
+            "sgps": [self._sgp_to_dict(sgp) for sgp in sgps],
+        })
+    
+    # ============================================================
+    # Core SGP Building Logic
+    # ============================================================
+    
+    async def build_sgps_from_picks(
+        self,
+        picks: List['Pick'],
+        max_combinations: int = 50
+    ) -> List[SGP]:
+        """Build all valid SGPs from a list of picks."""
+        if len(picks) < self.sgp_config.min_legs:
+            return []
+        
+        # Group picks by event
+        picks_by_event = defaultdict(list)
+        for pick in picks:
+            picks_by_event[pick.event_id].append(pick)
+        
+        all_sgps = []
+        
+        for event_id, event_picks in picks_by_event.items():
+            if len(event_picks) < self.sgp_config.min_legs:
+                continue
+            
+            # Generate combinations
+            event_sgps = await self._generate_sgp_combinations(event_picks)
+            all_sgps.extend(event_sgps)
+        
+        # Sort by edge descending
+        all_sgps.sort(key=lambda s: s.edge, reverse=True)
+        
+        return all_sgps[:max_combinations]
+    
+    async def _generate_sgp_combinations(self, picks: List['Pick']) -> List[SGP]:
+        """Generate all valid SGP combinations from picks."""
+        from itertools import combinations
+        
+        sgps = []
+        
+        # Try combinations of different sizes
+        for n_legs in range(self.sgp_config.min_legs, min(self.sgp_config.max_legs, len(picks)) + 1):
+            for combo in combinations(picks, n_legs):
+                # Check correlation group limits
+                if not self._valid_combination(combo):
+                    continue
+                
+                # Build SGP
+                sgp = await self._build_sgp(list(combo))
+                if sgp and self._validate_sgp(sgp):
+                    sgps.append(sgp)
+        
+        return sgps
+    
+    def _valid_combination(self, picks: Tuple['Pick', ...]) -> bool:
+        """Check if combination respects correlation group limits."""
+        groups = defaultdict(int)
+        for pick in picks:
+            group = pick.metadata.get("correlation_group", pick.market.key)
+            groups[group] += 1
+            if groups[group] > self.sgp_config.max_correlated_legs:
+                return False
+        return True
+    
+    async def _build_sgp(self, picks: List['Pick']) -> Optional[SGP]:
+        """Build a single SGP from picks."""
+        if not picks:
+            return None
+        
+        event_id = picks[0].event_id
+        sport = picks[0].sport
+        
+        # Create legs
+        legs = [SGPLeg(pick=pick) for pick in picks]
+        
+        # Calculate correlation matrix
+        correlation_matrix = await self._calculate_correlation_matrix(picks)
+        
+        # Calculate true joint probability
+        true_prob = await self._calculate_joint_probability(picks, correlation_matrix)
+        
+        # Calculate naive (independent) probability
+        naive_prob = 1.0
+        for pick in picks:
+            naive_prob *= pick.confidence
+        
+        # Get book odds (would come from bookmaker API)
+        # For now, estimate from individual odds
+        book_decimal = await self._estimate_book_decimal_odds(picks)
+        book_odds = decimal_to_american(book_decimal)
+        
+        # Calculate edge
+        edge = true_prob * book_decimal - 1
+        
+        # Kelly sizing
+        kelly_units = 0
+        if edge > 0:
+            kelly_units = calculate_kelly(
+                edge,
+                book_odds,
+                kelly_fraction=0.25,
+                max_kelly=0.25
+            )
+        
+        sgp = SGP(
+            event_id=event_id,
+            sport=picks[0].sport,
+            legs=[SGPLeg(pick=p) for p in picks],
+            true_probability=true_prob,
+            naive_probability=naive_prob,
+            book_odds=book_odds,
+            book_decimal=book_decimal,
+            edge=edge,
+            kelly_units=kelly_units,
+            correlation_matrix=correlation_matrix,
+        )
+        
+        return sgp
+    
+    async def _calculate_correlation_matrix(self, picks: List['Pick']) -> List[List[float]]:
+        """Calculate correlation matrix for picks."""
+        n = len(picks)
+        matrix = [[1.0 if i == j else 0.0 for j in range(n)] for i in range(n)]
+        
+        # Try to get from cache
+        cache_key = self._get_correlation_cache_key(picks)
+        if cache_key in self._correlation_cache:
+            return self._correlation_cache[cache_key]
+        
+        # Calculate pairwise correlations
+        for i in range(n):
+            for j in range(i + 1, n):
+                corr = await self._calculate_pairwise_correlation(picks[i], picks[j])
+                matrix[i][j] = corr
+                matrix[j][i] = corr
+        
+        # Cache
+        self._correlation_cache[cache_key] = matrix
+        
+        return matrix
+    
+    def _get_correlation_cache_key(self, picks: List['Pick']) -> str:
+        """Generate cache key for correlation matrix."""
+        keys = sorted([f"{p.market.key}:{p.side}" for p in picks])
+        return f"{picks[0].event_id}:{':'.join(keys)}"
+    
+    async def _calculate_pairwise_correlation(self, pick_a: 'Pick', pick_b: 'Pick') -> float:
+        """Calculate correlation between two picks."""
+        # Check cache
+        cache_key = f"{pick_a.event_id}:{pick_a.market.key}:{pick_a.side}:{pick_b.market.key}:{pick_b.side}"
+        if cache_key in self._joint_prob_cache:
+            # We can derive correlation from joint probability
+            pass
+        
+        # Use PBP data if available
+        if self.sgp_config.use_pbp_for_correlation:
+            corr = await self._get_pbp_correlation(pick_a, pick_b)
+            if corr is not None:
+                return corr
+        
+        # Fallback: heuristic correlations
+        return self._heuristic_correlation(pick_a, pick_b)
+    
+    async def _get_pbp_correlation(self, pick_a: 'Pick', pick_b: 'Pick') -> Optional[float]:
+        """Get correlation from PBP data."""
+        # In production: query PBP database for joint outcomes
+        # For now: return None to use heuristic
+        return None
+    
+    def _heuristic_correlation(self, pick_a: 'Pick', pick_b: 'Pick') -> float:
+        """Heuristic correlation based on market types."""
+        market_a = pick_a.market.key
+        market_b = pick_b.market.key
+        
+        # Same market, different sides = negative correlation
+        if market_a == market_b:
+            if pick_a.side != pick_b.side:
+                return -0.8
+            return 1.0
+        
+        # Player props correlations (simplified)
+        player_markets = [
+            "player_points", "player_rebounds", "player_assists",
+            "player_pass_yds", "player_rush_yds", "player_receptions",
+            "player_points_rebounds_assists"
+        ]
+        
+        if market_a in player_markets and market_b in player_markets:
+            # Same player?
+            player_a = pick_a.metadata.get("player", "")
+            player_b = pick_b.metadata.get("player", "")
+            if player_a and player_a == player_b:
+                # Same player, different stats - positive correlation
+                return 0.3
+            # Different players, same team
+            team_a = pick_a.metadata.get("team", "")
+            team_b = pick_b.metadata.get("team", "")
+            if team_a and team_a == team_b:
+                return 0.15
+        
+        # Game total + player props
+        if "total" in market_a.lower() and market_b in player_markets:
+            return 0.25
+        if "total" in market_b.lower() and market_a in player_markets:
+            return 0.25
+        
+        # Spread + moneyline
+        if "spread" in market_a.lower() and "h2h" in market_b.lower():
+            return 0.6
+        if "h2h" in market_a.lower() and "spread" in market_b.lower():
+            return 0.6
+        
+        # Default small positive
+        return 0.05
+    
+    async def _calculate_joint_probability(
+        self,
+        picks: List['Pick'],
+        correlation_matrix: List[List[float]]
+    ) -> float:
+        """Calculate true joint probability using multivariate normal copula."""
+        n = len(picks)
+        if n == 1:
+            return picks[0].confidence
+        
+        # Use Gaussian copula approximation
+        # Convert marginal probabilities to normal quantiles
+        from scipy import stats
+        import numpy as np
+        
+        probs = [p.confidence for p in picks]
+        
+        # Clip to avoid inf
+        probs = [max(0.001, min(0.999, p)) for p in probs]
+        z_scores = [stats.norm.ppf(p) for p in probs]
+        
+        # Apply correlation matrix
+        corr_matrix = np.array(correlation_matrix)
+        z_vec = np.array(z_scores)
+        
+        # For multivariate normal, P(all events) = MVN CDF
+        # Approximation: use pairwise correlations
+        if n == 2:
+            # Exact bivariate normal CDF
+            rho = correlation_matrix[0][1]
+            z1, z2 = z_scores
+            # Approximation using Drezner-Wesolowsky
+            from scipy.stats import multivariate_normal
+            mean = [0, 0]
+            cov = [[1, rho], [rho, 1]]
+            # Use MVN CDF approximation
+            prob = self._bivariate_normal_cdf(z1, z2, rho)
+            return prob
+        else:
+            # For n > 2, use Monte Carlo or approximation
+            # Simple approximation: adjust naive by average correlation
+            naive = 1.0
+            for p in probs:
+                naive *= p
+            
+            # Adjustment factor based on average correlation
+            off_diag = [correlation_matrix[i][j] for i in range(n) for j in range(i+1, n)]
+            avg_corr = np.mean(off_diag) if off_diag else 0
+            
+            # Positive correlation increases joint probability for same-direction bets
+            adjustment = 1 + avg_corr * 0.5
+            return min(1.0, naive * adjustment)
+    
+    def _bivariate_normal_cdf(self, z1: float, z2: float, rho: float) -> float:
+        """Approximate bivariate normal CDF."""
+        # Drezner-Wesolowsky approximation
+        if rho == 0:
+            return stats.norm.cdf(z1) * stats.norm.cdf(z2)
+        
+        # Clamp rho
+        rho = max(-0.99, min(0.99, rho))
+        
+        # Use scipy's multivariate_normal if available
+        try:
+            from scipy.stats import multivariate_normal
+            mean = [0, 0]
+            cov = [[1, rho], [rho, 1]]
+            mvn = multivariate_normal(mean=mean, cov=cov)
+            return mvn.cdf([z1, z2])
+        except Exception:
+            # Fallback approximation
+            # Use Plackett formula
+            if rho > 0:
+                return min(stats.norm.cdf(z1), stats.norm.cdf(z2))
+            else:
+                return max(0, stats.norm.cdf(z1) + stats.norm.cdf(z2) - 1)
+    
+    async def _estimate_book_decimal_odds(self, picks: List['Pick']) -> float:
+        """Estimate book decimal odds for SGP."""
+        # Books typically multiply individual decimal odds and add hold
+        decimal_odds = 1.0
+        for pick in picks:
+            if pick.price > 0:
+                dec = 1 + pick.price / 100
+            else:
+                dec = 1 + 100 / abs(pick.price)
+            decimal_odds *= dec
+        
+        # Add typical SGP hold (5-10%)
+        return decimal_odds * 1.07
+    
+    def _validate_sgp(self, sgp: SGP) -> bool:
+        """Validate SGP meets minimum criteria."""
+        if sgp.true_probability < self.sgp_config.min_true_prob:
+            return False
+        if sgp.edge < self.sgp_config.min_edge:
+            return False
+        if len(sgp.legs) < self.sgp_config.min_legs:
+            return False
+        if len(sgp.legs) > self.sgp_config.max_legs:
+            return False
+        
+        # Check correlation bounds
+        for i in range(len(sgp.correlation_matrix)):
+            for j in range(i + 1, len(sgp.correlation_matrix)):
+                corr = sgp.correlation_matrix[i][j]
+                if corr < self.sgp_config.min_correlation or corr > self.sgp_config.max_correlation:
+                    return False
+        
+        return True
+    
+    async def _build_sgps_for_upcoming_games(self) -> None:
+        """Build SGPs for upcoming games (called periodically)."""
+        # In production: fetch upcoming games, get picks, build SGPs
+        pass
+    
+    def _sgp_to_dict(self, sgp: SGP) -> Dict:
+        return {
+            "event_id": sgp.event_id,
+            "sport": sgp.sport,
+            "legs": [
+                {
+                    "pick": self._pick_to_dict(leg.pick),
+                    "units": leg.units,
+                    "correlation_group": leg.correlation_group,
+                }
+                for leg in sgp.legs
+            ],
+            "true_probability": sgp.true_probability,
+            "naive_probability": sgp.naive_probability,
+            "book_odds": sgp.book_odds,
+            "book_decimal": sgp.book_decimal,
+            "edge": sgp.edge,
+            "kelly_units": sgp.kelly_units,
+            "correlation_matrix": sgp.correlation_matrix,
+            "correlation_method": sgp.correlation_method.value,
+        }
+    
+    def _pick_to_dict(self, pick: 'Pick') -> Dict:
+        return {
+            "event_id": pick.event_id,
+            "sport": pick.sport,
+            "market": {
+                "key": pick.market.key,
+                "type": pick.market.type.value,
+                "sport": pick.market.sport,
+                "line": pick.market.line,
+            },
+            "side": pick.side,
+            "line": pick.line,
+            "price": pick.price,
+            "book": pick.book,
+            "edge": pick.edge,
+            "confidence": pick.confidence,
+            "kelly_units": pick.kelly_units,
+            "bet_type": pick.bet_type.value,
+            "metadata": pick.metadata,
+        }
+    
+    def get_recent_sgps(self) -> List[Dict]:
+        """Get recently built SGPs."""
+        # In production: query from database
+        return []
+
+
+async def create_sgp_builder(
+    config: AgentConfig = None,
+    event_bus: EventBus = None,
+    sgp_config: Dict = None
+) -> SGPBuilderAgent:
+    """Create and start SGP Builder agent."""
+    if config is None:
+        config = AgentConfig(
+            name="SGPBuilder",
+            interval_seconds=300,
+            config={"sgp_builder": sgp_config or {}}
+        )
+    
+    agent = SGPBuilderAgent(config, event_bus)
+    await agent.start()
+    return agent

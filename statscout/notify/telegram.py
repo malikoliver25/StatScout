@@ -261,3 +261,139 @@ def _api(method: str, **params):
         return None
 
 
+# ============================================================
+# Agent Alert System
+# ============================================================
+
+def send_alert(title: str, message: str, priority: int = 3) -> bool:
+    """Send a generic alert to Telegram.
+    
+    Args:
+        title: Alert title
+        message: Alert message body
+        priority: 1=low, 2=normal, 3=high, 4=urgent
+    """
+    priority_emoji = {1: "ℹ️", 2: "📢", 3: "⚠️", 4: "🚨"}.get(priority, "📢")
+    text = f"{priority_emoji} <b>{title}</b>\n\n{message}"
+    return push("StatScout Alert", text)
+
+
+def send_agent_alert(agent_name: str, event_type: str, message: str, 
+                     priority: int = 3, details: dict = None) -> bool:
+    """Send an agent-specific alert.
+    
+    Args:
+        agent_name: Name of the agent (e.g., "PortfolioManager", "LineWatcher")
+        event_type: Type of event (started, stopped, error, alert, milestone)
+        message: Human-readable message
+        priority: 1=low, 2=normal, 3=high, 4=urgent
+        details: Optional dict of additional details
+    """
+    event_emoji = {
+        "started": "🟢",
+        "stopped": "🔴", 
+        "paused": "⏸️",
+        "resumed": "▶️",
+        "error": "🔴",
+        "alert": "⚠️",
+        "milestone": "🎯",
+        "warning": "⚠️",
+        "info": "ℹ️",
+    }.get(event_type, "📢")
+    
+    priority_emoji = {1: "ℹ️", 2: "📢", 3: "⚠️", 4: "🚨"}.get(priority, "📢")
+    
+    text = f"{priority_emoji} Agent {event_emoji} {event_type.title()}\n"
+    text += f"Agent: {agent_name}\n"
+    text += f"Message: {message}\n"
+    
+    if details:
+        text += "\nDetails:\n"
+        for k, v in details.items():
+            text += f"  - {k}: {v}\n"
+    
+    return push(f"StatScout Agent: {agent_name}", text)
+
+
+def send_steam_alert(sport: str, market: str, team: str, 
+                     line_before: float, line_after: float,
+                     public_pct: float = None, sharp_side: str = None) -> bool:
+    """Send steam/RLM alert."""
+    direction = "📈" if line_after > line_before else "📉"
+    text = f"📊 <b>Steam/RLM Alert</b>\n"
+    text += f"<b>Sport:</b> {sport}\n"
+    text += f"<b>Market:</b> {market}\n"
+    text += f"<b>Team:</b> {team}\n"
+    text += f"<b>Line:</b> {line_before:+.1f} → {line_after:+.1f} {direction}\n"
+    
+    if public_pct is not None:
+        text += f"<b>Public %:</b> {public_pct:.0%}\n"
+    if sharp_side:
+        text += f"<b>Sharp Side:</b> {sharp_side}\n"
+    
+    return push("StatScout Steam Alert", text)
+
+
+def send_injury_alert(sport: str, team: str, player: str, 
+                      status: str, impact: str = None) -> bool:
+    """Send injury alert."""
+    text = f"🏥 <b>Injury Alert</b>\n"
+    text += f"<b>Sport:</b> {sport}\n"
+    text += f"<b>Team:</b> {team}\n"
+    text += f"<b>Player:</b> {player}\n"
+    text += f"<b>Status:</b> {status}\n"
+    if impact:
+        text += f"<b>Impact:</b> {impact}\n"
+    
+    return push("StatScout Injury Alert", text)
+
+
+def send_line_move_alert(sport: str, market: str, team: str,
+                         old_line: float, new_line: float,
+                         move_size: float, time_elapsed: str = None) -> bool:
+    """Send significant line movement alert."""
+    direction = "📈" if new_line > old_line else "📉"
+    text = f"📉 <b>Line Move Alert</b>\n"
+    text += f"<b>Sport:</b> {sport}\n"
+    text += f"<b>Market:</b> {market}\n"
+    text += f"<b>Team:</b> {team}\n"
+    text += f"<b>Move:</b> {old_line:+.1f} → {new_line:+.1f} ({move_size:+.1f}) {direction}\n"
+    if time_elapsed:
+        text += f"<b>Time:</b> {time_elapsed}\n"
+    
+    return push("StatScout Line Move", text)
+
+
+def send_portfolio_alert(event_type: str, message: str,
+                         portfolio_value: float = None,
+                         daily_pnl: float = None,
+                         drawdown: float = None,
+                         priority: int = 3) -> bool:
+    """Send portfolio/risk alert."""
+    priority_emoji = {1: "ℹ️", 2: "📢", 3: "⚠️", 4: "🚨"}.get(priority, "📢")
+    text = f"{priority_emoji} <b>Portfolio {event_type}</b>\n\n{message}\n"
+    
+    if portfolio_value is not None:
+        text += f"\n<b>Portfolio:</b> {portfolio_value:.2f}u"
+    if daily_pnl is not None:
+        text += f" | <b>Daily P&L:</b> {daily_pnl:+.2f}u"
+    if drawdown is not None:
+        text += f" | <b>Drawdown:</b> {drawdown:.1%}"
+    
+    return push("StatScout Portfolio", text)
+
+
+def send_backtest_alert(strategy: str, metric: str, value: float,
+                       threshold: float = None, passed: bool = None) -> bool:
+    """Send backtest validation alert."""
+    status = "✅ PASSED" if passed else ("❌ FAILED" if passed is False else "📊 RESULT")
+    text = f"📊 <b>Backtest {status}</b>\n"
+    text += f"<b>Strategy:</b> {strategy}\n"
+    text += f"<b>Metric:</b> {metric}\n"
+    text += f"<b>Value:</b> {value:.4f}\n"
+    if threshold is not None:
+        text += f"<b>Threshold:</b> {threshold:.4f}\n"
+    
+    return push("StatScout Backtest", text)
+
+
