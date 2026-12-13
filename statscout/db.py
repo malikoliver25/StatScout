@@ -390,6 +390,7 @@ def migrate(db):
     # Add missing columns that weren't in original schema.
     # (idempotent guards above already handle most, but explicit migration ensures order)
     # If you add a new table with a `paper` column, add it to the list above.
+    ensure_game_results_table(db)
     pass
     
     # Phase 1: Agent pipeline shadow tables
@@ -671,3 +672,23 @@ def open_line_snapshot(db, event_id: str, market: str, outcome: str) -> dict | N
     if row:
         return dict(row)
     return None
+
+
+def ensure_game_results_table(db) -> None:
+    """Ensure the game_results table exists."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS game_results (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sport TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            home_team TEXT,
+            away_team TEXT,
+            home_score INTEGER,
+            away_score INTEGER,
+            game_date TEXT,
+            result TEXT,  -- 'home', 'away', 'push'
+            ts REAL NOT NULL,
+            UNIQUE(event_id, sport)
+        )
+    """)
+    db.commit()
