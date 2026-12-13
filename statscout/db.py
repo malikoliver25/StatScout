@@ -657,3 +657,17 @@ def latest_snapshot(db, event_id: str, market: str, outcome: str) -> dict | None
     if row:
         return dict(row)
     return None
+
+
+def open_line_snapshot(db, event_id: str, market: str, outcome: str) -> dict | None:
+    """Get the opening line snapshot for a specific event/market/outcome (book="{book}:open" rows)."""
+    row = db.execute(
+        """SELECT book, price, point, last_update, commence_time, ts
+           FROM odds_snapshots
+           WHERE event_id = ? AND market = ? AND outcome = ? AND book LIKE '%:open'
+           ORDER BY ts ASC LIMIT 1""",
+        (event_id, market, outcome)
+    ).fetchone()
+    if row:
+        return dict(row)
+    return None
