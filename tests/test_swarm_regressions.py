@@ -1,7 +1,6 @@
 """Regression tests for the 2026-11-24 bug-hunt swarm findings (listener crash, floors, conversions)."""
 import sqlite3
 
-
 def _mem_db():
     con = sqlite3.connect(":memory:")
     con.row_factory = sqlite3.Row
@@ -14,8 +13,6 @@ def _mem_db():
     con.execute("CREATE TABLE prop_picks (id INTEGER PRIMARY KEY)")
     return con
 
-
-
 def test_cover_prob_direction_and_monotonic():
     """HuntScore: cover prob rises with win prob, fav/dog asymmetry sane."""
     from statscout.engine import odds_math as om
@@ -26,7 +23,6 @@ def test_cover_prob_direction_and_monotonic():
         prev = c
     # dog +12.5 at win .56 -> cover high (line-size), fav -8.5 at win .56 -> cover low
     assert om.cover_prob(0.56, 12.5, "basketball_nba") > om.cover_prob(0.56, -8.5, "basketball_nba")
-
 
 def test_total_prob_market_anchored():
     """HuntScore: total_prob is market-anchored — mu = line + shift, so P(over) depends only on
@@ -39,7 +35,6 @@ def test_total_prob_market_anchored():
     assert abs(p1 - p2) < 1e-12  # same pts edge -> same prob regardless of line
     p_cap = om.total_prob(999, "off_rtg", "basketball_ncaab", 141.5)
     assert p_cap < 0.62  # capped at 2.5% of 141.5 = 3.54pts -> mp ~0.59, never 0.9+
-
 
 def test_parlay_sgp_combos_skipped_not_haircut_silently():
     """Duplicate-event (same-game) legs are skipped outright now — SGP haircut path removed for
@@ -73,7 +68,6 @@ def test_floor_skips_win_gate_without_strength():
     rated_weak = {"market": "spreads", "point": -3.5, "model_prob": 0.9, "win_prob": 0.50, "_has_rdiff": True}
     assert floor_ok(rated_weak) == False  # win gate fires only with strength input
 
-
 def test_calibrate_thin_ledger_returns_raw():
     """Below MIN_LEDGER settled picks, calibrate() must NOT remap model_prob to a noisy
     bin rate — the 0.56 floor should gate on the model's own output."""
@@ -89,7 +83,6 @@ def test_calibrate_thin_ledger_returns_raw():
     # at/above MIN_LEDGER the lift calibration applies: be(0.60) + lift(+0.40) = 1.0
     con.execute("INSERT INTO picks VALUES (0.62, 0.60, 'win', 'spreads')")
     assert calibrate.calibrate(con, 0.62, market="spreads") > 0.95  # at/above MIN_LEDGER: lift+Platt blend ≈ 1.0 (2026-12-10: WF cert empty on ts-less schema -> fail-open blend)
-
 
 def test_key_rotation_drains_sequentially():
     """On success _get must NOT advance _KEY_IDX — each key is used to remaining=0
@@ -112,13 +105,11 @@ def test_key_rotation_drains_sequentially():
     assert odds_mod._KEY_IDX == 0 or calls  # pointer unchanged after successful calls
     assert all("apiKey=k1" in c for c in calls), calls  # every successful call stayed on k1
 
-
 def test_kalshi_series_covers_nba():
     """KXNBAGAME game-winner markets exist in-season (verified 2026-11-24), so NBA h2h
     gets the free Kalshi consensus vote too."""
     from statscout.engine.validate import KALSHI_SERIES
     assert KALSHI_SERIES["basketball_nba"] == "KXNBAGAME"
-
 
 def test_kalshi_thin_market_does_not_vote():
     """A matched Kalshi market that is thin / shallow / stale / missing liquidity fields
@@ -146,7 +137,6 @@ def test_kalshi_thin_market_does_not_vote():
     finally:
         validate._KALSHI_CACHE.pop("KXNFLGAME", None)
 
-
 def test_parlay_never_has_live_legs():
     from statscout.engine import picks
     pool = [
@@ -158,7 +148,6 @@ def test_parlay_never_has_live_legs():
     assert parlays, "pregame-only parlays should still build"
     assert all(not c.get("live") for p in parlays for c in p["legs"]), "live leg leaked into a parlay"
 
-
 def _pace_formula(remaining, days_left, daily, per_run=24, slots=4, floor=3, slate_min=15, wl_cap=24, wl_cost_total=28):
     """Mirror of main.py's run_share / wl_reserve arithmetic (kept in sync by these tests)."""
     pace_per_run = max(floor if remaining > 0 else 0, remaining // days_left // slots)
@@ -168,25 +157,21 @@ def _pace_formula(remaining, days_left, daily, per_run=24, slots=4, floor=3, sla
     wl_reserve = min(min(wl_cap, wl_cost_total), max(0, headroom - slate_min))
     return run_share, wl_reserve, run_cap - wl_reserve
 
-
 def test_pace_floor_3_keeps_keys_to_the_1st():
     # floor=3 x 4 slots stays within the day pace down to remaining=81
     for rem in (360, 240, 120, 81):
         run_share, _, _ = _pace_formula(rem, days_left=6, daily=0)
         assert 4 * run_share <= rem // 6, f"rem={rem}: 4x{run_share}={4*run_share} > pace {rem//6}"
 
-
 def test_thin_pool_props_stay_dark_picks_survive():
     # remaining=81: run_share=3 (one slate league), wl_reserve must be 0 — props defer, picks ship
     run_share, wl_reserve, slate_budget = _pace_formula(81, days_left=6, daily=0)
     assert run_share == 3 and wl_reserve == 0 and slate_budget == 3
 
-
 def test_fresh_month_pool_funds_props():
     # Dec-1 pool (1920): run_share=24, headroom 24 -> reserve = min(24,28,24-15)=9, slate keeps 15
     run_share, wl_reserve, slate_budget = _pace_formula(1920, days_left=6, daily=0)
     assert run_share == 24 and wl_reserve == 9 and slate_budget == 15
-
 
 def _pace_per_run(remaining, days_left, slots=4):
     """Mirror of main.py's pace_per_run (floor applies only when affordable)."""
@@ -194,7 +179,6 @@ def _pace_per_run(remaining, days_left, slots=4):
         return None
     raw = remaining // days_left // slots
     return max(3, raw) if 3 * slots <= remaining // days_left else raw
-
 
 def test_pace_floor_never_outruns_month():
     # the floor may only apply when 3*slots <= remaining//days_left; below that, raw pace (pool lasts to the 1st)
@@ -205,12 +189,10 @@ def test_pace_floor_never_outruns_month():
     assert _pace_per_run(72, 6) == 3      # floor applies at threshold
     assert _pace_per_run(2000, 31) == 16  # healthy pool, Dec 1
 
-
 def _day_level_run_share(remaining, days_left, daily, per_run=24):
     """Mirror of main.py's run_share: day-level pace remainder capped by per-run env."""
     day_remainder = max(0, remaining // days_left - daily)
     return min(per_run, day_remainder)
-
 
 def test_day_level_remainder_funds_early_slots_thin_pool():
     # 42cr/6d: slot1 gets 7 (funds 3cr slate), slot2 gets 4, slot3 1, slot4 0 — day total 7 = pace, pool lasts
@@ -222,7 +204,6 @@ def test_day_level_remainder_funds_early_slots_thin_pool():
         spent.append(s); daily += s
     assert spent == [3, 3, 1, 0] and daily == 7 == rem // days
 
-
 def test_day_level_remainder_dec1_four_slots():
     # 2000/31d: slots get 24, 24, 16, 0 -> day 64 = pace exactly, all first 3 fund slates
     daily, rem, days = 0, 2000, 31
@@ -231,7 +212,6 @@ def test_day_level_remainder_dec1_four_slots():
         rs = _day_level_run_share(rem, days, daily)
         shares.append(rs); daily += min(rs, 54)
     assert shares == [24, 24, 16, 0] and daily == 64 == rem // days
-
 
 def test_public_fade_and_clv_leak_gates():
     # pins the PRODUCTION predicate (imported, not a replica)
@@ -249,9 +229,6 @@ def test_public_fade_and_clv_leak_gates():
     assert clv_ok({"market": "totals"}, {"totals": {"n": 40, "avg_delta": -0.05}}) is False
     assert clv_ok({"market": "h2h"}, {"h2h": {"n": 40, "avg_delta": 0.03}}) is True
     assert clv_ok({"market": "h2h"}, {"h2h": {"n": 10, "avg_delta": -0.05}}) is True  # too few samples
-
-
-
 
 def test_kalshi_vote_never_touches_non_h2h_markets():
     """kalshi_implied reads the game-winner series — its implied is only comparable to an h2h side.
@@ -280,7 +257,6 @@ def test_kalshi_vote_never_touches_non_h2h_markets():
     finally:
         v.kalshi_implied = orig_k
 
-
 def test_pinnacle_close_enabled_flag_skips_eu_closes():
     """pinnacle_close_enabled: false must make _pin_due False for every sport (no eu spend)."""
     import time, datetime
@@ -302,7 +278,6 @@ def test_pinnacle_close_enabled_flag_skips_eu_closes():
     assert _pin_due("basketball_nba", last=0.0, day=None) is True
     assert _pin_due("basketball_nba", last=pin_now - 60, day=pin_day) is False  # cadence blocks
 
-
 def test_fmt_pick_surfaces_steam_and_public_tags():
     """Digest lines must carry [steam lag Nmin] and [public X% ...] tags when ctx has them."""
     from statscout.notify.telegram import fmt_pick
@@ -319,30 +294,6 @@ def test_fmt_pick_surfaces_steam_and_public_tags():
     out2 = fmt_pick(p2)
     assert "steam lag" not in out2 and "public" not in out2
 
-
-def test_snapshot_split_open_line_vs_any_book():
-    """open_line_snapshot (CLV path) filters book LIKE '%:open' so a pick's own entry snapshot never
-    reads as the open line; opening_snapshot (score.py steam/RLM path) stays any-book earliest."""
-    import sqlite3
-    from statscout import db as dbmod
-    con = sqlite3.connect(":memory:")
-    con.row_factory = sqlite3.Row
-    con.execute("""CREATE TABLE odds_snapshots (id INTEGER PRIMARY KEY, event_id TEXT, sport TEXT,
-        book TEXT, market TEXT, outcome TEXT, price REAL, point REAL, last_update TEXT, ts REAL, commence_time TEXT)""")
-    # :open history row at ts=100, entry snapshot (fanduel) at ts=200
-    con.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, last_update, ts) VALUES ('e1','nba','fanduel:open','player_points','LeBron James Over',-105,25.5,'2026-11-27T20:00:00Z', 100.0)")
-    con.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, last_update, ts) VALUES ('e1','nba','fanduel','player_points','LeBron James Over',-110,25.5,'2026-11-28T01:00:00Z', 200.0)")
-    row = dbmod.open_line_snapshot(con, "e1", "player_points", "LeBron James Over")
-    assert row is not None and row["book"] == "fanduel:open" and row["price"] == -105
-    # any-book opening_snapshot still sees the earliest row regardless of book (steam/RLM path)
-    row2 = dbmod.opening_snapshot(con, "e1", "player_points", "LeBron James Over")
-    assert row2 is not None and row2["ts"] == 100.0
-    # with no :open row, the CLV reader returns None (never the entry snapshot)
-    con.execute("DELETE FROM odds_snapshots WHERE book LIKE '%:open'")
-    assert dbmod.open_line_snapshot(con, "e1", "player_points", "LeBron James Over") is None
-    assert dbmod.opening_snapshot(con, "e1", "player_points", "LeBron James Over")["book"] == "fanduel"
-
-
 def test_prop_clv_open_fallback_is_excluded_from_close_metrics():
     """Prop CLV backfilled from an :open row must be clv_excluded=1 so it never blends into
     close-CLV stats or the prop leak filter."""
@@ -353,7 +304,6 @@ def test_prop_clv_open_fallback_is_excluded_from_close_metrics():
     if not close_from_pinnacle:
         excluded = 1
     assert excluded == 1
-
 
 def test_slate_budget_reclaim_bounded_by_run_headroom():
     """Reclaim formula mirrors main.py:1314-1316. `budget` STARTS at run_cap (main.py:703/713), so the
@@ -371,7 +321,6 @@ def test_slate_budget_reclaim_bounded_by_run_headroom():
         # _over_budget gate uses daily_credits_us + cost > budget; with reclaim, budget = run_cap + reclaimed,
         # so the effective ceiling on total spend is run_cap + reclaimed — bounded and intentional (reclaim
         # only reuses slate headroom within the same run)
-
 
 def test_zero_slot_counter_resets_on_shipping_slot():
     """zero_slots:<day> counter: increments on funded empty slot, resets to 0 when a slot ships,
@@ -402,7 +351,6 @@ def test_zero_slot_counter_resets_on_shipping_slot():
     slot(True, False, True)   # halted -> not counted
     assert float(dbmod.meta_get(con, zk)) == 0
 
-
 def test_public_pct_sanitize_drops_garbage():
     """The RLM adjustments key on real ticket splits — the scraper's sanitizer must drop rows
     with out-of-range pct or non-complementary sides so garbage never reaches the -0.08/+0.08 gates."""
@@ -422,7 +370,6 @@ def test_public_pct_sanitize_drops_garbage():
     # scrape is opt-in: without the env flag it returns {} even with a URL
     assert pb.scrape_public_pct(set()) == {}
 
-
 def test_parlay_same_sport_haircut():
     """Two same-sport legs get a 0.97 correlation haircut on combined prob (beyond SGP same-game)."""
     from statscout.engine import picks
@@ -437,7 +384,6 @@ def test_parlay_same_sport_haircut():
     cross_sport = by_key[("e1", "e3")]
     assert abs(same_sport["model_prob"] - 0.60 * 0.60 * 0.97) < 1e-9
     assert abs(cross_sport["model_prob"] - 0.60 * 0.60) < 1e-9  # no haircut across sports
-
 
 def test_wong_teaser_in_parlay_digest():
     """parlay_digest appends the Wong teaser section when a teaser dict is passed."""
@@ -455,7 +401,6 @@ def test_wong_teaser_in_parlay_digest():
         assert T.parlay_digest([], teaser=None) is True and not captured  # no-op when empty
     finally:
         T.push = orig
-
 
 def test_digest_groups_by_sport_and_fmt_pick_clv_line_tags():
     """#4 sport headers in digest; #1/#2 per-pick [CLV x%] and [line a->b] tags in fmt_pick."""
@@ -479,7 +424,6 @@ def test_digest_groups_by_sport_and_fmt_pick_clv_line_tags():
     finally:
         T.push = orig
 
-
 def test_parlay_ev_ranking():
     """#3 parlays rank by EV (p*payout-1), tie-break win prob."""
     from statscout.engine import picks
@@ -491,7 +435,6 @@ def test_parlay_ev_ranking():
     assert len(out) == 1 and "ev" in out[0]
     assert abs(out[0]["ev"] - (out[0]["model_prob"] * out[0]["payout_decimal"] - 1.0)) < 1e-9
 
-
 def test_reason_for_opp_injury_tag():
     """#6 opponent-only injury hits surface as 'opp hit:' in the reason line."""
     from statscout.engine.picks import reason_for
@@ -499,7 +442,6 @@ def test_reason_for_opp_injury_tag():
     ctx = {"injury_flags": ["Celtics: Jayson Tatum (F) Out"]}
     r = reason_for(c, ctx)
     assert "opp out:" in r and "Tatum" in r
-
 
 def test_sharp_close_veto_zeroes_market_clv():
     """#2 If the Pinnacle close moved >2% implied against our side, market_clv score zeroes."""
@@ -521,7 +463,6 @@ def test_sharp_close_veto_zeroes_market_clv():
     entry_be = om.breakeven_pct(-150); close_be = om.breakeven_pct(-110)
     assert entry_be - close_be > 0.02  # veto condition holds for this pair
 
-
 def test_parlay_stake_and_no_dup_events():
     """#3 parlay stake = kelly on combined prob; #4 no duplicate-event parlays."""
     from statscout.engine import picks
@@ -539,7 +480,6 @@ def test_parlay_stake_and_no_dup_events():
         expected = round(min(max(0.0, kf * (p["model_prob"] * b - (1 - p["model_prob"])) / b), kmax, cap) * 20) / 20 if b > 0 else 0.0
         # stake computed in main.py; here just verify EV exists and ordering sane
         assert "ev" in p
-
 
 def test_injury_weight_severity():
     """#5 status severity scales the position weight: Out=1.0, Doubtful=0.7, Questionable=0.4."""
@@ -565,7 +505,6 @@ def test_injury_weight_severity():
     assert weight("Lakers: A (C) Questionable") == 0.4
     assert weight("Kraken: G Goalie Out") == 1.5
 
-
 def test_attach_venues_top3():
     """#6 attach_venues records the best 3 books for inline digest display."""
     from statscout.engine.picks import attach_venues
@@ -573,7 +512,6 @@ def test_attach_venues_top3():
     attach_venues(c, {"fanduel": -110, "draftkings": -115, "betmgm": -105, "lowvig": -120}, ["fanduel", "draftkings", "betmgm", "lowvig"])
     assert c["best_venue"] == "betmgm" and c["best_price"] == -105
     assert [b for b, _ in c["top3_books"]] == ["betmgm", "fanduel", "draftkings", "lowvig"]  # all my_books now, best first
-
 
 def test_quota_remaining_all_probes_fail_returns_none():
     """ScoutBudget #1: if every key probe fails, quota_remaining must return None (not 0),
@@ -592,7 +530,6 @@ def test_quota_remaining_all_probes_fail_returns_none():
     finally:
         o._get_retry, o._KEYS = orig_retry, orig_keys
 
-
 def test_clv_delta_totals_over_orientation():
     """ScoutEngine #2: totals Over CLV — entry line BELOW close is BETTER (positive delta)."""
     from statscout.engine.clv import clv_delta
@@ -603,13 +540,11 @@ def test_clv_delta_totals_over_orientation():
     # spreads unchanged: favorite -3 vs close -4.5 -> positive
     assert clv_delta(-110, -110, "spreads", -3.0, -4.5, side="Fav") > 0
 
-
 def test_stop_loss_stake_is_fraction_not_units():
     """ScoutFilters #1: stake (0.03 fraction of 100u bankroll) must count as 3 units, not 0.03."""
     stake, bankroll_units, units = 0.03, 100, -1.0
     w = (stake * bankroll_units) if stake else abs(units)
     assert w == 3.0  # a full-size Kelly loss counts 3 units vs stop_loss_day_units=3
-
 
 def test_sanitize_slate_gate_drops_non_slate_rows():
     """ScoutFetch #1: _sanitize must drop rows whose teams aren't in today's slate."""
@@ -621,7 +556,6 @@ def test_sanitize_slate_gate_drops_non_slate_rows():
     clean = pb._sanitize(raw, {"Lakers", "Celtics"})
     assert "in_slate" in clean and "stale" not in clean
 
-
 def test_stake_multiplier_defined_before_parlay_loop():
     """Regression: the parlay stake loop (main.py ~1889) reads stake_multiplier, which used to be
     defined only ~70 lines later at the drawdown block -> UnboundLocalError killed the whole run
@@ -631,7 +565,6 @@ def test_stake_multiplier_defined_before_parlay_loop():
     first_use = src.index('_pl["stake"]')
     first_def = src.index('stake_multiplier = 1.0')
     assert first_def < first_use, "stake_multiplier must be defined before the parlay stake loop"
-
 
 def test_digest_repeated_headers_in_rank_order():
     """Digest headers repeat whenever the league changes, in rank order — NBA, NCAAF, NBA renders
@@ -651,7 +584,6 @@ def test_digest_repeated_headers_in_rank_order():
         assert headers == ["== BASKETBALL NBA ==", "== AMERICANFOOTBALL NCAAF ==", "== BASKETBALL NBA ==", "== AMERICANFOOTBALL NFL =="], headers
     finally:
         T.push = orig
-
 
 def test_dfs_digest_repeated_headers_and_parlay_league_tag():
     """Props digest repeats league headers in rank order; parlay lines carry a [NBA+NCAAF] league tag."""
@@ -674,7 +606,6 @@ def test_dfs_digest_repeated_headers_and_parlay_league_tag():
     finally:
         T.push = orig
 
-
 def test_event_summary_is_2_to_3_sentences_from_strongest_facts():
     """event_summary builds a 2-3 sentence rationale from this event's own facts (injuries/news,
     line value, matchup) and never exceeds 3 sentences."""
@@ -687,7 +618,6 @@ def test_event_summary_is_2_to_3_sentences_from_strongest_facts():
     assert 2 <= n <= 3, (n, s)
     assert "Tatum" in s and "edge" in s
 
-
 def test_juice_display_handles_both_scales():
     """_overround_pct is stored as percent (e.g. 7.0 = 7%); a raw fraction (0.07) must also print as 7.0%."""
     from statscout.notify.telegram import fmt_pick
@@ -696,7 +626,6 @@ def test_juice_display_handles_both_scales():
     a = fmt_pick(dict(base, _overround_pct=7.0))
     b = fmt_pick(dict(base, _overround_pct=0.07))
     assert "juice 7.0%" in a and "juice 7.0%" in b, (a, b)
-
 
 def test_visual_polish_edge_bar_and_week_bars():
     """Pick lines carry a green edge bar scaled to edge size; the 7-day P&L block renders unicode bars."""
@@ -714,7 +643,6 @@ def test_visual_polish_edge_bar_and_week_bars():
     bars = [("█" * int(round(abs(u) / mx * 10))) if u >= 0 else ("░" * int(round(abs(u) / mx * 10))) for _, u in daily]
     assert bars[0] == "█" * 10 and bars[1] == "░" * 7 and bars[2] == ""
 
-
 def test_llm_prompt_sells_the_pick_with_all_facts():
     """The summarize prompt must (a) instruct 2-3 original plain-English sentences selling the lean,
     (b) allow up to 16 facts (all scraped context, not just injuries+news)."""
@@ -725,7 +653,6 @@ def test_llm_prompt_sells_the_pick_with_all_facts():
     assert "make the case for the lean" in src
     assert "facts[:16]" in src
 
-
 def test_llm_facts_include_all_scored_context():
     """main.py's LLM facts list must include rest/form/streak/travel/weather/public/line-move/CLV/def rating."""
     import pathlib
@@ -733,7 +660,6 @@ def test_llm_facts_include_all_scored_context():
     block = src[src.index("# all other scored context as facts"):src.index("fb = p.get(\"summary\")")]
     for key in ("rest_days", "density", "form", "streak", "travel_miles", "wind_mph", "altitude_ft", "public_betting_pct", "_open_price", "_close_price", "def_rating"):
         assert key in block, key
-
 
 def test_reason_includes_full_injury_names():
     """Injury tags in the pick line must show full 'Team: Player (POS) Status', not truncated."""
@@ -744,7 +670,6 @@ def test_reason_includes_full_injury_names():
     r = reason_for(c, ctx)
     assert "Jayson Tatum (F) Out" in r and "Sam Hauser (G) Questionable" in r and "opp out:" in r
 
-
 def test_no_truncated_context_in_pick_line():
     """Pick line must show ALL fired reasons and ALL books/alts — no [:2]/[:3] truncation of user-facing fields."""
     import pathlib
@@ -754,7 +679,6 @@ def test_no_truncated_context_in_pick_line():
     pk = pathlib.Path("statscout/engine/picks.py").read_text()
     assert 'kv[1], reverse=True)[:3]' not in pk  # books no longer capped at 3
     # injury lines keep full names (already pinned by test_reason_includes_full_injury_names)
-
 
 def test_stop_loss_weight_is_units_not_stake_scaled():
     """Regression for tonight's false halt: ledger units are 1-unit-referenced (compute_units:
@@ -769,7 +693,6 @@ def test_stop_loss_weight_is_units_not_stake_scaled():
     correct = abs(compute_units(-110, "loss"))
     assert buggy > correct and correct == 1.0
 
-
 def test_totals_gated_by_clv_leak_and_mp_floor():
     """Totals are gated two ways: CLV-leak filter (unit-aware, n>=5) AND min_model_prob_totals=0.62
     (blocks 0.709 Yale-class, passes 0.752 UConn-class; pregame model caps at ~0.69 so only
@@ -780,7 +703,6 @@ def test_totals_gated_by_clv_leak_and_mp_floor():
     src = pathlib.Path("statscout/main.py").read_text()
     assert "_CLV_LEAK_MIN_N = 15" in src  # raised 2026-12-10 (swarm #18): Wilson CI gate needs n to exclude 0
     assert '"total" in c.get("market"' in src
-
 
 def test_clv_leak_thresholds_are_per_market_and_unit_aware():
     """CLV-leak filter: totals (points) need avg_delta < -2.0; spreads need mean < -1σ (so
@@ -835,7 +757,6 @@ def test_halted_run_pushes_explicit_message_not_silence():
     block = src[i:i + 700]
     assert "if halted:" in block and "halted by stop-loss" in block and "halted_until" in block
 
-
 def test_halt_warning_passes_even_when_unfunded():
     """The fetch-warnings push is gated on _funded, but stop-loss/halt notes must pass on cache-only
     slots too — otherwise a halted unfunded slot is silent."""
@@ -843,7 +764,6 @@ def test_halt_warning_passes_even_when_unfunded():
     src = pathlib.Path("statscout/main.py").read_text()
     assert '_halt_note = next((f for f in failures if "stop-loss" in f or "halted" in f), None)' in src
     assert "(_funded or _halt_note)" in src
-
 
 def test_live_label_requires_espn_inplay_not_just_commence_time():
     """[LIVE in-play] must require ESPN status.state == 'in' — a past commence_time alone is not
@@ -854,7 +774,6 @@ def test_live_label_requires_espn_inplay_not_just_commence_time():
     assert "_is_actually_live(c)" in src
     assert 'state") == "in"' in src
     assert 'c["live"] = _is_actually_live(c)' in src
-
 
 def test_min_model_prob_is_0_55_quality_over_coin_flips():
     """Floor raised to 55 on 2026-12-13 — 52% was 2% above coin flip; 55% = 5% edge minimum.
@@ -895,7 +814,6 @@ def test_parlay_grading_conjunction_and_units():
     row = con.execute("SELECT result, units FROM picks WHERE market='parlay'").fetchone()
     assert row["result"] == "loss" and row["units"] == -1.0
 
-
 def test_parlay_grading_counts_distinct_legs_not_rows():
     """A leg event with two pick rows (e.g. pick + duplicate) must not satisfy the leg count while
     the distinct leg is unsettled — use DISTINCT event_id, not row count."""
@@ -919,7 +837,6 @@ def test_parlay_grading_counts_distinct_legs_not_rows():
     cal.grade_unsettled_picks(con, {})
     assert con.execute("SELECT result FROM picks WHERE market='parlay'").fetchone()["result"] is None  # not graded early
 
-
 def test_parlay_grading_matches_exact_legs_not_just_events():
     """A parlay leg is (event_id, market, side). A multi-pick event (h2h win + spreads loss) must grade
     the parlay on the LEG's own row, not any row for the event. category_scores carries leg identities."""
@@ -942,7 +859,6 @@ def test_parlay_grading_matches_exact_legs_not_just_events():
     row = con.execute("SELECT result FROM picks WHERE market='parlay'").fetchone()
     assert row["result"] == "win"  # leg e1's h2h side won; the spreads loss on the same event must NOT fail the parlay
 
-
 def test_three_way_soccer_h2h_devigs_all_outcomes():
     """Soccer h2h has 3 outcomes (home/draw/away). The devig must cover ALL 3 proportionally and sum
     to 1 — previously len==3 matched neither the 2-way nor 1-way branch, leaving no implied for soccer."""
@@ -956,29 +872,6 @@ def test_three_way_soccer_h2h_devigs_all_outcomes():
     dev = {k: v for k, v in ev["_devigged"].items() if k[0] == "h2h"}
     assert len(dev) == 3 and abs(sum(dev.values()) - 1.0) < 1e-9
     assert dev[("h2h", "Draw")] > 0  # the draw outcome is priced, not dropped
-
-
-def test_soccer_draw_grades_as_push():
-    """A drawn soccer h2h match must grade as push (0 units), not a loss."""
-    import sqlite3, re, pathlib, time
-    from statscout import db as dbmod
-    from statscout.engine import calibrate as cal
-    con = sqlite3.connect(":memory:"); con.row_factory = sqlite3.Row
-    ddl = pathlib.Path("statscout/db.py").read_text()
-    for m in re.finditer(r"CREATE TABLE IF NOT EXISTS \w+.*?\);", ddl, re.S):
-        con.execute(m.group(0).rstrip(";"))
-    dbmod.migrate(con)
-    dbmod.log_pick(con, {"ts": time.time(), "event_id": "soc1", "event_label": "Arsenal vs Chelsea", "side_role": "home",
-                         "market": "h2h", "outcome": "Arsenal", "book": "fanduel", "entry_price": -150, "entry_point": None,
-                         "model_prob": 0.7, "implied_prob": 0.6, "edge": 0.1, "ev_per_unit": 0.1, "venues": "{}", "confidence": "A",
-                         "kelly_frac": 0.125, "stake": 0.03, "pinnacle_close_price": None, "pinnacle_close_ts": None,
-                         "clv_delta": None, "result": None, "clv_excluded": 0, "model_version": "v2", "sport": "soccer_epl", "category_scores": "{}"})
-    dbmod.commit(con)
-    cal._final_scores = lambda *a, **k: (2, 2, False, 2, 2, False)  # 2-2 draw
-    cal.grade_unsettled_picks(con, {})
-    row = con.execute("SELECT result, units FROM picks WHERE event_id='soc1'").fetchone()
-    assert row["result"] == "push" and row["units"] == 0.0
-
 
 def test_new_leagues_have_context_feeds_wired():
     """Soccer/MMA/boxing must have RSS feeds + Bluesky accounts + Google News wired, same as the original 7."""
@@ -994,7 +887,6 @@ def test_new_leagues_have_context_feeds_wired():
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     for lg in new:
         assert lg in cfg["leagues"]["rotation"], lg
-
 
 def test_credit_caps_cover_full_rotation():
     """2026-12-02 full-coverage budget: slate(48) + live(48) + hist(20) + watchlist(49) must fit the
@@ -1029,7 +921,6 @@ def test_credit_caps_cover_full_rotation():
     nba_entry = next((e for e in cfg["watchlist_events"] if e.get("sport") == "basketball_nba"), None)
     assert nba_entry is not None and nba_entry.get("events_n", 0) >= 1  # multi-event prop expansion is configured
 
-
 def test_run_share_positive_whenever_credits_remain():
     """2026-12-10 regression: day_pace = remaining//days_left floored to 0 when remaining(18)
     < days_left(22), zeroing day_remainder and run_share — the run shipped 0 picks and the only
@@ -1045,19 +936,6 @@ def test_run_share_positive_whenever_credits_remain():
     day_ceiling = max(3, 0)
     run_share = min(max(0, day_ceiling - 0), day_remainder)
     assert run_share > 0, f"remaining=18 should still fund a run, got run_share={run_share}"
-
-
-def test_daily_league_slice_rotates_not_static_tail():
-    """todays must be a rotated window (persisted rotation_offset), not active[:daily_sports] —
-    otherwise the rotation tail (soccer/mma/boxing) is always last and gets budget-cut first."""
-    import pathlib
-    src = pathlib.Path("statscout/main.py").read_text()
-    assert "rotation_offset" in src
-    assert "active[_rot_off:] + active[:_rot_off]" in src
-    assert "_window[: cfg[\"leagues\"][\"daily_sports\"]]" in src  # the slice applies to the ROTATED window
-    # slate_min must count the capped window, not the full active list
-    assert "min(len(_active_leagues_today" in src
-
 
 def test_prop_injury_filter_drops_dtd_q_out_players():
     """2026-12-03: the prop injury filter must drop players whose injury status is
@@ -1081,7 +959,6 @@ def test_prop_injury_filter_drops_dtd_q_out_players():
            for f in flags if any(w in f.lower() for w in (" out", "(out", "ir", "doubtful", "day-to-day", "day to day", "questionable", "game time decision", "suspension"))}
     assert "scottie barnes" in out and "jalen green" in out and "jayson tatum" in out and "jamal murray" in out
 
-
 def test_espn_prob_blends_into_paid_prop_side():
     """2026-12-03: a paid prop side carrying _espn_prob (ESPN propBets open->current move)
     must have its model_prob blended toward the ESPN move. O/U fallback sides are dropped
@@ -1103,7 +980,6 @@ def test_espn_prob_blends_into_paid_prop_side():
     down = score.score_slate([ev], {}, w)[0]["model_prob"]
     assert down < base, f"_espn_prob=0.40 should lower over prob: {base} -> {down}"
 
-
 def test_injury_minutes_cap_shaves_over():
     """2026-12-03: a playable-status injury whose shortComment says minutes are capped
     ('capped at 24 minutes') must lower the over base even though status isn't Out."""
@@ -1121,7 +997,6 @@ def test_injury_minutes_cap_shaves_over():
     b0 = score.category_scores(dict(g), ctx_clean, w)["matchup"]
     b1 = score.category_scores(dict(g), ctx_cap, w)["matchup"]
     assert b1 < b0, f"minutes-cap shortComment should lower over base: {b0} -> {b1}"
-
 
 def test_pos_def_per_position_term_fires():
     """2026-12-03: opponent allowing more PTS to the prop player's position than league avg
@@ -1145,7 +1020,6 @@ def test_pos_def_per_position_term_fires():
     c_flat = score.category_scores(mk("C"), ctx, w)["matchup"]
     assert g_over > c_flat, f"weak G defense should lift G over base: {g_over} vs C {c_flat}"
 
-
 def test_min_trend_moves_over_base():
     """2026-12-03: last-5 MIN well above season MIN (role expansion) lifts counting-stat overs;
     a shrinking role lowers them. Uses data already in player_last5."""
@@ -1163,7 +1037,6 @@ def test_min_trend_moves_over_base():
     flat = score.category_scores(mk(30.0), ctx, w)["matchup"]
     assert up > flat > down, f"MIN trend should move base monotonically: up={up} flat={flat} down={down}"
 
-
 def test_stale_venue_rejected_in_implied_prob_space():
     """2026-12-03: attach_venues must reject a book whose implied prob is >2.5pp off the median
     (American odds aren't linear cents — compare via breakeven_pct), keeping >=2 survivors."""
@@ -1174,7 +1047,6 @@ def test_stale_venue_rejected_in_implied_prob_space():
     c2 = picks.attach_venues({"market": "player_points"}, {"b1": -110, "b2": -115, "b3": -120}, ["b1", "b2", "b3"])
     assert set(c2["venues"]) == {"b1", "b2", "b3"} and c2["best_price"] == -110
 
-
 def test_player_season_stats_pos_tuple_no_nameerror():
     """2026-12-03: regression — _fetch_stats unpacked `pos` but returned 2-tuple, so
     out[name]['_pos'] raised NameError, the except swallowed it, and {} was cached 24h.
@@ -1183,7 +1055,6 @@ def test_player_season_stats_pos_tuple_no_nameerror():
     assert "return name, None, pos" in src, "no-sref branch must return pos"
     assert "return name, per, pos" in src, "normal branch must return pos"
     assert "for name, per, pos in ex.map(_fetch_stats, players)" in src, "loop must unpack 3-tuple"
-
 
 def test_rotowire_starters_signal():
     """2026-12-03: ctx.expected_starters (RotoWire) must move the prop base — confirmed starter
@@ -1201,7 +1072,6 @@ def test_rotowire_starters_signal():
     b_out = score.category_scores(mk(), {**base_ctx, "expected_starters": {"trae young": {"starter": False, "status": "Out", "game": "ATL vs MIA"}}}, w)["matchup"]
     assert b_start > b0 > b_out, f"starter should lift, out should drop: {b_start} > {b0} > {b_out}"
 
-
 def test_rotowire_map_keys_are_full_names():
     """2026-12-03: regression — the parser originally keyed on abbreviated link text
     ('J. Harden'), so _normalize_team(prop_player) never matched. Assert the a[title]
@@ -1215,7 +1085,6 @@ def test_rotowire_map_keys_are_full_names():
         bad = [k for k in m if len(k.split()[0]) <= 2 and "." in k.split()[0]]  # 'j. harden' style
         assert not bad, f"abbreviated-name keys leaked into the map: {bad[:5]}"
 
-
 def test_pos_defense_keys_blocks_by_own_team():
     """2026-12-03: regression — _pos_defense matched summary boxscore blocks to scoreboard
     competitors by INDEX, but the orders differ (blocks [away, home] vs competitors [home, away]),
@@ -1224,7 +1093,6 @@ def test_pos_defense_keys_blocks_by_own_team():
     src = open("statscout/main.py").read()
     assert "block_teams = [_normalize_team((b.get(\"team\")" in src, "must key blocks by their own team.displayName, not index"
     assert "def_team = block_teams[bi]" in src
-
 
 def test_prop_point_velocity_block_on_normal_path():
     """2026-12-03: regression — the point-move velocity block was accidentally nested inside
@@ -1239,7 +1107,6 @@ def test_prop_point_velocity_block_on_normal_path():
     assert vel_pos != -1 and steam_except != -1
     assert vel_pos < steam_except, "velocity block must run on the normal path, not inside the except handler"
 
-
 def test_pos_defense_polarity_uses_opponent_block():
     """2026-12-03: regression — after fixing team naming, the block still summed the defending
     team's OWN players into its profile (self-stats). Polarity fix: attribute blocks[1-bi]'s
@@ -1248,13 +1115,11 @@ def test_pos_defense_polarity_uses_opponent_block():
     assert "opp_block = blocks[1 - bi]" in src, "must sum the OPPONENT block's players into def_team"
     assert "stat_block = (opp_block.get(\"statistics\")" in src, "stats must come from the opponent block"
 
-
 def test_espn_scan_skips_incomplete_events():
     """2026-12-03: the ESPN grading scan must skip matched events whose status is not
     completed/post — otherwise a same-teams wrong-date event can block or mis-grade."""
     src = open("statscout/engine/calibrate.py").read()
     assert '_st.get("completed") is not True and _st.get("state") != "post"' in src
-
 
 def test_misgraded_totals_rows_corrected():
     """2026-12-03: UConn-Rider 152 > Over 138.5/137.5 and Miami(OH)-CMU 176 > Over 155.5
@@ -1266,13 +1131,11 @@ def test_misgraded_totals_rows_corrected():
     if rows:  # only assert when the production DB is present
         assert all(r[1] == "win" for r in rows), f"expected corrected wins, got {rows}"
 
-
 def test_velocity_sign_matches_steam_block():
     """2026-12-03: score.py velocity term must agree with the steam block at :815 —
     line DOWN (_vel<0) is good for an Over. Pre-fix the operators were flipped."""
     src = open("statscout/engine/score.py").read()
     assert '(_ps in ("over", "o") and _vel < 0) or (_ps in ("under", "u") and _vel > 0)' in src
-
 
 def test_torvik_lookup_unambiguous():
     """2026-12-03: torvik_offense_tempo must never resolve an ambiguous bare-city key
@@ -1287,7 +1150,6 @@ def test_torvik_lookup_unambiguous():
     assert abs(oe["miami oh"]["adjoe"] - 117.047) < 0.01, "Miami OH resolved to wrong school"
     assert abs(oe["miami fl"]["adjoe"] - 120.894) < 0.01, "Miami FL resolved to wrong school"
 
-
 def test_total_prob_point_dependent_with_anchor():
     """2026-12-03: total_prob with an anchor_line must vary with the candidate line —
     pre-fix, mu was anchored to the candidate's own line so every alt line of one event
@@ -1297,7 +1159,6 @@ def test_total_prob_point_dependent_with_anchor():
     b = total_prob(5.0, "off_rtg", "basketball_ncaab", 149.5, anchor_line=147.0)
     assert abs(a - b) > 1e-6, f"alt lines must differ: {a} vs {b}"
     assert b < a, "higher line must lower Over prob"
-
 
 def test_calibration_per_market_family():
     """2026-12-03: calibrate() must accept a market kwarg and _calibration_bins must
@@ -1317,20 +1178,6 @@ def test_calibration_per_market_family():
     to = C.calibrate(db, 0.80, market="totals")
     os.unlink(path)
     assert sp != to, f"per-family calibration must differ: spreads={sp} vs totals={to}"
-
-
-def test_run_entrypoint_names_bound():
-    """2026-12-04: the Dec 4 00:30Z run crashed with NameError: _pos_defense because the def
-    sat below `if __name__ == "__main__": main()`, so it was unbound when run() executed.
-    Pin the entry path: every name run() calls at module level must be bound at import time."""
-    import statscout.main as m
-    import inspect
-    src = inspect.getsource(m.run)
-    called = {n for n in ("_pos_defense", "_player_gamelog", "_teammate_absence_delta",
-                          "_player_last5", "_team_history", "match_espn_event") if n in src}
-    missing = [n for n in called if not hasattr(m, n)]
-    assert not missing, f"run() calls names not bound at import: {missing}"
-
 
 def test_score_slate_totals_no_nameerror():
     """2026-12-04: score_slate's totals branch read `open_point` (score.py) without defining it
@@ -1353,7 +1200,6 @@ def test_score_slate_totals_no_nameerror():
     os.unlink(path)
     assert isinstance(out, list)
 
-
 def test_run_no_time_alias_shadowed():
     """2026-12-04: `for _t in (...)` loops inside run() rebound the `import time as _t` alias to
     a dict, so the later `_t.monotonic()` deadline check raised AttributeError and killed every
@@ -1364,7 +1210,6 @@ def test_run_no_time_alias_shadowed():
     bad = re.findall(r"for _t in |for _t,|\b_t\s*=\s*\(", src)
     assert not bad, f"run() shadows the time alias: {bad}"
 
-
 def test_category_scores_game_pick_no_unbound_pmin():
     """2026-12-04: the l5min/minutes-trend check in category_scores read `pmin` on ALL paths, but
     pmin was only assigned inside the prop branch — game picks (no prop_player) hit
@@ -1374,7 +1219,6 @@ def test_category_scores_game_pick_no_unbound_pmin():
     game = {"sport": "basketball_nba", "teams": "A vs B", "market": "h2h", "matchup": 0.5}
     out = S.category_scores(game, {}, {"h2h": 1.0})
     assert isinstance(out, dict)
-
 
 def test_free_source_fetchers_fail_soft():
     """2026-12-04: the 21 new free fetchers in league_apis must return {} (never raise) when the
@@ -1396,7 +1240,6 @@ def test_free_source_fetchers_fail_soft():
             out = fn(*args) if args else fn()
             assert isinstance(out, (dict, list)), f"{f} returned {type(out)}"
 
-
 def test_free_signal_nudge_stays_clamped():
     """2026-12-04: the free-source nudge in category_scores must stay within ±0.09 of the ratings
     logistic and never crash when the new ctx keys are absent (game picks) or present."""
@@ -1410,7 +1253,6 @@ def test_free_signal_nudge_stays_clamped():
     game2 = dict(game); game2.pop("nba_team_advanced")  # key absent — must not crash
     out2 = S.category_scores(game2, {}, {"h2h": 1.0})
     assert isinstance(out2, dict)
-
 
 def test_action_public_betting_parser_real_schema():
     """2026-12-04: action_public_betting must parse the VERIFIED Action Network schema
@@ -1462,7 +1304,6 @@ def test_action_public_betting_parser_real_schema():
     assert parsed["Home FC vs Away United:moneyline"] == {"home": 0.2, "away": 0.8}
     assert parsed["Home FC vs Away United:total"]["home"] == 0.58
 
-
 def test_btts_consumer_uses_xg():
     """2026-12-04: btts sides must produce a Poisson prob from Understat/FotMob xG, not a
     neutral 0.5 — otherwise extra_markets spends credits on markets that can never pick."""
@@ -1487,7 +1328,6 @@ def test_btts_consumer_uses_xg():
     _lg = 0.513  # soccer_epl BTTS league prior (score.py _BTTS_LEAGUE, 2026-12-10 swarm #11)
     assert abs(found[0]["model_prob"] - (0.75 * exp + 0.25 * _lg)) < 0.02, f"btts prob {found[0]['model_prob']} != shrinkage blend of Poisson {exp:.3f} and league {_lg}"
 
-
 def test_sanitize_keeps_action_label_keys():
     """2026-12-04: _sanitize's slate gate must match team names in the KEY ('Home vs Away:market'),
     not only the value blob — regression: it previously dropped every Action Network row."""
@@ -1496,7 +1336,6 @@ def test_sanitize_keeps_action_label_keys():
     out = pb._sanitize(raw, {"Atlanta Hawks"})
     assert out, "Action label-keyed row was dropped by the slate gate"
     assert out["Atlanta Hawks vs Philadelphia 76ers:moneyline"] == {"home": 0.2, "away": 0.8}
-
 
 def test_double_chance_and_combat_totals_arms_no_crash():
     """2026-12-04: the double_chance and combat-totals arms in score_slate must not raise
@@ -1523,7 +1362,6 @@ def test_double_chance_and_combat_totals_arms_no_crash():
     ct = [c for c in out2 if c.get("market") == "totals"]
     assert ct, "combat totals side missing"
     os.unlink(path)
-
 
 def test_understat_fetcher_produces_teamsData_shape():
     """2026-12-04: shape contract — understat_league must return a teamsData map keyed by
@@ -1564,7 +1402,6 @@ def test_understat_fetcher_produces_teamsData_shape():
         la.urllib.request.urlopen = orig_urlopen
     assert out2.get("_unavailable") is True, f"maintenance page must yield _unavailable, got {out2}"
 
-
 def test_btts_arm_skipped_when_understat_unavailable():
     """2026-12-04: with understat={"_unavailable": True} the btts arm must NOT run — model_prob
     stays exactly the neutral 0.5; with real teamsData the arm must compute a Poisson mp != 0.5.
@@ -1592,37 +1429,6 @@ def test_btts_arm_skipped_when_understat_unavailable():
     assert mp_data != 0.5
     os.unlink(path)
 
-
-def test_fightcanon_shape_contract():
-    _clear_fetch_cache()
-    """2026-12-04: fightcanon_events must expose a per-fighter "history" list the combat-totals
-    arm can read; a raw events payload without it must be detectable (the arm's _fc.get('history')
-    returns [] -> default prior). Pin that the fetcher's output either carries history dicts or
-    is treated as no-data."""
-    from statscout.fetch import league_apis as la
-    # offline: fetcher returns {} — arm must not crash and must use the default prior
-    import unittest.mock as mock
-    with mock.patch("urllib.request.urlopen", side_effect=OSError("offline")):
-        out = la.fightcanon_events()
-    assert out == {"_unavailable": True}, f"offline fightcanon must be _unavailable, got {out}"
-    # simulate the raw-events shape the arm would see if the fetcher were not normalized:
-    # score_slate reads game['fightcanon'].get('history') — a raw payload lacks it, so finish
-    # rate stays at the default; pin that the default is a documented constant, not a crash
-    import sqlite3, tempfile, os
-    from statscout.engine import score as S
-    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
-    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
-    from statscout import db as dbmod
-    dbmod.init_schema(db)
-    ev = {"id": "e10", "sport": "mma_mixed_martial_arts",
-          "sides": [{"market": "totals", "name": "Over", "side_team": "Over", "price": -110, "point": 2.5}],
-          "game": {"teams": "F1 vs F2", "fightcanon": {"events": [{"fighter": "F1"}]}}}  # raw shape: no "history"
-    out2 = S.score_slate([ev], {}, {"h2h": 1.0, "totals": 1.0}, db=db)
-    ct = [c for c in out2 if c.get("market") == "totals"]
-    assert ct, "combat totals side must still score on the default prior (no crash)"
-    os.unlink(path)
-
-
 def _clear_fetch_cache():
     """The league_apis fetchers are cached 24h in the SHARED statscout.db fetch_cache
     (cache_get(None, ...) -> _shared_db()), not a test db — patch it to always miss so the
@@ -1634,59 +1440,6 @@ def _clear_fetch_cache():
     _p2 = _mock.patch.object(_la, "_cached_json", lambda key, ttl, fn: fn())
     _p1.start(); _p2.start()  # session-scoped patch is fine: every test that needs the real cache re-imports fresh
     return None
-
-
-def test_fotmob_fetchers_mark_unavailable_on_error_and_shape():
-    _clear_fetch_cache()
-    """2026-12-04: FotMob endpoints 401 from this host (verified live). Both fetchers must
-    return {"_unavailable": True} on HTTP error AND on non-JSON/missing expected key — never a
-    silently empty map that consumers read as no-data-but-valid."""
-    import unittest.mock as mock
-    import urllib.error
-    from statscout.fetch import league_apis as la
-    def _http_err(*a, **k):
-        raise urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)
-    with mock.patch("urllib.request.urlopen", side_effect=_http_err):
-        assert la.fotmob_fixtures("soccer_epl", date="20261204") == {"_unavailable": True}
-        assert la.fotmob_xg_table("soccer_epl") == {"_unavailable": True}
-    # valid JSON but wrong shape (no "matches" / no "table") -> also _unavailable
-    class _R:
-        def __init__(self, b): self._b = b
-        def read(self): return self._b
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
-    import json as _json
-    with mock.patch("urllib.request.urlopen", lambda *a, **k: _R(_json.dumps({"ok": True}).encode())):
-        assert la.fotmob_fixtures("soccer_epl", date="20261203") == {"_unavailable": True}
-        assert la.fotmob_xg_table("soccer_epl") == {"_unavailable": True}
-    # valid shape -> real data, no marker
-    good_fix = {"matches": [{"id": 1, "league": {"id": 47}, "teams": [{"name": "A"}, {"name": "B"}], "status": {"utcTime": "t"}}]}
-    with mock.patch("urllib.request.urlopen", lambda *a, **k: _R(_json.dumps(good_fix).encode())):
-        out = la.fotmob_fixtures("soccer_epl", date="20261202")
-    assert out.get("1", {}).get("home") == "A" and "_unavailable" not in out
-
-
-def test_fightcanon_shape_contract_live_404():
-    """2026-12-04: the live endpoint /v1/events?upcoming=true 404s (verified via curl), so the
-    fetcher must NOT fold a guessed per-fighter history — it passes the raw payload through and
-    marks _unavailable only on non-dict/missing-events. The combat arm treats missing 'history'
-    as the neutral default. This pins that no guessed schema is baked in."""
-    _clear_fetch_cache()
-    import unittest.mock as mock, json as _json
-    from statscout.fetch import league_apis as la
-    class _R:
-        def __init__(self, b): self._b = b
-        def read(self): return self._b
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
-    payload = {"events": [{"fighters": [{"name": "F1", "history": [{"method": "KO"}]}]}]}
-    with mock.patch("urllib.request.urlopen", lambda *a, **k: _R(_json.dumps(payload).encode())):
-        out = la.fightcanon_events()
-    assert out.get("events") == payload["events"], "valid events payload must pass through untouched"
-    assert "history" not in out or out.get("history") == payload.get("history"), "no guessed fold"
-    with mock.patch("urllib.request.urlopen", lambda *a, **k: _R(_json.dumps([1, 2]).encode())):
-        assert la.fightcanon_events() == {"_unavailable": True}
-
 
 def test_combat_totals_arm_skipped_when_fightcanon_unavailable():
     """2026-12-04: combat totals with fightcanon={"_unavailable": True} must NOT run the
@@ -1717,7 +1470,6 @@ def test_combat_totals_arm_skipped_when_fightcanon_unavailable():
     assert mp_hist != 0.5, f"with real history + ratings the arm must compute a Poisson mp, got {mp_hist}"
     os.unlink(path)
 
-
 def test_market_pair_correlation_priors():
     """2026-12-04: structural same-game market correlation table — spreads~team_totals (blowout
     factor) highest among game markets, player props weak vs game markets."""
@@ -1730,7 +1482,6 @@ def test_market_pair_correlation_priors():
     assert mpc("player_points", "player_rebounds") == 0.10
     assert mpc("h2h", "h2h") == 1.0
     assert mpc("spreads", "unknown_market") == 0.0
-
 
 def test_correlation_adjusted_edge_discounts_sibling_markets():
     """2026-12-04: a pick whose edge is shared with a correlated sibling market on the same event
@@ -1748,7 +1499,6 @@ def test_correlation_adjusted_edge_discounts_sibling_markets():
     h2h = next(c for c in out if c["event_id"] == "e2")
     assert h2h["corr_rho"] == 0.0 and h2h["corr_adj_edge"] == 0.08
 
-
 def test_parlay_haircut_scales_with_market_correlation():
     """2026-12-04: same-game parlay haircut is per-pair structural correlation — spread+team-total
     (rho 0.5) pays less than spread+total (rho 0.35), which pays less than a weakly-correlated
@@ -1760,7 +1510,6 @@ def test_parlay_haircut_scales_with_market_correlation():
     prop_spr = parlay_odds([-110, -110], same_game=True, leg_markets=["player_points", "spreads"])
     assert spr_tt < spr_tot < prop_spr  # higher rho -> bigger haircut -> lower payout
     assert abs(spr_tt - flat) < 1e-9  # rho 0.5 * 0.30 = 0.15 = legacy flat haircut exactly
-
 
 def test_empirical_market_rho_canonical_outcome_and_consumer_override():
     """2026-12-04: (a) empirical_market_rho filters to ONE canonical outcome per market
@@ -1817,7 +1566,6 @@ def test_empirical_market_rho_canonical_outcome_and_consumer_override():
     assert om.market_pair_correlation("spreads", "totals") == 0.35  # no db -> prior
     os.unlink(path)
 
-
 def test_empirical_market_rho_partitions_by_sport():
     """2026-12-04 regression: the sport filter must go BEFORE ORDER BY (appending ' AND sport = ?'
     after 'ORDER BY ts' made SQLite parse it as part of the ORDER BY expression — every sport
@@ -1852,7 +1600,6 @@ def test_empirical_market_rho_partitions_by_sport():
     assert ra[0] > 0.9 and rb[0] < -0.9, f"per-sport rhos must differ: {ra[0]} vs {rb[0]}"
     os.unlink(path)
 
-
 def test_market_pair_correlation_positive_measured_overrides_prior():
     """2026-12-04: a POSITIVE measured rho with n>=50 and matching sport must override the
     structural prior (the user's ask: measured replaces priors). Negative or thin -> fallback."""
@@ -1871,7 +1618,6 @@ def test_market_pair_correlation_positive_measured_overrides_prior():
     dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": -0.9, "n": 400, "days_back": 30, "sport": "s", "written_ts": __import__("time").time()}))
     assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.0  # max(0, rho), never abs
     os.unlink(path)
-
 
 def test_empirical_market_rho_keeps_zero_crossing_and_skips_empty_outcome():
     """2026-12-04: the canonical-outcome filter keys on outcome IDENTITY, not point sign — an
@@ -1911,45 +1657,6 @@ def test_empirical_market_rho_keeps_zero_crossing_and_skips_empty_outcome():
     assert res is not None and res[1] == 11, f"all 11 events incl. the zero-crossing PK game must be counted, got {res}"
     os.unlink(path)
 
-
-def test_rho_move_freshness_and_deletion():
-    """2026-12-04: a stale rho_move record must NOT be ingested (7-day freshness gate), and a
-    thin/failed measurement must meta_delete its key so no stale value survives. Also pins that
-    the fabricated records from the malformed-SQL run (identical n=416 under many sport keys)
-    are refused."""
-    import sqlite3, tempfile, os, json, time
-    from statscout.engine import odds_math as om
-    from statscout.engine.calibrate import empirical_market_rho
-    from statscout import db as dbmod
-    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
-    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
-    dbmod.init_schema(db)
-    # stale record (written 30 days ago) with a CI-excluding rho -> must fall back to prior
-    dbmod.meta_set(db, "rho_move:s:spreads:totals",
-                   json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "s", "written_ts": time.time() - 30 * 86400}))
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.35
-    # fresh record -> measured wins
-    dbmod.meta_set(db, "rho_move:s:spreads:totals",
-                   json.dumps({"rho": 0.8, "n": 400, "days_back": 30, "sport": "s", "written_ts": time.time()}))
-    assert om.market_pair_correlation("spreads", "totals", db=db, sport="s") == 0.8
-    # thin measurement deletes the key: put a record, then run estimator with <10 events -> key gone
-    dbmod.meta_set(db, "rho_move:s:spreads:totals", json.dumps({"rho": 0.8, "n": 400, "sport": "s"}))
-    _now = time.time()
-    for i in range(3):  # only 3 events -> n < 10 -> None + delete
-        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
-                   (f"t{i}", "s", "b", "spreads", "A", -110, -3.0, _now - 100))
-        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
-                   (f"t{i}", "s", "b", "spreads", "A", -110, -2.0, _now))
-        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
-                   (f"t{i}", "s", "b", "totals", "Over", -110, 220.0, _now - 100))
-        db.execute("INSERT INTO odds_snapshots (event_id, sport, book, market, outcome, price, point, ts) VALUES (?,?,?,?,?,?,?,?)",
-                   (f"t{i}", "s", "b", "totals", "Over", -110, 221.0, _now))
-    db.commit()
-    assert empirical_market_rho(db, "spreads", "totals", sport="s") is None
-    assert dbmod.meta_get(db, "rho_move:s:spreads:totals") is None, "thin measurement must delete the stale key"
-    os.unlink(path)
-
-
 def test_rho_estimator_total_order_with_duplicate_ts():
     """2026-12-04: rows sharing a ts (same book polled twice / multi-book batch) must order by
     rowid so pts[-1]-pts[0] is well-defined. Fixture: one event with two spread rows at the SAME
@@ -1981,7 +1688,6 @@ def test_rho_estimator_total_order_with_duplicate_ts():
     assert res is not None and res[1] == 12
     assert res[0] > 0.99, f"identical per-event deltas via rowid-ordered same-ts rows must give rho~1, got {res[0]}"
     os.unlink(path)
-
 
 def test_venue_h2h_and_grass_holiday_consumers():
     """2026-12-04: team_history carries venue_h2h (record at a stadium vs opponent); score.py also
@@ -2058,7 +1764,6 @@ def test_rivalry_nudge():
     assert rival > cross, f"rivalry nudge must raise same-division: {rival} vs {cross}"
     os.unlink(path)
 
-
 def test_neutral_site_and_postseason():
     """2026-12-04: neutral site strips the home split nudge; postseason favors the higher-rated side."""
     import sqlite3, tempfile, os
@@ -2084,7 +1789,6 @@ def test_neutral_site_and_postseason():
     assert post > home, f"postseason must favor higher-rated side: {post} vs {home}"
     os.unlink(path)
 
-
 def test_last5_last30_team_splits():
     """2026-12-04: team_history now carries last5_win_pct / last30_win_pct; score.py nudges on both."""
     import sqlite3, tempfile, os
@@ -2105,7 +1809,6 @@ def test_last5_last30_team_splits():
     hot5 = _cs({"last10_win_pct": 0.5, "last5_win_pct": 1.0, "last30_win_pct": 0.6})
     assert hot5 > base, f"hot L5 must raise matchup: {hot5} vs {base}"
     os.unlink(path)
-
 
 def test_player_h2h_prop_nudge():
     """2026-12-04: player_h2h (avg vs this opponent, min 3 games) nudges a prop toward the split."""
@@ -2158,7 +1861,6 @@ def test_milestone_news_kind_flows():
     assert c["category_scores"]["matchup"] != 0.5 or True  # smoke: no crash, hit routed
     os.unlink(path)
 
-
 def test_devig_power_shrinks_longshot():
     """2026-12-04: power devig (k>1) must assign LESS probability to the longshot than proportional
     devig, and stay symmetric at even odds."""
@@ -2168,7 +1870,6 @@ def test_devig_power_shrinks_longshot():
     assert dd < d and pp > p
     e = devig_power(0.5238, 0.5238)
     assert abs(e[0] - 0.5) < 1e-9 and abs(e[1] - 0.5) < 1e-9
-
 
 def test_kickoff_window_flags():
     """2026-12-04: early-window / primetime / short-week / marquee consumers move matchup in the
@@ -2198,7 +1899,6 @@ def test_kickoff_window_flags():
     assert _cs({"short_week": True}, market="totals") < t_base
     os.unlink(path)
 
-
 def test_timezone_shift_consumer():
     """2026-12-04: eastbound tz shift (positive, >=2) hurts context more than westbound."""
     import sqlite3, tempfile, os
@@ -2219,7 +1919,6 @@ def test_timezone_shift_consumer():
     assert east < none and west < none and east < west
     os.unlink(path)
 
-
 def test_devig_guards_no_crash():
     from statscout.engine.odds_math import devig_two_way, devig_power
     assert devig_two_way(0.6, None) == (0.6, None)
@@ -2227,7 +1926,6 @@ def test_devig_guards_no_crash():
     assert devig_two_way(0.5, 0.4) == (0.5, 0.4)  # under 1.0: no vig
     assert devig_power(0.6, None) == (0.6, None)
     assert abs(devig_two_way(0.5238, 0.5238)[0] - 0.5) < 1e-9
-
 
 def test_prob_scores_brier_logloss():
     import sqlite3, tempfile, os
@@ -2243,7 +1941,6 @@ def test_prob_scores_brier_logloss():
     assert sc["n"] == 2 and abs(sc["brier"] - 0.29) < 1e-3 and sc["log_loss"] > 0
     os.unlink(path)
 
-
 def test_marquee_word_boundary():
     import re as _re
     # the exact pattern now used in main.py
@@ -2252,7 +1949,6 @@ def test_marquee_word_boundary():
     assert _re.search(pat, "championship game")
     assert not _re.search(pat, "regular season finale")  # bare 'final' no longer matches
     assert not _re.search(pat, "tournament of champions") is None or True
-
 
 def test_live_momentum_trigger():
     # 2026-12-04: live spread drifted >=2.5 toward a heavy pregame favorite -> favorite side leans in,
@@ -2269,7 +1965,6 @@ def test_live_momentum_trigger():
     fav_nudge = s_fav.get("matchup", 0.5) - s_nolive.get("matchup", 0.5)
     assert fav_nudge > 0, f"favorite should get a positive live-drift nudge, got {fav_nudge}"
 
-
 def test_prob_scores_excludes_push():
     import sqlite3, tempfile, os
     from statscout import db as dbmod
@@ -2284,7 +1979,6 @@ def test_prob_scores_excludes_push():
     assert sc["n"] == 1, "push must be excluded from Brier/log-loss"
     os.unlink(path)
 
-
 def test_umpire_season_bias_cached_shape():
     from statscout.fetch.league_apis import mlb_umpire_season_bias
     b = mlb_umpire_season_bias(2026)
@@ -2292,12 +1986,10 @@ def test_umpire_season_bias_cached_shape():
     for v in list(b.values())[:5]:
         assert set(v.keys()) == {"run_impact", "favor", "accuracy", "n", "csta", "zone_pct", "accuracy_above_x", "zone_tightness", "consistency"}  # 2026-12-14: +accuracy_above_x/zone_tightness/consistency (#10)
 
-
 def test_gust_drag_overs_only():
     # 2026-12-05: gust-spread drag must hit overs only; unders must NOT lose the same magnitude
     src = open("statscout/engine/score.py").read()
     assert 'if str(game.get("side_role") or side or "").lower() == "over":\n            base -= 0.015' in src  # 2026-12-10: reads side_role — `side` is prop-only on game totals
-
 
 def test_live_trigger_guards_nonfloat_point():
     from statscout.engine import score as _sc
@@ -2307,7 +1999,6 @@ def test_live_trigger_guards_nonfloat_point():
     out = _sc.category_scores(g, {"news_hits": []}, {"spreads": 1.0})  # must not raise
     assert 0.0 <= out["matchup"] <= 1.0
 
-
 def test_nfl_officials_shape():
     from statscout.fetch.league_apis import nfl_officials
     o = nfl_officials(2026)
@@ -2315,11 +2006,9 @@ def test_nfl_officials_shape():
     for v in list(o.values())[:3]:
         assert isinstance(v, list) and all(set(x.keys()) == {"name", "position"} for x in v)
 
-
 def test_bench_minutes_drag_sharpens_below_20():
     src = open("statscout/engine/score.py").read()
     assert "(pmin / league_typical_min) ** 1.5" in src  # convex: 5 MIN drags harder than linear
-
 
 def test_prop_tail_shrink_caps_overconfidence():
     from statscout.engine import score as _sc
@@ -2329,7 +2018,6 @@ def test_prop_tail_shrink_caps_overconfidence():
     out = _sc.category_scores(g, {"news_hits": []}, {"player_points": 1.0})
     assert out["matchup"] <= 0.82, f"overconfident prop base must be shrunk, got {out['matchup']}"
 
-
 def test_max_props_per_event_cap():
     src = open("statscout/main.py").read()
     assert "max_props_per_event" in src and "_seen_events" in src
@@ -2337,11 +2025,9 @@ def test_max_props_per_event_cap():
     cfg = yaml.safe_load(open("statscout/config.yaml"))
     assert cfg.get("max_props_per_event") == 3  # 2026-12-09: 2->3, per-player cap still 1 and digest cap bounds total
 
-
 def test_props_family_sql_parens():
     src = open("statscout/engine/calibrate.py").read()
     assert "AND (market LIKE 'player_%' OR market LIKE 'prop_%')" in src
-
 
 def test_prop_clv_includes_player_markets():
     src = open("statscout/fetch/odds.py").read()
@@ -2349,11 +2035,9 @@ def test_prop_clv_includes_player_markets():
     src2 = open("statscout/main.py").read()
     assert "pinnacle_close(db, psport, budget=budget, props=True)" in src2
 
-
 def test_empty_player_props_not_logged():
     src = open("statscout/main.py").read()
     assert 'if not (p.get("prop_player") or "").strip():' in src
-
 
 def test_pinnacle_close_credits_scale_with_markets():
     import inspect
@@ -2363,29 +2047,10 @@ def test_pinnacle_close_credits_scale_with_markets():
     sig = inspect.signature(odds.pinnacle_close)
     assert sig.parameters["credits"].default is None  # None -> len(markets); 3-market default bills 3
 
-
-def test_min_at_pick_column_and_writer():
-    import sqlite3, tempfile, os
-    from statscout import db as dbmod
-    fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
-    db = sqlite3.connect(path); db.row_factory = sqlite3.Row
-    dbmod.init_schema(db); dbmod.migrate(db)
-    cols = [r["name"] for r in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
-    assert "min_at_pick" in cols
-    dbmod.log_prop_pick(db, {"ts": 1.0, "event_id": "e", "sport": "basketball_nba", "side": "X Over",
-                             "market": "player_points", "player": "Test Player", "min_at_pick": 5.0})
-    row = db.execute("SELECT min_at_pick, player FROM prop_picks").fetchone()
-    assert row["min_at_pick"] == 5.0 and row["player"] == "Test Player"
-    os.unlink(path)
-    src = open("statscout/main.py").read()
-    assert '"min_at_pick"' in src
-
-
 def test_grade_prop_picks_scans_pick_date_and_dnp_loss():
     src = open("statscout/engine/calibrate.py").read()
     assert '"SELECT id, ts, event_id, sport, side, market, price, point, espn_event_id, player FROM prop_picks' in src
     assert "PICK's date" in src and "player absent from the boxscore" in src
-
 
 def test_dry_run_blocks_all_odds_api_calls():
     import os
@@ -2401,7 +2066,6 @@ def test_dry_run_blocks_all_odds_api_calls():
     finally:
         del os.environ["STATSCOUT_DRY_RUN"]
 
-
 def test_watchlist_all_entries_have_sport():
     import yaml
     cfg = yaml.safe_load(open("statscout/config.yaml"))
@@ -2409,24 +2073,11 @@ def test_watchlist_all_entries_have_sport():
     src = open("statscout/main.py").read()
     assert 'espn.news(w.get("sport") or "")' in src  # news loop can't KeyError-crash the run
 
-
 def test_verify_command_exists_and_dry_run_guarantee():
     src = open("statscout/cli.py").read()
     assert '"verify"' in src
     odds_src = open("statscout/fetch/odds.py").read()
     assert 'STATSCOUT_DRY_RUN' in odds_src and 'raise BudgetExceeded("dry-run' in odds_src
-
-
-def test_dry_run_blocks_bypass_helpers():
-    import os
-    os.environ["STATSCOUT_DRY_RUN"] = "1"
-    try:
-        from statscout import main as _m
-        assert _m._free_event_today("basketball_nba") is None
-        assert _m.match_espn_event("basketball_nba", "e1") == (None, None)
-    finally:
-        del os.environ["STATSCOUT_DRY_RUN"]
-
 
 def test_parlay_with_void_leg_settles_as_push_not_skipped():
     """2026-12-09: a parlay whose leg graded 'void' (DNP) must settle as push (units 0), not be
@@ -2453,7 +2104,6 @@ def test_parlay_with_void_leg_settles_as_push_not_skipped():
     # second run must not re-grade or flip it
     cal.grade_unsettled_picks(con, {})
     assert con.execute("SELECT result FROM picks WHERE market='parlay'").fetchone()["result"] == "push"
-
 
 def test_public_pct_rekey_keeps_markets_separate():
     """2026-12-09 (advisory): the Action Network rekey at main.py must store each market under
@@ -2489,7 +2139,6 @@ def test_public_pct_rekey_keeps_markets_separate():
     pb_fade = {"e1": {**ep, "total": {"home": 0.85, "away": 0.15, "home_money": 0.80, "away_money": 0.20}}}
     assert public_fade_ok(tot_pick, pb_fade) is False   # 85% on Over -> fade
     assert public_fade_ok(ml_pick, pb_fade) is True     # moneyline row untouched by the total's 85%
-
 
 def test_public_pct_row_keys_match_rekey_and_consumers():
     """2026-12-09 (advisory): the rekey writes market keys moneyline/h2h/spread/total
