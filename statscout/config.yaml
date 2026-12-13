@@ -13,7 +13,60 @@ bankroll:
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
 # kalshi removed 2026-11-24: not an Odds-API book — HTTP 422 on the whole /odds/ slate call
 # (logs/launchd.err.log:82). Kalshi prices still feed the pipeline via validate.KALSHI_SERIES.
-credit_budget_per_day: 300  # 2026-12-02: was 150 — full 16-league coverage needs ~205-250cr/run worst case (slate 48 + watchlist 49 + live 48 + pinnacle 48 + hist 20 + alt 12 + scores 16). 3500cr/mo pool = 116cr/day server pace; the pace is the real limiter, not this cap.
+credit_budget_per_day: 125  # matches 2500 remaining / 20 days server pace; was 300 (config cap, pace is real limiter)
+watchlist_credit_cap: 45    # enables props budget; was default 6
+# auto market management: promote winners, cut losers based on paper ledger (game + props)
+auto_market_management:
+  enabled: true
+  min_samples: 20                    # n>=20 post-fix convention before any action
+  promote_threshold: 0.0             # units > 0 promotes (removes from off_markets/props_off_markets)
+  cut_threshold: 0.0                 # units <= 0 cuts (adds to off_markets/props_off_markets)
+  check_interval_days: 7             # weekly; uses its own meta gate (auto_markets_week)
+  require_post_fix: true             # only consider rows with ts >= 2026-12-02 (post model fix)
+  game_markets: [h2h, spreads, totals]
+  prop_markets:
+    basketball_nba: [player_points, player_rebounds, player_points_rebounds, player_assists, player_steals, player_blocks, player_points_rebounds_assists]
+    americanfootball_nfl: [player_receptions, player_anytime_td, player_pass_yds, player_pass_tds, player_rush_yds, player_rush_tds, player_first_td, player_last_td, player_reception_yds, player_reception_tds]
+    icehockey_nhl: [player_shots_on_goal, player_goals, player_assists, player_points, player_total_saves, player_blocked_shots, player_goal_scorer_first, player_goal_scorer_last]
+    basketball_ncaab: [player_points, player_rebounds, player_assists, player_points_rebounds_assists, player_steals, player_blocks]
+    americanfootball_ncaaf: [player_receptions, player_anytime_td, player_pass_yds, player_pass_tds, player_rush_yds, player_rush_tds, player_first_td, player_last_td, player_reception_yds, player_reception_tds]
+    baseball_mlb: [batter_hits, batter_total_bases, batter_home_runs, batter_hits_runs_rbis, pitcher_strikeouts, batter_runs, batter_rbis, pitcher_outs_recorded]
+    basketball_wnba: [player_points, player_rebounds, player_assists, player_points_rebounds_assists, player_steals, player_blocks]
+  # Phase 3: Adaptive gate optimization for demoted markets
+  # When a market is demoted to paper, auto-tune its gates in background
+  adaptive_gates:
+    enabled: true
+    tune_interval_days: 3            # re-optimize gates every N days for demoted markets
+    param_space:
+      min_edge: [0.03, 0.05, 0.08, 0.10, 0.12, 0.15]  # edge floor sweep
+      min_model_prob: [0.50, 0.52, 0.55, 0.58, 0.60]  # model prob floor sweep
+      max_edge: [0.15, 0.18, 0.20, 0.25]              # edge ceiling sweep
+      max_cv: [0.35, 0.45, 0.55]                       # variance gate sweep (props only)
+    # Backtest over last N days to find best gate combo
+    lookback_days: 60
+    min_trades_for_eval: 10          # minimum paper trades needed to eval gate combo
+    # Demoted market gets relaxed gates for exploration
+    demotion_gate_relax:
+      min_edge_delta: -0.02          # lower edge floor by 0.02
+      min_model_prob_delta: -0.02    # lower model prob floor by 0.02
+      max_edge_delta: +0.05          # raise edge ceiling by 0.05
+    # Promotion criteria for demoted market
+    promotion_criteria:
+      min_paper_samples: 20          # paper trades at optimized gates
+      min_paper_units: 1.0           # minimum paper units at optimized gates
+      min_paper_win_rate: 0.52       # minimum paper win rate
+    # When promoting, auto-apply the gate combo that worked
+    apply_optimized_gates_on_promote: true
+  # Standby pool for bandit (research-grade markets not yet in active)
+  # These must be added to watchlist_events AND props_off_markets for paper-only fetch
+  standby_pool:
+    basketball_nba: [player_steals, player_blocks]
+    americanfootball_nfl: [player_reception_yds, player_reception_tds, player_first_td, player_last_td]
+    icehockey_nhl: [player_goal_scorer_first, player_goal_scorer_last]
+    basketball_ncaab: [player_steals, player_blocks]
+    americanfootball_ncaaf: [player_reception_yds, player_reception_tds]
+    basketball_wnba: [player_steals, player_blocks]
+    baseball_mlb: [batter_runs, batter_rbis, pitcher_outs_recorded]
 cross_check:
   agree_tol: 0.04
   enabled: true
@@ -106,6 +159,9 @@ props_max_cv: 0.45  # prop variance gate: CV (stddev/avg from gamelog) above thi
 props_min_model_prob: 0.55  # lowered from 0.62 — prop model caps ~0.58; 0.62 blocked ALL props (floor > model ceiling). 0.55 admits the top ~60% of prop model range.
 props_off_sports: [soccer_epl, soccer_spain_la_liga, soccer_germany_bundesliga, soccer_italy_serie_a, soccer_france_ligue_one, soccer_usa_mls, soccer_uefa_champs_league]  # 2026-12-07: POST-FIX graded soccer props are 0W-12L (-12u, avg mp 0.52, avg edge 0.21) — flat mp 0.518 from the player-stats path means no real edge; the n>=20 post-fix bar is now met and it is negative. Re-enable only on a positive post-fix bin.
 max_props_per_player: 1  # one prop per player in the digest — same player's REB 3.5 + REB 2.5 are one correlated bet; keep his best, free the slot for another player. Raise to 2+ if you want combos (PRA + PTS same player) back.
+# props_off_markets: standby pool markets in paper-only mode (n>=20 post-fix for promotion)
+props_off_markets: ["basketball_nba:player_steals", "basketball_nba:player_blocks", "americanfootball_nfl:player_reception_yds", "americanfootball_nfl:player_reception_tds", "americanfootball_nfl:player_first_td", "americanfootball_nfl:player_last_td", "icehockey_nhl:player_goal_scorer_first", "icehockey_nhl:player_goal_scorer_last", "basketball_ncaab:player_steals", "basketball_ncaab:player_blocks", "americanfootball_ncaaf:player_reception_yds", "americanfootball_ncaaf:player_reception_tds", "basketball_wnba:player_steals", "basketball_wnba:player_blocks", "baseball_mlb:batter_runs", "baseball_mlb:batter_rbis", "baseball_mlb:pitcher_outs_recorded"]
+max_props_per_player: 1  # one prop per player in the digest — same player's REB 3.5 + REB 2.5 are one correlated bet; keep his best, free the slot for another player. Raise to 2+ if you want combos (PRA + PTS same player) back.
 # props_off_markets not set 2026-12-09: all-time player_assists is 1W-9L (-8.4u) but POST-FIX (ts>=2026-12-02) it is only n=2 (1W-1L) — below the n>=20 post-fix bar the config convention requires for kill-list decisions. Paper-trade instead; revisit at n>=20 post-fix.
 max_props_per_event: 3  # 2026-12-09: at most 3 props per GAME in the digest (was 2, 2026-12-05) — same-game props are correlated through game script/pace/injuries (one blowout voids a slate of overs). 0 disables. Set 1 to be strict.
 rank_by: win_prob
@@ -142,94 +198,90 @@ league_volatility:
 watchlist_events:
 - event: ''
   label: NBA
-  events_n: 7  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: player_points,player_rebounds,player_assists,player_steals,player_blocks,player_points_rebounds_assists,player_points_rebounds
-  # player_threes_made removed 2026-11-25: INVALID_MARKET on the event-level endpoint — one bad
-  # key 422s the WHOLE prop call (verified live), which is why NBA props never shipped
+  events_n: 5  # reduced from 7 to fit budget
+  markets: player_points,player_rebounds,player_points_rebounds,player_assists,player_steals,player_blocks,player_points_rebounds_assists
   sport: basketball_nba
 - event: ''
   label: WNBA
-  events_n: 4  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: player_points,player_rebounds,player_assists,player_points_rebounds_assists
+  events_n: 4
+  markets: player_points,player_rebounds,player_points_rebounds,player_assists,player_steals,player_blocks,player_points_rebounds_assists
   sport: basketball_wnba
 - event: ''
   label: NFL
-  events_n: 8  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  # 2026-12-04: user-authorized market expansion (costs credits/run). Passing/rushing/receiving
-  # yards+tds were marked INVALID 2026-11-25, but the official markets list shows them valid for
-  # americanfootball_nfl on the event endpoint — re-added here. One bad key still 422s the WHOLE
-  # call, so if this 422s, trim back to the verified-safe core (receptions,anytime_td).
-  markets: player_receptions,player_anytime_td,player_pass_yds,player_pass_tds,player_rush_yds,player_rush_tds,player_reception_yds,player_reception_tds,player_first_td,player_last_td
+  events_n: 4  # reduced from 8
+  markets: player_receptions,player_pass_yds,player_rush_yds,player_anytime_td,player_pass_tds,player_rush_tds,player_first_td,player_last_td,player_reception_yds,player_reception_tds
   sport: americanfootball_nfl
 - event: ''
   label: NCAAF
-  events_n: 5  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: player_receptions,player_anytime_td,player_pass_yds,player_pass_tds,player_rush_yds,player_rush_tds,player_reception_yds,player_reception_tds,player_first_td,player_last_td
+  events_n: 5
+  markets: player_receptions,player_pass_yds,player_rush_yds,player_anytime_td,player_pass_tds,player_rush_tds,player_first_td,player_last_td,player_reception_yds,player_reception_tds
   sport: americanfootball_ncaaf
 - event: ''
   label: NHL
-  events_n: 8  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  # 2026-12-05: duplicate `markets:` key dropped `sport: icehockey_nhl` (YAML keeps the last
-  # markets but the sport line was consumed by the first markets key's block) — crash at
-  # main.py news loop (KeyError 'sport'). Restored; single markets key only.
+  events_n: 4  # reduced from 8
+  markets: player_shots_on_goal,player_points,player_total_saves,player_goals,player_assists,player_blocked_shots,player_goal_scorer_first,player_goal_scorer_last
   sport: icehockey_nhl
-  markets: player_shots_on_goal,player_goals,player_assists,player_points,player_total_saves,player_blocked_shots,player_goal_scorer_first,player_goal_scorer_last
 - event: ''
   label: NCAAB
-  events_n: 5  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: player_points,player_rebounds,player_assists,player_points_rebounds_assists
-  # player_threes_made INVALID_MARKET on event endpoint (verified 2026-11-25)
+  events_n: 2  # reduced from 5
+  markets: player_points,player_rebounds,player_assists,player_points_rebounds_assists,player_steals,player_blocks
   sport: basketball_ncaab
 - event: ''
   label: MLB
-  events_n: 6  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: batter_hits,batter_total_bases,batter_home_runs,batter_hits_runs_rbis,pitcher_strikeouts
-  # MLB props are batter_*/pitcher_* families, NOT player_* (player_hits etc. are INVALID_MARKET
-  # for baseball — would 422 the whole call when the season starts in March)
+  events_n: 6
+  markets: batter_hits,batter_total_bases,pitcher_strikeouts,batter_runs,batter_rbis,pitcher_outs_recorded,batter_home_runs
   sport: baseball_mlb
-# player props for the 2026-11-30 rotation additions — soccer has player_goals/player_shots_on_goal/
+# player props for the 2026-11-30 rotation additions — soccer has player_goals/player_shots_on_target/
 # player_assists/player_points; combat sports expose fighter props (player_knockout etc. are NOT on
 # the Odds-API event endpoint — use fight winner props via h2h-style player markets only if valid;
 # safest verified-valid combat market is none, so mma/boxing watchlist uses goals-style player markets
-# only where the API accepts them. One bad market key 422s the WHOLE event call, so each league below
+# only where the API accepts them. One bad key 422s the WHOLE event call, so each league below
 # lists only markets verified valid for that sport's event endpoint.
 - event: ''
   label: EPL
-  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  # 2026-12-03: expanded to all markets verified valid on the soccer event endpoint
-  # (player_booked/cards/yellow_card, tackles, passes all 422 on EPL — only these carry books)
-  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
+  events_n: 4
+  markets: player_shots,player_shots_on_target,player_fouls,player_saves
   sport: soccer_epl
 - event: ''
   label: LaLiga
-  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
+  events_n: 4
+  markets: player_shots,player_shots_on_target,player_fouls,player_saves
   sport: soccer_spain_la_liga
 - event: ''
   label: Bundesliga
-  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
+  events_n: 4
+  markets: player_shots,player_shots_on_target,player_fouls,player_saves
   sport: soccer_germany_bundesliga
 - event: ''
   label: SerieA
-  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
+  events_n: 4
+  markets: player_shots,player_shots_on_target,player_fouls,player_saves
   sport: soccer_italy_serie_a
 - event: ''
   label: Ligue1
-  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
+  events_n: 4
+  markets: player_shots,player_shots_on_target,player_fouls,player_saves
   sport: soccer_france_ligue_one
 - event: ''
   label: MLS
-  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
+  events_n: 4
+  markets: player_shots,player_shots_on_target,player_fouls,player_saves
   sport: soccer_usa_mls
 - event: ''
   label: UCL
-  events_n: 10  # 2026-12-09: per-league prop scan depth (overrides watchlist_events_per_sport); sized so the 49cr cap funds the slate's priority leagues
-  markets: player_first_goal_scorer,player_goal_scorer_anytime,player_shots,player_shots_on_target,player_assists,player_fouls,player_to_receive_card
+  events_n: 4
+  markets: player_shots,player_shots_on_target,player_fouls,player_saves
   sport: soccer_uefa_champs_league
+- event: ''
+  label: UFC
+  events_n: 4
+  markets: totals
+  sport: mma_mixed_martial_arts
+- event: ''
+  label: Boxing
+  events_n: 4
+  markets: totals
+  sport: boxing_boxing
 weights:
   matchup: 0.35173804513301116
   context: 0.23512968230375747

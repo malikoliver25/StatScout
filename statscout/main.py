@@ -2571,7 +2571,8 @@ def run(cfg, notify=True):
             if sport == "americanfootball_nfl" and ctx.get("nfl_depth_qb"):
                 _abbr2 = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (espn.teams(sport) or [])}
                 for _side_key, _team in (("home_team", ev.get("home_team", "")), ("away_team", ev.get("away_team", ""))):
-                    _qb = ctx["nfl_depth_qb"].get(_abbr2.get(_team, ""), "")
+                    _qb_info = ctx["nfl_depth_qb"].get(_abbr2.get(_team, ""), {})
+                    _qb = _qb_info.get('starter', '') if isinstance(_qb_info, dict) else _qb_info
                     if _qb:
                         ev["game"][f"qb_{_side_key}"] = _qb
             ev["_teams"] = ev["game"]["teams"]
@@ -3870,6 +3871,17 @@ def run(cfg, notify=True):
         prop_cands = [p for p in prop_cands if (p.get("sport") or p.get("sport_key") or "") not in _off_sports]
         if _n0 != len(prop_cands):
             print(f"FILTER props_off_sports={sorted(_off_sports)}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)}, stashed for paper)")
+    # props_off_markets: per "sport:market" kill-list for props (auto-managed or manual)
+    # props_off_markets: per "sport:market" kill-list for props (auto-managed or manual)
+    _off_markets = set(cfg.get("props_off_markets") or [])
+    if _off_markets:
+        _n0 = len(prop_cands)
+        def _off_mkt_hit(p):
+            return f"{p.get('sport','')}:{p.get('market','')}" in _off_markets or p.get("market","") in _off_markets
+        _paper_prop_kills += [p for p in prop_cands if _off_mkt_hit(p)]
+        prop_cands = [p for p in prop_cands if not _off_mkt_hit(p)]
+        if _n0 != len(prop_cands):
+            print(f"FILTER props_off_markets={sorted(_off_markets)}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)}, stashed for paper)")
     # prop player himself is Out/IR/Doubtful -> the prop voids (zero minutes); never ship it.
     # Nov 30: 5 LaVine props shipped and all voided on a DNP — injury flags were in ctx but unused here.
     _inj = last_ctx.get("injury_flags") or []

@@ -2534,8 +2534,9 @@ def boxrec_ratings():
 
 
 def nflverse_depth_qb(season=2026):
-    """nflverse depth_charts CSV: team -> first-listed QB (depth 1) name. Returns
-    {team_abbr: qb_name}. 24h cache. {} on failure. Used to key espn_qbr per game."""
+    """nflverse depth_charts CSV: team -> first-listed QB (depth 1) name and backup (depth 2).
+    Returns {team_abbr: {'starter': qb_name, 'backup': qb_name}}. 24h cache. {} on failure.
+    Used to key espn_qbr per game."""
     def _fn():
         import csv as _csv, io as _io
         req = urllib.request.Request(f"https://github.com/nflverse/nflverse-data/releases/download/depth_charts/depth_charts_{season}.csv",
@@ -2544,10 +2545,18 @@ def nflverse_depth_qb(season=2026):
             rows = list(_csv.DictReader(_io.StringIO(r.read().decode())))
         out = {}
         for r in rows:
-            if str(r.get("position", "")).upper() == "QB" and int(r.get("depth", 9) or 9) == 1:
+            if str(r.get("position", "")).upper() == "QB":
                 team = r.get("team") or r.get("club_code") or ""
-                if team and team not in out:
-                    out[team] = r.get("full_name") or r.get("player_name") or ""
+                if not team:
+                    continue
+                depth = int(r.get("depth", 9) or 9)
+                name = r.get("full_name") or r.get("player_name") or ""
+                if team not in out:
+                    out[team] = {'starter': '', 'backup': ''}
+                if depth == 1 and not out[team]['starter']:
+                    out[team]['starter'] = name
+                elif depth == 2 and not out[team]['backup']:
+                    out[team]['backup'] = name
         return out
     return _cached_json(f"nfl_depth_qb:{season}", 86400, _fn)
 
