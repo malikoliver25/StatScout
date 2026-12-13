@@ -952,7 +952,7 @@ def _pos_defense(sport, n=10):
         import sys as _sys; print(f"WARN swallowed at main.py:_pos_defense: {type(e).__name__}", file=_sys.stderr)
     return out
 
-def run(cfg, notify=True):
+def run(cfg, notify=True, agent_pipeline=False):
     print("RUN start", flush=True)  # liveness marker — local runs were silently blocking pre-fetch
     import time as _t
     _DEADLINE = _t.monotonic() + cfg.get("max_run_seconds", 20 * 60)  # ponytail: wall-clock bound so a slow ESPN/Odds day can't wedge the job past the slot window; loops check _t.monotonic() > _DEADLINE and degrade to cache/free sources
@@ -962,6 +962,18 @@ def run(cfg, notify=True):
     _os2.environ["STATSCOUT_FETCH_DEADLINE"] = str(_DEADLINE)
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
+    
+    # Phase 1: Initialize agent pipeline if enabled
+    agent_pipeline_instance = None
+    if agent_pipeline:
+        try:
+            from statscout.agents.pipeline import init_agent_pipeline
+            agent_pipeline_instance = asyncio.run(init_agent_pipeline())
+            print("[AgentPipeline] Sidecar initialized")
+        except Exception as e:
+            print(f"[AgentPipeline] Failed to initialize: {e}")
+            agent_pipeline = False  # Disable sidecar on init failure
+    
     backfill = cfg.get("backfill_results", True)
     cands = []
     failures = []
@@ -4279,6 +4291,41 @@ def run(cfg, notify=True):
             failures.append("Telegram warnings push failed (see telegram: log line above for HTTP status/body)")
     if notify and quota_out:
         telegram.push("StatScout: Odds API quota exhausted", f"As of {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}: all {len(odds_api._KEYS)} keys at x-requests-remaining=0 (pool remaining={remaining}) — no picks this run (no fallback lines by design). Resets 1st of the month; add another ODDS_API_KEYS entry for headroom.", priority=5, tags="warning")
+    
+    # Phase 1 Sidecar: Run agent pipeline and compare
+    agent_result = None
+    if agent_pipeline and agent_pipeline_instance:
+        try:
+            print("[AgentPipeline] Running agent pipeline sidecar...")
+            # Build context for agent pipeline
+            agent_context = {
+                "slate": slate if 'slate' in locals() else [],
+                "injuries": last_ctx.get("injury_flags", []) if 'last_ctx' in locals() else [],
+                "weather": last_ctx.get("weather", {}) if 'last_ctx' in locals() else {},
+            }
+            agent_result = asyncio.run(run_agent_pipeline(db, cfg, budget, agent_context))
+            
+            # Log agent picks to shadow table
+            for pick in agent_result.picks:
+                asyncio.run(agent_pipeline_instance.log_pick_to_shadow(db, pick, "agent"))
+            for prop in agent_result.props:
+                asyncio.run(agent_pipeline_instance.log_pick_to_shadow(db, prop, "agent_prop"))
+            for parlay in agent_result.parlays:
+                asyncio.run(agent_pipeline_instance.log_pick_to_shadow(db, parlay, "agent_parlay"))
+            
+            # Compare with production
+            if agent_result.success:
+                comparison = asyncio.run(agent_pipeline_instance.compare_with_production(
+                    db, agent_result, final, dfs, parlays
+                ))
+                agent_pipeline_instance.print_comparison(comparison)
+            else:
+                print(f"[AgentPipeline] Sidecar failed: {agent_result.errors}")
+        except Exception as e:
+            print(f"[AgentPipeline] Sidecar error: {e}")
+            import traceback
+            traceback.print_exc()
+    
     if notify:
         # Phase 3: drain unsent line-move / disagreement alerts to Telegram before the digest
         try:
@@ -4395,9 +4442,19 @@ def run(cfg, notify=True):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)  # None -> load_config anchors to the repo-root config.yaml
+    ap.add_argument("--agent-pipeline", action="store_true", 
+                    help="Run agent pipeline in sidecar mode (Phase 1)")
+    ap.add_argument("--agent-pipeline-only", action="store_true",
+                    help="Run ONLY agent pipeline (no production pipeline)")
     args = ap.parse_args()
     cfg = load_config(args.config)
-    run(cfg)
+    
+    if args.agent_pipeline_only:
+        # Run only the agent pipeline
+        asyncio.run(run_agent_pipeline_only(cfg))
+    else:
+        # Normal production run (with optional agent sidecar)
+        run(cfg, agent_pipeline=args.agent_pipeline)
 
 
 

@@ -391,6 +391,53 @@ def migrate(db):
     # (idempotent guards above already handle most, but explicit migration ensures order)
     # If you add a new table with a `paper` column, add it to the list above.
     pass
+    
+    # Phase 1: Agent pipeline shadow tables
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS agent_picks_shadow (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            sport TEXT NOT NULL,
+            market TEXT NOT NULL,
+            side TEXT NOT NULL,
+            line REAL,
+            price INTEGER,
+            edge REAL,
+            model_prob REAL,
+            confidence REAL,
+            bet_type TEXT,
+            kelly_units REAL,
+            units REAL,
+            source TEXT,
+            metadata TEXT,
+            ts REAL NOT NULL
+        );
+        
+        CREATE INDEX IF NOT EXISTS idx_agent_picks_shadow_run ON agent_picks_shadow(run_id);
+        CREATE INDEX IF NOT EXISTS idx_agent_picks_shadow_event ON agent_picks_shadow(event_id, market, side);
+        
+        CREATE TABLE IF NOT EXISTS pipeline_comparison (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            ts REAL NOT NULL,
+            picks_agent INTEGER,
+            picks_prod INTEGER,
+            picks_match INTEGER,
+            picks_overlap_pct REAL,
+            props_agent INTEGER,
+            props_prod INTEGER,
+            props_match INTEGER,
+            props_overlap_pct REAL,
+            parlays_agent INTEGER,
+            parlays_prod INTEGER,
+            parlays_match INTEGER,
+            parlays_overlap_pct REAL
+        );
+        
+        CREATE INDEX IF NOT EXISTS idx_pipeline_comparison_run ON pipeline_comparison(run_id);
+    """)
+    db.commit()
 
 
 
