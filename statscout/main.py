@@ -3213,6 +3213,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # 2026-12-11: dynamic EV threshold based on probability uncertainty (mlb-kalshi-bot style)
     # threshold = clamp(0.005 + 1.5 * prob_std, 0.005, 0.08)
     # prob_std estimated from model_prob dispersion across books
+    _dynamic_edge = cfg.get("dynamic_edge", False)
     if _dynamic_edge:
         # 2026-12-11: per-league volatility adjustment (steam-bot style)
         # Compute base dynamic threshold
