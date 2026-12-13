@@ -737,3 +737,52 @@ def ensure_game_results_schema(db) -> None:
         db.commit()
     except Exception:
         pass
+
+
+def log_pick(db, pick_data: dict) -> None:
+    """Log a pick to the database."""
+    import datetime
+    db.execute(
+        """INSERT INTO picks (
+            ts, event_id, event_label, side_role, market, outcome,
+            book, entry_price, entry_point, commence_time, live,
+            model_prob, win_prob, implied_prob, fallback_no_edge, edge,
+            ev_per_unit, venues, confidence, kelly_frac, stake, units,
+            pinnacle_close_price, pinnacle_close_ts, clv_delta, result,
+            clv_excluded, model_version, sport, category_scores, paper
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            pick_data.get("ts", datetime.datetime.now(datetime.timezone.utc).isoformat()),
+            pick_data.get("event_id"),
+            pick_data.get("event_label", ""),
+            pick_data.get("side_role", pick_data.get("side", "")),
+            pick_data.get("market", "h2h"),
+            pick_data.get("outcome", pick_data.get("side", "")),
+            pick_data.get("book", ""),
+            pick_data.get("entry_price"),
+            pick_data.get("entry_point"),
+            pick_data.get("commence_time", ""),
+            pick_data.get("live", 0),
+            pick_data.get("model_prob"),
+            pick_data.get("win_prob"),
+            pick_data.get("implied_prob"),
+            pick_data.get("fallback_no_edge", 0),
+            pick_data.get("edge"),
+            pick_data.get("ev"),
+            str(pick_data.get("venues", {})),
+            pick_data.get("confidence", ""),
+            pick_data.get("kelly_frac", 0),
+            pick_data.get("stake", 0),
+            pick_data.get("units", 0),
+            pick_data.get("pinnacle_close_price"),
+            pick_data.get("pinnacle_close_ts"),
+            pick_data.get("clv_delta"),
+            pick_data.get("result"),
+            pick_data.get("clv_excluded", 0),
+            pick_data.get("model_version", "1.0"),
+            pick_data.get("sport", ""),
+            pick_data.get("category_scores", "{}"),
+            pick_data.get("paper", 0),
+        )
+    )
+    db.commit()
