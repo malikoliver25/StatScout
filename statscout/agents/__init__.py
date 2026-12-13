@@ -99,6 +99,38 @@ from statscout.feature_store import (
     Transformation,
     LineageTracker,
 )
+# Model Registry & Serving
+from statscout.model_registry import (
+    ModelRegistry,
+    ModelMetadata,
+    ModelVersion,
+    ModelServer,
+    ModelEndpoint,
+    ServingConfig,
+    DeploymentManager,
+    DeploymentStrategy,
+    DeploymentConfig,
+    ABTestManager,
+    ModelMonitor,
+    DriftDetector,
+    PerformanceTracker,
+    ModelStorage,
+    ArtifactStore,
+)
+# Tier 0: Foundation - Observability
+from statscout.observability import (
+    MetricCollector, Metric, Counter, Gauge, Histogram, Summary,
+    MetricExporter, PrometheusExporter, PrometheusPullExporter,
+    MetricType, MetricLabel, MetricSample,
+    get_metric_collector, create_counter, create_gauge,
+    create_histogram, create_summary, increment_counter,
+    set_gauge, observe_histogram, observe_summary,
+    Tracer, Span, TraceExporter, ConsoleExporter,
+    get_tracer, init_tracing, trace,
+    SLO, SLI,
+    StructuredLogger, LogContext, get_logger, setup_logging,
+    AlertRule, AlertManager,
+)
 
 __all__ = [
     "BaseAgent",
