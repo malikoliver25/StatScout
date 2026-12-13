@@ -3419,7 +3419,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         except Exception:
             pass
         for _r in _recent:
-            _cb.update(_r["result"], _r["units"] or 0, _r.get("clv_delta"), _brier)
+            _cb.update(_r[0], _r[1] or 0, _r[2], _brier)
         if _cb.is_paused():
             print(f"CIRCUIT BREAKER PAUSED: {_cb.pause_reason}")
             final = []
