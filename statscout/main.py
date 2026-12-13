@@ -1294,6 +1294,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 standings_map[s] = f.result()
             except Exception:
                 standings_map[s] = {}
+    _slate_us_before = dbmod.daily_credits_us(db)
     for sport in todays:
         if _t.monotonic() > _DEADLINE:
             failures.append("deadline hit: remaining slate leagues skipped (cache/free sources only)")
