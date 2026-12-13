@@ -341,7 +341,7 @@ def _live_stats(sport, espn_event_ids):
 def _build_sides(ev, cfg):
     """Build ev['sides'] from bookmakers — shared by the pregame events loop and the live (in-play)
     list, so live team picks AND live player props both reach score_slate. player_* markets are
-    admitted only on events flagged ev['live'].""" 
+    admitted only on events flagged ev['live']."""
     ev.setdefault("sides", [])
     from statscout.engine.pregame_baseline import get_pregame_baseline_store
     _pregame_store = get_pregame_baseline_store()
@@ -358,39 +358,64 @@ def _build_sides(ev, cfg):
             _corner_keys = ("totals_corners", "corners_totals", "team_totals_corners", "alternate_totals_corners", "bookings", "totals_cards", "cards_totals")
             if m["key"] not in ("h2h", "spreads", "totals", "team_totals") and m["key"] not in _extra and m["key"] not in _corner_keys and not (is_prop and ev.get("live")):
                 continue  # v1 scope: ML/spread/total/team-total + config extra_markets + 2026-12-05 corners/cards keys + in-play player props only
-            if m["key"] == "spreads":
-                for _o in m.get("outcomes", []):
-                    if ev.get("home_team") and _o.get("name") == ev.get("home_team") and _o.get("point") is not None:
-                        ev.setdefault("game", {})["game_spread"] = _o["point"]  # negative = home fav
-                        _pregame_store.set_spread(ev.get("id"), _o["point"])
-            elif m["key"] == "totals":
-                for _o in m.get("outcomes", []):
-                    if "over" in str(_o.get("name", "")).lower() and _o.get("point") is not None:
-                        ev.setdefault("game", {})["game_total"] = _o["point"]
-                        _pregame_store.set_total(ev.get("id"), _o["point"])
-                name = _o["name"]
+            
+            outcomes = m.get("outcomes", [])
+            for _o in outcomes:
+                name = _o.get("name")
+                price = _o.get("price")
+                point = _o.get("point")
+                description = _o.get("description")
+                
+                # Pre-game baseline tracking
+                if m["key"] == "spreads":
+                    if ev.get("home_team") and _o.get("name") == ev.get("home_team") and point is not None:
+                        ev.setdefault("game", {})["game_spread"] = point  # negative = home fav
+                        _pregame_store.set_spread(ev.get("id"), point)
+                elif m["key"] == "totals":
+                    if "over" in str(_o.get("name", "")).lower() and point is not None:
+                        ev.setdefault("game", {})["game_total"] = point
+                        _pregame_store.set_total(ev.get("id"), point)
+                
+                # Determine role based on market type
                 if "spreads" in m["key"]:
-                    # spread-family keys (spreads, spreads_q1, alternate spreads): outcome name IS the team
-                    role = "home" if ev.get("home_team") and name == ev.get("home_team") else ("away" if ev.get("away_team") and name == ev.get("away_team") else name)
+                    role = "home" if ev.get("home_team") and _o.get("name") == ev.get("home_team") else ("away" if ev.get("away_team") and _o.get("name") == ev.get("away_team") else _o.get("name", ""))
                 elif m["key"] in ("totals", "team_totals") or "totals" in m["key"]:
-                    # total-family keys (totals, totals_q1, team_totals): outcomes are Over/Under (team_totals prefixes the team)
-                    base = name.lower().replace((ev.get("home_team") or "").lower(), "").replace((ev.get("away_team") or "").lower(), "").strip()
-                    role = "over" if "over" in base else ("under" if "under" in base else (base or name))
-                elif is_prop:
-                    role = name  # Over/Under
+                    base = _o.get("name", "").lower().replace((ev.get("home_team") or "").lower(), "").replace((ev.get("away_team") or "").lower(), "").strip()
+                    role = "over" if "over" in base else ("under" if "under" in base else (base or _o.get("name", "")))
+                elif m["key"].startswith("player_"):
+                    role = _o.get("name", "")  # Over/Under for props
                 else:
-                    role = "home" if ev.get("home_team") and name == ev.get("home_team") else ("away" if ev.get("away_team") and name == ev.get("away_team") else name)
+                    role = "home" if ev.get("home_team") and _o.get("name") == ev.get("home_team") else ("away" if ev.get("away_team") and _o.get("name") == ev.get("away_team") else _o.get("name", ""))
+                
+                # Build side dict
                 side = {
-                    "name": (f"{out.get('description', '')} {name}".strip() if m["key"] == "team_totals" else name),  # team_totals: description carries the team
-                    "price": out["price"],
-                    "market": m["key"], "point": out.get("point"), "side_role": role,
-                    "side_team": out.get("description") if m["key"] == "team_totals" else None,
+                    "name": _o.get("name", ""),
+                    "price": price,
+                    "market": m["key"],
+                    "point": point,
+                    "side_role": role,
                 }
-                if is_prop:
-                    side["prop_player"] = out.get("description") or ev.get("game", {}).get("teams", "")
+                
+                # Handle team_totals
+                if m["key"] == "team_totals":
+                    side["name"] = f"{description or ''} {name}".strip()
+                    side["side_team"] = description
+                else:
+                    side["side_team"] = None
+                
+                # Handle player props
+                if m["key"].startswith("player_"):
+                    side["prop_player"] = description or ev.get("game", {}).get("teams", "")
                     side["prop_side"] = name
                     side["side_team"] = side["prop_player"]
-                ev["sides"].append(side)
+                
+                # Add side_role and prop_side for props
+                side["side_role"] = name if m["key"].startswith("player_") else None
+                if m["key"].startswith("player_"):
+                    side["prop_side"] = name
+                    side["side_team"] = side.get("prop_player")
+                
+                ev.setdefault("sides", []).append(side)
 
 
 def _rest_days(sport, days_back=4):
