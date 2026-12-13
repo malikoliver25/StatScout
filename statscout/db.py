@@ -786,3 +786,6 @@ def log_pick(db, pick_data: dict) -> None:
         )
     )
     db.commit()
+
+MODEL_VERSION = "1.0"
+MODEL_VERSION = "1.0"
