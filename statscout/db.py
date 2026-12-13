@@ -643,3 +643,17 @@ def log_snapshot(db, event_id: str, sport: str, book: str, market: str, outcome:
         (event_id, sport, book, market, outcome, price, point, last_update, commence_time, ts)
     )
     db.commit()
+
+
+def latest_snapshot(db, event_id: str, market: str, outcome: str) -> dict | None:
+    """Get the latest odds snapshot for a specific event/market/outcome."""
+    row = db.execute(
+        """SELECT book, price, point, last_update, commence_time, ts
+           FROM odds_snapshots
+           WHERE event_id = ? AND market = ? AND outcome = ?
+           ORDER BY ts DESC LIMIT 1""",
+        (event_id, market, outcome)
+    ).fetchone()
+    if row:
+        return dict(row)
+    return None
