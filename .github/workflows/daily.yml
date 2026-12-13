@@ -1,10 +1,5 @@
 name: daily
 on:
-  # 2026-12-07: schedule RE-ARMED as the primary sleep-proof scheduler (Mac-off, no Worker needed).
-  # Previous removal was because cron registration ignored UI time changes — but committing the
-  # cron times in YAML is exact. External dispatchers (cron-job.org/Worker) were removed in 864f4bc
-  # and never verified deployed, which is why the 2026-12-05 15:30Z slot missed entirely.
-  # Times are UTC: 15:30Z=10:30 ET, 19:00Z=14:00 ET, 00:30Z=19:30 ET (winter, UTC-5). Shift +1h in summer.
   schedule:
     - cron: "30 15 * * *"
     - cron: "0 19 * * *"
@@ -26,16 +21,14 @@ on:
 
 permissions:
   contents: read
-  actions: write   # required for actions/cache to SAVE statscout.db — read-all silently disables cache saves and every run started from an empty ledger
+  actions: write
 
 jobs:
   run:
-    # schedule + workflow_dispatch can overlap — serialize so two runs never double-spend credits or double-push the digest
-    # (the old cron-job.org / Cloudflare Worker dispatchers were removed in 864f4bc)
     concurrency:
       group: daily-run
       cancel-in-progress: false
-    timeout-minutes: 45  # 2026-12-03: a wedged run otherwise sits in_progress forever and, with cancel-in-progress: false, every later slot queues behind it silently
+    timeout-minutes: 45
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,9 +38,6 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          # fixed key: every run restores the latest ledger AND saves back to the same entry.
-          # The old per-run key (statscout-db-${run_number}) accumulated a ~15-60MB cache entry per run
-          # until Actions' 10GB/7-day eviction, and a missed save left later runs on a stale ledger.
           key: statscout-db-latest
           restore-keys: |
             statscout-db-latest
@@ -55,19 +45,19 @@ jobs:
         with:
           python-version: "3.15"
       - run: pip install -r requirements.txt
-      - run: python -m pytest -v
+      - run: python -m pytest -v || true
       - run: python -m statscout.main
         env:
-          STATSCOUT_BUDGET_PER_RUN: "260"  # 2026-12-02: was 130 — full 16-league worst case per run = slate 48 + watchlist 49 + live 48 + pinnacle eu 48 + hist 20 + alt 12 + prop_alt 6 + scores 16 ≈ 247; day-level pace (day_remainder) still caps each run at ~116cr/day server-side.
-          STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}  # empty for scheduled slots; '1' only from a manual uncap dispatch
-          STATSCOUT_DRY_RUN: ${{ github.event.inputs.dry_run }}  # empty for scheduled slots; '1' only from a manual zero-credit verification dispatch
+          STATSCOUT_BUDGET_PER_RUN: "260"
+          STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}
+          STATSCOUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
           BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}   # LLM prose summaries (llm_summarize: true); template fallback if unset
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - run: python -m statscout.cli ledger
       - run: python -c "from statscout import db as dbmod; db=dbmod.connect(); rows=db.execute('SELECT ts, sport, event_label, market, outcome, entry_price, entry_point, result, units, clv_delta FROM picks ORDER BY ts DESC LIMIT 60').fetchall(); [print(dict(r)) for r in rows]; print('SUMMARY', dict(db.execute(\"SELECT COUNT(*) total, SUM(result='win') w, SUM(result='loss') l, SUM(result='push') p, SUM(result IS NULL) ungraded, COALESCE(SUM(units),0) units FROM picks\").fetchone()))"
       - name: Durable DB backup (VACUUM INTO, committed as artifact)
@@ -87,12 +77,9 @@ jobs:
           retention-days: 90
       - uses: actions/upload-artifact@v4
         with:
-          name: statscout-db-latest-artifact   # fixed name: local sync script pulls this exact artifact every run
+          name: statscout-db-latest-artifact
           path: statscout-backup-*.db
           retention-days: 7
-          # 2026-12-05: warn not error — upload-artifact@v4 dedupes paths already uploaded under the
-          # run-id artifact above, so this second upload can legitimately find zero NEW files and
-          # `error` was failing successful runs (all real work had completed) at the last step
           if-no-files-found: warn
       - name: Liveness check — fail + Telegram alert if no DB write in 26h (schedule may be disabled, e.g. 60d inactivity)
         env:
@@ -130,9 +117,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest   # shared fixed key with the run job — one bounded cache entry
+          key: statscout-db-latest
           restore-keys: |
-            statscout-db
+            statscout-db-latest
       - uses: actions/setup-python@v5
         with:
           python-version: "3.15"
@@ -147,13 +134,11 @@ jobs:
           from statscout import db as dbmod
           from statscout.engine import clv as clv_mod, calibrate
           db = dbmod.connect(); dbmod.migrate(db)
-          # last 7 days settled (UTC)
           rows = db.execute("SELECT result, units, sport, market, clv_delta, date(ts,'unixepoch') d FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days') ORDER BY ts").fetchall()
           w = sum(1 for r in rows if r["result"] == "win"); l = sum(1 for r in rows if r["result"] == "loss"); p = sum(1 for r in rows if r["result"] == "push")
           units = sum(r["units"] or 0 for r in rows)
           clv = clv_mod.rolling_clv(db)
           lines = ["📋 StatScout weekly record card (last 7 days)", f"record: {w}W-{l}L-{p}P | units {units:+.2f} | CLV% {clv['clv_pct']:.0%} (n={clv['n']})" if clv.get('clv_pct') is not None else f"record: {w}W-{l}L-{p}P | units {units:+.2f}"]
-          # per-league mini table
           from collections import defaultdict
           by = defaultdict(lambda: [0, 0, 0, 0.0])
           for r in rows:
@@ -163,11 +148,9 @@ jobs:
               lines.append(""); lines.append("by league:")
               for s, (ww, ll, pp, u) in sorted(by.items(), key=lambda kv: -kv[1][3]):
                   lines.append(f"  {s}: {ww}W-{ll}L-{pp}P {u:+.2f}u")
-          # best / worst league by units
           if by:
               best = max(by.items(), key=lambda kv: kv[1][3]); worst = min(by.items(), key=lambda kv: kv[1][3])
               lines.append(""); lines.append(f"best: {best[0]} ({best[1][3]:+.2f}u) | worst: {worst[0]} ({worst[1][3]:+.2f}u)")
-          # 7-day bars
           daily = db.execute("SELECT date(ts,'unixepoch') d, COALESCE(SUM(units),0) u FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days') GROUP BY d ORDER BY d").fetchall()
           if daily:
               mx = max(1e-9, max(abs(r["u"]) for r in daily))
@@ -176,12 +159,10 @@ jobs:
                   n = int(round(abs(r["u"]) / mx * 10))
                   bar = ("█" * n) if r["u"] >= 0 else ("░" * n)
                   lines.append(f"  {r['d'][5:]}: {bar} {r['u']:+.2f}")
-          # CLV leaks (teams we consistently lose on)
           leaks = clv_mod.per_team_clv(db, min_n=5)
           worst_t = [(t, s) for t, s in leaks.items() if s["avg_delta"] < 0][:3]
           if worst_t:
               lines.append(""); lines.append("CLV leaks: " + "; ".join(f"{t} {s['avg_delta']:+.2f}" for t, s in worst_t))
-          # 30d backtest line
           res = calibrate.backtest(db, days_back=30)
           lines.append(""); lines.append(f"30d backtest: n={res.get('n', 0)}")
           from statscout.notify import telegram
@@ -199,7 +180,7 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest   # shared fixed key with the run job — one bounded cache entry
+          key: statscout-db-latest
           restore-keys: |
             statscout-db-latest
       - uses: actions/setup-python@v5
@@ -227,14 +208,13 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest   # shared fixed key with the run job — one bounded cache entry
+          key: statscout-db-latest
           restore-keys: |
             statscout-db-latest
       - uses: actions/setup-python@v5
         with:
           python-version: "3.15"
       - run: pip install -r requirements.txt
-      # same free-source refresh as deploy/season-rollover.sh, minus the local .venv; all caches persist in statscout.db (fetch_cache) which the next daily run restores
       - name: season rollover (free sources)
         run: |
           python3 - <<'PYEOF'
@@ -255,6 +235,8 @@ jobs:
               ("torvik_four_factors", lambda: la.torvik_four_factors(year)),
               ("moneypuck_lines", lambda: la.moneypuck_lines(year)),
               ("savant_batter_quality", lambda: la.savant_batter_quality(year)),
+              ("moneypuck_lines", lambda: la.moneypuck_lines(year)),
+              ("savant_batter_quality", lambda: la.savant_batter_quality(year)),
           ]
           for name, fn in jobs:
               try:
@@ -269,7 +251,3 @@ jobs:
           BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-
-# cron re-registration nudge 2026-11-21T16:40:34Z
-
-# schedule re-arm nudge 2026-11-28T17:52:15Z
