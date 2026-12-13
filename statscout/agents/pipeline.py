@@ -110,6 +110,8 @@ class AgentPipeline:
                 "failover_ha",
                 "disaster_recovery",
                 "multi_portfolio",
+                "gate_agent",
+                "performance_dashboard",
             ],
             'agent_configs': self.config.get("agent_configs", {}),
             'shutdown_timeout': 30.0,
@@ -121,6 +123,13 @@ class AgentPipeline:
         
         self.event_bus = self.orchestrator.event_bus
         self.registry = self.orchestrator.registry
+        
+        # Set DB on dashboard agent
+        dashboard_agent = self.orchestrator.agents.get("performance_dashboard")
+        if dashboard_agent:
+            import statscout.db as dbmod
+            db = dbmod.connect()
+            dashboard_agent.set_db(db)
         
         # Set up result collection
         self.event_bus.subscribe("pipeline.result", self._on_pipeline_result)

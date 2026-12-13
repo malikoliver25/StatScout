@@ -46,6 +46,7 @@ class OrchestratorConfig:
         "ml_pipeline",
         "explainability",
         "gate_agent",  # Tier 2.5: Gates & Filters (replaces inline main.py logic)
+        "performance_dashboard",  # Phase 2/4: Comparison dashboard
     ])
     
     # Agent-specific configs
@@ -182,6 +183,8 @@ class AgentOrchestrator:
             "performance_attribution": self._create_performance_attribution,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "gate_agent": self._create_gate_agent,
+            # Tier 2.5: Gates & Filters (replaces inline main.py logic)
+            "performance_dashboard": self._create_dashboard_agent,
             # Tier 3: Advanced Alpha Sources
             "news_sentiment": self._create_news_sentiment,
             "weather_models": self._create_weather_models,
@@ -446,6 +449,15 @@ class AgentOrchestrator:
             config=self.config.agent_configs.get("gate_agent", {})
         )
         return await create_gate_agent(config, self.event_bus)
+    
+    async def _create_dashboard_agent(self):
+        from .dashboard_agent import create_dashboard_agent
+        config = AgentConfig(
+            name="PerformanceDashboard",
+            interval_seconds=300,  # Periodic comparison
+            config=self.config.agent_configs.get("performance_dashboard", {})
+        )
+        return await create_dashboard_agent(config, self.event_bus)
     
     # Tier 1: Execution & P&L
     async def _create_broker_adapter(self):
