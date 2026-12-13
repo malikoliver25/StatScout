@@ -368,7 +368,7 @@ def _build_sides(ev, cfg):
                     if "over" in str(_o.get("name", "")).lower() and _o.get("point") is not None:
                         ev.setdefault("game", {})["game_total"] = _o["point"]
                         _pregame_store.set_total(ev.get("id"), _o["point"])
-                name = out["name"]
+                name = _o["name"]
                 if "spreads" in m["key"]:
                     # spread-family keys (spreads, spreads_q1, alternate spreads): outcome name IS the team
                     role = "home" if ev.get("home_team") and name == ev.get("home_team") else ("away" if ev.get("away_team") and name == ev.get("away_team") else name)
