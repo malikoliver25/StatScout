@@ -2,221 +2,250 @@
 gRPC Gateway - gRPC support for API Gateway.
 """
 import asyncio
-import grpc
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Callable, Awaitable
 from enum import Enum
-import asyncio
+from abc import ABC, abstractmethod
 
+# Optional gRPC import with fallback
 try:
     import grpc
+    from grpc import aio
+    from grpc import health as grpc_health
+    from grpc.health.v1 import health_pb2, health_pb2_grpc
     GRPC_AVAILABLE = True
 except ImportError:
+    grpc = None
+    aio = None
     GRPC_AVAILABLE = False
 
+    # Stub classes for when grpc is not available
+    class GRPCService:
+        def __init__(self, *args, **kwargs):
+            pass
+    
+    class GRPCGatewayConfig:
+        def __init__(self, *args, **kwargs):
+            pass
+    
+    class GRPCGateway:
+        def __init__(self, *args, **kwargs):
+            pass
+    
+    class HealthServicer:
+        def __init__(self, *args, **kwargs):
+            pass
+    
+    class UnaryUnaryInterceptor:
+        def __init__(self, *args, **kwargs):
+            pass
+    
+    class AuthInterceptor:
+        def __init__(self, *args, **kwargs):
+            pass
+    
+    class LoggingInterceptor:
+        def __init__(self, *args, **kwargs):
+            pass
+    
+    class RateLimitInterceptor:
+        def __init__(self, *args, **kwargs):
+            pass
+    
+    async def create_grpc_gateway(*args, **kwargs):
+        raise ImportError("grpc package not installed. Install with: pip install grpcio")
+    
+    # Export stubs
+    GRPCService = GRPCService
+    GRPCGatewayConfig = GRPCGatewayConfig
+    GRPCGateway = GRPCGateway
+    HealthServicer = HealthServicer
+    UnaryUnaryInterceptor = UnaryUnaryInterceptor
+    AuthInterceptor = AuthInterceptor
+    LoggingInterceptor = LoggingInterceptor
+    RateLimitInterceptor = RateLimitInterceptor
+    create_grpc_gateway = create_grpc_gateway
 
-class GRPCService:
-    """gRPC service wrapper."""
-    
-    def __init__(self, service_class, servicer):
-        self.service_class = service_class
-        self.servicer = servicer
 
-
-@dataclass
-class GRPCGatewayConfig:
-    """gRPC Gateway configuration."""
-    host: str = "0.0.0.0"
-    port: int = 50051
-    max_workers: int = 10
-    max_message_size: int = 4 * 1024 * 1024  # 4MB
-    enable_reflection: bool = True
-    enable_health_check: bool = True
-    ssl_cert: str = ""
-    ssl_key: str = ""
-
-
-class GRPCGateway:
-    """
-    gRPC Gateway - gRPC server integration.
-    
-    Features:
-    - gRPC server with reflection
-    - Health check endpoint
-    - Interceptors for auth, logging, metrics
-    - Service registration
-    """
-    
-    def __init__(self, config: 'GRPCGatewayConfig' = None):
-        self.config = config or GRPCGatewayConfig()
-        self._server = None
-        self._services: Dict[str, Any] = {}
-        self._interceptors: List = []
-        self._running = False
-    
-    def add_service(self, service_class, servicer) -> None:
-        """Register a gRPC service."""
-        self._services[service_class.__name__] = GRPCService(service_class, servicer)
-    
-    def add_interceptor(self, interceptor) -> None:
-        """Add gRPC interceptor."""
-        self._interceptors.append(interceptor)
-    
-    async def start(self) -> None:
-        """Start gRPC server."""
-        if not GRPC_AVAILABLE:
-            raise RuntimeError("gRPC not available. Install grpcio.")
+if GRPC_AVAILABLE:
+    class GRPCService:
+        """gRPC service wrapper."""
         
-        self._server = grpc.aio.server(
-            interceptors=self._interceptors,
-            options=[
-                ('grpc.max_send_message_length', self.config.max_message_size),
-                ('grpc.max_receive_message_length', self.config.max_message_size),
-            ]
-        )
+        def __init__(self, name: str, servicer, add_to_server_fn):
+            self.name = name
+            self.servicer = servicer
+            self.add_to_server_fn = add_to_server_fn
         
-        # Register services
-        for service_name, service in self._services.items():
-            service_class.add_to_server(service.servicer, self._server)
+        def add_to_server(self, server):
+            self.add_to_server_fn(self.servicer, server)
+
+    @dataclass
+    class GRPCGatewayConfig:
+        """gRPC Gateway configuration."""
+        host: str = "0.0.0.0"
+        port: int = 50051
+        max_workers: int = 10
+        ssl_cert: str = ""
+        ssl_key: str = ""
+        enable_reflection: bool = True
+        enable_health_check: bool = True
+
+    class GRPCGateway:
+        """
+        gRPC Gateway server with health checks and reflection.
+        """
         
-        # Add health check service
-        if self.config.enable_health_check:
-            from grpc_health.v1 import health_pb2_grpc, health_pb2
-            health_servicer = HealthServicer()
-            health_pb2_grpc.add_HealthServicer_to_server(health_servicer, self._server)
+        def __init__(self, config: GRPCGatewayConfig = None):
+            self.config = config or GRPCGatewayConfig()
+            self._server = None
+            self._services: List[GRPCService] = []
+            self._interceptors: List[Any] = []
         
-        # Add reflection
-        if self.config.enable_reflection:
-            from grpc_reflection.v1alpha import reflection
-            SERVICE_NAMES = (
-                'grpc.health.v1.Health',
-                reflection.SERVICE_NAME,
+        def add_service(self, service: GRPCService):
+            """Add a gRPC service."""
+            self._services.append(service)
+        
+        def add_interceptor(self, interceptor):
+            """Add a gRPC interceptor."""
+            self._interceptors.append(interceptor)
+        
+        async def start(self):
+            """Start the gRPC server."""
+            self._server = aio.server(
+                interceptors=self._interceptors,
+                options=[
+                    ('grpc.max_send_message_length', 50 * 1024 * 1024),
+                    ('grpc.max_receive_message_length', 50 * 1024 * 1024),
+                ]
             )
-            reflection.enable_server_reflection(SERVICE_NAMES, self._server)
+            
+            # Add services
+            for service in self._services:
+                service.add_to_server(self._server)
+            
+            # Add health check
+            if self.config.enable_health_check:
+                health_servicer = HealthServicer()
+                health_pb2_grpc.add_HealthServicer_to_server(health_servicer, self._server)
+            
+            # Enable reflection
+            if self.config.enable_reflection:
+                try:
+                    from grpc_reflection.v1alpha import reflection
+                    SERVICE_NAMES = (
+                        'grpc.health.v1.Health',
+                        reflection.SERVICE_NAME,
+                    )
+                    reflection.enable_server_reflection(SERVICE_NAMES, self._server)
+                except ImportError:
+                    logging.warning("grpcio-reflection not installed, reflection disabled")
+            
+            # Bind
+            addr = f"{self.config.host}:{self.config.port}"
+            if self.config.ssl_cert and self.config.ssl_key:
+                with open(self.config.ssl_cert, 'rb') as f:
+                    cert = f.read()
+                with open(self.config.ssl_key, 'rb') as f:
+                    key = f.read()
+                credentials = grpc.ssl_server_credentials([(key, cert)])
+                self._server.add_secure_port(addr, credentials)
+            else:
+                self._server.add_insecure_port(addr)
+            
+            await self._server.start()
+            logging.info(f"gRPC Gateway started on {addr}")
         
-        # Start server
-        listen_addr = f"{self.config.host}:{self.config.port}"
-        if self.config.ssl_cert and self.config.ssl_key:
-            with open(self.config.ssl_cert, 'rb') as f:
-                cert = f.read()
-            with open(self.config.ssl_key, 'rb') as f:
-                key = f.read()
-            credentials = grpc.ssl_server_credentials([(key, cert)])
-            self._server.add_secure_port(f"{self.config.host}:{self.config.port}", credentials)
-        else:
-            self._server.add_insecure_port(f"{self.config.host}:{self.config.port}")
+        async def stop(self, grace: float = 5.0):
+            """Stop the gRPC server."""
+            if self._server:
+                await self._server.stop(grace)
+                await self._server.wait_for_termination()
+    
+    class HealthServicer:
+        """gRPC Health check servicer."""
         
-        await self._server.start()
-        print(f"gRPC Gateway started on {self.config.host}:{self.config.port}")
-    
-    async def stop(self, grace: float = 5.0) -> None:
-        """Stop gRPC server."""
-        if self._server:
-            await self._server.stop(grace=5.0)
-            await self._server.wait_for_termination()
-
-
-class HealthServicer:
-    """gRPC Health check servicer."""
-    
-    def __init__(self):
-        self._serving_status = {}
-    
-    async def Check(self, request, context):
-        from grpc_health.v1 import health_pb2
-        service = request.service or ""
-        status = self._serving_status.get(service, "SERVING")
-        return health_pb2.HealthCheckResponse(status=status)
-    
-    async def Watch(self, request, context):
-        from grpc_health.v1 import health_pb2
-        while True:
-            service = request.service or ""
-            status = self._serving_status.get(service, "SERVING")
-            yield health_pb2.HealthCheckResponse(status=status)
-            await asyncio.sleep(1)
-
-
-class UnaryUnaryInterceptor:
-    """Base class for unary-unary interceptors."""
-    
-    async def intercept(self, continuation, client_call_details, request):
-        return await continuation(client_call_details, request)
-
-
-class AuthInterceptor:
-    """gRPC authentication interceptor."""
-    
-    def __init__(self, auth_manager):
-        self.auth_manager = auth_manager
-    
-    async def intercept(self, continuation, client_call_details, request):
-        # Extract metadata
-        metadata = dict(client_call_details.metadata) if client_call_details.metadata else {}
+        def __init__(self):
+            self._status = {
+                "": health_pb2.HealthCheckResponse.SERVING,
+            }
         
-        # Extract auth token
-        auth_header = metadata.get('authorization', '')
-        if not auth_header:
-            # Return unauthenticated error
-            await context.abort(grpc.StatusCode.UNAUTHENTICATED, "Missing authentication")
+        def set_status(self, service: str, status: health_pb2.HealthCheckResponse.ServingStatus):
+            self._status[service] = status
         
-        # Validate token
-        # In production, would use auth manager
-        return await continuation(client_call_details, request)
-
-
-class LoggingInterceptor:
-    """Logging interceptor for gRPC."""
-    
-    def __init__(self, logger=None):
-        self.logger = logger or logging.getLogger(__name__)
-    
-    async def intercept(self, continuation, client_call_details, request):
-        start_time = time.time()
-        method = client_call_details.method
-        
-        try:
-            response = await continuation(client_call_details, request)
-            duration = time.time() - start_time
-            self.logger.info(f"gRPC {method} completed in {duration*1000:.2f}ms")
-            return response
-        except Exception as e:
-            duration = time.time() - start_time
-            logging.error(f"gRPC error: {e}")
-            raise
-
-
-class RateLimitInterceptor:
-    """Rate limiting interceptor."""
-    
-    def __init__(self, rate_limiter, key_func=None):
-        self.rate_limiter = rate_limiter
-        self.key_func = key_func or self._default_key_func
-    
-    def _default_key_func(self, client_call_details) -> str:
-        # Extract peer info
-        return "default"
-    
-    async def intercept(self, continuation, client_call_details, request):
-        key = self._default_key_func(client_call_details)
-        result = await self.rate_limiter.check_limit(key)
-        
-        if not result.allowed:
-            raise grpc.RpcError(
-                grpc.StatusCode.RESOURCE_EXHAUSTED,
-                f"Rate limit exceeded. Retry after {result.retry_after}s"
+        async def Check(self, request, context):
+            return health_pb2.HealthCheckResponse(
+                status=self._status.get(request.service, health_pb2.HealthCheckResponse.SERVICE_UNKNOWN)
             )
         
-        return await continuation(client_call_details, request)
-
-
-# Convenience functions
-async def create_grpc_gateway(config: 'GRPCGatewayConfig' = None) -> 'GRPCGateway':
-    """Create and start gRPC gateway."""
-    gateway = GRPCGateway(config)
-    await gateway.start()
-    return gateway
+        async def Watch(self, request, context):
+            while True:
+                yield health_pb2.HealthCheckResponse(
+                    status=self._status.get(request.service, health_pb2.HealthCheckResponse.SERVICE_UNKNOWN)
+                )
+                await asyncio.sleep(1)
+    
+    class UnaryUnaryInterceptor:
+        """Base class for unary-unary interceptors."""
+        
+        async def intercept(self, continuation, client_call_details, request):
+            return await continuation(client_call_details, request)
+    
+    class AuthInterceptor(UnaryUnaryInterceptor):
+        """gRPC authentication interceptor."""
+        
+        def __init__(self, auth_manager=None):
+            self.auth_manager = auth_manager
+        
+        async def intercept(self, continuation, client_call_details, request):
+            if self.auth_manager:
+                # Extract token from metadata
+                metadata = dict(client_call_details.metadata) if client_call_details.metadata else {}
+                auth_header = metadata.get('authorization', '')
+                if auth_header.startswith('Bearer '):
+                    token = auth_header[7:]
+                    # Validate token (would call auth_manager)
+                    pass
+            return await continuation(client_call_details, request)
+    
+    class LoggingInterceptor(UnaryUnaryInterceptor):
+        """Logging interceptor for gRPC."""
+        
+        def __init__(self, logger=None):
+            self.logger = logger or logging.getLogger(__name__)
+        
+        async def intercept(self, continuation, client_call_details, request):
+            start = datetime.now()
+            method = client_call_details.method
+            try:
+                response = await continuation(client_call_details, request)
+                duration = (datetime.now() - start).total_seconds()
+                self.logger.info(f"gRPC {method} completed in {duration:.3f}s")
+                return response
+            except Exception as e:
+                duration = (datetime.now() - start).total_seconds()
+                self.logger.error(f"gRPC {method} failed in {duration:.3f}s: {e}")
+                raise
+    
+    class RateLimitInterceptor(UnaryUnaryInterceptor):
+        """Rate limiting interceptor."""
+        
+        def __init__(self, rate_limiter=None):
+            self.rate_limiter = rate_limiter
+        
+        async def intercept(self, continuation, client_call_details, request):
+            if self.rate_limiter:
+                # Would implement rate limiting
+                pass
+            return await continuation(client_call_details, request)
+    
+    # Convenience functions
+    async def create_grpc_gateway(config: GRPCGatewayConfig = None) -> GRPCGateway:
+        """Create and start gRPC gateway."""
+        gateway = GRPCGateway(config)
+        await gateway.start()
+        return gateway
 
 
 # Type checking

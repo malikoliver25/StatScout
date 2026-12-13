@@ -5,11 +5,11 @@ import asyncio
 import time
 import uuid
 import logging
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Callable, Awaitable, Union
 from enum import Enum
-from aiohttp import web
 
 from .auth import AuthManager
 from .ratelimit import RateLimiter

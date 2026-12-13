@@ -94,7 +94,7 @@ class SchemaValidator:
             else:
                 schema_obj = schema
             
-            validate(instance=schema_obj, instance=data, format_checker=format_checker)
+            validate(instance=data, schema=schema_obj, format_checker=format_checker)
             return True
         except ValidationError as e:
             raise ValidationError(str(e))
