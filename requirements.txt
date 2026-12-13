@@ -7,6 +7,7 @@ scipy==1.18.1
 shap==0.54.1
 pytest>=8.4
 pytest-asyncio>=1.5
+cryptography>=42.0
 # Optional dependencies (install as needed):
 # torch --index-url https://download.pytorch.org/whl/cpu  # No Python 3.15 wheel on PyPI; install from pytorch.org if needed
 # gymnasium==1.4.0  # Requires torch
@@ -17,6 +18,9 @@ pytest-asyncio>=1.5
 # asyncpg==0.32.0
 # psycopg2==2.9.13
 # great-expectations==0.18.22
+# feast==0.69.0
+# lancedb==0.42.1
+# sentence-transformers==6.3.0
 # feast==0.69.0
 # lancedb==0.42.1
 # sentence-transformers==6.3.0
@@ -42,4 +46,4 @@ pytest-asyncio>=1.5
 # prefect==3.2.0              # Pipeline orchestration (free tier)
 # dagster==1.7.0              # Open-source pipeline orchestration
 # pandera==0.19.0             # Schema validation on ingest
-# betfairlightweight==2.3.0   # Betfair API for automated execution (licensed)cryptography>=42.0
+# betfairlightweight==2.3.0   # Betfair API for automated execution (licensed)
