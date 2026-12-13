@@ -15,6 +15,7 @@ from .event_bus import EventBus, Event, get_event_bus, set_event_bus
 from .registry import AgentRegistry, get_registry, set_registry
 from .base import BaseAgent, AgentConfig, AgentState
 from .. import db as dbmod
+from .shadow import ShadowLedger, get_shadow_ledger
 
 
 class PipelinePhase(str, Enum):
@@ -145,6 +146,9 @@ class AgentPipeline:
         
         print(f"[AgentPipeline] Starting run {run_id}")
         
+        # Initialize shadow ledger for Phase 2
+        shadow_ledger = get_shadow_ledger(db)
+        
         # Create pipeline context
         pipeline_ctx = PipelineContext(
             run_id=run_id,
@@ -177,12 +181,30 @@ class AgentPipeline:
             execution_time = time.time() - start_time
             print(f"[AgentPipeline] Run {run_id} completed in {execution_time:.1f}s")
             
+            # Phase 2: Log all picks to shadow ledger (paper trading)
+            agent_picks = result.get("picks", [])
+            agent_props = result.get("props", [])
+            agent_parlays = result.get("parlays", [])
+            
+            all_agent_picks = agent_picks + agent_props + agent_parlays
+            for pick in all_agent_picks:
+                pick["run_id"] = run_id
+                pick["ts"] = time.time()
+                shadow_ledger.log_pick(pick)
+            
+            # Auto-grade any pending shadow picks from previous runs
+            shadow_ledger.auto_grade_from_results()
+            
+            # Persist performance snapshot
+            shadow_ledger.persist_performance_snapshot(days_back=7)
+            shadow_ledger.persist_performance_snapshot(days_back=30)
+            
             return PipelineResult(
                 run_id=run_id,
                 success=True,
-                picks=result.get("picks", []),
-                props=result.get("props", []),
-                parlays=result.get("parlays", []),
+                picks=agent_picks,
+                props=agent_props,
+                parlays=agent_parlays,
                 execution_time=execution_time,
                 errors=result.get("errors", []),
                 metrics=result.get("metrics", {}),
