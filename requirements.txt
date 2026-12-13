@@ -42,4 +42,4 @@ pytest-asyncio>=1.5
 # prefect==3.2.0              # Pipeline orchestration (free tier)
 # dagster==1.7.0              # Open-source pipeline orchestration
 # pandera==0.19.0             # Schema validation on ingest
-# betfairlightweight==2.3.0   # Betfair API for automated execution (licensed)
+# betfairlightweight==2.3.0   # Betfair API for automated execution (licensed)cryptography>=42.0
