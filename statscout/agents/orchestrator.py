@@ -45,6 +45,7 @@ class OrchestratorConfig:
         "feature_store",
         "ml_pipeline",
         "explainability",
+        "gate_agent",  # Tier 2.5: Gates & Filters (replaces inline main.py logic)
     ])
     
     # Agent-specific configs
@@ -179,6 +180,8 @@ class AgentOrchestrator:
             "model_drift": self._create_model_drift,
             "ab_testing": self._create_ab_testing,
             "performance_attribution": self._create_performance_attribution,
+            # Tier 2.5: Gates & Filters (replaces inline main.py logic)
+            "gate_agent": self._create_gate_agent,
             # Tier 3: Advanced Alpha Sources
             "news_sentiment": self._create_news_sentiment,
             "weather_models": self._create_weather_models,
@@ -433,6 +436,16 @@ class AgentOrchestrator:
             config=self.config.agent_configs.get("performance_attribution", {})
         )
         return await create_performance_attribution_agent(config, self.event_bus)
+    
+    # Tier 2.5: Gates & Filters (replaces inline main.py logic)
+    async def _create_gate_agent(self):
+        from .gate_agent import create_gate_agent
+        config = AgentConfig(
+            name="GateAgent",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("gate_agent", {})
+        )
+        return await create_gate_agent(config, self.event_bus)
     
     # Tier 1: Execution & P&L
     async def _create_broker_adapter(self):

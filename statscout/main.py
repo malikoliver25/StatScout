@@ -952,7 +952,7 @@ def _pos_defense(sport, n=10):
         import sys as _sys; print(f"WARN swallowed at main.py:_pos_defense: {type(e).__name__}", file=_sys.stderr)
     return out
 
-def run(cfg, notify=True, agent_pipeline=False):
+def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     print("RUN start", flush=True)  # liveness marker — local runs were silently blocking pre-fetch
     import time as _t
     _DEADLINE = _t.monotonic() + cfg.get("max_run_seconds", 20 * 60)  # ponytail: wall-clock bound so a slow ESPN/Odds day can't wedge the job past the slot window; loops check _t.monotonic() > _DEADLINE and degrade to cache/free sources
@@ -973,6 +973,18 @@ def run(cfg, notify=True, agent_pipeline=False):
         except Exception as e:
             print(f"[AgentPipeline] Failed to initialize: {e}")
             agent_pipeline = False  # Disable sidecar on init failure
+    
+    # Phase 3 Hybrid: Initialize orchestrator with GateAgent if enabled
+    orchestrator_instance = None
+    if hybrid_enabled:
+        try:
+            from statscout.agents.orchestrator import create_orchestrator
+            orchestrator_instance = asyncio.run(create_orchestrator())
+            # Only start gate_agent and dependencies
+            print("[Hybrid] Orchestrator initialized with GateAgent")
+        except Exception as e:
+            print(f"[Hybrid] Failed to initialize: {e}")
+            hybrid_enabled = False  # Disable hybrid on init failure
     
     backfill = cfg.get("backfill_results", True)
     cands = []
@@ -3202,6 +3214,56 @@ def run(cfg, notify=True, agent_pipeline=False):
     eligible = cands
     _paper_kills = []  # 2026-12-09: declared here (before any gate) — gate-dropped + kill-listed candidates stash here for paper shadow grading
     print(f"FILTER start cands={len(eligible)}")
+    
+    # Phase 3 Hybrid: Delegate gates to GateAgent if enabled
+    if hybrid_enabled and orchestrator_instance:
+        try:
+            print("[Hybrid] Delegating gates to GateAgent...")
+            from statscout.agents.orchestrator import get_event_bus
+            event_bus = get_event_bus()
+            
+            # Prepare context for GateAgent
+            gate_context = {
+                "candidates": eligible,
+                "db": db,
+                "config": cfg,
+                "context": last_ctx,
+                "clv_mod": clv_mod,
+                "om": __import__('statscout.engine.odds_math', fromlist=['breakeven_pct']),
+                "calibrate": calibrate,
+                "run_id": f"hybrid_run_{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d_%H%M%S')}",
+            }
+            
+            # Call GateAgent via event bus
+            gate_future = asyncio.Future()
+            
+            def on_gate_result(event):
+                if not gate_future.done():
+                    gate_future.set_result(event.data)
+            
+            event_bus.subscribe("gates.result", on_gate_result)
+            event_bus.publish("gates.apply", gate_context)
+            
+            # Wait for gate result
+            gate_data = asyncio.run(asyncio.wait_for(gate_future, timeout=60))
+            
+            if gate_data and gate_data.get("filtered"):
+                eligible = gate_data["filtered"]
+                _paper_kills = gate_data.get("paper_kills", [])
+                print(f"[Hybrid] GateAgent filtered {len(eligible)} candidates from {len(cands)}")
+                
+                # Log gate results for audit
+                for gr in gate_data.get("gate_results", []):
+                    print(f"  Gate {gr['gate_type']}: {gr['candidates_before']} -> {gr['candidates_after']} ({gr['reason']})")
+            else:
+                print("[Hybrid] GateAgent returned no results, falling back to inline filters")
+                hybrid_enabled = False  # Fallback
+        except Exception as e:
+            print(f"[Hybrid] GateAgent error, falling back to inline filters: {e}")
+            import traceback
+            traceback.print_exc()
+            hybrid_enabled = False
+    
     if min_edge > 0:
         _kept = [c for c in eligible if c["edge"] >= _get_dyn_min_edge(c)]
         _paper_kills += [c for c in eligible if c["edge"] < _get_dyn_min_edge(c)]  # 2026-12-09: shadow-grade gate drops too, not just kill-list
@@ -4446,6 +4508,8 @@ def main():
                     help="Run agent pipeline in sidecar mode (Phase 1)")
     ap.add_argument("--agent-pipeline-only", action="store_true",
                     help="Run ONLY agent pipeline (no production pipeline)")
+    ap.add_argument("--hybrid", action="store_true",
+                    help="Enable Phase 3 Hybrid: main.py delegates gates to GateAgent")
     args = ap.parse_args()
     cfg = load_config(args.config)
     
@@ -4453,8 +4517,8 @@ def main():
         # Run only the agent pipeline
         asyncio.run(run_agent_pipeline_only(cfg))
     else:
-        # Normal production run (with optional agent sidecar)
-        run(cfg, agent_pipeline=args.agent_pipeline)
+        # Normal production run (with optional agent sidecar and hybrid mode)
+        run(cfg, agent_pipeline=args.agent_pipeline, hybrid_enabled=args.hybrid)
 
 
 
