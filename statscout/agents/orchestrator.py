@@ -49,6 +49,7 @@ class OrchestratorConfig:
         "performance_dashboard",  # Phase 2/4: Comparison dashboard
         "alpha_coordinator",  # Tier 3: Alpha signal coordination (replaces inline scoring)
         "config_integration",  # ConfigService hot-reload for gates
+        "model_selector",  # Tier 4: Model Registry selection & A/B testing
     ])
     
     # Agent-specific configs
@@ -191,6 +192,8 @@ class AgentOrchestrator:
             "alpha_coordinator": self._create_alpha_coordinator,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "config_integration": self._create_config_integration,
+            # Tier 4: Model Selection & Registry
+            "model_selector": self._create_model_selector,
             # Tier 3: Advanced Alpha Sources
             "news_sentiment": self._create_news_sentiment,
             "weather_models": self._create_weather_models,
@@ -484,6 +487,10 @@ class AgentOrchestrator:
             config=self.config.agent_configs.get("config_integration", {})
         )
         return await create_config_integration_agent(config, self.event_bus)
+    
+    async def _create_model_selector(self):
+        from .model_selector import create_model_selector
+        return await create_model_selector(self.event_bus)
     
     # Tier 1: Execution & P&L
     async def _create_broker_adapter(self):
