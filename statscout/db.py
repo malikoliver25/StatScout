@@ -391,6 +391,7 @@ def migrate(db):
     # (idempotent guards above already handle most, but explicit migration ensures order)
     # If you add a new table with a `paper` column, add it to the list above.
     ensure_game_results_table(db)
+    ensure_glicko2_table(db)
     pass
     
     # Phase 1: Agent pipeline shadow tables
@@ -675,6 +676,7 @@ def open_line_snapshot(db, event_id: str, market: str, outcome: str) -> dict | N
 
 
 def ensure_game_results_table(db) -> None:
+    ensure_glicko2_table(db)
     """Ensure the game_results table exists."""
     db.execute("""
         CREATE TABLE IF NOT EXISTS game_results (
@@ -689,6 +691,26 @@ def ensure_game_results_table(db) -> None:
             result TEXT,  -- 'home', 'away', 'push'
             ts REAL NOT NULL,
             UNIQUE(event_id, sport)
+        )
+    """)
+    db.commit()
+
+
+def ensure_glicko2_table(db) -> None:
+    """Ensure the glicko2_updates table exists."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS glicko2_updates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_id TEXT NOT NULL,
+            sport TEXT NOT NULL,
+            rating_a REAL,
+            rating_b REAL,
+            rd_a REAL,
+            rd_b REAL,
+            volatility_a REAL,
+            volatility_b REAL,
+            ts REAL NOT NULL,
+            UNIQUE(game_id)
         )
     """)
     db.commit()
