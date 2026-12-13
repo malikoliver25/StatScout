@@ -689,6 +689,7 @@ def ensure_game_results_table(db) -> None:
             away_score INTEGER,
             game_date TEXT,
             result TEXT,  -- 'home', 'away', 'push'
+            is_final INTEGER DEFAULT 0,
             ts REAL NOT NULL,
             UNIQUE(event_id, sport)
         )
@@ -714,3 +715,25 @@ def ensure_glicko2_table(db) -> None:
         )
     """)
     db.commit()
+
+
+def ensure_game_results_schema(db) -> None:
+    """Ensure game_results table has all required columns (add missing ones)."""
+    # Check if is_final column exists
+    cols = db.execute("PRAGMA table_info(game_results)").fetchall()
+    col_names = [c[1] for c in cols]
+    
+    if "is_final" not in col_names:
+        db.execute("ALTER TABLE game_results ADD COLUMN is_final INTEGER DEFAULT 0")
+        db.commit()
+    
+    if "is_final" not in col_names:
+        db.execute("ALTER TABLE game_results ADD COLUMN is_final INTEGER DEFAULT 0")
+        db.commit()
+    
+    # Ensure is_final has a default value for new rows
+    try:
+        db.execute("UPDATE game_results SET is_final = 0 WHERE is_final IS NULL")
+        db.commit()
+    except Exception:
+        pass
