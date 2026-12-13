@@ -40,6 +40,17 @@ from .data_quality import DataQualityAgent, QualityRule, QualityIssue, DataQuali
 from .model_drift import ModelDriftAgent, DriftAlert, DriftType, DriftSeverity, create_model_drift_agent
 from .ab_testing import ABTestingAgent, Experiment, ExperimentConfig, ExperimentVariant, create_ab_testing_agent
 from .performance_attribution import PerformanceAttributionAgent, BetAttribution, AttributionResult, create_performance_attribution_agent
+# Tier 3: Advanced Alpha Sources
+from .news_sentiment import NewsSentimentAgent, NewsItem, SentimentAlert, SourceCredibility, create_news_sentiment_agent
+from .weather_models import WeatherModelsAgent, StadiumWeatherConfig, WeatherImpact, create_weather_models_agent
+from .referee_umpire import RefereeUmpireAgent, OfficialProfile, OfficiatingImpact, create_referee_umpire_agent
+from .market_microstructure import MarketMicrostructureAgent, LiquidityMetrics, MarketMicrostructureAlert, create_market_microstructure_agent
+from .player_tracking import PlayerTrackingAgent, PlayerTrackingProfile, TrackingAlert, create_player_tracking_agent
+# Tier 4: Infrastructure Hardening
+from .circuit_breaker import CircuitBreakerAgent, CircuitBreakerConfig, CircuitBreaker, CircuitBreakerEvent, CircuitState, CircuitBreakerType, CircuitBreakerOpenError, RateLimitExceededError, create_circuit_breaker_agent
+from .failover_ha import FailoverHAAgent, ServiceEndpoint, ServiceInstance, FailoverEvent, FailoverMode, ServiceType, FailoverTrigger, create_failover_ha_agent
+from .disaster_recovery import DisasterRecoveryAgent, BackupConfig, BackupRecord, BackupStatus, RecoveryPlan, RecoveryExecution, RecoveryType, ReplicationConfig, ReplicationStatusRecord, ReplicationStatus, create_disaster_recovery_agent
+from .multi_portfolio import MultiPortfolioAgent, StrategyConfig, PortfolioSnapshot, StrategyAllocation, MultiPortfolioConfig, CrossPortfolioRisk, StrategyType, AllocationMethod, create_multi_portfolio_agent
 
 __all__ = [
     "BaseAgent",
@@ -124,4 +135,67 @@ __all__ = [
     "BetAttribution",
     "AttributionResult",
     "create_performance_attribution_agent",
+    # Tier 3: Advanced Alpha Sources
+    "NewsSentimentAgent",
+    "NewsItem",
+    "SentimentAlert",
+    "SourceCredibility",
+    "create_news_sentiment_agent",
+    "WeatherModelsAgent",
+    "StadiumWeatherConfig",
+    "WeatherImpact",
+    "create_weather_models_agent",
+    "RefereeUmpireAgent",
+    "OfficialProfile",
+    "OfficiatingImpact",
+    "create_referee_umpire_agent",
+    "MarketMicrostructureAgent",
+    "LiquidityMetrics",
+    "MarketMicrostructureAlert",
+    "create_market_microstructure_agent",
+    "PlayerTrackingAgent",
+    "PlayerTrackingProfile",
+    "TrackingAlert",
+    "create_player_tracking_agent",
+    # Tier 4: Infrastructure Hardening
+    "CircuitBreakerAgent",
+    "CircuitBreakerConfig",
+    "CircuitBreaker",
+    "CircuitBreakerEvent",
+    "CircuitState",
+    "CircuitBreakerType",
+    "CircuitBreakerOpenError",
+    "RateLimitExceededError",
+    "create_circuit_breaker_agent",
+    # Tier 4: Infrastructure Hardening (cont.)
+    "FailoverHAAgent",
+    "ServiceEndpoint",
+    "ServiceInstance",
+    "FailoverEvent",
+    "FailoverMode",
+    "ServiceType",
+    "FailoverTrigger",
+    "create_failover_ha_agent",
+    # Tier 4: Infrastructure Hardening (cont.)
+    "DisasterRecoveryAgent",
+    "BackupConfig",
+    "BackupRecord",
+    "BackupStatus",
+    "RecoveryPlan",
+    "RecoveryExecution",
+    "RecoveryType",
+    "ReplicationConfig",
+    "ReplicationStatusRecord",
+    "ReplicationStatus",
+    "create_disaster_recovery_agent",
+    # Tier 4: Infrastructure Hardening (cont.)
+    "MultiPortfolioAgent",
+    "StrategyConfig",
+    "PortfolioSnapshot",
+    "StrategyAllocation",
+    "MultiPortfolioConfig",
+    "CrossPortfolioRisk",
+    "StrategyType",
+    "AllocationMethod",
+    "create_multi_portfolio_agent",
 ]

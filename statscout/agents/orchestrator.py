@@ -130,6 +130,17 @@ class AgentOrchestrator:
             "model_drift": self._create_model_drift,
             "ab_testing": self._create_ab_testing,
             "performance_attribution": self._create_performance_attribution,
+            # Tier 3: Advanced Alpha Sources
+            "news_sentiment": self._create_news_sentiment,
+            "weather_models": self._create_weather_models,
+            "referee_umpire": self._create_referee_umpire,
+            "market_microstructure": self._create_market_microstructure,
+            "player_tracking": self._create_player_tracking,
+            # Tier 4: Infrastructure Hardening
+            "circuit_breaker": self._create_circuit_breaker,
+            "failover_ha": self._create_failover_ha,
+            "disaster_recovery": self._create_disaster_recovery,
+            "multi_portfolio": self._create_multi_portfolio,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -250,6 +261,92 @@ class AgentOrchestrator:
             config=self.config.agent_configs.get("explainability", {})
         )
         return await create_explainability_dashboard(config, self.event_bus)
+    
+    # Tier 3: Advanced Alpha Sources
+    async def _create_news_sentiment(self):
+        from .news_sentiment import create_news_sentiment_agent
+        config = AgentConfig(
+            name="NewsSentiment",
+            interval_seconds=300,
+            config=self.config.agent_configs.get("news_sentiment", {})
+        )
+        return await create_news_sentiment_agent(config, self.event_bus)
+    
+    async def _create_weather_models(self):
+        from .weather_models import create_weather_models_agent
+        config = AgentConfig(
+            name="WeatherModels",
+            interval_seconds=1800,
+            config=self.config.agent_configs.get("weather_models", {})
+        )
+        return await create_weather_models_agent(config, self.event_bus)
+    
+    async def _create_referee_umpire(self):
+        from .referee_umpire import create_referee_umpire_agent
+        config = AgentConfig(
+            name="RefereeUmpire",
+            interval_seconds=3600,
+            config=self.config.agent_configs.get("referee_umpire", {})
+        )
+        return await create_referee_umpire_agent(config, self.event_bus)
+    
+    async def _create_market_microstructure(self):
+        from .market_microstructure import create_market_microstructure_agent
+        config = AgentConfig(
+            name="MarketMicrostructure",
+            interval_seconds=60,
+            config=self.config.agent_configs.get("market_microstructure", {})
+        )
+        return await create_market_microstructure_agent(config, self.event_bus)
+    
+    async def _create_player_tracking(self):
+        from .player_tracking import create_player_tracking_agent
+        config = AgentConfig(
+            name="PlayerTracking",
+            interval_seconds=3600,
+            config=self.config.agent_configs.get("player_tracking", {})
+        )
+        return await create_player_tracking_agent(config, self.event_bus)
+    
+    # Tier 4: Infrastructure Hardening
+    async def _create_circuit_breaker(self):
+        from .circuit_breaker import create_circuit_breaker_agent
+        config = AgentConfig(
+            name="CircuitBreaker",
+            interval_seconds=10,
+            config=self.config.agent_configs.get("circuit_breaker", {})
+        )
+        return await create_circuit_breaker_agent(config, self.event_bus)
+    
+    # Tier 4: Infrastructure Hardening (cont.)
+    async def _create_failover_ha(self):
+        from .failover_ha import create_failover_ha_agent
+        config = AgentConfig(
+            name="FailoverHA",
+            interval_seconds=30,
+            config=self.config.agent_configs.get("failover_ha", {})
+        )
+        return await create_failover_ha_agent(config, self.event_bus)
+    
+    # Tier 4: Infrastructure Hardening (cont.)
+    async def _create_disaster_recovery(self):
+        from .disaster_recovery import create_disaster_recovery_agent
+        config = AgentConfig(
+            name="DisasterRecovery",
+            interval_seconds=300,
+            config=self.config.agent_configs.get("disaster_recovery", {})
+        )
+        return await create_disaster_recovery_agent(config, self.event_bus)
+    
+    # Tier 4: Infrastructure Hardening (cont.)
+    async def _create_multi_portfolio(self):
+        from .multi_portfolio import create_multi_portfolio_agent
+        config = AgentConfig(
+            name="MultiPortfolio",
+            interval_seconds=300,
+            config=self.config.agent_configs.get("multi_portfolio", {})
+        )
+        return await create_multi_portfolio_agent(config, self.event_bus)
     
     # Tier 2: Model Quality & Robustness
     async def _create_data_quality(self):
