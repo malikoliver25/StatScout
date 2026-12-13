@@ -614,3 +614,19 @@ def apply_adjustments_to_gates(adjustments, current_gates):
         elif adj.get('delta') is not None:
             updated[key] = updated.get(key, 0.0) + adj['delta']
     return updated
+
+def seen_news_hash(db, hash_value: str) -> bool:
+    """Check if a news hash has been seen before."""
+    row = db.execute("SELECT 1 FROM seen_news WHERE h=?", (hash_value,)).fetchone()
+    return row is not None
+
+
+def mark_news(db, hash_value: str, sport: str, title: str) -> None:
+    """Mark a news item as seen."""
+    import datetime
+    db.execute(
+        "INSERT OR IGNORE INTO seen_news (h, league, headline, ts) VALUES (?, ?, ?, ?)",
+        (hash_value, sport, title, datetime.datetime.now(datetime.timezone.utc).isoformat())
+    )
+    db.commit()
+
