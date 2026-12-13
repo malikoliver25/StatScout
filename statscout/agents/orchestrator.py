@@ -7,6 +7,7 @@ from typing import Set
 import asyncio
 import signal
 import sys
+import datetime
 
 from .base import BaseAgent, AgentConfig
 from .event_bus import EventBus, get_event_bus, set_event_bus
@@ -24,6 +25,7 @@ from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
 from ..notify import send_agent_alert
+from ..notification_hub import NotificationHub, NotificationTemplate, ChannelType, send_notification
 
 
 @dataclass
@@ -93,13 +95,60 @@ class AgentOrchestrator:
         # Start all agents
         await self._start_all_agents()
         
+        # Initialize pending collections
+        self._pending_picks = []
+        self._pending_props = []
+        self._pending_parlays = []
+        
         # Start health monitoring
         self._health_check_task = asyncio.create_task(self._health_monitor())
+        
+        # Start daily picks scheduler (3 runs/day)
+        self._daily_scheduler_task = asyncio.create_task(self._daily_picks_scheduler())
         
         print(f"Orchestrator started with {len(self.agents)} agents")
         
         # Wait for shutdown signal
         await self._shutdown_event.wait()
+    
+    async def _daily_picks_scheduler(self) -> None:
+        """Run pick generation cycle 3x per day at scheduled intervals."""
+        # Run at: 14:00 UTC (morning US), 20:00 UTC (early afternoon US), 02:00 UTC (late night US)
+        run_hours = [14, 20, 2]  # UTC hours
+        
+        while not self._shutdown_event.is_set():
+            try:
+                now = datetime.datetime.now(datetime.timezone.utc)
+                current_hour = now.hour
+                
+                # Check if it's time for a run
+                if current_hour in run_hours:
+                    # Avoid duplicate runs within same hour
+                    run_key = f"daily_run_{now.strftime('%Y%m%d')}_{current_hour}"
+                    if not hasattr(self, '_completed_runs'):
+                        self._completed_runs = set()
+                    
+                    if run_key not in self._completed_runs:
+                        print(f"Starting scheduled pick generation run at {now.strftime('%H:%M UTC')}")
+                        await self._run_daily_picks_cycle()
+                        await self._flush_pending_picks()
+                        self._completed_runs.add(run_key)
+                        
+                        # Clean old run keys (keep last 2 days)
+                        cutoff = now - datetime.timedelta(days=2)
+                        self._completed_runs = {
+                            k for k in self._completed_runs 
+                            if datetime.datetime.strptime(k.split('_')[2] + '_' + k.split('_')[3], '%Y%m%d_%H') > cutoff
+                        }
+                
+                # Check every 5 minutes
+                await asyncio.sleep(300)
+                
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"Daily scheduler error: {e}")
+                await asyncio.sleep(60)
         
         # Shutdown
         await self.shutdown()
@@ -540,12 +589,184 @@ class AgentOrchestrator:
         pass
     
     async def _on_bet_sized(self, event: Event) -> None:
-        """Bet sized → ready for execution."""
-        # Would go to execution engine
-        pass
+        """Bet sized → collect for daily batch summary (no immediate alert)."""
+        pick_data = event.data.get("pick", {})
+        units = event.data.get("units", 0)
+        
+        # Add sizing info to pick
+        pick_data["_sized_units"] = units
+        
+        # Collect for batch summary (categorize by bet_type)
+        bet_type = pick_data.get("bet_type", "pick")
+        if bet_type == "parlay":
+            self._pending_parlays.append(pick_data)
+        elif bet_type in ("player_prop", "prop", "player_props"):
+            self._pending_props.append(pick_data)
+        else:
+            self._pending_picks.append(pick_data)
+        
+        # Request explanation for the pick
+        await self.event_bus.publish("explain.pick", {"pick": pick_data})
+    
+    # Initialize pending collections
+    _pending_picks: List[Dict] = []
+    _pending_props: List[Dict] = []
+    _pending_parlays: List[Dict] = []
+    
+    async def _flush_pending_picks(self) -> None:
+        """Send daily batch summary and clear pending."""
+        if self._pending_picks or self._pending_props or self._pending_parlays:
+            await self._send_daily_summary(
+                self._pending_picks,
+                self._pending_props,
+                self._pending_parlays
+            )
+            self._pending_picks.clear()
+            self._pending_props.clear()
+            self._pending_parlays.clear()
     
     async def _on_bet_rejected(self, event: Event) -> None:
         """Bet rejected → log and notify."""
+        pass
+    
+    async def _send_pick_alert(self, pick_data: Dict, units: float) -> None:
+        """Send formatted pick alert to Telegram."""
+        try:
+            # Format pick for Telegram
+            message = self._format_pick_message(pick_data, units)
+            
+            # Send via NotificationHub
+            from ..notification_hub import Notification, ChannelType, NotificationPriority
+            
+            notification = Notification(
+                channel=ChannelType.TELEGRAM,
+                recipient="telegram_chat",  # Will be resolved by provider
+                subject="Pick Alert",
+                body=message,
+                priority=NotificationPriority.HIGH,
+                metadata={"pick_id": pick_data.get("event_id"), "type": "pick_alert"}
+            )
+            
+            # Get notification hub from agents if available
+            hub = self.agents.get("notification_hub")
+            if hub:
+                await hub.send_notification(notification)
+            else:
+                # Fallback: direct publish to notification queue
+                await self.event_bus.publish("notification.send", {
+                    "channel": "telegram",
+                    "message": message,
+                    "priority": "high"
+                })
+        except Exception as e:
+            print(f"Failed to send pick alert: {e}")
+    
+    def _format_pick_message(self, pick: Dict, units: float) -> str:
+        """Format single pick for immediate Telegram alert."""
+        sport_emoji = {
+            "NFL": "🏈", "NBA": "🏀", "MLB": "⚾", "NHL": "🏒",
+            "NCAAF": "🏈", "NCAAB": "🏀", "SOCCER": "⚽",
+            "UFC": "🥊", "BOXING": "🥊", "GOLF": "⛳", "TENNIS": "🎾"
+        }.get(pick.get("sport", ""), "🏈")
+        
+        market = pick.get("market", "")
+        side = pick.get("side", "")
+        line = pick.get("line", 0)
+        price = pick.get("price", 0)
+        edge = pick.get("edge", 0)
+        
+        if line > 0:
+            line_str = f"{side} {line:+.1f}"
+        else:
+            line_str = f"{side} {line:.1f}"
+        
+        price_str = f"{price:+d}" if price > 0 else str(price)
+        consensus = pick.get("metadata", {}).get("consensus", "N/A")
+        signals = pick.get("metadata", {}).get("agent_signals", {})
+        
+        lines = [
+            "🎯 PICK ALERT",
+            "━" * 25,
+            f"{sport_emoji} {pick.get('event_id', 'Unknown Game')}",
+            f"📊 Market: {line_str} @ {price_str}",
+            f"⚡ Signal: {line_str} (Model edge: {edge:+.1%})",
+            f"🧠 Consensus: {consensus}",
+        ]
+        
+        signal_emoji = {"positive": "📈", "negative": "📉", "neutral": "➡️"}
+        for agent, signal in signals.items():
+            emoji = signal_emoji.get(signal.get("direction", "neutral"), "➡️")
+            desc = signal.get("description", agent)
+            lines.append(f"   • {agent}: {desc} {emoji}")
+        
+        if units > 0:
+            lines.append(f"💰 Sizing: {units:.1%} bankroll (Kelly)")
+        
+        return "\n".join(lines)
+    
+    async def _send_daily_summary(self, picks: List[Dict], props: List[Dict], parlays: List[Dict]) -> None:
+        """Send ranked daily summary of picks, props, and parlays to Telegram."""
+        try:
+            from ..notify.telegram import digest as tg_digest, dfs_digest as tg_dfs_digest, parlay_digest as tg_parlay_digest
+            
+            # Sort by model_prob/edge descending
+            picks_sorted = sorted(picks, key=lambda p: p.get("model_prob", 0), reverse=True)
+            props_sorted = sorted(props, key=lambda p: p.get("model_prob", 0), reverse=True)
+            parlays_sorted = sorted(parlays, key=lambda p: p.get("win_prob", p.get("model_prob", 0)), reverse=True)
+            
+            # Send picks digest
+            if picks_sorted:
+                await self._send_telegram_digest("picks", picks_sorted)
+            
+            # Send props digest
+            if props_sorted:
+                await self._send_telegram_digest("props", props_sorted)
+            
+            # Send parlays digest
+            if parlays_sorted:
+                await self._send_telegram_digest("parlays", parlays_sorted)
+                
+        except Exception as e:
+            print(f"Failed to send daily summary: {e}")
+    
+    async def _send_telegram_digest(self, dtype: str, items: List[Dict]) -> None:
+        """Send formatted digest to Telegram using existing notify functions."""
+        try:
+            from ..notify import telegram
+            
+            if dtype == "picks":
+                # Use existing digest function
+                telegram.digest(items)
+            elif dtype == "props":
+                telegram.dfs_digest(items)
+            elif dtype == "parlays":
+                telegram.parlay_digest(items)
+        except Exception as e:
+            print(f"Failed to send {dtype} digest: {e}")
+    
+    async def _run_daily_picks_cycle(self) -> None:
+        """
+        Run the full pick generation cycle (called 3x/day).
+        This mirrors main.py run() but uses the agent ecosystem.
+        """
+        # Trigger research agents to generate picks
+        await self.event_bus.publish("research.triggered", {
+            "trigger": "scheduled",
+            "run_type": "daily_cycle"
+        })
+        
+        # The picks will flow through:
+        # Scout agents → pick.generated → PortfolioManager → bet.sized → _on_bet_sized → Telegram
+        # For batch summary, we collect all sized bets and send at end of cycle
+        pass
+    
+    async def _on_explain_pick(self, event: Event) -> None:
+        """Explain pick request → Explainability."""
+        pass
+    
+    async def _on_explain_pick_response(self, event: Event) -> None:
+        """Explanation returned → enhance notification if needed."""
+        # Could update the Telegram message with explanation
         pass
     
     async def _on_market_posted(self, event: Event) -> None:
