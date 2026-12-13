@@ -630,3 +630,16 @@ def mark_news(db, hash_value: str, sport: str, title: str) -> None:
     )
     db.commit()
 
+
+
+def log_snapshot(db, event_id: str, sport: str, book: str, market: str, outcome: str, price: int, point: float, last_update: str, commence_time: str) -> None:
+    """Log an odds snapshot for CLV tracking."""
+    import datetime
+    ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    db.execute(
+        """INSERT OR REPLACE INTO odds_snapshots 
+           (event_id, sport, book, market, outcome, price, point, last_update, commence_time, ts)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (event_id, sport, book, market, outcome, price, point, last_update, commence_time, ts)
+    )
+    db.commit()
