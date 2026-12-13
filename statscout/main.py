@@ -2944,7 +2944,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # the whole prop budget
         _events = [w0["event"]] if w0.get("event") else list(sport_events.get(w0.get("sport"), []))
         if not _events and not w0.get("event"):
-            _fe = _free_event_today(w0.get("sport"))  # paid slate was budget-skipped and cache stale -> free /events schedule (no credits)
+            _fe = schedule_mod._free_event_today(w0.get("sport"))  # paid slate was budget-skipped and cache stale -> free /events schedule (no credits)
             if _fe:
                 _events = [_fe]
         if not _events:
