@@ -67,9 +67,11 @@ class QBChangeDetector:
         """Get cached depth chart from nflverse."""
         import time as _t
         now = _t.time()
-        cached = getattr(self._get_depth_chart, "_cache", None)
-        if cached and now - cached[0] < 3600:
-            return cached[1]
+        from statscout.engine.cache import get_cache_manager
+        cache = get_cache_manager()
+        cached = cache.get("nflverse_depth_qb", "depth_chart")
+        if cached is not None:
+            return cached
         try:
             from statscout.fetch.league_apis import nflverse_depth_qb
             # Use a shorter timeout wrapper - if it hangs, return empty
@@ -87,7 +89,7 @@ class QBChangeDetector:
             t.start()
             t.join(timeout=5)  # 5 second timeout
             depth = result
-            self._get_depth_chart._cache = (now, depth)
+            cache.set("nflverse_depth_qb", "depth_chart", depth, ttl=3600)
             return depth
         except Exception:
             return {}

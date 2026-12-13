@@ -444,18 +444,17 @@ def player_season_stats(league_key):
 def standings(league_key):
     """Map team displayName -> {wins, losses, win_pct, streak, point_diff} from the
     web API standings. ONE HTTP call, cached 6h. Used for opponent-quality (SOS) context."""
-    import time as _t
-    cached = getattr(standings, "_cache", {}).get(league_key)
-    if cached and _t.time() - cached[0] < 21600:
-        return cached[1]
+    from ..engine.cache import get_cache_manager
+    cache = get_cache_manager()
+    cached = cache.get("standings", league_key)
+    if cached is not None:
+        return cached
     # persistent cache across cold cron runs (Actions restores statscout.db via cache)
     from .. import db as _dbmod
     try:
         pv = _dbmod.cache_get(None, f"standings:{league_key}", 21600)
         if pv is not None:
-            if not hasattr(standings, "_cache"):
-                standings._cache = {}
-            standings._cache[league_key] = (_t.time(), pv)
+            cache.set("standings", league_key, pv, ttl=21600)
             return pv
     except Exception:
         pass
@@ -494,9 +493,9 @@ def standings(league_key):
             walk(d)
     except Exception:
         pass
-    if not hasattr(standings, "_cache"):
-        standings._cache = {}
-    standings._cache[league_key] = (_t.time(), out)
+    from ..engine.cache import get_cache_manager
+    cache = get_cache_manager()
+    cache.set("standings", league_key, out, ttl=21600)
     try:
         from .. import db as _dbmod
         if out:  # never persist an empty result from a caught exception (would be served for the full TTL)
@@ -542,17 +541,16 @@ def city_altitude(city: str):
 def team_cities(league_key):
     """Map team displayName -> city name. ONE HTTP call (teams list), cached 24h.
     Weather then uses CITY_COORDS centroid — no per-team venue fetches."""
-    import time as _t
-    if not hasattr(team_cities, "_cache"):
-        team_cities._cache = {}
-    cached = team_cities._cache.get(league_key)  # key by league — one shared cache poisoned every league with the first one's map
-    if cached and _t.time() - cached[0] < 86400:
-        return cached[1]
+    from ..engine.cache import get_cache_manager
+    cache = get_cache_manager()
+    cached = cache.get("team_cities", league_key)
+    if cached is not None:
+        return cached
     try:  # persistent 24h across cold cron runs
         from .. import db as _dbmod
         pv = _dbmod.cache_get(None, f"team_cities:{league_key}", 86400)
         if pv is not None:
-            team_cities._cache[league_key] = (_t.time(), pv)
+            cache.set("team_cities", league_key, pv, ttl=86400)
             return pv
     except Exception:
         pass
@@ -569,7 +567,9 @@ def team_cities(league_key):
                 out[name] = t.get("location") or name
     except Exception:
         pass
-    team_cities._cache[league_key] = (_t.time(), out)
+    from ..engine.cache import get_cache_manager
+    cache = get_cache_manager()
+    cache.set("team_cities", league_key, out, ttl=86400)
     try:
         from .. import db as _dbmod
         if out:  # never persist an empty result from a caught exception (would be served for the full TTL)

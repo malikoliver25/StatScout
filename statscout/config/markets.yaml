@@ -1,0 +1,120 @@
+# Market definitions for StatScout
+# All market configurations in one place
+
+game_markets:
+  - h2h
+  - spreads
+  - totals
+
+# Player prop markets per sport
+prop_markets:
+  basketball_nba:
+    - player_points
+    - player_rebounds
+    - player_points_rebounds
+    - player_assists
+    - player_steals
+    - player_blocks
+    - player_points_rebounds_assists
+  
+  americanfootball_nfl:
+    - player_receptions
+    - player_anytime_td
+    - player_pass_yds
+    - player_pass_tds
+    - player_rush_yds
+    - player_rush_tds
+    - player_first_td
+    - player_last_td
+    - player_reception_yds
+    - player_reception_tds
+  
+  icehockey_nhl:
+    - player_shots_on_goal
+    - player_goals
+    - player_assists
+    - player_points
+    - player_total_saves
+    - player_blocked_shots
+    - player_goal_scorer_first
+    - player_goal_scorer_last
+  
+  basketball_ncaab:
+    - player_points
+    - player_rebounds
+    - player_assists
+    - player_points_rebounds_assists
+    - player_steals
+    - player_blocks
+  
+  americanfootball_ncaaf:
+    - player_receptions
+    - player_anytime_td
+    - player_pass_yds
+    - player_pass_tds
+    - player_rush_yds
+    - player_rush_tds
+    - player_first_td
+    - player_last_td
+    - player_reception_yds
+    - player_reception_tds
+  
+  baseball_mlb:
+    - batter_hits
+    - batter_total_bases
+    - batter_home_runs
+    - batter_hits_runs_rbis
+    - pitcher_strikeouts
+    - batter_runs
+    - batter_rbis
+    - pitcher_outs_recorded
+  
+  basketball_wnba:
+    - player_points
+    - player_rebounds
+    - player_assists
+    - player_points_rebounds_assists
+    - player_steals
+    - player_blocks
+
+# Extra markets (soccer, combat)
+extra_markets:
+  soccer_epl: [btts, double_chance]
+  soccer_spain_la_liga: [btts, double_chance]
+  soccer_germany_bundesliga: [btts, double_chance]
+  soccer_italy_serie_a: [btts, double_chance]
+  soccer_france_ligue_one: [btts, double_chance]
+  soccer_usa_mls: [btts, double_chance]
+  soccer_uefa_champs_league: [btts, double_chance]
+  mma_mixed_martial_arts: [totals]
+  boxing_boxing: [totals]
+
+# House rules per sport
+house_rules:
+  nhl:
+    exclude_shootout: true
+
+# Edge overrides per market
+edge_overrides:
+  basketball_ncaab_totals:
+    min: 0.05
+    max: 0.12
+
+# League volatility for dynamic EV threshold
+league_volatility:
+  americanfootball_nfl: 0.10
+  americanfootball_ncaaf: 0.15
+  basketball_nba: 0.08
+  basketball_ncaab: 0.12
+  basketball_wnba: 0.12
+  icehockey_nhl: 0.05
+  baseball_mlb: 0.07
+  soccer_epl: 0.10
+  soccer_spain_la_liga: 0.10
+  soccer_germany_bundesliga: 0.10
+  soccer_italy_serie_a: 0.10
+  soccer_france_ligue_one: 0.10
+  soccer_usa_mls: 0.12
+  soccer_uefa_champs_league: 0.15
+  mma_mixed_martial_arts: 0.20
+  boxing_boxing: 0.20

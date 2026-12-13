@@ -13,70 +13,21 @@ import yaml
 from . import db as dbmod
 from .fetch import odds as odds_api
 from .fetch import espn, context
+from .fetch import schedule as schedule_mod
 from .engine import score, picks as picks_mod, clv as clv_mod, validate, calibrate, glicko2, game_results
 from .engine import odds_math as om
 from .notify import telegram
 from . import llm
 from .fetch import news_llm
 
-_pregame_baseline = {}  # module-level: event_id -> {game_spread, game_total} pregame close (written by _build_sides, read by the live-trigger path at :2177)
+from statscout.config_models import StatscoutConfig
 
 def load_config(path=None):
     if path is None:
         import os as _os
         path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "config.yaml")
     with open(path) as f:
-        return yaml.safe_load(f)
-def _active_leagues_today(rotation):
-    """Return configured leagues that have events today, using the free
-    /sports/ endpoint (no Odds-API credits consumed). Skips offseason leagues
-    so we never burn 3 credits on an empty Odds API call."""
-    import time as _t
-    now = _t.time()
-    cached = getattr(_active_leagues_today, "_cache", None)
-    if cached and now - cached[0] < 3600:
-        return cached[1]
-    try:
-        sports_list = odds_api.sports(None)
-    except Exception:
-        # network error: serve the last good active list (or full rotation only if never probed) —
-        # never silently expand to all 16 leagues x 3cr on a transient failure
-        return getattr(_active_leagues_today, "_cache", (0, rotation[:]))[1]
-    active_keys = {s.get("key") for s in sports_list if s.get("active")}
-    active = [s for s in rotation if s in active_keys]
-    _active_leagues_today._cache = (now, active)
-    return active
-
-
-def _free_event_today(sport):
-    """First upcoming (not started) Odds-API event id for a sport today, via the free
-    /events endpoint (schedule only, no credits). Used to auto-fill blank watchlist
-    event ids when the paid slate call was budget-skipped and the cache is stale."""
-    import json as _json
-    import os as _os
-    import urllib.request as _ur, urllib.parse as _up
-    from statscout.secrets import odds_api_keys as _keys
-    from statscout.fetch import odds as _odds
-    if _os.getenv("STATSCOUT_DRY_RUN") == "1":
-        # 2026-12-05: this helper bypasses the _get choke point with its own urlopen — honor the
-        # dry-run flag here too so a dry run makes ZERO Odds-API calls (the /events schedule
-        # endpoint still counts against x-requests-remaining per key)
-        return None
-    keys = _keys() or [_odds.ODDS_API_KEY]
-    now = datetime.datetime.now(datetime.timezone.utc)
-    for key in keys:
-        try:
-            url = f"{_odds.BASE}/sports/{sport}/events?" + _up.urlencode({"apiKey": key, "regions": "us"})
-            with _ur.urlopen(_ur.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
-                sched = _json.loads(r.read().decode())
-            upcoming = [e for e in sched if e.get("commence_time") and
-                        datetime.datetime.fromisoformat(e["commence_time"].replace("Z", "+00:00")) > now]
-            if upcoming:
-                upcoming.sort(key=lambda e: e["commence_time"])
-                return upcoming[0]["id"]
-        except Exception:
-            continue
-    return None
+        return StatscoutConfig(**yaml.safe_load(f))
 
 
 
@@ -390,9 +341,10 @@ def _live_stats(sport, espn_event_ids):
 def _build_sides(ev, cfg):
     """Build ev['sides'] from bookmakers — shared by the pregame events loop and the live (in-play)
     list, so live team picks AND live player props both reach score_slate. player_* markets are
-    admitted only on events flagged ev['live']."""
+    admitted only on events flagged ev['live'].""" 
     ev.setdefault("sides", [])
-    global _pregame_baseline
+    from statscout.engine.pregame_baseline import get_pregame_baseline_store
+    _pregame_store = get_pregame_baseline_store()
     for bm in ev.get("bookmakers", []) + ev.get("extra_bookmakers", []):  # 2026-12-05: extra_bookmakers = event-level corners/cards fetch
         bkey = bm["key"]
         if bkey.startswith("espn-"):
@@ -410,13 +362,12 @@ def _build_sides(ev, cfg):
                 for _o in m.get("outcomes", []):
                     if ev.get("home_team") and _o.get("name") == ev.get("home_team") and _o.get("point") is not None:
                         ev.setdefault("game", {})["game_spread"] = _o["point"]  # negative = home fav
-                        _pregame_baseline.setdefault(ev.get("id"), {})["game_spread"] = _o["point"]
+                        _pregame_store.set_spread(ev.get("id"), _o["point"])
             elif m["key"] == "totals":
                 for _o in m.get("outcomes", []):
                     if "over" in str(_o.get("name", "")).lower() and _o.get("point") is not None:
                         ev.setdefault("game", {})["game_total"] = _o["point"]
-                        _pregame_baseline.setdefault(ev.get("id"), {})["game_total"] = _o["point"]
-            for out in m.get("outcomes", []):
+                        _pregame_store.set_total(ev.get("id"), _o["point"])
                 name = out["name"]
                 if "spreads" in m["key"]:
                     # spread-family keys (spreads, spreads_q1, alternate spreads): outcome name IS the team
@@ -446,16 +397,15 @@ def _rest_days(sport, days_back=4):
     """Return (rest_map, density_map, last_city_map): rest = days since last game (newest-first);
     density = games in last 4 days; last_city = city of the most recent game (for travel distance).
     Cached 6h."""
-    import time as _t
-    cached = getattr(_rest_days, "_cache", {}).get(sport)
-    if cached and _t.time() - cached[0] < 21600:
-        return cached[1]
+    from statscout.engine.cache import get_cache_manager
+    cache = get_cache_manager()
+    cached = cache.get("rest_days", sport)
+    if cached is not None:
+        return cached
     try:
         pv = dbmod.cache_get(None, f"rest_days:{sport}", 21600)
         if pv is not None:
-            if not hasattr(_rest_days, "_cache"):
-                _rest_days._cache = {}
-            _rest_days._cache[sport] = (_t.time(), pv)
+            cache.set("rest_days", sport, pv, ttl=21600)
             return pv
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:415: {type(e).__name__}", file=_sys.stderr)
@@ -485,10 +435,8 @@ def _rest_days(sport, days_back=4):
                             density[name] = density.get(name, 0) + 1
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:441: {type(e).__name__}", file=_sys.stderr)
-    if not hasattr(_rest_days, "_cache"):
-        _rest_days._cache = {}
     result = (last_game, density, last_city)
-    _rest_days._cache[sport] = (_t.time(), result)
+    cache.set("rest_days", sport, result, ttl=21600)
     try:
         dbmod.cache_set(None, f"rest_days:{sport}", [list(last_game.items()), list(density.items()), list(last_city.items())])
     except Exception as e:
@@ -499,10 +447,11 @@ def _prev_game_margin(sport, days_back=3):
     """2026-12-05: map team displayName -> (margin_signed_from_team_perspective, opponent, date_offset)
     for the most recent FINAL game in the last `days_back` days. Positive margin = team won by that many.
     Cached 6h. Used for letdown (big emotional win -> flat next game) detection."""
-    import time as _t
-    cached = getattr(_prev_game_margin, "_cache", {}).get(sport)
-    if cached and _t.time() - cached[0] < 21600:
-        return cached[1]
+    from statscout.engine.cache import get_cache_manager
+    cache = get_cache_manager()
+    cached = cache.get("prev_game_margin", sport)
+    if cached is not None:
+        return cached
     import datetime as _dt
     from statscout.fetch import espn as _e
     out = {}
@@ -534,9 +483,9 @@ def _prev_game_margin(sport, days_back=3):
                     out[n2] = (s2 - s1, n1, offset)
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed prev_game_margin: {type(e).__name__}", file=_sys.stderr)
-    if not hasattr(_prev_game_margin, "_cache"):
-        _prev_game_margin._cache = {}
-    _prev_game_margin._cache[sport] = (_t.time(), out)
+    from statscout.engine.cache import get_cache_manager
+    cache = get_cache_manager()
+    cache.set("prev_game_margin", sport, out, ttl=21600)
     return out
 
 
@@ -552,16 +501,15 @@ def _team_history(sport, days_back=60, last_n=10):
     measured ~5s at 120 days) and build per-team history:
     {team: {"last10_win_pct", "h2h": {opp: (w,l)}, "home_win_pct", "away_win_pct"}}.
     Cached 6h in-process. Only final events (scores present) count."""
-    import time as _t
-    cached = getattr(_team_history, "_cache", {}).get(sport)
-    if cached and _t.time() - cached[0] < 21600:
-        return cached[1]
+    from statscout.engine.cache import get_cache_manager
+    cache = get_cache_manager()
+    cached = cache.get("team_history", sport)
+    if cached is not None:
+        return cached
     try:  # persistent cache across cold cron runs (db is cache-restored in Actions)
         pv = dbmod.cache_get(None, f"team_history:{sport}", 21600)
         if pv is not None:
-            if not hasattr(_team_history, "_cache"):
-                _team_history._cache = {}
-            _team_history._cache[sport] = (_t.time(), pv)
+            cache.set("team_history", sport, pv, ttl=21600)
             return pv
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:470: {type(e).__name__}", file=_sys.stderr)
@@ -688,9 +636,9 @@ def _team_history(sport, days_back=60, last_n=10):
             "pts_against": round(pa, 1) if pa is not None else None,
             "def_rating": round(min(1.5, max(0.5, pa / league_avg_pts)), 3) if (pa is not None and len(gs) >= 4) else None,  # >=4 games floor + clamp; 1.0 = avg, >1.0 = bad
         }
-    if not hasattr(_team_history, "_cache"):
-        _team_history._cache = {}
-    _team_history._cache[sport] = (_t.time(), out)
+    from statscout.engine.cache import get_cache_manager
+    cache = get_cache_manager()
+    cache.set("team_history", sport, out, ttl=21600)
     try:
         dbmod.cache_set(None, f"team_history:{sport}", out)
     except Exception as e:
@@ -703,21 +651,19 @@ def _next_games(sport, only_teams=None):
     Pass only_teams (set of displayNames in today's slate) to cap the HTTP fan-out —
     without it, NCAAB (~350 teams) would make 350 sequential calls and blow the job runtime.
     Cached 6h alongside _rest_days (cache key includes only_teams)."""
-    import time as _t
+    from statscout.engine.cache import get_cache_manager
+    cache = get_cache_manager()
     cache_key = (sport, frozenset(only_teams) if only_teams else None)
-    cached = getattr(_next_games, "_cache", {}).get(cache_key)
-    if cached and _t.time() - cached[0] < 21600:
-        return cached[1]
+    cached = cache.get("next_games", cache_key)
+    if cached is not None:
+        return cached
     try:  # persistent across cold cron runs
         pv = dbmod.cache_get(None, f"next_games:{sport}:{sorted(cache_key[1]) if cache_key[1] else 'all'}", 21600)
         if pv is not None:
-            if not hasattr(_next_games, "_cache"):
-                _next_games._cache = {}
-            _next_games._cache[cache_key] = (_t.time(), pv)
+            cache.set("next_games", cache_key, pv, ttl=21600)
             return pv
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:570: {type(e).__name__}", file=_sys.stderr)
-    import datetime as _dt
     from statscout.fetch import espn as _e
     today = datetime.datetime.now(datetime.timezone.utc).date()
     out = {}
@@ -768,70 +714,14 @@ def _next_games(sport, only_teams=None):
                     out[disp] = (best[0].isoformat(), best[1], (best[0] - today).days)
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:621: {type(e).__name__}", file=_sys.stderr)
-    if not hasattr(_next_games, "_cache"):
-        _next_games._cache = {}
-    _next_games._cache[cache_key] = (_t.time(), out)
+    from statscout.engine.cache import get_cache_manager
+    cache = get_cache_manager()
+    cache.set("next_games", cache_key, out, ttl=21600)
     try:
         dbmod.cache_set(None, f"next_games:{sport}:{sorted(cache_key[1]) if cache_key[1] else 'all'}", out)
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:628: {type(e).__name__}", file=_sys.stderr)
     return out
-_MATCH_ESPN_MEMO = {}  # (sport, odds_event_id) -> (espn_id, comp_id); one Odds/ESPN fetch per event per run
-_MATCH_ESPN_EV = {}   # (sport, odds_event_id) -> matched ESPN event dict (for venue/season/date wiring)
-_SLATE_EVENTS = {}    # sport -> {odds_event_id: /odds/ payload} stashed per run — slate-first, no extra quota
-
-def match_espn_event(sport, odds_event_id):
-    """Map an Odds-API hex event id to (espn_event_id, competition_id) by team names.
-    Rotates Odds API keys so an exhausted key doesn't block the ESPN fallback.
-    Memoized per run: _is_actually_live calls this per candidate, and without the memo a full
-    slate means one Odds /events + up to 3 ESPN scoreboard fetches PER candidate (main.py:1522)."""
-    _k = (sport, odds_event_id)
-    if _k in _MATCH_ESPN_MEMO:
-        return _MATCH_ESPN_MEMO[_k]
-    import os as _os
-    if _os.getenv("STATSCOUT_DRY_RUN") == "1":
-        # 2026-12-05: raw urlopen bypasses the _get choke point — honor dry-run (the /events
-        # schedule call counts against x-requests-remaining per key)
-        _MATCH_ESPN_MEMO[_k] = (None, None)
-        return None, None
-    import urllib.request, urllib.parse, json
-    from statscout.secrets import odds_api_keys
-    from statscout.fetch import espn as _e
-    keys = odds_api_keys() or [_odds.ODDS_API_KEY]
-    for key in keys:
-        try:
-            e = _SLATE_EVENTS.get(sport, {}).get(odds_event_id)
-            if not e:
-                # fallback: raw /events call (costs quota) — slate-first lookup avoids it on the hot path
-                url = f"https://api.the-odds-api.com/v4/sports/{sport}/events?" + urllib.parse.urlencode({"apiKey": key, "regions": "us"})
-                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=12) as r:
-                    sched = json.loads(r.read().decode())
-                e = next((x for x in sched if x["id"] == odds_event_id), None)
-            if not e:
-                _MATCH_ESPN_MEMO[_k] = (None, None)
-                return None, None
-            ht, at = e.get("home_team"), e.get("away_team")
-            sb = _e.scoreboard(sport) or {}
-            # scan today + 2 back: ESPN slates the game on its local matchday, which can differ from the Odds-API commence date by a day
-            from statscout.engine.calibrate import _days_back as _db_days, _map_days as _map_days, _normalize_team as _norm
-            sbs = [sb] + _map_days(_db_days(2, "%Y%m%d")[1:], lambda d: _e.scoreboard(sport, d) or {})
-            ht_n, at_n = _norm(ht), _norm(at)
-            for sb2 in sbs:
-                for ev in sb2.get("events", []):
-                    comp = (ev.get("competitions") or [{}])[0]
-                    names = {_norm(c.get("team", {}).get("displayName", "")) for c in comp.get("competitors", [])}
-                    if ht_n in names and at_n in names:
-                        _r = (ev.get("id"), comp.get("id"))
-                        _MATCH_ESPN_MEMO[_k] = _r
-                        _MATCH_ESPN_EV[_k] = ev
-                        return _r
-            _MATCH_ESPN_MEMO[_k] = (None, None)
-            return None, None
-        except Exception:
-            continue
-    _MATCH_ESPN_MEMO[_k] = (None, None)
-    return None, None
-
 
 def _redact(s: str) -> str:
     """Strip credentials from any string before it reaches logs/Telegram.
@@ -1075,9 +965,9 @@ def run(cfg, notify=True):
     backfill = cfg.get("backfill_results", True)
     cands = []
     failures = []
-    global _pregame_baseline
-    _pregame_baseline = {}  # reset per run; _build_sides (via `global`) writes pregame spread/total here for the live trigger
-    _MATCH_ESPN_MEMO.clear(); _MATCH_ESPN_EV.clear(); _SLATE_EVENTS.clear()  # per-run memos
+    from statscout.engine.pregame_baseline import get_pregame_baseline_store
+    _pregame_store = get_pregame_baseline_store()
+    _pregame_store.clear()  # reset per run; _build_sides writes pregame spread/total here for the live trigger
     if backfill:
         try:
             res = dbmod.backfill_mlb_results(db)
@@ -1256,7 +1146,9 @@ def run(cfg, notify=True):
     # probe; using cfg directly here avoids a second /sports call at budget time).
     wl_cost_total = sum(len(w.get("markets", "").split(",")) for w in cfg.get("watchlist_events", []) if w.get("markets"))
     headroom = max(0, run_cap - dbmod.daily_credits(db))
-    slate_min = 3 * min(len(_active_leagues_today(cfg["leagues"]["rotation"])), cfg["leagues"]["daily_sports"])  # 3cr/league x the leagues actually slated today (capped at daily_sports), not the whole active list
+    from . import scheduler as scheduler_mod
+    active_leagues_today = scheduler_mod._active_leagues_today(cfg["leagues"]["rotation"])
+    slate_min = 3 * min(len(active_leagues_today), cfg["leagues"]["daily_sports"])  # 3cr/league x the leagues actually slated today (capped at daily_sports), not the whole active list
     wl_reserve = min(min(cfg.get("watchlist_credit_cap", 40), wl_cost_total), max(0, headroom - slate_min))  # was hardcoded 24, ignoring the config's 40
     slate_budget = run_cap - wl_reserve  # slate calls get the cap minus the watchlist reservation
     budget = run_cap  # downstream calls pass budget=... -> _over_budget sums daily_credits correctly
@@ -1356,7 +1248,7 @@ def run(cfg, notify=True):
         failures.append("odds-api quota exhausted (x-requests-remaining=0) — no picks today; resets 1st of month")
     day = datetime.datetime.now(datetime.timezone.utc).date().toordinal()
     rot = cfg["leagues"]["rotation"]
-    active = _active_leagues_today(rot)
+    active = scheduler_mod._active_leagues_today(rot)
     # rotate the daily slice by a persisted offset (same pattern as watchlist_offset/pinnacle_offset) so the
     # rotation tail (soccer/mma/boxing) isn't always the one budget-cut when daily_sports < active count
     _rot_off = int(dbmod.meta_get(db, "rotation_offset") or 0) % len(active) if active else 0
@@ -1367,8 +1259,7 @@ def run(cfg, notify=True):
     _prio = set(cfg["leagues"].get("priority_sports") or [])
     _window = sorted(_window, key=lambda sp: 0 if sp in _prio else 1)  # stable sort: priority first, window order preserved within groups (list.index-in-key is O(n^2) and wrong mid-sort)
     todays = _window[: cfg["leagues"]["daily_sports"]]
-    print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} daily_credits_us={dbmod.daily_credits_us(db):.0f} run_share={run_share:.0f} budget={budget:.0f} active_leagues={len(_active_leagues_today(rot))} todays={todays} parsed_keys={len(odds_api._KEYS)} monthly_cap={odds_api.MONTHLY_CAP()}")
-    _slate_us_before = dbmod.daily_credits_us(db)  # baseline for reclaiming unused slate budget after the loop
+    print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} daily_credits_us={dbmod.daily_credits_us(db):.0f} run_share={run_share:.0f} budget={budget:.0f} active_leagues={len(scheduler_mod._active_leagues_today(rot))} todays={todays} parsed_keys={len(odds_api._KEYS)} monthly_cap={odds_api.MONTHLY_CAP()}")
     slate_event_ids = {}  # sport -> [event_id] for every slate event seen today (used by the odds-history open-line pass)
     standings_map = {}
     from concurrent.futures import ThreadPoolExecutor as _TPE
@@ -1396,10 +1287,8 @@ def run(cfg, notify=True):
             # team_totals is event-level only: /sports/{sport}/odds/ rejects it with 422 INVALID_MARKET
             # and kills the whole slate call. Team totals are fetched per-event downstream if needed.
             events = [] if quota_out else odds_api.events(db, sport, bookmakers, markets=_mkts, budget=slate_budget)  # full-slates-only: budget pre-flight raises BudgetExceeded, never cached lines
-            _SLATE_EVENTS[sport] = {e["id"]: e for e in events}
-            for ev in events:
-                match_espn_event(sport, ev["id"])  # warm _MATCH_ESPN_EV for every event before the flag loop
-            # free-schedule fallback removed: schedule-only events have no bookmaker prices -> zero sides -> zero picks anyway
+            schedule_mod.set_slate_events(sport, events)
+            schedule_mod.warm_match_espn_ev(sport)
         except odds_api.BudgetExceeded:
             failures.append(f"budget spent before {sport}: skipped (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap) — no picks from this league, Odds API exhausted")
             continue  # exhausted budget ships nothing — the failure message is the notification
@@ -1452,7 +1341,7 @@ def run(cfg, notify=True):
         try:
             from statscout.fetch import public_betting as _pb
             _map = _pb.load_public_pct()
-            _pregame_baseline.clear()  # 2026-12-04: event_id -> {game_spread, game_total} pregame close (module-level dict; clear, don't rebind — run() holds `global`)
+            _pregame_store.clear()  # 2026-12-04: event_id -> {game_spread, game_total} pregame close (module-level dict; clear, don't rebind — run() holds `global`)
             _slate_names = {t for ev in events for t in (ev.get("home_team"), ev.get("away_team")) if t}
             _scraped = _pb.scrape_public_pct(_slate_names)
             # 2026-12-04: Action Network rows are keyed "home vs away:market" — rekey onto the
@@ -1693,7 +1582,7 @@ def run(cfg, notify=True):
                 # penalty-heavy unders/overs; MLB grass affects totals slightly). One extra call per
                 # event, cached 6h.
                 # 2026-12-04: tournament/postseason + neutral-site flags from ESPN scoreboard (free)
-                _eev = _MATCH_ESPN_EV.get((sport, ev.get("id") or "")) or {}
+                _eev = schedule_mod.get_matched_espn_event(sport, ev.get("id") or "") or {}
                 _comp0 = (_eev.get("competitions") or [{}])[0]
                 g["neutral_site"] = bool(_comp0.get("neutralSite"))
                 for _c in (_comp0.get("competitors") or []):
@@ -2664,7 +2553,7 @@ def run(cfg, notify=True):
     def _is_actually_live(c):
         # commence_time in the past is necessary but NOT sufficient (postponed games keep stale commence_time) —
         # require ESPN to say the event is in progress before labeling [LIVE in-play]
-        e_eid, _ = match_espn_event(c.get("sport", ""), c.get("event_id", ""))
+        e_eid, _ = schedule_mod.match_espn_event(c.get("sport", ""), c.get("event_id", ""))
         return bool(e_eid and e_eid in _inplay_espn.get(c.get("sport", ""), ()))
     def _in_window(c):
         ct = c.get("commence_time") or ""
@@ -2695,7 +2584,7 @@ def run(cfg, notify=True):
         # Odds nominal home) so neutral/tournament games can't manufacture a false disagreement.
         for c in cands:
             _sp = c.get("sport", "")
-            _eev2 = _MATCH_ESPN_EV.get((_sp, c.get("event_id") or "")) or {}
+            _eev2 = schedule_mod.get_matched_espn_event(_sp, c.get("event_id") or "") or {}
             _cand_team = c.get("side_team") or c.get("side") or ""
             _espn_home = next(((_comp.get("team") or {}).get("displayName", "") for _comp in ((_eev2.get("competitions") or [{}])[0].get("competitors") or []) if _comp.get("homeAway") == "home"), "")
             if _espn_home:
@@ -2729,7 +2618,7 @@ def run(cfg, notify=True):
                         # the pregame closing spread/total (from today's earlier slate fetch, keyed by
                         # event id) plus each team's power rating from team_history. Without this the
                         # live side has a live price but nothing to compare it against.
-                        _pre = _pregame_baseline.get(le.get("id")) or {}
+                        _pre = _pregame_store.get(le.get("id")) or {}
                         if _pre:
                             le["game"]["pregame_spread"] = _pre.get("game_spread")
                             le["game"]["pregame_total"] = _pre.get("game_total")
@@ -2982,7 +2871,7 @@ def run(cfg, notify=True):
     _live_stats_by_sport = {}
     for c in cands:
         if c.get("live") and c.get("sport"):
-            e_eid, _ = match_espn_event(c["sport"], c["event_id"])
+            e_eid, _ = schedule_mod.match_espn_event(c["sport"], c["event_id"])
             if e_eid:
                 _live_espn_by_sport.setdefault(c["sport"], []).append(e_eid)
     for sp, espn_ids in _live_espn_by_sport.items():
@@ -3014,7 +2903,7 @@ def run(cfg, notify=True):
         for _eid in _events:
             w = dict(w0, event=_eid)
             _cev = next((c for c in cands if c.get("event_id") == _eid), None)  # hoisted: matched cand carries real "A vs B" teams
-            w_espn_id, _ = match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)  # once per event; used by fallback + espn_event_id stamp
+            w_espn_id, _ = schedule_mod.match_espn_event(w["sport"], w["event"]) if w.get("event") else (None, None)  # once per event; used by fallback + espn_event_id stamp
             # never prop a game that already started or finished — check the event's commence_time
             try:
                 if _cev and _cev.get("final"):
@@ -3055,7 +2944,7 @@ def run(cfg, notify=True):
                 if w.get("event"):
                     try:
                         from statscout.fetch import espn as _e
-                        eid_espn, cid = match_espn_event(w["sport"], w["event"])
+                        eid_espn, cid = schedule_mod.match_espn_event(w["sport"], w["event"])
                         if cid or eid_espn:
                             pb = _e.prop_bets(w["sport"], eid_espn, cid or eid_espn)
                     except Exception as e:
@@ -3134,7 +3023,7 @@ def run(cfg, notify=True):
                 from statscout.engine.calibrate import _normalize_team as _nrm
                 _espn_pb = {}
                 if w_espn_id:
-                    _eid, _cid = match_espn_event(w["sport"], w["event"])
+                    _eid, _cid = schedule_mod.match_espn_event(w["sport"], w["event"])
                     if _eid or _cid:
                         from statscout.fetch import espn as _e2
                         for _p in _e2.prop_bets(w["sport"], _eid, _cid or _eid):
@@ -3150,7 +3039,7 @@ def run(cfg, notify=True):
             sc = score.score_slate([ev], _ctx_by_sport.get(w["sport"], ctx), prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
             # stamp the ESPN event id so grade_prop_picks can boxscore-grade these props without a
             # scoreboard scan (2026-12-02: 8 shipped props had empty espn_event_id and never graded)
-            _w_espn = w_espn_id or ("" if not w.get("event") else (match_espn_event(w["sport"], w["event"])[0] or ""))  # 2026-12-04: fallback so no prop ships with an empty espn_event_id (3 LaVine rows shipped empty and never graded)
+            _w_espn = w_espn_id or ("" if not w.get("event") else (schedule_mod.match_espn_event(w["sport"], w["event"])[0] or ""))  # 2026-12-04: fallback so no prop ships with an empty espn_event_id (3 LaVine rows shipped empty and never graded)
             for c in sc:
                 c["side_team"] = c.get("prop_player", "")
                 c["espn_event_id"] = _w_espn or ""
@@ -3832,7 +3721,7 @@ def run(cfg, notify=True):
     for p in prop_cands:
         if not p.get("espn_event_id"):
             try:
-                _eid, _ = match_espn_event(p.get("sport") or p.get("sport_key") or "", p["event_id"])
+                _eid, _ = schedule_mod.match_espn_event(p.get("sport") or p.get("sport_key") or "", p["event_id"])
                 if _eid:
                     p["espn_event_id"] = _eid
             except Exception as e:

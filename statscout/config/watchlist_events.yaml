@@ -1,0 +1,93 @@
+# Watchlist events configuration for StatScout
+# Events that get special monitoring/analysis
+
+watchlist_events:
+  - event: "Super Bowl"
+    label: "Super Bowl"
+    events_n: 1
+    markets: "h2h,spreads,totals,player_anytime_td,player_pass_yds,player_rush_yds,player_receptions"
+    sport: "americanfootball_nfl"
+  
+  - event: "NFL Playoffs"
+    label: "NFL Playoffs"
+    events_n: 10
+    markets: "h2h,spreads,totals,player_anytime_td,player_pass_yds,player_rush_yds,player_receptions"
+    sport: "americanfootball_nfl"
+  
+  - event: "NFL Thursday Night Football"
+    label: "TNF"
+    events_n: 1
+    markets: "h2h,spreads,totals"
+    sport: "americanfootball_nfl"
+  
+  - event: "NFL Sunday Night Football"
+    label: "SNF"
+    events_n: 1
+    markets: "h2h,spreads,totals"
+    sport: "americanfootball_nfl"
+  
+  - event: "NFL Monday Night Football"
+    label: "MNF"
+    events_n: 1
+    markets: "h2h,spreads,totals"
+    sport: "americanfootball_nfl"
+  
+  - event: "NBA Finals"
+    label: "NBA Finals"
+    events_n: 5
+    markets: "h2h,spreads,totals,player_points,player_rebounds,player_assists"
+    sport: "basketball_nba"
+  
+  - event: "NBA Playoffs"
+    label: "NBA Playoffs"
+    events_n: 20
+    markets: "h2h,spreads,totals,player_points,player_rebounds,player_assists"
+    sport: "basketball_nba"
+  
+  - event: "March Madness"
+    label: "March Madness"
+    events_n: 50
+    markets: "h2h,spreads,totals,player_points,player_rebounds,player_assists"
+    sport: "basketball_ncaab"
+  
+  - event: "College Football Playoff"
+    label: "CFP"
+    events_n: 3
+    markets: "h2h,spreads,totals,player_anytime_td,player_pass_yds,player_rush_yds"
+    sport: "americanfootball_ncaaf"
+  
+  - event: "Stanley Cup Finals"
+    label: "Stanley Cup Finals"
+    events_n: 5
+    markets: "h2h,spreads,totals,player_goals,player_assists"
+    sport: "icehockey_nhl"
+  
+  - event: "World Series"
+    label: "World Series"
+    events_n: 5
+    markets: "h2h,spreads,totals,batter_hits,pitcher_strikeouts"
+    sport: "baseball_mlb"
+  
+  - event: "WNBA Finals"
+    label: "WNBA Finals"
+    events_n: 3
+    markets: "h2h,spreads,totals,player_points,player_rebounds,player_assists"
+    sport: "basketball_wnba"
+  
+  - event: "Champions League Final"
+    label: "UCL Final"
+    events_n: 1
+    markets: "btts,double_chance"
+    sport: "soccer_uefa_champs_league"
+  
+  - event: "UFC PPV"
+    label: "UFC PPV"
+    events_n: 10
+    markets: "totals"
+    sport: "mma_mixed_martial_arts"
+  
+  - event: "Boxing PPV"
+    label: "Boxing PPV"
+    events_n: 5
+    markets: "totals"
+    sport: "boxing_boxing"

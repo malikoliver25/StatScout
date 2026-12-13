@@ -18,8 +18,7 @@ from .adjustments import AdjustmentEngine, ResearchFinding, ModelAdjustment, Adj
 
 from statscout import db as dbmod
 from statscout import db as db_module
-
-
+from statscout.db import save_research_adjustment
 class ResearchPhase(Enum):
     """Phases of the research process."""
     IDLE = "idle"
@@ -641,7 +640,7 @@ class ResearchAgent:
         for adj in session.final_adjustments:
             if adj.adjustment_type == AdjustmentType.GATE_ADJUSTMENT:
                 adj_json = adj.to_dict()
-                save_research_adjustment(
+                dbmod.save_research_adjustment(
                     self._get_db(),
                     adj.sport,
                     adj.market if adj.market else session.target.market,
