@@ -474,154 +474,17 @@ def daily_credits_us(db):
     return row[0] if row and row[0] is not None else 0.0
 
 
-def log_pick(db, pick):
-    """Log a pick (single or parlay) to the ledger."""
-    cols = ", ".join(pick.keys())
-    placeholders = ", ".join("?" for _ in pick)
-    sql = f"INSERT INTO picks ({cols}) VALUES ({','.join(['?']*len(pick))})"
-    db.execute(sql, tuple(pick.values()))
-    db.commit()
-
-
-def log_prop_pick(db, pick):
-    """Log a prop pick to the ledger."""
-    cols = ", ".join(pick.keys())
-    placeholders = ", ".join("?" for _ in pick)
-    sql = f"INSERT INTO prop_picks ({cols}) VALUES ({','.join(['?']*len(pick))})"
-    db.execute(sql, tuple(pick.values()))
-    db.commit()
-
-
-def log_credit(db, sport, market, credits, ts=None):
-    """Log credit usage for daily pacing."""
-    if ts is None:
-        ts = time.time()
-    day = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d")
-    db.execute(
-        "INSERT INTO credit_log (ts, sport, market, credits, day) VALUES (?, ?, ?, ?, ?)",
-        (ts, sport, market, credits, day)
-    )
-    db.commit()
-
-
-def daily_credits(db):
-    """Total credits spent today (all markets)."""
-    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    row = db.execute("SELECT SUM(credits) FROM credit_log WHERE day=?", (today,)).fetchone()
+def monthly_credits(db):
+    """Total credits spent this month (all markets)."""
+    month = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
+    row = db.execute("SELECT SUM(credits) FROM credit_log WHERE day LIKE ?", (f"{month}%",)).fetchone()
     return row[0] if row and row[0] is not None else 0.0
 
 
-def daily_credits_us(db):
-    """Total US-region credits spent today (matches server pacing)."""
-    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    row = db.execute(
-        "SELECT SUM(credits) FROM credit_log WHERE day=? AND sport IN ('basketball_nba','americanfootball_nfl','icehockey_nhl','basketball_ncaab','americanfootball_ncaaf','baseball_mlb','basketball_wnba')",
-        (datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),)
-    ).fetchone()
-    return row[0] if row and row[0] is not None else 0.0
-
-
-def log_pick(db, pick):
-    """Log a pick (single or parlay) to the ledger."""
-    cols = ", ".join(pick.keys())
-    placeholders = ", ".join("?" for _ in pick)
-    sql = f"INSERT INTO picks ({cols}) VALUES ({','.join(['?']*len(pick))})"
-    db.execute(sql, tuple(pick.values()))
+def commit(db):
+    """Commit the current transaction."""
     db.commit()
 
-
-def log_prop_pick(db, pick):
-    """Log a prop pick to the ledger."""
-    cols = ", ".join(pick.keys())
-    placeholders = ", ".join("?" for _ in pick)
-    sql = f"INSERT INTO prop_picks ({cols}) VALUES ({','.join(['?']*len(pick))})"
-    db.execute(sql, tuple(pick.values()))
-    db.commit()
-
-
-def log_credit(db, sport, market, credits, ts=None):
-    """Log credit usage for daily pacing."""
-    if ts is None:
-        ts = time.time()
-    day = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d")
-    db.execute(
-        "INSERT INTO credit_log (ts, sport, market, credits, day) VALUES (?, ?, ?, ?, ?)",
-        (ts, sport, market, credits, day)
-    )
-    db.commit()
-
-
-def daily_credits(db):
-    """Total credits spent today (all markets)."""
-    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    row = db.execute("SELECT SUM(credits) FROM credit_log WHERE day=?", (today,)).fetchone()
-    return row[0] if row and row[0] is not None else 0.0
-
-
-def daily_credits_us(db):
-    """Total US-region credits spent today (matches server pacing)."""
-    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    row = db.execute(
-        "SELECT SUM(credits) FROM credit_log WHERE day=? AND sport IN ('basketball_nba','americanfootball_nfl','icehockey_nhl','basketball_ncaab','americanfootball_ncaaf','baseball_mlb','basketball_wnba')",
-        (datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),)
-    ).fetchone()
-    return row[0] if row and row[0] is not None else 0.0
-
-
-def log_pick(db, pick):
-    """Log a pick (single or parlay) to the ledger."""
-    cols = ", ".join(pick.keys())
-    placeholders = ", ".join("?" for _ in pick)
-    sql = f"INSERT INTO picks ({cols}) VALUES ({','.join(['?']*len(pick))})"
-    db.execute(sql, tuple(pick.values()))
-    db.commit()
-
-
-def log_prop_pick(db, pick):
-    """Log a prop pick to the ledger."""
-    cols = ", ".join(pick.keys())
-    placeholders = ", ".join("?" for _ in pick)
-    sql = f"INSERT INTO prop_picks ({cols}) VALUES ({','.join(['?']*len(pick))})"
-    db.execute(sql, tuple(pick.values()))
-    db.commit()
-
-
-def log_credit(db, sport, market, credits, ts=None):
-    """Log credit usage for daily pacing."""
-    if ts is None:
-        ts = time.time()
-    day = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d")
-    db.execute(
-        "INSERT INTO credit_log (ts, sport, market, credits, day) VALUES (?, ?, ?, ?, ?)",
-        (ts, sport, market, credits, day)
-    )
-    db.commit()
-
-
-def daily_credits(db):
-    """Total credits spent today (all markets)."""
-    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    row = db.execute("SELECT SUM(credits) FROM credit_log WHERE day=?", (today,)).fetchone()
-    return row[0] if row and row[0] is not None else 0.0
-
-
-def daily_credits_us(db):
-    """Total US-region credits spent today (matches server pacing)."""
-    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    row = db.execute(
-        "SELECT SUM(credits) FROM credit_log WHERE day=? AND sport IN ('basketball_nba','americanfootball_nfl','icehockey_nhl','basketball_ncaab','americanfootball_ncaaf','baseball_mlb','basketball_wnba')",
-        (datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),)
-    ).fetchone()
-    return row[0] if row and row[0] is not None else 0.0
-
-
-def log_pick(db, pick):
-    """Log a pick (single or parlay) to the ledger."""
-    cols = ", ".join(pick.keys())
-    placeholders = ", ".join("?" for _ in pick)
-    sql = f"INSERT INTO picks ({cols}) VALUES ({','.join(['?']*len(pick))})"
-    db.execute(sql, tuple(pick.values()))
-    db.commit()
 
 
 def log_prop_pick(db, pick):

@@ -680,7 +680,8 @@ class ResearchAgent:
         return self._db
     
     def _get_team_abbreviations(self, sport: str) -> dict:
-        """Map team names to abbreviations."""
+        """Map team names to abbreviations for all supported sports."""
+        # NFL
         nfl_teams = {
             'Arizona Cardinals': 'ARI', 'Atlanta Falcons': 'ATL',
             'Baltimore Ravens': 'BAL', 'Buffalo Bills': 'BUF',
@@ -700,6 +701,7 @@ class ResearchAgent:
             'Tennessee Titans': 'TEN', 'Washington Commanders': 'WSH',
         }
         
+        # NBA
         nba_teams = {
             'Atlanta Hawks': 'ATL', 'Boston Celtics': 'BOS',
             'Brooklyn Nets': 'BKN', 'Charlotte Hornets': 'CHA',
@@ -718,10 +720,147 @@ class ResearchAgent:
             'Utah Jazz': 'UTA', 'Washington Wizards': 'WAS',
         }
         
-        if 'football' in sport.lower():
+        # WNBA
+        wnba_teams = {
+            'Atlanta Dream': 'ATL', 'Chicago Sky': 'CHI', 'Connecticut Sun': 'CON',
+            'Dallas Wings': 'DAL', 'Indiana Fever': 'IND', 'Las Vegas Aces': 'LVA',
+            'Los Angeles Sparks': 'LAS', 'Minnesota Lynx': 'MIN', 'New York Liberty': 'NYL',
+            'Phoenix Mercury': 'PHO', 'Seattle Storm': 'SEA', 'Washington Mystics': 'WAS',
+        }
+        
+        # MLB
+        mlb_teams = {
+            'Arizona Diamondbacks': 'ARI', 'Atlanta Braves': 'ATL', 'Baltimore Orioles': 'BAL',
+            'Boston Red Sox': 'BOS', 'Chicago Cubs': 'CHC', 'Chicago White Sox': 'CHW',
+            'Cincinnati Reds': 'CIN', 'Cleveland Guardians': 'CLE', 'Colorado Rockies': 'COL',
+            'Detroit Tigers': 'DET', 'Houston Astros': 'HOU', 'Kansas City Royals': 'KC',
+            'Los Angeles Angels': 'LAA', 'Los Angeles Dodgers': 'LAD', 'Miami Marlins': 'MIA',
+            'Milwaukee Brewers': 'MIL', 'Minnesota Twins': 'MIN', 'New York Mets': 'NYM',
+            'New York Yankees': 'NYY', 'Oakland Athletics': 'OAK', 'Philadelphia Phillies': 'PHI',
+            'Pittsburgh Pirates': 'PIT', 'San Diego Padres': 'SD', 'San Francisco Giants': 'SF',
+            'Seattle Mariners': 'SEA', 'St. Louis Cardinals': 'STL', 'Tampa Bay Rays': 'TB',
+            'Texas Rangers': 'TEX', 'Toronto Blue Jays': 'TOR', 'Washington Nationals': 'WSH',
+        }
+        
+        # NHL
+        nhl_teams = {
+            'Anaheim Ducks': 'ANA', 'Boston Bruins': 'BOS', 'Buffalo Sabres': 'BUF',
+            'Calgary Flames': 'CGY', 'Carolina Hurricanes': 'CAR', 'Chicago Blackhawks': 'CHI',
+            'Colorado Avalanche': 'COL', 'Columbus Blue Jackets': 'CBJ', 'Dallas Stars': 'DAL',
+            'Detroit Red Wings': 'DET', 'Edmonton Oilers': 'EDM', 'Florida Panthers': 'FLA',
+            'Los Angeles Kings': 'LAK', 'Minnesota Wild': 'MIN', 'Montreal Canadiens': 'MTL',
+            'Nashville Predators': 'NSH', 'New Jersey Devils': 'NJD', 'New York Islanders': 'NYI',
+            'New York Rangers': 'NYR', 'Ottawa Senators': 'OTT', 'Philadelphia Flyers': 'PHI',
+            'Pittsburgh Penguins': 'PIT', 'San Jose Sharks': 'SJS', 'Seattle Kraken': 'SEA',
+            'St. Louis Blues': 'STL', 'Tampa Bay Lightning': 'TBL', 'Toronto Maple Leafs': 'TOR',
+            'Utah Hockey Club': 'UTA', 'Vancouver Canucks': 'VAN', 'Vegas Golden Knights': 'VGK',
+            'Washington Capitals': 'WSH', 'Winnipeg Jets': 'WPG',
+        }
+        
+        # NCAAF (major programs)
+        ncaaf_teams = {
+            'Alabama Crimson Tide': 'ALA', 'Georgia Bulldogs': 'UGA', 'Ohio State Buckeyes': 'OSU',
+            'Michigan Wolverines': 'MICH', 'Texas Longhorns': 'TEX', 'Oregon Ducks': 'ORE',
+            'Penn State Nittany Lions': 'PSU', 'Notre Dame Fighting Irish': 'ND',
+            'LSU Tigers': 'LSU', 'Oklahoma Sooners': 'OKL', 'Florida State Seminoles': 'FSU',
+            'Clemson Tigers': 'CLEM', 'Miami Hurricanes': 'MIA', 'Texas A&M Aggies': 'TAMU',
+            'USC Trojans': 'USC', 'Washington Huskies': 'WASH', 'Oregon State Beavers': 'OSU',
+            'Utah Utes': 'UTAH', 'Tennessee Volunteers': 'TENN', 'Wisconsin Badgers': 'WISC',
+            'Iowa Hawkeyes': 'IOWA', 'Florida Gators': 'FLA', 'Auburn Tigers': 'AUB',
+            'Kansas State Wildcats': 'KSU', 'Missouri Tigers': 'MIZ', 'Louisville Cardinals': 'LOU',
+            'North Carolina Tar Heels': 'UNC', 'Duke Blue Devils': 'DUKE', 'Virginia Tech Hokies': 'VT',
+            'Pittsburgh Panthers': 'PITT', 'Syracuse Orange': 'SYR', 'Boston College Eagles': 'BC',
+            'Wake Forest Demon Deacons': 'WF', 'NC State Wolfpack': 'NCST', 'Virginia Cavaliers': 'UVA',
+            'Georgia Tech Yellow Jackets': 'GT', 'Maryland Terrapins': 'MD', 'Minnesota Golden Gophers': 'MINN',
+            'Purdue Boilermakers': 'PUR', 'Nebraska Cornhuskers': 'NEB', 'Rutgers Scarlet Knights': 'RUTG',
+            'Illinois Fighting Illini': 'ILL', 'Indiana Hoosiers': 'IND', 'Northwestern Wildcats': 'NW',
+        }
+        
+        # NCAAB (major programs)
+        ncaab_teams = {
+            'UConn Huskies': 'UCONN', 'Purdue Boilermakers': 'PURDUE', 'Houston Cougars': 'HOU',
+            'Arizona Wildcats': 'ARIZ', 'Kansas Jayhawks': 'KU', 'Marquette Golden Eagles': 'MU',
+            'Creighton Bluejays': 'CREIGH', 'Tennessee Volunteers': 'TENN', 'Duke Blue Devils': 'DUKE',
+            'North Carolina Tar Heels': 'UNC', 'Kentucky Wildcats': 'UK', 'Baylor Bears': 'BAYLOR',
+            'Gonzaga Bulldogs': 'GONZ', 'Alabama Crimson Tide': 'BAMA', 'Illinois Fighting Illini': 'ILL',
+            'Iowa State Cyclones': 'ISU', 'Michigan State Spartans': 'MSU', 'San Diego State Aztecs': 'SDSU',
+            'Texas Longhorns': 'TEX', 'Florida Atlantic Owls': 'FAU', 'Miami Hurricanes': 'MIA',
+            'TCU Horned Frogs': 'TCU', 'Xavier Musketeers': 'XAVIER', 'Florida Gators': 'FLA',
+            'Saint Mary\'s Gaels': 'SMC', 'Virginia Cavaliers': 'UVA', 'Wisconsin Badgers': 'WISC',
+            'Colorado Buffaloes': 'COLO', 'Utah State Aggies': 'USU', 'Nevada Wolf Pack': 'NEV',
+            'Boise State Broncos': 'BSU', 'New Mexico Lobos': 'UNM', 'Utah Utes': 'UTAH',
+        }
+        
+        # WNBA
+        if sport == 'basketball_wnba':
+            return wnba_teams
+        
+        # MLB
+        if sport == 'baseball_mlb':
+            return mlb_teams
+        
+        # NHL
+        if sport == 'icehockey_nhl':
+            return nhl_teams
+        
+        # NCAAF
+        if sport == 'americanfootball_ncaaf':
+            return ncaaf_teams
+        
+        # NCAAB
+        if sport == 'basketball_ncaab':
+            return ncaab_teams
+        
+        # NFL
+        if sport == 'americanfootball_nfl':
             return nfl_teams
-        elif 'basketball' in sport.lower():
+        
+        # NBA
+        if sport == 'basketball_nba':
             return nba_teams
+        
+        # Soccer (major leagues) - use common abbreviations
+        soccer_teams = {
+            # EPL
+            'Arsenal': 'ARS', 'Aston Villa': 'AVL', 'Bournemouth': 'BOU', 'Brentford': 'BRE',
+            'Brighton': 'BHA', 'Burnley': 'BUR', 'Chelsea': 'CHE', 'Crystal Palace': 'CRY',
+            'Everton': 'EVE', 'Fulham': 'FUL', 'Liverpool': 'LIV', 'Luton Town': 'LUT',
+            'Manchester City': 'MCI', 'Manchester United': 'MUN', 'Newcastle': 'NEW',
+            'Nottingham Forest': 'NFO', 'Sheffield United': 'SHU', 'Tottenham': 'TOT',
+            'West Ham': 'WHU', 'Wolves': 'WOL',
+            # La Liga
+            'Real Madrid': 'RMA', 'Barcelona': 'BAR', 'Atletico Madrid': 'ATM', 'Athletic Bilbao': 'ATH',
+            'Villarreal': 'VIL', 'Real Sociedad': 'RSO', 'Real Betis': 'BET', 'Valencia': 'VAL',
+            'Sevilla': 'SEV', 'Osasuna': 'OSA', 'Getafe': 'GET', 'Celta Vigo': 'CEL',
+            'Mallorca': 'MAL', 'Cadiz': 'CAD', 'Alaves': 'ALA', 'Granada': 'GRA', 'Las Palmas': 'LPA',
+            # Bundesliga
+            'Bayern Munich': 'BAY', 'Borussia Dortmund': 'BVB', 'RB Leipzig': 'RBL', 'Bayer Leverkusen': 'LEV',
+            'Eintracht Frankfurt': 'FRA', 'Borussia Monchengladbach': 'MGL', 'Union Berlin': 'UNI',
+            'Freiburg': 'FRE', 'Hoffenheim': 'HOF', 'Wolfsburg': 'WOB', 'Mainz': 'MAI',
+            'Cologne': 'KOL', 'Heidenheim': 'HEI', 'Darmstadt': 'DAR', 'Bochum': 'BOC',
+            # Serie A
+            'Inter Milan': 'INT', 'AC Milan': 'MIL', 'Juventus': 'JUV', 'Napoli': 'NAP',
+            'Roma': 'ROM', 'Lazio': 'LAZ', 'Atalanta': 'ATA', 'Fiorentina': 'FIO',
+            'Bologna': 'BOL', 'Torino': 'TOR', 'Monza': 'MON', 'Genoa': 'GEN',
+            'Sassuolo': 'SAS', 'Empoli': 'EMP', 'Salernitana': 'SAL', 'Verona': 'VER',
+            'Cagliari': 'CAG', 'Lecce': 'LEC', 'Udinese': 'UDI', 'Frosinone': 'FRO',
+            # Ligue 1
+            'PSG': 'PSG', 'Marseille': 'MAR', 'Monaco': 'MON', 'Lyon': 'LYO',
+            'Lille': 'LIL', 'Rennes': 'REN', 'Lens': 'RCL', 'Nice': 'NIC',
+            'Reims': 'REI', 'Strasbourg': 'STR', 'Montpellier': 'MON', 'Toulouse': 'TOU',
+            'Brest': 'BRE', 'Nantes': 'NAN', 'Le Havre': 'HAC', 'Metz': 'MET',
+            'Lorient': 'LOR', 'Clermont': 'CLE',
+        }
+        
+        # Soccer leagues
+        soccer_leagues = [
+            'soccer_epl', 'soccer_spain_la_liga', 'soccer_germany_bundesliga',
+            'soccer_italy_serie_a', 'soccer_france_ligue_one', 'soccer_usa_mls',
+            'soccer_uefa_champs_league'
+        ]
+        if sport in soccer_leagues:
+            return soccer_teams
+        
         return {}
 
     def get_session_status(self, session_id: str) -> Optional[dict]:
