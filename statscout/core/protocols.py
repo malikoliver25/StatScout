@@ -3,8 +3,9 @@ Protocol interfaces for StatScout adapters.
 Define clear contracts between domain logic and external services.
 """
 from typing import Protocol, Dict, List, Any, Optional, Literal
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Enum
 
 
 # ===== Odds Provider =====
@@ -194,6 +195,43 @@ class ResearchAdapter(Protocol):
         ...
 
 
+# ===== Broker/Exchange Adapter =====
+class BrokerAdapter(Protocol):
+    """Interface for placing bets with brokers/exchanges."""
+    
+    async def place_order(self, order: 'Order') -> 'OrderResult':
+        """Place a new order."""
+        ...
+    
+    async def cancel_order(self, order_id: str) -> bool:
+        """Cancel an existing order."""
+        ...
+    
+    async def replace_order(self, order_id: str, new_order: 'Order') -> 'OrderResult':
+        """Replace an existing order with new parameters."""
+        ...
+    
+    async def get_order_status(self, order_id: str) -> 'OrderStatus':
+        """Get current status of an order."""
+        ...
+    
+    async def get_positions(self) -> List['Position']:
+        """Get current open positions."""
+        ...
+    
+    async def get_balances(self) -> Dict[str, float]:
+        """Get account balances per currency."""
+        ...
+    
+    async def get_fills(self, since: Optional[datetime] = None) -> List['Fill']:
+        """Get fill history."""
+        ...
+    
+    async def health_check(self) -> bool:
+        """Check broker connectivity."""
+        ...
+
+
 # ===== Data Transfer Objects =====
 @dataclass
 class GameEvent:
@@ -240,6 +278,73 @@ class TeamContext:
     injury_impact: float = 0.0
 
 
+# ===== Execution DTOs =====
+@dataclass
+class Order:
+    """Order to be placed with a broker."""
+    id: str
+    event_id: str
+    sport: str
+    market: str
+    side: str
+    line: float
+    price: int
+    size: float  # Units to bet
+    order_type: str  # "limit", "market"
+    time_in_force: str  # "GTC", "IOC", "FOK"
+    broker: str
+    metadata: Dict[str, Any]
+
+
+@dataclass
+class OrderResult:
+    """Result of placing an order."""
+    order_id: str
+    status: str  # "pending", "filled", "partial", "rejected", "cancelled"
+    filled_size: float = 0.0
+    avg_fill_price: Optional[int] = None
+    error_message: Optional[str] = None
+    broker_order_id: Optional[str] = None
+
+
+@dataclass
+class Fill:
+    """A fill (execution) of an order."""
+    id: str
+    order_id: str
+    size: float
+    price: int
+    timestamp: datetime
+    fee: float = 0.0
+    broker_fill_id: Optional[str] = None
+
+
+@dataclass
+class Position:
+    """Current open position."""
+    id: str
+    event_id: str
+    sport: str
+    market: str
+    side: str
+    line: float
+    entry_price: int
+    current_price: int
+    size: float
+    unrealized_pnl: float = 0.0
+    realized_pnl: float = 0.0
+    opened_at: datetime = field(default_factory=datetime.utcnow)
+
+
+class OrderStatus(str, Enum):
+    PENDING = "pending"
+    FILLED = "filled"
+    PARTIAL = "partial"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
 # Protocol markers for auto-registration
 class _ProtocolMarker:
     _is_protocol = True
@@ -253,3 +358,4 @@ NotificationAdapter._is_protocol = True
 CSVCacheAdapter._is_protocol = True
 LeagueAPIAdapter._is_protocol = True
 ResearchAdapter._is_protocol = True
+BrokerAdapter._is_protocol = True

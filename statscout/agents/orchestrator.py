@@ -119,6 +119,17 @@ class AgentOrchestrator:
             "feature_store": self._create_feature_store,
             "ml_pipeline": self._create_ml_pipeline,
             "explainability": self._create_explainability,
+            # Tier 1: Execution & P&L
+            "broker_adapter": self._create_broker_adapter,
+            "order_manager": self._create_order_manager,
+            "pnl_dashboard": self._create_pnl_dashboard,
+            "audit_log": self._create_audit_log,
+            "broker_agent": self._create_broker_agent,
+            # Tier 2: Model Quality & Robustness
+            "data_quality": self._create_data_quality,
+            "model_drift": self._create_model_drift,
+            "ab_testing": self._create_ab_testing,
+            "performance_attribution": self._create_performance_attribution,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -239,6 +250,91 @@ class AgentOrchestrator:
             config=self.config.agent_configs.get("explainability", {})
         )
         return await create_explainability_dashboard(config, self.event_bus)
+    
+    # Tier 2: Model Quality & Robustness
+    async def _create_data_quality(self):
+        from .data_quality import create_data_quality_agent
+        config = AgentConfig(
+            name="DataQuality",
+            interval_seconds=60,
+            config=self.config.agent_configs.get("data_quality", {})
+        )
+        return await create_data_quality_agent(config, self.event_bus)
+    
+    async def _create_model_drift(self):
+        from .model_drift import create_model_drift_agent
+        config = AgentConfig(
+            name="ModelDrift",
+            interval_seconds=21600,  # 6 hours
+            config=self.config.agent_configs.get("model_drift", {})
+        )
+        return await create_model_drift_agent(config, self.event_bus)
+    
+    async def _create_ab_testing(self):
+        from .ab_testing import create_ab_testing_agent
+        config = AgentConfig(
+            name="ABTesting",
+            interval_seconds=300,
+            config=self.config.agent_configs.get("ab_testing", {})
+        )
+        return await create_ab_testing_agent(config, self.event_bus)
+    
+    async def _create_performance_attribution(self):
+        from .performance_attribution import create_performance_attribution_agent
+        config = AgentConfig(
+            name="PerformanceAttribution",
+            interval_seconds=3600,
+            config=self.config.agent_configs.get("performance_attribution", {})
+        )
+        return await create_performance_attribution_agent(config, self.event_bus)
+    
+    # Tier 1: Execution & P&L
+    async def _create_broker_adapter(self):
+        from .broker_adapter import create_broker_adapter
+        config = AgentConfig(
+            name="BrokerAdapter",
+            interval_seconds=0,  # Not a periodic agent
+            config=self.config.agent_configs.get("broker_adapter", {})
+        )
+        # BrokerAdapter is not a BaseAgent, return wrapper
+        from .broker_adapter import get_broker_adapter
+        return await get_broker_adapter(config=self.config.agent_configs.get("broker_adapter", {}))
+    
+    async def _create_order_manager(self):
+        from .order_manager import create_order_manager
+        config = AgentConfig(
+            name="OrderManager",
+            interval_seconds=10,
+            config=self.config.agent_configs.get("order_manager", {})
+        )
+        return await create_order_manager(config, self.event_bus)
+    
+    async def _create_pnl_dashboard(self):
+        from .pnl_dashboard import create_pnl_dashboard
+        config = AgentConfig(
+            name="PnLDashboard",
+            interval_seconds=30,
+            config=self.config.agent_configs.get("pnl_dashboard", {})
+        )
+        return await create_pnl_dashboard(config, self.event_bus)
+    
+    async def _create_audit_log(self):
+        from .audit_log import create_audit_log
+        config = AgentConfig(
+            name="AuditLog",
+            interval_seconds=5,
+            config=self.config.agent_configs.get("audit_log", {})
+        )
+        return await create_audit_log(config, self.event_bus)
+    
+    async def _create_broker_agent(self):
+        from .broker_agent import create_broker_agent
+        config = AgentConfig(
+            name="BrokerAgent",
+            interval_seconds=10,
+            config=self.config.agent_configs.get("broker_agent", {})
+        )
+        return await create_broker_agent(config, self.event_bus)
     
     def _wire_events(self) -> None:
         """Wire inter-agent event subscriptions."""

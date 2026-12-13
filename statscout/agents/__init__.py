@@ -17,6 +17,29 @@ from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
 from .orchestrator import AgentOrchestrator, OrchestratorConfig, create_orchestrator, main as run_orchestrator
+from .broker_adapter import (
+    BrokerAdapter, PinnacleAdapter, BetfairAdapter, ProphetXAdapter,
+    create_broker_adapter, get_broker_adapter
+)
+from .order_manager import (
+    OrderManagerAgent, OrderRequest, OrderState, SmartRouter,
+    OrderType, TimeInForce, OrderPriority,
+    create_order_manager
+)
+from .pnl_dashboard import (
+    PnLDashboardAgent, PortfolioSnapshot, Greeks, ScenarioResult,
+    create_pnl_dashboard
+)
+from .audit_log import (
+    AuditLogAgent, AuditEvent, AuditEventType,
+    create_audit_log
+)
+from .broker_agent import BrokerAgent, create_broker_agent
+# Tier 2: Model Quality & Robustness
+from .data_quality import DataQualityAgent, QualityRule, QualityIssue, DataQualityMetrics, create_data_quality_agent
+from .model_drift import ModelDriftAgent, DriftAlert, DriftType, DriftSeverity, create_model_drift_agent
+from .ab_testing import ABTestingAgent, Experiment, ExperimentConfig, ExperimentVariant, create_ab_testing_agent
+from .performance_attribution import PerformanceAttributionAgent, BetAttribution, AttributionResult, create_performance_attribution_agent
 
 __all__ = [
     "BaseAgent",
@@ -55,4 +78,50 @@ __all__ = [
     "OrchestratorConfig",
     "create_orchestrator",
     "run_orchestrator",
+    # Tier 1: Execution
+    "BrokerAdapter",
+    "PinnacleAdapter",
+    "BetfairAdapter",
+    "ProphetXAdapter",
+    "create_broker_adapter",
+    "get_broker_adapter",
+    "OrderManagerAgent",
+    "OrderRequest",
+    "OrderState",
+    "SmartRouter",
+    "OrderType",
+    "TimeInForce",
+    "OrderPriority",
+    "create_order_manager",
+    "PnLDashboardAgent",
+    "PortfolioSnapshot",
+    "Greeks",
+    "ScenarioResult",
+    "create_pnl_dashboard",
+    "AuditLogAgent",
+    "AuditEvent",
+    "AuditEventType",
+    "create_audit_log",
+    "BrokerAgent",
+    "create_broker_agent",
+    # Tier 2: Model Quality & Robustness
+    "DataQualityAgent",
+    "QualityRule",
+    "QualityIssue",
+    "DataQualityMetrics",
+    "create_data_quality_agent",
+    "ModelDriftAgent",
+    "DriftAlert",
+    "DriftType",
+    "DriftSeverity",
+    "create_model_drift_agent",
+    "ABTestingAgent",
+    "Experiment",
+    "ExperimentConfig",
+    "ExperimentVariant",
+    "create_ab_testing_agent",
+    "PerformanceAttributionAgent",
+    "BetAttribution",
+    "AttributionResult",
+    "create_performance_attribution_agent",
 ]
