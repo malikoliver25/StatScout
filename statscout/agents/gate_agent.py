@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any, Callable, Awaitable
 from enum import Enum
+from datetime import datetime
 
 from .base import BaseAgent, AgentConfig
 from .event_bus import EventBus, Event, get_event_bus
@@ -101,6 +102,180 @@ class GateAgent(BaseAgent):
         """Initialize gate agent."""
         self.event_bus.subscribe("gates.apply", self._on_apply_gates)
         self.event_bus.subscribe("gates.get_config", self._on_get_config)
+        
+        # Load and apply research adjustments (post-mortem, market research, etc.)
+        self._load_research_adjustments()
+    
+    def _load_research_adjustments(self) -> None:
+        """Load active research adjustments from DB and apply to gate configs."""
+        if not self._db:
+            return
+        
+        try:
+            rows = self._db.execute("""
+                SELECT sport, market, adjustment_json, source, created_at
+                FROM research_adjustments
+                WHERE active=1 AND (promoted_at IS NULL OR promoted_at > datetime('now', '-30 days'))
+            """).fetchall()
+            
+            if not rows:
+                return
+            
+            import json
+            adjustments_by_gate = {}
+            
+            for row in rows:
+                adj = json.loads(row['adjustment_json'])
+                sport = row['sport']
+                market = row['market']
+                source = row['source'] or 'unknown'
+                adj_type = adj.get('adjustment_type', 'GATE_ADJUSTMENT')
+                target = adj.get('target', '')
+                delta = adj.get('delta', 0)
+                priority = adj.get('priority', 'MEDIUM')
+                reason = adj.get('reason', '')
+                
+                # Only apply adjustments for sports/markets in our config
+                # or global adjustments (empty sport/market)
+                if sport and sport not in self._cfg.get('rotation', []):
+                    continue
+                
+                key = f"{sport}:{market}" if market else sport
+                if adj_type == 'GATE_ADJUSTMENT':
+                    if key not in adjustments_by_gate:
+                        adjustments_by_gate[key] = []
+                    adjustments_by_gate[key].append({
+                        'target': target,
+                        'delta': delta,
+                        'priority': priority,
+                        'reason': reason,
+                        'source': source
+                    })
+                elif adj_type in ('MODEL_COEFFICIENT', 'SIGNAL_WEIGHT'):
+                    # These affect model scoring, not gates directly
+                    # Store for model to pick up (could be passed via event bus)
+                    pass
+            
+            # Apply gate adjustments to our gate configs
+            self._apply_gate_adjustments(adjustments_by_gate)
+            
+            # Mark adjustments as promoted so they don't get re-applied
+            self._mark_adjustments_promoted(rows)
+            
+            print(f"[GateAgent] Loaded {len(rows)} research adjustments from DB")
+            
+        except Exception as e:
+            print(f"[GateAgent] Error loading research adjustments: {e}")
+    
+    def _mark_adjustments_promoted(self, rows) -> None:
+        """Mark adjustments as promoted so they don't get re-applied."""
+        if not self._db:
+            return
+        
+        try:
+            import json
+            now = datetime.now().isoformat()
+            
+            for row in rows:
+                adj = json.loads(row['adjustment_json'])
+                adj_id = adj.get('adjustment_id')
+                if adj_id:
+                    self._db.execute("""
+                        UPDATE research_adjustments
+                        SET active=0, promoted_at=?
+                        WHERE adjustment_json LIKE ? AND active=1
+                    """, (now, f'%"{adj_id}"%'))
+            
+            if self._db.total_changes > 0:
+                self._db.commit()
+                print(f"[GateAgent] Marked {self._db.total_changes} adjustments as promoted")
+        except Exception as e:
+            print(f"[GateAgent] Error marking adjustments promoted: {e}")
+    
+    def _apply_gate_adjustments(self, adjustments_by_gate: Dict) -> None:
+        """Apply loaded adjustments to gate configurations."""
+        # Map adjustment targets to gate config parameters
+        target_to_gate = {
+            'min_edge': GateType.MIN_EDGE,
+            'max_edge': GateType.MAX_EDGE,
+            'max_edge_to_pick': GateType.MAX_EDGE,
+            'max_raw_edge': GateType.MAX_RAW_EDGE,
+            'max_edge_raw': GateType.MAX_RAW_EDGE,
+            'min_model_prob': GateType.MIN_MODEL_PROB,
+            'min_model_prob_totals': GateType.MIN_MODEL_PROB,
+            'max_model_prob': GateType.MAX_MODEL_PROB,
+            'max_pick_price': GateType.PRICE_BAND,
+            'min_pick_price': GateType.PRICE_BAND,
+            'consensus_threshold': GateType.PUBLIC_FADE,  # min_consensus
+            'consensus': GateType.PUBLIC_FADE,
+            'min_consensus': GateType.PUBLIC_FADE,
+            'clv_confirm_bps': GateType.CLV_CONFIRM,
+            'clv_leak': GateType.CLV_LEAK,
+            'stale_odds': GateType.STALE_ODDS,
+            'injury_impact_weight': GateType.CLV_LEAK,  # injury impact affects CLV leak gate
+            'wind_penalty_coefficient': GateType.MAX_MODEL_PROB,  # weather affects model prob
+            'pace_factor': GateType.MAX_MODEL_PROB,
+            'reverse_line_penalty': GateType.PUBLIC_FADE,
+            'usage_projection': GateType.MAX_MODEL_PROB,
+            'correlation_prior': GateType.MAX_MODEL_PROB,
+            'gate_threshold': GateType.MIN_EDGE,
+        }
+        
+        for gate_key, adjustments in adjustments_by_gate.items():
+            for adj in adjustments:
+                target = adj['target']
+                delta = adj['delta']
+                reason = adj['reason']
+                
+                # Find matching gate type
+                gate_type = target_to_gate.get(target)
+                if not gate_type:
+                    print(f"[GateAgent] Unknown adjustment target: {target}")
+                    continue
+                
+                # Find the gate config and apply adjustment
+                for gate_config in self.gates:
+                    if gate_config.gate_type == gate_type:
+                        # Apply delta to appropriate parameter
+                        param_name = self._target_to_param(target, gate_type)
+                        if param_name and param_name in gate_config.params:
+                            old_value = gate_config.params[param_name]
+                            new_value = old_value + delta
+                            gate_config.params[param_name] = new_value
+                            print(f"[GateAgent] Applied {gate_type.value}.{param_name}: {old_value:.4f} -> {new_value:.4f} (delta={delta:+.4f}) [{adj['reason']}]")
+                        elif target in gate_config.params:
+                            old_value = gate_config.params[target]
+                            new_value = old_value + delta
+                            gate_config.params[target] = new_value
+                            print(f"[GateAgent] Applied {gate_type.value}.{target}: {old_value:.4f} -> {new_value:.4f} (delta={delta:+.4f}) [{adj['reason']}]")
+                        break
+    
+    def _target_to_param(self, target: str, gate_type: GateType) -> str:
+        """Map adjustment target to gate config parameter name."""
+        mapping = {
+            'min_edge': 'min_edge',
+            'max_edge': 'max_edge',
+            'max_edge_to_pick': 'max_edge',
+            'max_raw_edge': 'max_edge_raw',
+            'max_edge_raw': 'max_edge_raw',
+            'min_model_prob': 'min_model_prob',
+            'min_model_prob_totals': 'min_model_prob_totals',
+            'max_model_prob': 'max_model_prob',
+            'max_pick_price': 'max_pick_price',
+            'min_pick_price': 'min_pick_price',
+            'consensus_threshold': 'min_consensus',
+            'consensus': 'min_consensus',
+            'min_consensus': 'min_consensus',
+            'clv_confirm_bps': 'clv_confirm_bps',
+            'clv_leak': 'clv_leak_threshold',
+            'injury_impact_weight': 'injury_weight',
+            'wind_penalty_coefficient': 'weather_weight',
+            'pace_factor': 'pace_weight',
+            'reverse_line_penalty': 'reverse_line_penalty',
+            'usage_projection': 'usage_weight',
+            'correlation_prior': 'correlation_weight',
+        }
+        return mapping.get(target, target)
     
     async def _on_apply_gates(self, event: Event) -> None:
         """Apply all gates to candidate picks."""
