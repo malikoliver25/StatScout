@@ -7,7 +7,7 @@ bankroll:
   drawdown_pct_week: 0.15
   kelly_fraction: 0.125
   kelly_fraction_max: 0.25
-  props_kelly_fraction: 0.125
+  props_kelly_fraction: 0.025  # quarter Kelly (~1% bankroll) — props have higher variance/estimation error; full Kelly 0.125 is too aggressive per AVO/industry guides
   stop_loss_day_units: null  # user-disabled 2026-11-30: stop shipping nothing on a red day; drawdown stake-halving below still applies
   stop_loss_week_units: null
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
@@ -159,6 +159,7 @@ props_max_raw_edge: 0.15  # mirrors props_max_edge (post-fix re-mine 2026-12-09)
 max_edge_raw: 0.15  # game pick gate: raw edge ceiling (vs RAW breakeven_pct(price)), not devigged implied — devigging a -160 pair yields 0.50 implied, so devigged edge overstates true edge by the vig. Mirrors props_max_raw_edge.
 props_max_cv: 0.45  # prop variance gate: CV (stddev/avg from gamelog) above this blocks the prop regardless of edge — high-variance scorers bust lines more often
 props_min_model_prob: 0.55  # lowered from 0.62 — prop model caps ~0.58; 0.62 blocked ALL props (floor > model ceiling). 0.55 admits the top ~60% of prop model range.
+props_max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) for picks; apply same overconfident cap to props (AVO: prop estimates noisier, cap prevents overbetting)
 props_off_sports: [soccer_epl, soccer_spain_la_liga, soccer_germany_bundesliga, soccer_italy_serie_a, soccer_france_ligue_one, soccer_usa_mls, soccer_uefa_champs_league]  # 2026-12-07: POST-FIX graded soccer props are 0W-12L (-12u, avg mp 0.52, avg edge 0.21) — flat mp 0.518 from the player-stats path means no real edge; the n>=20 post-fix bar is now met and it is negative. Re-enable only on a positive post-fix bin.
 max_props_per_player: 1  # one prop per player in the digest — same player's REB 3.5 + REB 2.5 are one correlated bet; keep his best, free the slot for another player. Raise to 2+ if you want combos (PRA + PTS same player) back.
 # props_off_markets: standby pool markets in paper-only mode (n>=20 post-fix for promotion)
@@ -166,7 +167,7 @@ props_off_markets: ["basketball_nba:player_steals", "basketball_nba:player_block
 max_props_per_player: 1  # one prop per player in the digest — same player's REB 3.5 + REB 2.5 are one correlated bet; keep his best, free the slot for another player. Raise to 2+ if you want combos (PRA + PTS same player) back.
 # props_off_markets not set 2026-12-09: all-time player_assists is 1W-9L (-8.4u) but POST-FIX (ts>=2026-12-02) it is only n=2 (1W-1L) — below the n>=20 post-fix bar the config convention requires for kill-list decisions. Paper-trade instead; revisit at n>=20 post-fix.
 max_props_per_event: 3  # 2026-12-09: at most 3 props per GAME in the digest (was 2, 2026-12-05) — same-game props are correlated through game script/pace/injuries (one blowout voids a slate of overs). 0 disables. Set 1 to be strict.
-rank_by: win_prob
+rank_by: edge  # edge-first aligns with picks/parlays strategy; AVO/industry guides optimize for bankroll growth, not hit rate
 sport_backfill_budget: 30
 steam_lag_min: 120
 odds_history_cap: 10  # 2026-12-10: was 20 — history sampling halved; CLV still measured, cheaper.
