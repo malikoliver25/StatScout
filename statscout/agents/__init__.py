@@ -20,6 +20,7 @@ from .live_risk import LiveRiskAgent, create_live_risk_agent
 from .gate_council import GateCouncil, create_gate_council
 from .layered_memory import LayeredMemoryAgent, create_layered_memory_agent
 from .live_evaluation import LiveEvaluationAgent, create_live_evaluation_agent
+from .config_manager import ConfigManager, create_config_manager
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
@@ -180,6 +181,8 @@ __all__ = [
     "create_layered_memory_agent",
     "LiveEvaluationAgent",
     "create_live_evaluation_agent",
+    "ConfigManager",
+    "create_config_manager",
     "FeatureStoreAgent",
     "create_feature_store",
     "MLPipelineAgent",

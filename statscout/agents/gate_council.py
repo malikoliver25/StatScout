@@ -453,9 +453,60 @@ class GateCouncil(BaseAgent):
         # Subscribe to gate evaluation events
         self.event_bus.subscribe("gates.evaluate", self._on_evaluate_candidates)
         self.event_bus.subscribe("gates.evaluate_single", self._on_evaluate_single)
+        
+        # Subscribe to config changes from ConfigManager
+        self.event_bus.subscribe("config.changed", self._on_config_changed)
     
     async def _on_start(self) -> None:
         print("[GateCouncil] Multi-agent gate council started with 6 specialists")
+        
+        # Request initial config
+        await self.event_bus.publish("config.get_current", {
+            "request_id": f"gate_council_init_{int(time.time())}"
+        })
+        self.event_bus.subscribe("config.current_result", self._on_config_loaded)
+    
+    async def _on_config_loaded(self, event: Event) -> None:
+        """Load initial config from ConfigManager."""
+        config = event.data.get("config", {})
+        if config:
+            self._update_hard_gates(config)
+    
+    async def _on_config_changed(self, event: Event) -> None:
+        """Update hard gates when ConfigManager applies a change."""
+        path = event.data.get("path", [])
+        new_value = event.data.get("new_value")
+        
+        # Check if this affects our hard gates
+        if len(path) >= 2 and path[0] == "regime":
+            # Regime-specific config - will be applied on next evaluation via context
+            pass
+        elif path[-1] in ["max_model_prob", "min_model_prob", "max_total_exposure", 
+                          "max_sport_exposure", "max_pick_price", "min_pick_price"]:
+            # Direct hard gate update
+            self.hard_gates[path[-1]] = new_value
+            print(f"[GateCouncil] Updated hard gate {path[-1]} = {new_value}")
+    
+    def _update_hard_gates(self, config: Dict[str, Any]) -> None:
+        """Update hard gates from full config."""
+        if "gates" in config:
+            gates_config = config["gates"]
+            for key in ["max_model_prob", "min_model_prob", "max_total_exposure",
+                       "max_sport_exposure", "max_pick_price", "min_pick_price"]:
+                if key in gates_config:
+                    self.hard_gates[key] = gates_config[key]
+        
+        # Also check regime-specific configs
+        if "regime" in config:
+            current_regime = config.get("current_regime", "normal")
+            if current_regime in config["regime"]:
+                regime_config = config["regime"][current_regime]
+                for key in ["max_model_prob", "min_model_prob", "max_total_exposure",
+                           "max_sport_exposure", "max_pick_price", "min_pick_price"]:
+                    if key in regime_config:
+                        self.hard_gates[key] = regime_config[key]
+        
+        print(f"[GateCouncil] Hard gates updated: {self.hard_gates}")
     
     async def _on_evaluate_candidates(self, event: Event) -> None:
         """Evaluate multiple candidates through the council."""

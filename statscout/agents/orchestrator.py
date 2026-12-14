@@ -194,10 +194,11 @@ class AgentOrchestrator:
             "ab_testing": self._create_ab_testing,
             "performance_attribution": self._create_performance_attribution,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
-            "gate_agent": self._create_gate_agent,
+            # "gate_agent": self._create_gate_agent,  # DISABLED - replaced by GateCouncil
             "gate_council": self._create_gate_council,
             "layered_memory": self._create_layered_memory,
             "live_evaluation": self._create_live_evaluation,
+            "config_manager": self._create_config_manager,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "performance_dashboard": self._create_dashboard_agent,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
@@ -536,6 +537,18 @@ class AgentOrchestrator:
         )
         return await create_live_evaluation_agent(config, self.event_bus)
     
+    async def _create_config_manager(self):
+        from .config_manager import create_config_manager
+        config = AgentConfig(
+            name="ConfigManager",
+            interval_seconds=60,  # Process pending changes every minute
+            config=self.config.agent_configs.get("config_manager", {
+                "config_path": "statscout/config.yaml",
+                "backup_dir": "statscout/config_backups",
+            })
+        )
+        return await create_config_manager(config, self.event_bus)
+    
     async def _create_kelly_sizing(self):
         from .kelly_sizing import create_kelly_sizing_agent
         config = AgentConfig(
@@ -752,6 +765,11 @@ class AgentOrchestrator:
         self.event_bus.subscribe("evaluation.metrics_result", self._on_evaluation_metrics_result)
         self.event_bus.subscribe("evaluation.dashboard_result", self._on_evaluation_dashboard_result)
         self.event_bus.subscribe("evaluation.alerts", self._on_evaluation_alerts)
+        
+        # Config Manager
+        self.event_bus.subscribe("config.request_change", self._on_config_request_change)
+        self.event_bus.subscribe("config.changed", self._on_config_changed)
+        self.event_bus.subscribe("config.loaded", self._on_config_loaded)
     
     # ============================================================
     # Event Handlers (wire agents together)
@@ -1164,6 +1182,22 @@ class AgentOrchestrator:
                     "alert": alert
                 })
     
+    async def _on_config_request_change(self, event: Event) -> None:
+        """Config change request → forward to ConfigManager (auto-handled)."""
+        pass  # ConfigManager handles directly
+    
+    async def _on_config_changed(self, event: Event) -> None:
+        """Config changed → broadcast to all agents."""
+        data = event.data
+        path = data.get("path", [])
+        new_value = data.get("new_value")
+        agent = data.get("agent", "unknown")
+        print(f"[Orchestrator] Config changed by {agent}: {'.'.join(path)} = {new_value}")
+    
+    async def _on_config_loaded(self, event: Event) -> None:
+        """Config loaded → log."""
+        print(f"[Orchestrator] Config loaded/updated")
+    
     async def _on_execution_order_filled(self, event: Event) -> None:
         """Execution order filled → update LiveRisk."""
         pass  # LiveRisk handles via event bus subscription
@@ -1293,6 +1327,8 @@ async def main():
             "gate_council",
             "layered_memory",
             "live_evaluation",
+            "config_manager",
+            # "gate_agent",  # DISABLED - replaced by GateCouncil
         ],
         agent_configs={
             "portfolio_manager": {"risk_limits": {"max_drawdown_pct": 0.25}},

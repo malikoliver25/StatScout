@@ -306,16 +306,28 @@ class RegimeDetectionAgent(BaseAgent):
         return best_regime, confidence
     
     async def _publish_regime_adjustments(self, regime: str) -> None:
-        """Publish regime-specific parameter adjustments."""
+        """Publish regime-specific parameter adjustments via ConfigManager."""
         adjustments = self._get_regime_adjustments(regime)
         
         if adjustments:
+            # Publish via ConfigManager for single-writer config updates
+            await self.event_bus.publish("config.request_change", {
+                "agent": "RegimeDetectionAgent",
+                "path": ["regime", regime],
+                "old_value": None,
+                "new_value": adjustments,
+                "reason": f"Regime shift to {regime}",
+                "priority": "high",
+                "auto_apply": True
+            })
+            
+            # Also publish legacy event for backward compatibility
             await self.event_bus.publish("regime.adjustments", {
                 "regime": regime,
                 "adjustments": adjustments,
                 "timestamp": datetime.now().isoformat()
             })
-            print(f"[RegimeDetection] Published {len(adjustments)} adjustments for {regime} regime")
+            print(f"[RegimeDetection] Published {len(adjustments)} adjustments for {regime} regime via ConfigManager")
     
     def _get_regime_adjustments(self, regime: str) -> Dict[str, Any]:
         """Get parameter adjustments for a regime."""
