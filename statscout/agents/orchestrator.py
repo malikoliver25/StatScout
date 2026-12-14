@@ -21,6 +21,8 @@ from .live_betting import LiveBettingAgent, create_live_betting
 from .prop_correlation import PropCorrelationEngineAgent, create_prop_correlation_engine
 from .regime_detection import RegimeDetectionAgent, create_regime_detection
 from .sharp_money import SharpMoneyTrackerAgent, create_sharp_money_tracker
+from .kelly_sizing import KellySizingAgent, create_kelly_sizing_agent
+from .portfolio_construction import PortfolioConstructionAgent, create_portfolio_construction_agent
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
@@ -42,6 +44,8 @@ class OrchestratorConfig:
         "prop_correlation",
         "regime_detection",
         "sharp_money",
+        "kelly_sizing",
+        "portfolio_construction",
         "feature_store",
         "ml_pipeline",
         "explainability",
@@ -462,6 +466,32 @@ class AgentOrchestrator:
         )
         return await create_gate_agent(config, self.event_bus)
     
+    async def _create_kelly_sizing(self):
+        from .kelly_sizing import create_kelly_sizing_agent
+        config = AgentConfig(
+            name="KellySizing",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("kelly_sizing", {
+                "kelly_fraction": 0.25,
+                "kelly_fraction_max": 0.50,
+                "props_kelly_fraction": 0.025,
+                "max_total_exposure_pct": 0.20,
+            })
+        )
+        return await create_kelly_sizing_agent(config, self.event_bus)
+    
+    async def _create_portfolio_construction(self):
+        from .portfolio_construction import create_portfolio_construction_agent
+        config = AgentConfig(
+            name="PortfolioConstruction",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("portfolio_construction", {
+                "max_total_exposure_pct": 0.20,
+                "max_per_bet_pct": 0.05,
+            })
+        )
+        return await create_portfolio_construction_agent(config, self.event_bus)
+    
     async def _create_dashboard_agent(self):
         from .dashboard_agent import create_dashboard_agent
         config = AgentConfig(
@@ -597,6 +627,12 @@ class AgentOrchestrator:
         # Explainability
         self.event_bus.subscribe("explain.pick", self._on_explain_pick)
         self.event_bus.subscribe("explain.batch", self._on_explain_pick)
+        
+        # Kelly Sizing & Portfolio Construction
+        self.event_bus.subscribe("kelly.stakes", self._on_kelly_stakes)
+        self.event_bus.subscribe("portfolio.allocation", self._on_portfolio_allocation)
+        self.event_bus.subscribe("regime.adjustments", self._on_regime_adjustments)
+        self.event_bus.subscribe("regime.change", self._on_regime_change)
     
     # ============================================================
     # Event Handlers (wire agents together)
@@ -877,6 +913,31 @@ class AgentOrchestrator:
     
     async def _on_explain_pick(self, event: Event) -> None:
         """Explain pick request → Explainability."""
+        pass
+    
+    async def _on_kelly_stakes(self, event: Event) -> None:
+        """Kelly stakes calculated → forward to PortfolioConstruction."""
+        pass  # PortfolioConstruction handles via event bus subscription
+    
+    async def _on_portfolio_allocation(self, event: Event) -> None:
+        """Portfolio allocation ready → send to Telegram/execution."""
+        data = event.data
+        run_id = data.get("run_id")
+        allocation = data.get("allocation", {})
+        positions = allocation.get("positions", [])
+        total_exposure = allocation.get("total_exposure", 0)
+        
+        print(f"[Orchestrator] Portfolio allocation ready: {len(positions)} positions, {total_exposure:.2f}u exposure")
+        # Forward to Telegram via existing notification system
+        # Forward to execution if live betting enabled
+    
+    async def _on_regime_adjustments(self, event: Event) -> None:
+        """Regime adjustments → broadcast to all agents via event bus."""
+        # Already handled by RegimeDetectionAgent publishing to all
+        pass
+    
+    async def _on_regime_change(self, event: Event) -> None:
+        """Regime change → notify all agents."""
         pass
     
     # ============================================================
