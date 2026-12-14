@@ -55,7 +55,12 @@ CREATE TABLE IF NOT EXISTS picks (
     result TEXT,
     result_graded_ts REAL,
     clv_excluded INTEGER DEFAULT 0,
-    paper INTEGER DEFAULT 0
+    paper INTEGER DEFAULT 0,
+    commence_time TEXT,
+    live INTEGER DEFAULT 0,
+    win_prob REAL,
+    fallback_no_edge REAL,
+    espn_event_id TEXT
 );  -- picks paper=1 = kill-list shadow row: graded for evidence but excluded from calibration/CLV/bankroll queries
 CREATE TABLE IF NOT EXISTS prop_picks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
