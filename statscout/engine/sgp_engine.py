@@ -144,7 +144,7 @@ class SGPEngine:
         
         return eligible
     
-    def _build_sgp(self, legs: List[Dict]) -> Optional[Dict]:
+    def _build_sgp(self, legs: List[Dict]) -> Optional[SGP]:
         """Build an SGP from a list of legs."""
         if len(legs) < 2:
             return None
@@ -179,16 +179,34 @@ class SGPEngine:
         kelly_fraction = max(0.0, min(0.25, edge / (odds_to_decimal(min(prices)) - 1)))
         stake = kelly_fraction * 0.5  # Conservative sizing for SGP
         
-        return {
-            "legs": legs,
-            "joint_prob": joint_prob,
-            "fair_price": fair_price,
-            "best_price": best_price,
-            "edge": edge,
-            "ev": ev,
-            "stake": stake,
-            "avg_correlation": avg_corr,
-        }
+        # Convert leg dicts to SGPLeg dataclass instances
+        sgp_legs = []
+        for leg in legs:
+            sgp_legs.append(SGPLeg(
+                market=leg.get("market", ""),
+                side=leg.get("side", ""),
+                price=leg.get("price", 0),
+                point=leg.get("point"),
+                model_prob=leg.get("model_prob", 0.5),
+                implied_prob=leg.get("implied", 0.5),
+                edge=leg.get("edge", 0.0),
+                ev=leg.get("ev", 0.0),
+                player=leg.get("prop_player") or leg.get("player", ""),
+                market_key=leg.get("market_key", leg.get("market", "")),
+            ))
+        
+        return SGP(
+            legs=sgp_legs,
+            event_id=legs[0].get("event_id", ""),
+            sport=legs[0].get("sport", ""),
+            joint_prob=joint_prob,
+            fair_price=fair_price,
+            best_price=best_price,
+            edge=edge,
+            ev=ev,
+            stake=stake,
+            correlation_adjusted=True,
+        )
     
     def _compute_avg_correlation(self, legs: List[Dict]) -> float:
         """Compute average pairwise correlation among legs."""
@@ -477,51 +495,6 @@ class SGPEngine:
             "stake": stake,
             "avg_correlation": self._compute_avg_correlation(legs),
         }
-    
-    def _compute_avg_correlation(self, legs: List[Dict]) -> float:
-        if len(legs) < 2:
-            return 0.0
-        correlations = []
-        for i, l1 in enumerate(legs):
-            for l2 in legs[i+1:]:
-                correlations.append(self._get_correlation(l1, l2))
-        return sum(correlations) / len(correlations) if correlations else 0.0
-    
-    def _get_correlation(self, leg1: Dict, leg2: Dict) -> float:
-        from ..engine.odds_math import market_pair_correlation
-        m1 = leg1.get("market", "")
-        m2 = leg2.get("market", "")
-        corr = market_pair_correlation(m1, m2, sport=None)
-        return max(0.0, min(0.8, corr))  # Cap at 0.8
-    
-    def _compute_joint_probability(self, legs: List[Dict]) -> float:
-        probs = [leg.get("model_prob", 0.5) for leg in legs]
-        
-        if len(legs) == 2:
-            p1, p2 = probs
-            corr = self._get_correlation(legs[0], legs[1])
-            rho = max(0.0, min(0.8, corr))
-            joint = p1 * p2 + rho * math.sqrt(p1 * (1-p1) * p2 * (1-p2))
-            return max(0.0, min(1.0, joint))
-        elif len(legs) == 3:
-            p1, p2, p3 = probs
-            c12 = self._get_correlation(legs[0], legs[1])
-            c13 = self._get_correlation(legs[0], legs[2])
-            c23 = self._get_correlation(legs[1], legs[2])
-            base = p1 * p2 * p3
-            pairwise = (c12 * math.sqrt(p1*(1-p1)*p2*(1-p2)) * p3 +
-                       c13 * math.sqrt(p1*(1-p1)*p3*(1-p3)) * p2 +
-                       c23 * math.sqrt(p2*(1-p2)*p3*(1-p3)) * p1)
-            return max(0.0, min(1.0, base + pairwise))
-        else:
-            base = 1.0
-            for p in probs:
-                base *= p
-            avg_corr = self._compute_avg_correlation(legs)
-            if avg_corr > 0:
-                boost = 1.0 + avg_corr * (len(legs) - 1) * 0.5
-                return min(1.0, base * boost)
-            return base
     
     def _joint_prob_to_price(self, joint_prob: float) -> int:
         if joint_prob <= 0 or joint_prob >= 1:
