@@ -13,6 +13,7 @@ from .live_betting import LiveBettingAgent, create_live_betting
 from .prop_correlation import PropCorrelationEngineAgent, create_prop_correlation_engine
 from .regime_detection import RegimeDetectionAgent, create_regime_detection
 from .sharp_money import SharpMoneyTrackerAgent, create_sharp_money_tracker
+from .kelly_sizing import KellySizingAgent, create_kelly_sizing_agent
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
@@ -159,6 +160,8 @@ __all__ = [
     "create_regime_detection",
     "SharpMoneyTrackerAgent",
     "create_sharp_money_tracker",
+    "KellySizingAgent",
+    "create_kelly_sizing_agent",
     "FeatureStoreAgent",
     "create_feature_store",
     "MLPipelineAgent",

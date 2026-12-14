@@ -103,10 +103,96 @@ class GateAgent(BaseAgent):
         self.event_bus.subscribe("gates.apply", self._on_apply_gates)
         self.event_bus.subscribe("gates.get_config", self._on_get_config)
         
+        # Subscribe to model coefficient and signal weight updates from post-mortem/research
+        self.event_bus.subscribe("model.coefficient_update", self._on_model_coefficient_update)
+        self.event_bus.subscribe("signal.weight_update", self._on_signal_weight_update)
+        
         # Load and apply research adjustments (post-mortem, market research, etc.)
         self._load_research_adjustments()
     
-    def _load_research_adjustments(self) -> None:
+    async def _on_model_coefficient_update(self, event: Event) -> None:
+        """Handle model coefficient updates from post-mortem/research."""
+        data = event.data
+        coefficients = data.get("coefficients", {})
+        source = data.get("source", "unknown")
+        
+        # Store for model to pick up via gates.apply event
+        self._model_coefficients = coefficients
+        print(f"[GateAgent] Received model coefficients from {source}: {len(coefficients)} updates")
+    
+    async def _on_signal_weight_update(self, event: Event) -> None:
+        """Handle signal weight updates from post-mortem/research."""
+        data = event.data
+        weights = data.get("weights", {})
+        source = data.get("source", "unknown")
+        
+        # Store for model to pick up via gates.apply event
+        self._signal_weights = weights
+        print(f"[GateAgent] Received signal weights from {source}: {len(weights)} updates")
+    
+    async def _on_apply_gates(self, event: Event) -> None:
+        """Apply all gates to candidate picks."""
+        data = event.data
+        candidates = data.get("candidates", [])
+        self._db = data.get("db")
+        self._cfg = data.get("config", {})
+        self._ctx = data.get("context", {})
+        self._clv_mod = data.get("clv_mod")
+        self._om = data.get("om")
+        self._calibrate = data.get("calibrate")
+        
+        # Pass model coefficients and signal weights to model via event data
+        data["model_coefficients"] = getattr(self, "_model_coefficients", {})
+        data["signal_weights"] = getattr(self, "_signal_weights", {})
+        
+        # Load gate configs from ConfigService or config
+        self._load_gate_configs()
+        
+        # Apply gates in sequence
+        filtered, results = await self._apply_all_gates(candidates)
+        
+        # Publish result
+        await self.event_bus.publish("gates.result", {
+            "run_id": data.get("run_id"),
+            "filtered": filtered,
+            "gate_results": [self._gate_result_to_dict(r) for r in results],
+            "paper_kills": [c for r in results for c in r.dropped],
+        })
+    
+    def _load_gate_configs(self) -> None:
+        """Load gate configurations from config."""
+        # Default gate configs (matching main.py logic)
+        self.gates = [
+            GateConfig(GateType.MIN_EDGE, True, {"min_edge": self._cfg.get("min_edge", 0.03)}),
+            GateConfig(GateType.EDGE_CI, True, {}),
+            GateConfig(GateType.MAX_EDGE, True, {"max_edge": self._cfg.get("max_edge_to_pick", 0.15)}),
+            GateConfig(GateType.MAX_RAW_EDGE, True, {"max_edge_raw": self._cfg.get("max_edge_raw", 0.15)}),
+            GateConfig(GateType.CLV_CONFIRM, True, {"clv_confirm_bps": self._cfg.get("clv_confirm_bps", 20)}),
+            GateConfig(GateType.MIN_MODEL_PROB, True, {
+                "min_model_prob": self._cfg.get("min_model_prob", 0.55),
+                "min_model_prob_totals": self._cfg.get("min_model_prob_totals", 0.55),
+                "min_cover_prob_dog": self._cfg.get("min_cover_prob_dog"),
+            }),
+            GateConfig(GateType.WALK_FORWARD_CERT, True, {}),
+            GateConfig(GateType.MAX_MODEL_PROB, True, {"max_model_prob": self._cfg.get("max_model_prob", 0.95)}),
+            GateConfig(GateType.PRICE_BAND, True, {
+                "max_pick_price": self._cfg.get("max_pick_price"),
+                "min_pick_price": self._cfg.get("min_pick_price"),
+            }),
+            GateConfig(GateType.KILL_LIST, True, {"off_markets": self._cfg.get("off_markets", [])}),
+            GateConfig(GateType.CLV_LEAK, True, {}),
+            GateConfig(GateType.PUBLIC_FADE, True, {}),
+            GateConfig(GateType.STALE_ODDS, True, {}),
+            GateConfig(GateType.FINAL_GAME, True, {}),
+            GateConfig(GateType.CIRCUIT_BREAKER, self._cfg.get("circuit_breaker", {}).get("enabled", True),
+                       self._cfg.get("circuit_breaker", {})),
+            GateConfig(GateType.EXPOSURE_CAP, True, {}),
+        ]
+        
+        # Now apply research adjustments on top of base config
+        await self._load_research_adjustments()
+    
+    async def _load_research_adjustments(self) -> None:
         """Load active research adjustments from DB and apply to gate configs."""
         if not self._db:
             return
@@ -151,10 +237,29 @@ class GateAgent(BaseAgent):
                         'reason': reason,
                         'source': source
                     })
-                elif adj_type in ('MODEL_COEFFICIENT', 'SIGNAL_WEIGHT'):
-                    # These affect model scoring, not gates directly
-                    # Store for model to pick up (could be passed via event bus)
-                    pass
+                elif adj_type == 'MODEL_COEFFICIENT':
+                    # Model coefficient adjustments - publish event for model
+                    coefficients = adj.get('coefficients', {})
+                    if coefficients:
+                        await self.event_bus.publish("model.coefficient_update", {
+                            "coefficients": coefficients,
+                            "source": adj.get('source', 'research_adjustment'),
+                            "sport": sport,
+                            "market": market,
+                        })
+                        print(f"[GateAgent] Published model coefficients: {list(coefficients.keys())}")
+                
+                elif adj_type == 'SIGNAL_WEIGHT':
+                    # Signal weight adjustments - publish event for model
+                    weights = adj.get('weights', {})
+                    if weights:
+                        await self.event_bus.publish("signal.weight_update", {
+                            "weights": weights,
+                            "source": adj.get('source', 'research_adjustment'),
+                            "sport": sport,
+                            "market": market,
+                        })
+                        print(f"[GateAgent] Published signal weights: {list(weights.keys())}")
             
             # Apply gate adjustments to our gate configs
             self._apply_gate_adjustments(adjustments_by_gate)
