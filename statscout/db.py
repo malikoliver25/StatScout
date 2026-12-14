@@ -787,6 +787,13 @@ def ensure_picks_schema(db) -> None:
         except sqlite3.OperationalError as e:
             if "duplicate column" not in str(e).lower():
                 raise
+    if "espn_event_id" not in col_names:
+        try:
+            db.execute("ALTER TABLE picks ADD COLUMN espn_event_id TEXT")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
 
 
 def ensure_cache_table(db) -> None:
