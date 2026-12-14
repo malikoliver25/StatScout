@@ -679,10 +679,6 @@ def open_line_snapshot(db, event_id: str, market: str, outcome: str) -> dict | N
 
 
 def ensure_game_results_table(db) -> None:
-    ensure_glicko2_table(db)
-    ensure_picks_schema(db)
-    ensure_game_results_schema(db)
-    ensure_cache_table(db)
     """Ensure the game_results table exists."""
     db.execute("""
         CREATE TABLE IF NOT EXISTS game_results (
@@ -704,9 +700,6 @@ def ensure_game_results_table(db) -> None:
 
 
 def ensure_glicko2_table(db) -> None:
-    ensure_picks_schema(db)
-    ensure_game_results_schema(db)
-    ensure_cache_table(db)
     """Ensure the glicko2_updates table exists."""
     db.execute("""
         CREATE TABLE IF NOT EXISTS glicko2_updates (
