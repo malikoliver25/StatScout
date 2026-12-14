@@ -404,7 +404,7 @@ def main():
         db = dbmod.connect()
         dbmod.migrate(db)
         from .engine import clv as clv_mod
-        res = clv_mod.compute_rolling_clv(db)
+        res = clv_mod.rolling_clv(db)
         print(f"CLV: {res}")
     
     elif args.cmd == "health":
