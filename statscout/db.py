@@ -392,6 +392,7 @@ def migrate(db):
     # If you add a new table with a `paper` column, add it to the list above.
     ensure_game_results_table(db)
     ensure_glicko2_table(db)
+    ensure_picks_schema(db)
     pass
     
     # Phase 1: Agent pipeline shadow tables
@@ -677,6 +678,7 @@ def open_line_snapshot(db, event_id: str, market: str, outcome: str) -> dict | N
 
 def ensure_game_results_table(db) -> None:
     ensure_glicko2_table(db)
+    ensure_picks_schema(db)
     """Ensure the game_results table exists."""
     db.execute("""
         CREATE TABLE IF NOT EXISTS game_results (
@@ -698,6 +700,7 @@ def ensure_game_results_table(db) -> None:
 
 
 def ensure_glicko2_table(db) -> None:
+    ensure_picks_schema(db)
     """Ensure the glicko2_updates table exists."""
     db.execute("""
         CREATE TABLE IF NOT EXISTS glicko2_updates (
@@ -789,3 +792,39 @@ def log_pick(db, pick_data: dict) -> None:
 
 MODEL_VERSION = "1.0"
 MODEL_VERSION = "1.0"
+
+
+def ensure_game_results_schema(db) -> None:
+    """Ensure game_results table has all required columns (add missing ones)."""
+    # Check if is_final column exists
+    cols = db.execute("PRAGMA table_info(game_results)").fetchall()
+    col_names = [c[1] for c in cols]
+    
+    if "is_final" not in col_names:
+        db.execute("ALTER TABLE game_results ADD COLUMN is_final INTEGER DEFAULT 0")
+        db.commit()
+
+
+def ensure_picks_schema(db) -> None:
+    """Ensure picks table has all required columns (add missing ones)."""
+    # Check if live column exists
+    cols = db.execute("PRAGMA table_info(picks)").fetchall()
+    col_names = [c[1] for c in cols]
+    
+    if "live" not in col_names:
+        db.execute("ALTER TABLE picks ADD COLUMN live INTEGER DEFAULT 0")
+        db.commit()
+    
+    if "is_final" not in col_names:
+        # This would be for game_results, but just in case
+        pass
+
+
+def ensure_picks_schema(db) -> None:
+    """Ensure picks table has all required columns (add missing ones)."""
+    cols = db.execute("PRAGMA table_info(picks)").fetchall()
+    col_names = [c[1] for c in cols]
+    
+    if "live" not in col_names:
+        db.execute("ALTER TABLE picks ADD COLUMN live INTEGER DEFAULT 0")
+        db.commit()
