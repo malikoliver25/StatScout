@@ -52,6 +52,11 @@ def create_parser():
     # Auto-markets command (top-level)
     subparsers.add_parser("auto-markets", help="Run weekly market promotion/demotion")
     
+    # Research commands
+    subparsers.add_parser("research-pending", help="Run pending deep research sessions")
+    subparsers.add_parser("research-status", help="Show research session status")
+    subparsers.add_parser("research-auto", help="Run auto-promote/demote + pending research")
+    
     # Agent commands
     agent_p = subparsers.add_parser("agent", help="Agent management commands")
     agent_sub = agent_p.add_subparsers(dest="agent_cmd", help="Agent commands", metavar="AGENT_CMD")
@@ -274,6 +279,33 @@ def main():
                 print(f"{table} {r['sport']} {r['market']}: n={r['n']} {r['w']}W-{r['l']}L units={r['units']:+.2f} avg_edge={r['avg_edge']}")
         _paper("picks")
         _paper("prop_picks")
+    
+    elif args.cmd == "research-pending":
+        from .research.agent import ResearchAgent
+        agent = ResearchAgent(cfg)
+        results = agent.run_pending_research(max_sessions=3)
+        print(f"[RESEARCH] Completed {len(results)} pending sessions")
+        for r in results:
+            print(f"  {r.session_id}: phase={r.phase.value}, success={r.success}, findings={len(r.findings)}, adjustments={len(r.adjustments)}")
+    
+    elif args.cmd == "research-status":
+        from .research.agent import ResearchAgent
+        agent = ResearchAgent(cfg)
+        sessions = agent.get_all_sessions()
+        if not sessions:
+            print("[RESEARCH] No active or historical sessions")
+        else:
+            print(f"[RESEARCH] {len(sessions)} total sessions:")
+            for s in sessions:
+                print(f"  {s['session_id']}: target={s.get('target','unknown')}, phase={s['phase']}, findings={s['findings']}, adjustments={s['adjustments']}, success={s['success']}")
+    
+    elif args.cmd == "research-auto":
+        from .research.agent import ResearchAgent
+        agent = ResearchAgent(cfg)
+        agent.run_scheduled_research()
+        # Run any pending research sessions
+        results = agent.run_pending_research(max_sessions=2)
+        print(f"[RESEARCH-AUTO] Auto-promote/demote + {len(results)} deep research sessions completed")
     
     elif args.cmd == "ledger":
         db = dbmod.connect()

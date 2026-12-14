@@ -1082,6 +1082,43 @@ class ResearchAgent:
             'standby_pool': {k: sorted(v) for k, v in standby_pool.items() if v}
         }
 
+    def run_pending_research(self, max_sessions: int = 3):
+        """
+        Run pending research sessions synchronously (for CLI/manual trigger).
+        
+        Picks up sessions started by run_scheduled_research and runs them to completion.
+        """
+        import asyncio
+        
+        pending = [s for s in self.active_sessions.values() 
+                   if s.phase in (ResearchPhase.IDLE, ResearchPhase.DETECTING)]
+        
+        if not pending:
+            print("[RESEARCH] No pending sessions to run")
+            return []
+        
+        # Limit concurrent sessions
+        pending = pending[:max_sessions]
+        print(f"[RESEARCH] Running {len(pending)} pending sessions...")
+        
+        results = []
+        for session in pending:
+            try:
+                result = asyncio.run(self.run_full_research(session.target))
+                results.append(result)
+                print(f"[RESEARCH] Session {result.session_id} completed: success={result.success}")
+            except Exception as e:
+                print(f"[RESEARCH] Session {session.session_id} failed: {e}")
+                session.phase = ResearchPhase.FAILED
+                session.error = str(e)
+                session.end_time = datetime.now()
+                self.session_history.append(session)
+                if session.session_id in self.active_sessions:
+                    del self.active_sessions[session.session_id]
+                results.append(session)
+        
+        return results
+
     def _check_promotion_ready(self, session: ResearchSession) -> bool:
         """Check if market is ready for promotion (paper trades at new gates are winning)."""
         # Now handled by run_scheduled_research via paper ledger
