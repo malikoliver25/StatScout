@@ -3412,6 +3412,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # same gates (edge/prob/price/kill-list) above. Live picks will be graded via the new picks.live
     # column, so the "live always wins" hypothesis becomes measurable instead of anecdotal.
     deduped = sorted(best_by_event.values(), key=lambda c: (bool(c.get("live")), c["model_prob"]), reverse=True)[:15]
+
+    # Final dedup: one pick per event_id (safety net for any edge-case duplicates)
+    _seen_ev = set()
+    _final_dedup = []
+    for c in deduped:
+        if c["event_id"] not in _seen_ev:
+            _seen_ev.add(c["event_id"])
+            _final_dedup.append(c)
+    deduped = _final_dedup
+
     # 2026-12-11: circuit breaker / pause rules (steam-bot style 4-trigger)
     _circuit = cfg.get("circuit_breaker", {})
     if _circuit.get("enabled", True):
