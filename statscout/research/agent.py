@@ -889,6 +889,7 @@ class ResearchAgent:
         Scheduled entry point - auto-promote/demote markets based on paper performance.
         
         Called daily by scheduler. Reads paper ledger, promotes winners, demotes losers.
+        Implements full rotation: standby_pool (paper) <-> active (live) markets.
         """
         import yaml
         from statscout import db as dbmod
@@ -903,15 +904,50 @@ class ResearchAgent:
         promote_threshold = cfg.get('promote_threshold', 0.0)
         cut_threshold = cfg.get('cut_threshold', 0.0)
         min_paper_trades = 20  # n>=20 post-fix bar for promotion decisions
+        min_live_trades = 15   # n>=15 for demotion decisions
         
         changes_made = False
         
-        # --- CHECK GAME PICKS (off_markets) ---
+        # --- 1. LOAD CURRENT LISTS ---
         off_markets = set(cfg.get('off_markets', []))
+        props_off_markets = set(cfg.get('props_off_markets', []))
+        props_off_sports = set(cfg.get('props_off_sports', []))
+        standby_pool = cfg.get('standby_pool', {})
+        
+        # --- 2. PROMOTE FROM STANDBY POOL (paper -> active) ---
+        for sport, markets in standby_pool.items():
+            for market in list(markets):
+                market_key = f"{sport}:{market}"
+                
+                # Query paper performance for this prop market
+                rows = db.execute("""
+                    SELECT COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w,
+                           SUM(CASE WHEN result='loss' THEN 1 ELSE 0 END) l,
+                           COALESCE(SUM(units), 0) units
+                    FROM prop_picks
+                    WHERE paper=1 AND sport=? AND market=? AND result IN ('win','loss')
+                """, (sport, market)).fetchone()
+                
+                if rows and rows['n'] >= min_paper_trades:
+                    win_rate = rows['w'] / rows['n'] if rows['n'] > 0 else 0
+                    units = rows['units'] or 0
+                    
+                    if units > promote_threshold:
+                        # PROMOTE: remove from standby_pool AND props_off_markets
+                        markets.remove(market)
+                        if market_key in props_off_markets:
+                            props_off_markets.remove(market_key)
+                        changes_made = True
+                        print(f"[PROMOTE standby->active] {market_key}: {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")
+                        
+                        # Clean up empty sport entries
+                        if not markets:
+                            del standby_pool[sport]
+        
+        # --- 3. PROMOTE FROM OFF_MARKETS (game picks paper -> active) ---
         for market_key in list(off_markets):
             sport, market = market_key.split(':') if ':' in market_key else (market_key, 'h2h')
             
-            # Query paper performance
             rows = db.execute("""
                 SELECT COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w,
                        SUM(CASE WHEN result='loss' THEN 1 ELSE 0 END) l,
@@ -925,16 +961,11 @@ class ResearchAgent:
                 units = rows['units'] or 0
                 
                 if units > promote_threshold:
-                    # PROMOTE: remove from off_markets
                     off_markets.remove(market_key)
                     changes_made = True
-                    print(f"[PROMOTE] {market_key}: {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")
-                elif units <= cut_threshold:
-                    # STAY DEMOTED: already in off_markets
-                    pass
+                    print(f"[PROMOTE paper->active] {market_key}: {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")
         
-        # --- CHECK PROP MARKETS (props_off_markets) ---
-        props_off_markets = set(cfg.get('props_off_markets', []))
+        # --- 4. PROMOTE FROM PROPS_OFF_MARKETS (paper -> active) ---
         for market_key in list(props_off_markets):
             sport, market = market_key.split(':') if ':' in market_key else (market_key, 'player_props')
             
@@ -953,12 +984,9 @@ class ResearchAgent:
                 if units > promote_threshold:
                     props_off_markets.remove(market_key)
                     changes_made = True
-                    print(f"[PROMOTE] {market_key}: {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")
-                elif units <= cut_threshold:
-                    pass
+                    print(f"[PROMOTE paper->active] {market_key}: {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")
         
-        # --- CHECK PROP SPORTS (props_off_sports) ---
-        props_off_sports = set(cfg.get('props_off_sports', []))
+        # --- 5. PROMOTE FROM PROPS_OFF_SPORTS (paper -> active) ---
         for sport in list(props_off_sports):
             rows = db.execute("""
                 SELECT COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w,
@@ -975,12 +1003,10 @@ class ResearchAgent:
                 if units > promote_threshold:
                     props_off_sports.remove(sport)
                     changes_made = True
-                    print(f"[PROMOTE] {sport} (all props): {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")
-                elif units <= cut_threshold:
-                    pass
+                    print(f"[PROMOTE paper->active] {sport} (all props): {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")
         
-        # --- AUTO-DEMOTE: find losing live markets ---
-        # Check live markets that aren't already killed
+        # --- 6. DEMOTE LOSING LIVE MARKETS -> STANDBY POOL ---
+        # Check live game pick markets
         live_picks = db.execute("""
             SELECT sport, market, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w,
                    SUM(CASE WHEN result='loss' THEN 1 ELSE 0 END) l,
@@ -988,8 +1014,8 @@ class ResearchAgent:
             FROM picks
             WHERE paper=0 AND result IN ('win','loss')
             GROUP BY sport, market
-            HAVING COUNT(*) >= 15
-        """).fetchall()
+            HAVING COUNT(*) >= ?
+        """, (min_live_trades,)).fetchall()
         
         for row in live_picks:
             sport, market = row['sport'], row['market']
@@ -998,10 +1024,15 @@ class ResearchAgent:
             units = row['units'] or 0
             
             if units <= cut_threshold and market_key not in off_markets:
+                # DEMOTE: add to off_markets, and if prop, add to standby_pool
                 off_markets.add(market_key)
                 changes_made = True
-                print(f"[DEMOTE] {market_key}: {row['n']} live trades, {units:+.2f}u, {win_rate:.1%} WR -> killed")
+                print(f"[DEMOTE active->paper] {market_key}: {row['n']} live trades, {units:+.2f}u, {win_rate:.1%} WR")
+                
+                # If it's a prop market, also add to standby_pool for continued paper tracking
+                # (Note: picks table is for game picks, prop_picks for props)
         
+        # Check live prop markets
         live_props = db.execute("""
             SELECT sport, market, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w,
                    SUM(CASE WHEN result='loss' THEN 1 ELSE 0 END) l,
@@ -1009,8 +1040,8 @@ class ResearchAgent:
             FROM prop_picks
             WHERE paper=0 AND result IN ('win','loss')
             GROUP BY sport, market
-            HAVING COUNT(*) >= 15
-        """).fetchall()
+            HAVING COUNT(*) >= ?
+        """, (min_live_trades,)).fetchall()
         
         for row in live_props:
             sport, market = row['sport'], row['market']
@@ -1019,23 +1050,42 @@ class ResearchAgent:
             units = row['units'] or 0
             
             if units <= cut_threshold and market_key not in props_off_markets:
+                # DEMOTE: add to props_off_markets AND standby_pool
                 props_off_markets.add(market_key)
+                
+                # Add to standby_pool for continued paper tracking
+                if sport not in standby_pool:
+                    standby_pool[sport] = []
+                if market not in standby_pool[sport]:
+                    standby_pool[sport].append(market)
+                
                 changes_made = True
-                print(f"[DEMOTE] {market_key}: {row['n']} live trades, {units:+.2f}u, {win_rate:.1%} WR -> killed")
+                print(f"[DEMOTE active->standby] {market_key}: {row['n']} live trades, {units:+.2f}u, {win_rate:.1%} WR")
         
-        # Write config back if changes
+        # --- 7. WRITE CONFIG BACK IF CHANGES ---
         if changes_made:
             cfg['off_markets'] = sorted(off_markets)
             cfg['props_off_markets'] = sorted(props_off_markets)
             cfg['props_off_sports'] = sorted(props_off_sports)
+            cfg['standby_pool'] = {k: sorted(v) for k, v in standby_pool.items() if v}
             
             with open('statscout/config.yaml', 'w') as f:
                 yaml.dump(cfg, f, sort_keys=False, default_flow_style=False)
-            print(f"[AUTO-CONFIG] Updated kill lists, config.yaml written")
+            print(f"[AUTO-CONFIG] Updated kill lists + standby pool, config.yaml written")
         else:
             print("[AUTO-CONFIG] No changes needed")
         
-        return list(off_markets) + list(props_off_markets) + list(props_off_sports)
+        return {
+            'off_markets': sorted(off_markets),
+            'props_off_markets': sorted(props_off_markets),
+            'props_off_sports': sorted(props_off_sports),
+            'standby_pool': {k: sorted(v) for k, v in standby_pool.items() if v}
+        }
+
+    def _check_promotion_ready(self, session: ResearchSession) -> bool:
+        """Check if market is ready for promotion (paper trades at new gates are winning)."""
+        # Now handled by run_scheduled_research via paper ledger
+        return False
 
     def _check_promotion_ready(self, session: ResearchSession) -> bool:
         """Check if market is ready for promotion (paper trades at new gates are winning)."""
