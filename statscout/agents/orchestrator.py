@@ -72,6 +72,12 @@ class OrchestratorConfig:
         "graph_neural_network",
         "convolutional_attention",
         "match_comparison_transformer",
+        # Additional Advanced Agents
+        "ensemble_stacking",
+        "active_learning",
+        "bayesian_uncertainty",
+        "player_prop_transformer",
+        "quantum_portfolio",
     ])
     
     # Agent-specific configs
@@ -231,6 +237,11 @@ class AgentOrchestrator:
             "graph_neural_network": self._create_graph_neural_network,
             "convolutional_attention": self._create_convolutional_attention,
             "match_comparison_transformer": self._create_match_comparison_transformer,
+            "ensemble_stacking": self._create_ensemble_stacking,
+            "active_learning": self._create_active_learning,
+            "bayesian_uncertainty": self._create_bayesian_uncertainty,
+            "player_prop_transformer": self._create_player_prop_transformer,
+            "quantum_portfolio": self._create_quantum_portfolio,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "performance_dashboard": self._create_dashboard_agent,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
@@ -870,6 +881,75 @@ class AgentOrchestrator:
         )
         return await create_match_comparison_transformer_agent(self.event_bus, config.config)
     
+    async def _create_ensemble_stacking(self):
+        from .ensemble_stacking import create_ensemble_stacking_agent
+        config = AgentConfig(
+            name="EnsembleStacking",
+            interval_seconds=300,
+            config=self.config.agent_configs.get("ensemble_stacking", {
+                "n_folds": 5,
+            })
+        )
+        return await create_ensemble_stacking_agent(self.event_bus, config.config)
+    
+    async def _create_active_learning(self):
+        from .active_learning import create_active_learning_agent
+        config = AgentConfig(
+            name="ActiveLearning",
+            interval_seconds=300,
+            config=self.config.agent_configs.get("active_learning", {
+                "max_budget_per_day": 50,
+                "min_confidence_threshold": 0.6,
+                "retrain_threshold": 100,
+            })
+        )
+        return await create_active_learning_agent(self.event_bus, config.config)
+    
+    async def _create_bayesian_uncertainty(self):
+        from .bayesian_uncertainty import create_bayesian_uncertainty_agent
+        config = AgentConfig(
+            name="BayesianUncertainty",
+            interval_seconds=60,
+            config=self.config.agent_configs.get("bayesian_uncertainty", {
+                "n_mc_samples": 100,
+                "n_ensemble": 5,
+                "hidden_dims": [128, 64],
+            })
+        )
+        return await create_bayesian_uncertainty_agent(self.event_bus, config.config)
+    
+    async def _create_player_prop_transformer(self):
+        from .player_prop_transformer import create_player_prop_transformer_agent
+        config = AgentConfig(
+            name="PlayerPropTransformer",
+            interval_seconds=60,
+            config=self.config.agent_configs.get("player_prop_transformer", {
+                "d_model": 128,
+                "num_heads": 4,
+                "num_layers": 3,
+            })
+        )
+        return await create_player_prop_transformer_agent(self.event_bus, config.config)
+    
+    async def _create_quantum_portfolio(self):
+        from .quantum_portfolio import create_quantum_portfolio_agent
+        config = AgentConfig(
+            name="QuantumPortfolio",
+            interval_seconds=60,
+            config=self.config.agent_configs.get("quantum_portfolio", {
+                "default_method": "qaoa",
+                "n_qubits": 20,
+                "qaoa_layers": 3,
+                "vqe_layers": 4,
+                "annealing_sweeps": 1000,
+                "max_weight": 0.15,
+                "max_turnover": 0.2,
+                "risk_budget": 0.15,
+                "cardinality": 30,
+            })
+        )
+        return await create_quantum_portfolio_agent(self.event_bus, config.config)
+    
     async def _create_kelly_sizing(self):
     
     async def _create_portfolio_construction(self):
@@ -1178,6 +1258,25 @@ class AgentOrchestrator:
         
         # Match Comparison Transformer
         self.event_bus.subscribe("mct.response", self._on_mct_response)
+        
+        # Ensemble Stacking
+        self.event_bus.subscribe("ensemble.prediction_response", self._on_ensemble_prediction_response)
+        
+        # Active Learning
+        self.event_bus.subscribe("active_learning.task_created", self._on_active_learning_task_created)
+        self.event_bus.subscribe("active_learning.label", self._on_active_learning_label)
+        
+        # Bayesian Uncertainty
+        self.event_bus.subscribe("bayesian.prediction_response", self._on_bayesian_prediction_response)
+        self.event_bus.subscribe("bayesian.calibrate_request", self._on_bayesian_calibrate_request)
+        
+        # Player Prop Transformer
+        self.event_bus.subscribe("props.prediction_response", self._on_props_prediction_response)
+        self.event_bus.subscribe("props.batch_response", self._on_props_batch_response)
+        
+        # Quantum Portfolio
+        self.event_bus.subscribe("portfolio.optimize_response", self._on_portfolio_optimize_response)
+        self.event_bus.subscribe("portfolio.rebalance_response", self._on_portfolio_rebalance_response)
     
     # ============================================================
     # Event Handlers (wire agents together)
@@ -1948,6 +2047,54 @@ class AgentOrchestrator:
         similar = data.get("similar_matches", [])
         agg = data.get("aggregated_prediction", {})
         print(f"[Orchestrator] MCT: {len(similar)} similar matches, pred={agg}")
+    
+    # Ensemble Stacking handlers
+    async def _on_ensemble_prediction_response(self, event: Event) -> None:
+        """Ensemble Stacking prediction response."""
+        data = event.data
+        print(f"[Orchestrator] Ensemble Prediction: {data.get('prediction'):.4f} from {data.get('ensemble_key')}")
+    
+    # Active Learning handlers
+    async def _on_active_learning_task_created(self, event: Event) -> None:
+        """Active Learning task created."""
+        data = event.data
+        print(f"[Orchestrator] AL Task: {data.get('task_id')} ({len(data.get('features', []))} samples)")
+    
+    async def _on_active_learning_label(self, event: Event) -> None:
+        """Active Learning label received."""
+        pass
+    
+    # Bayesian Uncertainty handlers
+    async def _on_bayesian_prediction_response(self, event: Event) -> None:
+        """Bayesian prediction response."""
+        data = event.data
+        pred = data.get("prediction", {})
+        print(f"[Orchestrator] Bayesian: mean={pred.get('mean'):.4f}, epistemic={pred.get('epistemic_std'):.4f}")
+    
+    async def _on_bayesian_calibrate_request(self, event: Event) -> None:
+        """Bayesian calibration request."""
+        pass
+    
+    # Player Prop Transformer handlers
+    async def _on_props_prediction_response(self, event: Event) -> None:
+        """Player Prop Transformer prediction response."""
+        data = event.data
+        print(f"[Orchestrator] Prop: {data.get('prop_type')} {data.get('line')} pred={data.get('predicted_value'):.1f} edge={data.get('edge_over'):.3f}")
+    
+    async def _on_props_batch_response(self, event: Event) -> None:
+        """Player Prop batch response."""
+        data = event.data
+        print(f"[Orchestrator] Props Batch: {len(data.get('predictions', []))} predictions")
+    
+    # Quantum Portfolio handlers
+    async def _on_portfolio_optimize_response(self, event: Event) -> None:
+        """Quantum Portfolio optimization response."""
+        data = event.data
+        print(f"[Orchestrator] Quantum Portfolio ({data.get('method')}): Sharpe={data.get('sharpe_ratio'):.3f}, fidelity={data.get('quantum_fidelity'):.2f}")
+    
+    async def _on_portfolio_rebalance_response(self, event: Event) -> None:
+        """Quantum Portfolio rebalance response."""
+        pass
     
     async def _on_execution_order_filled(self, event: Event) -> None:
         """Execution order filled → update LiveRisk."""

@@ -40,6 +40,11 @@ from .profitability_optimization import ProfitabilityOptimizationAgent, create_p
 from .graph_neural_network import GraphNeuralNetworkAgent, create_graph_neural_network_agent
 from .convolutional_attention import ConvolutionalAttentionAgent, create_convolutional_attention_agent
 from .match_comparison_transformer import MatchComparisonTransformerAgent, create_match_comparison_transformer_agent
+from .ensemble_stacking import EnsembleStackingAgent, create_ensemble_stacking_agent
+from .active_learning import ActiveLearningAgent, create_active_learning_agent
+from .bayesian_uncertainty import BayesianUncertaintyAgent, create_bayesian_uncertainty_agent
+from .player_prop_transformer import PlayerPropTransformerAgent, create_player_prop_transformer_agent
+from .quantum_portfolio import QuantumPortfolioAgent, create_quantum_portfolio_agent
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
@@ -240,6 +245,16 @@ __all__ = [
     "create_convolutional_attention_agent",
     "MatchComparisonTransformerAgent",
     "create_match_comparison_transformer_agent",
+    "EnsembleStackingAgent",
+    "create_ensemble_stacking_agent",
+    "ActiveLearningAgent",
+    "create_active_learning_agent",
+    "BayesianUncertaintyAgent",
+    "create_bayesian_uncertainty_agent",
+    "PlayerPropTransformerAgent",
+    "create_player_prop_transformer_agent",
+    "QuantumPortfolioAgent",
+    "create_quantum_portfolio_agent",
     "FeatureStoreAgent",
     "create_feature_store",
     "MLPipelineAgent",
