@@ -402,7 +402,7 @@ class AdversarialAgent(BaseAgent):
                         {"field": "spread", "value": -50.0},
                         {"field": "total", "value": 0.0},
                         {"field": "price", "value": "not_a_number"},
-                        {"field": "missing_field": None}
+                        {"field": "missing_field", "value": None}
                     ]
                 },
                 expected_behavior="Data validation rejects corrupted records; logs error; continues with clean data",

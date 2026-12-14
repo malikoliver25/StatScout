@@ -951,6 +951,16 @@ class AgentOrchestrator:
         return await create_quantum_portfolio_agent(self.event_bus, config.config)
     
     async def _create_kelly_sizing(self):
+        from .kelly_sizing import create_kelly_sizing_agent
+        config = AgentConfig(
+            name="KellySizing",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("kelly_sizing", {
+                "base_fraction": 0.25,
+                "max_fraction": 0.5,
+            })
+        )
+        return await create_kelly_sizing_agent(config, self.event_bus)
     
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent

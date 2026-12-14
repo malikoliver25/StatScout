@@ -3,11 +3,59 @@ Base classes for StatScout agents.
 """
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Callable
 from datetime import datetime
 from enum import Enum
 import asyncio
 import uuid
+from collections import defaultdict
+
+
+@dataclass
+class Event:
+    """Event for agent communication."""
+    type: str
+    payload: Dict[str, Any] = field(default_factory=dict)
+    source: str = ""
+    timestamp: datetime = field(default_factory=datetime.utcnow)
+    correlation_id: Optional[str] = None
+
+
+class EventBus:
+    """Simple event bus for agent communication."""
+    
+    def __init__(self):
+        self._subscribers: Dict[str, List[Callable]] = defaultdict(list)
+        self._running = False
+    
+    def subscribe(self, event_type: str, handler: Callable) -> None:
+        """Subscribe to an event type."""
+        self._subscribers[event_type].append(handler)
+    
+    def unsubscribe(self, event_type: str, handler: Callable) -> None:
+        """Unsubscribe from an event type."""
+        if handler in self._subscribers.get(event_type, []):
+            self._subscribers[event_type].remove(handler)
+    
+    async def publish(self, event_type: str, payload: Dict[str, Any], source: str = "") -> None:
+        """Publish an event to all subscribers."""
+        event = Event(
+            type=event_type,
+            payload=payload,
+            source=source,
+        )
+        for handler in self._subscribers.get(event_type, []):
+            try:
+                if asyncio.iscoroutinefunction(handler):
+                    await handler(event)
+                else:
+                    handler(event)
+            except Exception:
+                pass  # Don't let handler errors break the bus
+    
+    def get_subscribers(self, event_type: str) -> List[Callable]:
+        """Get subscribers for an event type."""
+        return self._subscribers.get(event_type, [])
 
 
 class AgentStatus(str, Enum):
@@ -183,3 +231,6 @@ def event_handler(event_type: str):
         func._event_type = event_type
         return func
     return decorator
+
+# Alias for backward compatibility
+Agent = BaseAgent
