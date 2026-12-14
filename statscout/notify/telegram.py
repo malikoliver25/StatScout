@@ -169,8 +169,8 @@ def digest(picks: list[dict]) -> bool:
     if not picks:
         return True   # nothing to send: not a failure
     # repeated league headers IN RANK ORDER: a header prints every time the league changes, so
-    # top-to-bottom reading is strictly by win% and each pick shows its league inline
-    parts = ["StatScout picks (ranked by win%):"]
+    # top-to-bottom reading is strictly by edge then win% and each pick shows its league inline
+    parts = ["StatScout picks (ranked by edge, then win%):"]
     _last_sport = None
     for p in picks:
         s = (p.get("sport") or "other").replace("_", " ").upper()
