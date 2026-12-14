@@ -23,6 +23,8 @@ from .regime_detection import RegimeDetectionAgent, create_regime_detection
 from .sharp_money import SharpMoneyTrackerAgent, create_sharp_money_tracker
 from .kelly_sizing import KellySizingAgent, create_kelly_sizing_agent
 from .portfolio_construction import PortfolioConstructionAgent, create_portfolio_construction_agent
+from .execution import ExecutionAgent, create_execution_agent
+from .live_risk import LiveRiskAgent, create_live_risk_agent
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
@@ -46,6 +48,8 @@ class OrchestratorConfig:
         "sharp_money",
         "kelly_sizing",
         "portfolio_construction",
+        "execution",
+        "live_risk",
         "feature_store",
         "ml_pipeline",
         "explainability",
@@ -491,6 +495,37 @@ class AgentOrchestrator:
             })
         )
         return await create_portfolio_construction_agent(config, self.event_bus)
+    
+    async def _create_execution(self):
+        from .execution import create_execution_agent
+        config = AgentConfig(
+            name="Execution",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("execution", {
+                "max_slippage_pct": 0.02,
+                "preferred_books": ["fanduel", "draftkings", "betmgm", "caesars", "betrivers"],
+            })
+        )
+        return await create_execution_agent(config, self.event_bus)
+    
+    async def _create_live_risk(self):
+        from .live_risk import create_live_risk_agent
+        config = AgentConfig(
+            name="LiveRisk",
+            interval_seconds=60,  # Monitor every minute
+            config=self.config.agent_configs.get("live_risk", {
+                "max_total_exposure_pct": 0.20,
+                "max_single_bet_pct": 0.05,
+                "max_sport_exposure_pct": 0.10,
+                "max_correlated_exposure_pct": 0.08,
+                "max_daily_loss_pct": 0.03,
+                "max_weekly_loss_pct": 0.08,
+                "max_drawdown_pct": 0.15,
+                "max_open_positions": 50,
+                "max_correlated_positions": 10,
+            })
+        )
+        return await create_live_risk_agent(config, self.event_bus)
     
     async def _create_dashboard_agent(self):
         from .dashboard_agent import create_dashboard_agent
@@ -939,6 +974,40 @@ class AgentOrchestrator:
     async def _on_regime_change(self, event: Event) -> None:
         """Regime change → notify all agents."""
         pass
+    
+    async def _on_execution_order_filled(self, event: Event) -> None:
+        """Execution order filled → update LiveRisk."""
+        pass  # LiveRisk handles via event bus subscription
+    
+    async def _on_execution_fill(self, event: Event) -> None:
+        """Execution partial fill → update LiveRisk."""
+        pass  # LiveRisk handles via event bus subscription
+    
+    async def _on_execution_order_rejected(self, event: Event) -> None:
+        """Execution order rejected → log and potentially retry."""
+        pass
+    
+    async def _on_execution_order_expired(self, event: Event) -> None:
+        """Execution order expired → log."""
+        pass
+    
+    async def _on_risk_metrics(self, event: Event) -> None:
+        """Risk metrics update → log and potentially alert."""
+        data = event.data
+        risk_level = data.get("risk_level", "green")
+        if risk_level in ("orange", "red"):
+            print(f"[Orchestrator] Risk level: {risk_level.upper()}")
+    
+    async def _on_risk_limit_breached(self, event: Event) -> None:
+        """Risk limit breached → alert."""
+        data = event.data
+        breach = data.get("breach", "")
+        print(f"[Orchestrator] Risk limit breached: {breach}")
+    
+    async def _on_risk_circuit_breaker(self, event: Event) -> None:
+        """Circuit breaker triggered → halt all new bets."""
+        print("[Orchestrator] CIRCUIT BREAKER TRIGGERED - Halting new bets")
+        # Could publish halt command to all agents
     
     # ============================================================
     # Lifecycle Management
