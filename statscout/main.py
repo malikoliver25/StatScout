@@ -3273,7 +3273,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 "run_id": f"phase4_run_{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d_%H%M%S')}",
             }
             
-            # Call GateAgent via event bus
+            # Call GateCouncil via event bus (replaces GateAgent)
             gate_future = asyncio.Future()
             
             def on_gate_result(event):
@@ -3281,7 +3281,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     gate_future.set_result(event.data)
             
             event_bus.subscribe("gates.result", on_gate_result)
-            event_bus.publish("gates.apply", gate_context)
+            event_bus.publish("gates.evaluate", gate_context)
             
             # Wait for gate result
             gate_data = asyncio.run(asyncio.wait_for(gate_future, timeout=60))

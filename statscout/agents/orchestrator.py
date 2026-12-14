@@ -195,6 +195,7 @@ class AgentOrchestrator:
             "performance_attribution": self._create_performance_attribution,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "gate_agent": self._create_gate_agent,
+            "gate_council": self._create_gate_council,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "performance_dashboard": self._create_dashboard_agent,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
@@ -470,6 +471,28 @@ class AgentOrchestrator:
         )
         return await create_gate_agent(config, self.event_bus)
     
+    async def _create_gate_council(self):
+        from .gate_council import create_gate_council
+        config = AgentConfig(
+            name="GateCouncil",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("gate_council", {
+                "selection_threshold": 3,
+                "min_edge_to_pick": 0.05,
+                "max_edge_to_pick": 0.15,
+                "min_model_prob": 0.55,
+                "max_model_prob": 0.90,
+                "min_consensus": 0.40,
+                "max_stale_seconds": 300,
+                "max_total_exposure": 15.0,
+                "max_sport_exposure": 5.0,
+                "max_clv_leak": 0.05,
+                "max_pick_price": -300,
+                "min_pick_price": 250,
+            })
+        )
+        return await create_gate_council(config, self.event_bus)
+    
     async def _create_kelly_sizing(self):
         from .kelly_sizing import create_kelly_sizing_agent
         config = AgentConfig(
@@ -668,6 +691,10 @@ class AgentOrchestrator:
         self.event_bus.subscribe("portfolio.allocation", self._on_portfolio_allocation)
         self.event_bus.subscribe("regime.adjustments", self._on_regime_adjustments)
         self.event_bus.subscribe("regime.change", self._on_regime_change)
+        
+        # Gate Council
+        self.event_bus.subscribe("gates.results", self._on_gates_results)
+        self.event_bus.subscribe("gates.single_result", self._on_gates_single_result)
     
     # ============================================================
     # Event Handlers (wire agents together)
@@ -975,6 +1002,37 @@ class AgentOrchestrator:
         """Regime change → notify all agents."""
         pass
     
+    async def _on_gates_results(self, event: Event) -> None:
+        """Gate Council results → forward to pipeline."""
+        data = event.data
+        run_id = data.get("run_id")
+        passed = data.get("passed", [])
+        rejected = data.get("rejected", [])
+        summary = data.get("summary", {})
+        
+        print(f"[Orchestrator] GateCouncil results: {summary.get('passed', 0)} passed, {summary.get('rejected', 0)} rejected")
+        
+        # Forward to main pipeline via event bus
+        await self.event_bus.publish("gates.result", {
+            "run_id": run_id,
+            "filtered": [d.get("candidate", {}) for d in passed],
+            "paper_kills": [d.get("candidate", {}) for d in rejected],
+            "gate_results": data.get("gate_results", [])
+        })
+    
+    async def _on_gates_single_result(self, event: Event) -> None:
+        """Gate Council single candidate result."""
+        data = event.data
+        decision = data.get("decision", {})
+        
+        print(f"[Orchestrator] GateCouncil single: {decision.get('candidate_id')} -> {'PASS' if decision.get('final_decision') else 'REJECT'}")
+        
+        # Forward to live/parlay pipeline
+        await self.event_bus.publish("gates.single_result", {
+            "candidate_id": data.get("candidate_id"),
+            "decision": decision
+        })
+    
     async def _on_execution_order_filled(self, event: Event) -> None:
         """Execution order filled → update LiveRisk."""
         pass  # LiveRisk handles via event bus subscription
@@ -1101,6 +1159,7 @@ async def main():
             "feature_store",
             "ml_pipeline",
             "explainability",
+            "gate_council",
         ],
         agent_configs={
             "portfolio_manager": {"risk_limits": {"max_drawdown_pct": 0.25}},

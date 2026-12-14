@@ -17,6 +17,7 @@ from .kelly_sizing import KellySizingAgent, create_kelly_sizing_agent
 from .portfolio_construction import PortfolioConstructionAgent, create_portfolio_construction_agent
 from .execution import ExecutionAgent, create_execution_agent
 from .live_risk import LiveRiskAgent, create_live_risk_agent
+from .gate_council import GateCouncil, create_gate_council
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
@@ -171,6 +172,8 @@ __all__ = [
     "create_execution_agent",
     "LiveRiskAgent",
     "create_live_risk_agent",
+    "GateCouncil",
+    "create_gate_council",
     "FeatureStoreAgent",
     "create_feature_store",
     "MLPipelineAgent",
