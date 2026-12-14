@@ -189,7 +189,7 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
     if not props:
         return True   # nothing to send: not a failure
     _rank_label = "edge" if rank_by == "edge" else "win%"
-    lines = [f"StatScout Player Props (ranked by {_rank_label}):"]
+    lines = [f"StatScout Player Props (ranked by {_rank_label}, then {'win%' if rank_by == 'edge' else 'edge'}):"]
     _last_sport = None
     for p in props:
         s = (p.get("sport") or "other").replace("_", " ").upper()
@@ -215,11 +215,11 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
 
 
 def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
-    """Parlays section: ranked by parlay win% (highest first). SGP legs flagged + haircut shown.
+    """Parlays section: ranked by EV then win%. SGP legs flagged + haircut shown.
     Wong teaser (6pt, crosses 3 and 7 on every leg) appended when present."""
     if not parlays and not teaser:
         return True
-    lines = ["StatScout Parlays (ranked by win%, SGP legs haircut):"]
+    lines = ["StatScout Parlays (ranked by EV, then win%, SGP legs haircut):"]
     for p in parlays:
         tag = " [SGP haircut]" if p.get("same_game") else ""
         _leagues = "+".join(s.replace("_", " ").upper() for s in p.get("sports") or [])
