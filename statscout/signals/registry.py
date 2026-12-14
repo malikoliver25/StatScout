@@ -233,7 +233,7 @@ class NBARefereeFTRSignal:
                 "name": "nba_referee_ftr",
                 "value": 0.02,
                 "metadata": {"ftr": ftr, "reason": "high_ftr_over"}
-            )
+            }
         elif ftr < league_avg * 0.85:
             return {
                 "name": "nba_referee_ftr",

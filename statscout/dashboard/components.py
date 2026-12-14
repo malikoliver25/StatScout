@@ -437,7 +437,8 @@ class DashboardLayout:
                     position={"x": 0, "y": 14, "width": 12, "height": 6},
                     refresh_interval=30,
                 ),
-            ]
+            ],
+        )
 
 
 # Convenience

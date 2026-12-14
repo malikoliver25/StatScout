@@ -361,11 +361,11 @@ def main():
     
     elif args.cmd == "postmortem-batch":
         from .research.game_postmortem import run_postmortem, BetType
-        from . import db as dbmod
+        from . import db as dbmod_pm
         
         # Run post-mortem on all losing picks from last N days
-        db = dbmod.connect()
-        dbmod.migrate(db)
+        db = dbmod_pm.connect()
+        dbmod_pm.migrate(db)
         
         days = args.days
         rows = db.execute("""
