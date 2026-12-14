@@ -38,7 +38,7 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest-v10
+          key: statscout-db-latest-v11
           restore-keys: |
       - uses: actions/setup-python@v5
         with:
@@ -180,9 +180,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest-v10
+          key: statscout-db-latest-v11
           restore-keys: |
-            statscout-db-latest-v10
+            statscout-db-latest-v11
       - uses: actions/setup-python@v5
         with:
           python-version: "3.15"
@@ -208,9 +208,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest-v10
+          key: statscout-db-latest-v11
           restore-keys: |
-            statscout-db-latest-v10
+            statscout-db-latest-v11
       - uses: actions/setup-python@v5
         with:
           python-version: "3.15"
