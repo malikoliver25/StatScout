@@ -38,10 +38,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest-v3
+          key: statscout-db-latest-v4
           restore-keys: |
-            statscout-db-latest-v3
-            statscout-db-latest
+            statscout-db-latest-v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.15"
