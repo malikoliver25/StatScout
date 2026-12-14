@@ -196,6 +196,7 @@ class AgentOrchestrator:
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "gate_agent": self._create_gate_agent,
             "gate_council": self._create_gate_council,
+            "layered_memory": self._create_layered_memory,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "performance_dashboard": self._create_dashboard_agent,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
@@ -493,6 +494,25 @@ class AgentOrchestrator:
         )
         return await create_gate_council(config, self.event_bus)
     
+    async def _create_layered_memory(self):
+        from .layered_memory import create_layered_memory_agent
+        config = AgentConfig(
+            name="LayeredMemory",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("layered_memory", {
+                "db_path": "statscout_memory.db",
+                "episodic_ttl_days": 90,
+                "max_episodic_size": 100000,
+                "immediate_reflection": True,
+                "delayed_reflection": True,
+                "weekly_review_day": 0,
+                "archive_enabled": True,
+                "min_archive_performance": 0.0,
+                "max_archive_per_market": 10,
+            })
+        )
+        return await create_layered_memory_agent(config, self.event_bus)
+    
     async def _create_kelly_sizing(self):
         from .kelly_sizing import create_kelly_sizing_agent
         config = AgentConfig(
@@ -695,6 +715,13 @@ class AgentOrchestrator:
         # Gate Council
         self.event_bus.subscribe("gates.results", self._on_gates_results)
         self.event_bus.subscribe("gates.single_result", self._on_gates_single_result)
+        
+        # Layered Memory
+        self.event_bus.subscribe("memory.store_episode", self._on_memory_store_episode)
+        self.event_bus.subscribe("memory.procedural_result", self._on_memory_procedural_result)
+        self.event_bus.subscribe("memory.semantic_result", self._on_memory_semantic_result)
+        self.event_bus.subscribe("memory.archive_result", self._on_memory_archive_result)
+        self.event_bus.subscribe("memory.reflection_complete", self._on_memory_reflection_complete)
     
     # ============================================================
     # Event Handlers (wire agents together)
@@ -1033,6 +1060,34 @@ class AgentOrchestrator:
             "decision": decision
         })
     
+    async def _on_memory_store_episode(self, event: Event) -> None:
+        """Episode stored → log."""
+        data = event.data
+        episode_id = data.get("episode_id", "unknown")
+        result = data.get("result", "unknown")
+        pnl = data.get("pnl", 0)
+        print(f"[Orchestrator] Episode stored: {episode_id} - {result} ({pnl:+.2f}u)")
+    
+    async def _on_memory_procedural_result(self, event: Event) -> None:
+        """Procedural config retrieved → forward to requesting agent."""
+        pass  # Handled by requesting agent via event bus
+    
+    async def _on_memory_semantic_result(self, event: Event) -> None:
+        """Semantic patterns retrieved → forward."""
+        pass
+    
+    async def _on_memory_archive_result(self, event: Event) -> None:
+        """Strategy archive retrieved → forward."""
+        pass
+    
+    async def _on_memory_reflection_complete(self, event: Event) -> None:
+        """Reflection completed → log and potentially trigger adjustments."""
+        data = event.data
+        reflection_id = data.get("reflection_id", "unknown")
+        insights = data.get("insights", [])
+        adjustments = data.get("adjustments", [])
+        print(f"[Orchestrator] Reflection {reflection_id}: {len(insights)} insights, {len(adjustments)} adjustments")
+    
     async def _on_execution_order_filled(self, event: Event) -> None:
         """Execution order filled → update LiveRisk."""
         pass  # LiveRisk handles via event bus subscription
@@ -1160,6 +1215,7 @@ async def main():
             "ml_pipeline",
             "explainability",
             "gate_council",
+            "layered_memory",
         ],
         agent_configs={
             "portfolio_manager": {"risk_limits": {"max_drawdown_pct": 0.25}},

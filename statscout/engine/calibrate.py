@@ -552,6 +552,48 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                 "UPDATE picks SET result=?, units=?, result_graded_ts=? WHERE id=?",
                 (result, units, time.time(), pid),
             )
+            
+            # Store episode in LayeredMemory for reflection
+            try:
+                from statscout.agents.orchestrator import get_event_bus
+                event_bus = get_event_bus()
+                # Get gate_votes from category_scores if available
+                gate_votes = {}
+                try:
+                    if "category_scores" in r.keys() and r["category_scores"]:
+                        gate_votes = json.loads(r["category_scores"])
+                except Exception:
+                    pass
+                
+                event_bus.publish("memory.store_episode", {
+                    "episode_id": f"ep_{pid}_{int(time.time())}",
+                    "timestamp": r.get("commence_time", time.time()) if "commence_time" in r.keys() else time.time(),
+                    "event_id": r["event_id"],
+                    "sport": r.get("sport", ""),
+                    "market": r["market"],
+                    "side": r.get("side", ""),
+                    "bet_type": "pick",
+                    "model_prob": r.get("model_prob", 0.5),
+                    "edge": r.get("edge", 0.0),
+                    "entry_price": r["entry_price"],
+                    "stake": r.get("stake", 0.0),
+                    "result": result,
+                    "pnl": units,
+                    "clv_delta": r.get("clv_delta", 0.0) if "clv_delta" in r.keys() else 0.0,
+                    "context": {
+                        "injuries": r.get("injuries", {}),
+                        "weather": r.get("weather", {}),
+                        "pace": r.get("pace", {}),
+                        "line_movement": r.get("line_movement", {}),
+                        "sharp_action": r.get("sharp_action", {}),
+                        "entry_edge": r.get("entry_edge", None)
+                    },
+                    "regime": r.get("regime", "normal"),
+                    "gate_votes": gate_votes
+                })
+            except Exception as e:
+                print(f"[Calibrate] Failed to publish memory event: {e}")
+            
             graded += 1
         except Exception:
             # 2026-12-05: log row id + traceback — a bare counter can't distinguish "ESP match

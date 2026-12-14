@@ -18,6 +18,7 @@ from .portfolio_construction import PortfolioConstructionAgent, create_portfolio
 from .execution import ExecutionAgent, create_execution_agent
 from .live_risk import LiveRiskAgent, create_live_risk_agent
 from .gate_council import GateCouncil, create_gate_council
+from .layered_memory import LayeredMemoryAgent, create_layered_memory_agent
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
@@ -174,6 +175,8 @@ __all__ = [
     "create_live_risk_agent",
     "GateCouncil",
     "create_gate_council",
+    "LayeredMemoryAgent",
+    "create_layered_memory_agent",
     "FeatureStoreAgent",
     "create_feature_store",
     "MLPipelineAgent",
