@@ -745,6 +745,48 @@ def ensure_picks_schema(db) -> None:
         except sqlite3.OperationalError as e:
             if "duplicate column" not in str(e).lower():
                 raise
+    if "commence_time" not in col_names:
+        try:
+            db.execute("ALTER TABLE picks ADD COLUMN commence_time TEXT")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+    if "result_graded_ts" not in col_names:
+        try:
+            db.execute("ALTER TABLE picks ADD COLUMN result_graded_ts REAL")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+    if "paper" not in col_names:
+        try:
+            db.execute("ALTER TABLE picks ADD COLUMN paper INTEGER DEFAULT 0")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+    if "fallback_no_edge" not in col_names:
+        try:
+            db.execute("ALTER TABLE picks ADD COLUMN fallback_no_edge REAL")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+    if "win_prob" not in col_names:
+        try:
+            db.execute("ALTER TABLE picks ADD COLUMN win_prob REAL")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+    if "clv_excluded" not in col_names:
+        try:
+            db.execute("ALTER TABLE picks ADD COLUMN clv_excluded INTEGER DEFAULT 0")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
 
 
 def ensure_cache_table(db) -> None:
