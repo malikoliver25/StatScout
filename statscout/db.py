@@ -110,6 +110,10 @@ CREATE INDEX IF NOT EXISTS idx_snap_dedupe ON odds_snapshots(event_id, book, mar
 CREATE INDEX IF NOT EXISTS idx_picks_result ON picks(result);
 CREATE INDEX IF NOT EXISTS idx_picks_version ON picks(model_version);
 CREATE INDEX IF NOT EXISTS idx_picks_dedup ON picks(event_id, market, outcome, ts);
+-- unique constraint per day per event/market/outcome (ts rounded to day start)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_picks_day_event_market_outcome ON picks(
+    date(ts, 'unixepoch'), event_id, market, outcome
+) WHERE paper = 0;
 CREATE INDEX IF NOT EXISTS idx_credit_ts ON credit_log(ts);
 CREATE INDEX IF NOT EXISTS idx_credit_day ON credit_log(day);
 CREATE TABLE IF NOT EXISTS alerts (

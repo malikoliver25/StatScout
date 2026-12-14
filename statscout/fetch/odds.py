@@ -230,8 +230,8 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
                         out.get("price"),
                         out.get("point"),
                         market.get("last_update"),
-                    ev.get("commence_time"),
-                )
+                        ev.get("commence_time"),
+                    )
     dbmod.commit(db)
     return data
 
@@ -294,6 +294,7 @@ def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
                     out.get("price"),
                     out.get("point"),
                     market.get("last_update"),
+                    None,  # commence_time not available in event_odds response
                 )
     dbmod.commit(db)
     return data

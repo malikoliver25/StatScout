@@ -3390,12 +3390,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         final = sorted(eligible, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
 
     # one pick per event (best market per event) so the digest isn't 10 copies of one game
-    # one side per event, winner-take-all by model_prob — key on (event, side) so a live
-    # candidate and a pregame candidate on OPPOSITE sides of the same game can't both ship
-    # (ledger showed 3 same-day both-sides spread pairs, each a guaranteed -1u).
+    # one side per event, winner-take-all by model_prob — key on (event, side, market) so
+    # exact duplicates (same event+side+market) are collapsed; then collapse to one side
+    # per event so a live candidate and a pregame candidate on OPPOSITE sides of the same
+    # game can't both ship (ledger showed 3 same-day both-sides spread pairs, each -1u).
     best_by_event = {}
     for c in final:
-        _k = (c["event_id"], c.get("side") or c.get("outcome") or "")
+        _k = (c["event_id"], c.get("side") or c.get("outcome") or "", c.get("market", "h2h"))
         cur = best_by_event.get(_k)
         if cur is None or c["model_prob"] > cur["model_prob"]:
             best_by_event[_k] = c
