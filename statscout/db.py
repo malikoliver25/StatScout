@@ -393,6 +393,8 @@ def migrate(db):
     ensure_game_results_table(db)
     ensure_glicko2_table(db)
     ensure_picks_schema(db)
+    ensure_game_results_schema(db)
+    ensure_cache_table(db)
     pass
     
     # Phase 1: Agent pipeline shadow tables
@@ -679,6 +681,8 @@ def open_line_snapshot(db, event_id: str, market: str, outcome: str) -> dict | N
 def ensure_game_results_table(db) -> None:
     ensure_glicko2_table(db)
     ensure_picks_schema(db)
+    ensure_game_results_schema(db)
+    ensure_cache_table(db)
     """Ensure the game_results table exists."""
     db.execute("""
         CREATE TABLE IF NOT EXISTS game_results (
@@ -701,6 +705,8 @@ def ensure_game_results_table(db) -> None:
 
 def ensure_glicko2_table(db) -> None:
     ensure_picks_schema(db)
+    ensure_game_results_schema(db)
+    ensure_cache_table(db)
     """Ensure the glicko2_updates table exists."""
     db.execute("""
         CREATE TABLE IF NOT EXISTS glicko2_updates (
@@ -722,109 +728,67 @@ def ensure_glicko2_table(db) -> None:
 
 def ensure_game_results_schema(db) -> None:
     """Ensure game_results table has all required columns (add missing ones)."""
-    # Check if is_final column exists
     cols = db.execute("PRAGMA table_info(game_results)").fetchall()
     col_names = [c[1] for c in cols]
     
     if "is_final" not in col_names:
-        db.execute("ALTER TABLE game_results ADD COLUMN is_final INTEGER DEFAULT 0")
-        db.commit()
-    
-    if "is_final" not in col_names:
-        db.execute("ALTER TABLE game_results ADD COLUMN is_final INTEGER DEFAULT 0")
-        db.commit()
-    
-    # Ensure is_final has a default value for new rows
-    try:
-        db.execute("UPDATE game_results SET is_final = 0 WHERE is_final IS NULL")
-        db.commit()
-    except Exception:
-        pass
+        try:
+            db.execute("ALTER TABLE game_results ADD COLUMN is_final INTEGER DEFAULT 0")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
 
 
-def log_pick(db, pick_data: dict) -> None:
-    """Log a pick to the database."""
-    import datetime
-    db.execute(
-        """INSERT INTO picks (
-            ts, event_id, event_label, side_role, market, outcome,
-            book, entry_price, entry_point, commence_time, live,
-            model_prob, win_prob, implied_prob, fallback_no_edge, edge,
-            ev_per_unit, venues, confidence, kelly_frac, stake, units,
-            pinnacle_close_price, pinnacle_close_ts, clv_delta, result,
-            clv_excluded, model_version, sport, category_scores, paper
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            pick_data.get("ts", datetime.datetime.now(datetime.timezone.utc).isoformat()),
-            pick_data.get("event_id"),
-            pick_data.get("event_label", ""),
-            pick_data.get("side_role", pick_data.get("side", "")),
-            pick_data.get("market", "h2h"),
-            pick_data.get("outcome", pick_data.get("side", "")),
-            pick_data.get("book", ""),
-            pick_data.get("entry_price"),
-            pick_data.get("entry_point"),
-            pick_data.get("commence_time", ""),
-            pick_data.get("live", 0),
-            pick_data.get("model_prob"),
-            pick_data.get("win_prob"),
-            pick_data.get("implied_prob"),
-            pick_data.get("fallback_no_edge", 0),
-            pick_data.get("edge"),
-            pick_data.get("ev"),
-            str(pick_data.get("venues", {})),
-            pick_data.get("confidence", ""),
-            pick_data.get("kelly_frac", 0),
-            pick_data.get("stake", 0),
-            pick_data.get("units", 0),
-            pick_data.get("pinnacle_close_price"),
-            pick_data.get("pinnacle_close_ts"),
-            pick_data.get("clv_delta"),
-            pick_data.get("result"),
-            pick_data.get("clv_excluded", 0),
-            pick_data.get("model_version", "1.0"),
-            pick_data.get("sport", ""),
-            pick_data.get("category_scores", "{}"),
-            pick_data.get("paper", 0),
+def ensure_picks_schema(db) -> None:
+    """Ensure picks table has all required columns (add missing ones)."""
+    cols = db.execute("PRAGMA table_info(picks)").fetchall()
+    col_names = [c[1] for c in cols]
+    
+    if "live" not in col_names:
+        try:
+            db.execute("ALTER TABLE picks ADD COLUMN live INTEGER DEFAULT 0")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+
+
+def ensure_cache_table(db) -> None:
+    """Ensure cache table exists."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS cache (
+            key TEXT PRIMARY KEY,
+            value TEXT,
+            expires_at REAL NOT NULL
         )
+    """)
+    db.commit()
+
+
+def cache_get(db, key: str, ttl_seconds: int = 86400):
+    """Get a cached value if not expired."""
+    if db is None:
+        return None
+    row = db.execute(
+        "SELECT value, expires_at FROM cache WHERE key = ? AND expires_at > ?",
+        (key, time.time())
+    ).fetchone()
+    if row:
+        return row[0]
+    return None
+
+
+def cache_set(db, key: str, value, ttl_seconds: int = 86400) -> None:
+    """Set a cached value with expiration."""
+    if db is None:
+        return
+    expires_at = time.time() + ttl_seconds
+    db.execute(
+        "INSERT OR REPLACE INTO cache (key, value, expires_at) VALUES (?, ?, ?)",
+        (key, json.dumps(value) if not isinstance(value, str) else value, expires_at)
     )
     db.commit()
 
+
 MODEL_VERSION = "1.0"
-MODEL_VERSION = "1.0"
-
-
-def ensure_game_results_schema(db) -> None:
-    """Ensure game_results table has all required columns (add missing ones)."""
-    # Check if is_final column exists
-    cols = db.execute("PRAGMA table_info(game_results)").fetchall()
-    col_names = [c[1] for c in cols]
-    
-    if "is_final" not in col_names:
-        db.execute("ALTER TABLE game_results ADD COLUMN is_final INTEGER DEFAULT 0")
-        db.commit()
-
-
-def ensure_picks_schema(db) -> None:
-    """Ensure picks table has all required columns (add missing ones)."""
-    # Check if live column exists
-    cols = db.execute("PRAGMA table_info(picks)").fetchall()
-    col_names = [c[1] for c in cols]
-    
-    if "live" not in col_names:
-        db.execute("ALTER TABLE picks ADD COLUMN live INTEGER DEFAULT 0")
-        db.commit()
-    
-    if "is_final" not in col_names:
-        # This would be for game_results, but just in case
-        pass
-
-
-def ensure_picks_schema(db) -> None:
-    """Ensure picks table has all required columns (add missing ones)."""
-    cols = db.execute("PRAGMA table_info(picks)").fetchall()
-    col_names = [c[1] for c in cols]
-    
-    if "live" not in col_names:
-        db.execute("ALTER TABLE picks ADD COLUMN live INTEGER DEFAULT 0")
-        db.commit()
