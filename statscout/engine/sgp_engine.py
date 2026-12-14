@@ -97,7 +97,7 @@ class SGPEngine:
         # Filter eligible legs
         eligible_legs = self._filter_eligible_legs(candidate_legs)
         
-        if len(candidate_legs) < self.min_legs:
+        if len(eligible_legs) < self.min_legs:
             return []
         
         # Generate combinations
