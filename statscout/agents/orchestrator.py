@@ -197,6 +197,7 @@ class AgentOrchestrator:
             "gate_agent": self._create_gate_agent,
             "gate_council": self._create_gate_council,
             "layered_memory": self._create_layered_memory,
+            "live_evaluation": self._create_live_evaluation,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "performance_dashboard": self._create_dashboard_agent,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
@@ -513,6 +514,28 @@ class AgentOrchestrator:
         )
         return await create_layered_memory_agent(config, self.event_bus)
     
+    async def _create_live_evaluation(self):
+        from .live_evaluation import create_live_evaluation_agent
+        config = AgentConfig(
+            name="LiveEvaluation",
+            interval_seconds=300,  # Periodic evaluation every 5 minutes
+            config=self.config.agent_configs.get("live_evaluation", {
+                "db_path": "statscout_evaluation.db",
+                "evaluation_window_days": 30,
+                "min_trades_for_metrics": 20,
+                "risk_free_rate": 0.02,
+                "alert_thresholds": {
+                    "max_drawdown_pct": 0.15,
+                    "min_sharpe": 0.5,
+                    "max_leakage": 0.3,
+                    "max_misinformation": 0.1,
+                    "min_win_rate": 0.45,
+                    "min_clv_pct": 0.50,
+                }
+            })
+        )
+        return await create_live_evaluation_agent(config, self.event_bus)
+    
     async def _create_kelly_sizing(self):
         from .kelly_sizing import create_kelly_sizing_agent
         config = AgentConfig(
@@ -722,6 +745,13 @@ class AgentOrchestrator:
         self.event_bus.subscribe("memory.semantic_result", self._on_memory_semantic_result)
         self.event_bus.subscribe("memory.archive_result", self._on_memory_archive_result)
         self.event_bus.subscribe("memory.reflection_complete", self._on_memory_reflection_complete)
+        
+        # Live Evaluation
+        self.event_bus.subscribe("evaluation.track_trade", self._on_evaluation_track_trade)
+        self.event_bus.subscribe("evaluation.grade_trade", self._on_evaluation_grade_trade)
+        self.event_bus.subscribe("evaluation.metrics_result", self._on_evaluation_metrics_result)
+        self.event_bus.subscribe("evaluation.dashboard_result", self._on_evaluation_dashboard_result)
+        self.event_bus.subscribe("evaluation.alerts", self._on_evaluation_alerts)
     
     # ============================================================
     # Event Handlers (wire agents together)
@@ -1088,6 +1118,52 @@ class AgentOrchestrator:
         adjustments = data.get("adjustments", [])
         print(f"[Orchestrator] Reflection {reflection_id}: {len(insights)} insights, {len(adjustments)} adjustments")
     
+    async def _on_evaluation_track_trade(self, event: Event) -> None:
+        """Paper trade tracked → log."""
+        data = event.data
+        trade_id = data.get("trade_id", "unknown")
+        sport = data.get("sport", "")
+        market = data.get("market", "")
+        print(f"[Orchestrator] Paper trade tracked: {trade_id} ({sport} {market})")
+    
+    async def _on_evaluation_grade_trade(self, event: Event) -> None:
+        """Paper trade graded → log."""
+        data = event.data
+        trade_id = data.get("trade_id", "unknown")
+        result = data.get("result", "unknown")
+        pnl = data.get("pnl", 0)
+        print(f"[Orchestrator] Paper trade graded: {trade_id} -> {result} ({pnl:+.2f}u)")
+    
+    async def _on_evaluation_metrics_result(self, event: Event) -> None:
+        """Evaluation metrics computed → log key metrics."""
+        data = event.data
+        metrics = data.get("metrics", {})
+        if metrics:
+            cr = metrics.get("cumulative_return", 0)
+            sharpe = metrics.get("sharpe_ratio", 0)
+            wr = metrics.get("win_rate", 0)
+            clv = metrics.get("clv_pct", 0)
+            print(f"[Orchestrator] Evaluation: CR={cr:+.2f}u, Sharpe={sharpe:.2f}, WR={wr:.1%}, CLV%={clv:.1%}")
+    
+    async def _on_evaluation_dashboard_result(self, event: Event) -> None:
+        """Dashboard data ready → could push to monitoring."""
+        pass  # Could integrate with monitoring/alerting
+    
+    async def _on_evaluation_alerts(self, event: Event) -> None:
+        """Evaluation alerts → log and potentially halt."""
+        data = event.data
+        alerts = data.get("alerts", [])
+        for alert in alerts:
+            severity = alert.get("severity", "unknown")
+            msg = alert.get("message", "")
+            print(f"[Orchestrator] EVALUATION ALERT [{severity.upper()}]: {msg}")
+            if severity == "red":
+                # Could trigger circuit breaker
+                await self.event_bus.publish("risk.circuit_breaker", {
+                    "source": "evaluation",
+                    "alert": alert
+                })
+    
     async def _on_execution_order_filled(self, event: Event) -> None:
         """Execution order filled → update LiveRisk."""
         pass  # LiveRisk handles via event bus subscription
@@ -1216,6 +1292,7 @@ async def main():
             "explainability",
             "gate_council",
             "layered_memory",
+            "live_evaluation",
         ],
         agent_configs={
             "portfolio_manager": {"risk_limits": {"max_drawdown_pct": 0.25}},

@@ -4128,6 +4128,37 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             "sport": p.get("sport", ""),
             "category_scores": json.dumps(p.get("category_scores", {})),
         })
+        
+        # Track in LiveEvaluation for paper trading metrics
+        try:
+            from statscout.agents.orchestrator import get_event_bus
+            event_bus = get_event_bus()
+            event_bus.publish("evaluation.track_trade", {
+                "trade_id": f"pick_{p['event_id']}_{p.get('market','h2h')}_{p['side']}_{int(time.time())}",
+                "timestamp": time.time(),
+                "event_id": p["event_id"],
+                "sport": p.get("sport", ""),
+                "market": p.get("market", "h2h"),
+                "side": p["side"],
+                "bet_type": "pick",
+                "model_prob": p["model_prob"],
+                "edge": p["edge"],
+                "entry_price": p.get("best_price") or p["price"],
+                "entry_point": p.get("point"),
+                "stake": stake_units,
+                "real_entry_price": p.get("best_price") or p["price"],
+                "real_entry_point": p.get("point"),
+                "slippage": 0.0,
+                "result": None,
+                "pnl": 0.0,
+                "real_pnl": 0.0,
+                "clv_delta": 0.0,
+                "regime": p.get("regime", "normal"),
+                "agent_contributions": p.get("category_scores", {}),
+                "metadata": {}
+            })
+        except Exception as e:
+            print(f"[Main] Failed to publish evaluation track event: {e}")
     # Persist parlays as picks rows (market='parlay') so they grade like picks and build a real parlay ledger
     for _pl in parlays:
         dbmod.log_pick(db, {
@@ -4141,6 +4172,37 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             "sport": "+".join(_pl.get("sports") or []),
             "category_scores": json.dumps({"legs": [{"event_id": c.get("event_id"), "market": c.get("market"), "side": c.get("side")} for c in _pl["legs"]]}),  # leg identities for exact parlay grading
         })
+        
+        # Track parlay in LiveEvaluation
+        try:
+            from statscout.agents.orchestrator import get_event_bus
+            event_bus = get_event_bus()
+            event_bus.publish("evaluation.track_trade", {
+                "trade_id": f"parlay_{_pl.get('label', 'unknown')}_{int(time.time())}",
+                "timestamp": time.time(),
+                "event_id": "parlay:" + "+".join(sorted({c["event_id"] for c in _pl["legs"]})),
+                "sport": "+".join(_pl.get("sports") or []),
+                "market": "parlay",
+                "side": _pl.get("label", ""),
+                "bet_type": "parlay",
+                "model_prob": _pl["model_prob"],
+                "edge": _pl["model_prob"] - (1.0 / _pl["payout_decimal"] if _pl.get("payout_decimal") else 0.0),
+                "entry_price": round((_pl["payout_decimal"] - 1.0) * 100.0, 2) if _pl.get("payout_decimal") else -110.0,
+                "entry_point": None,
+                "stake": _pl.get("stake", 0.0),
+                "real_entry_price": round((_pl["payout_decimal"] - 1.0) * 100.0, 2) if _pl.get("payout_decimal") else -110.0,
+                "real_entry_point": None,
+                "slippage": 0.0,
+                "result": None,
+                "pnl": 0.0,
+                "real_pnl": 0.0,
+                "clv_delta": 0.0,
+                "regime": "normal",
+                "agent_contributions": {"legs": [{"event_id": c.get("event_id"), "market": c.get("market"), "side": c.get("side")} for c in _pl["legs"]]},
+                "metadata": {}
+            })
+        except Exception as e:
+            print(f"[Main] Failed to publish parlay evaluation track event: {e}")
     # Persist props (dfs) to prop_picks so on-demand /picks can serve them without re-running the pipeline
     for p in dfs:
         existing = db.execute(
@@ -4198,6 +4260,37 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # ledger alone (the minutes scaling in score.py is score-time-only)
             "min_at_pick": ((p.get("player_stats") or {}).get((p.get("prop_player") or "").lower()) or {}).get("MIN"),
         })
+        
+        # Track prop in LiveEvaluation
+        try:
+            from statscout.agents.orchestrator import get_event_bus
+            event_bus = get_event_bus()
+            event_bus.publish("evaluation.track_trade", {
+                "trade_id": f"prop_{p['event_id']}_{p.get('market','h2h')}_{p['side']}_{int(time.time())}",
+                "timestamp": time.time(),
+                "event_id": p["event_id"],
+                "sport": p.get("sport", ""),
+                "market": p.get("market", "h2h"),
+                "side": p["side"],
+                "bet_type": "prop",
+                "model_prob": p["model_prob"],
+                "edge": p["edge"],
+                "entry_price": p.get("best_price") or p["price"],
+                "entry_point": p.get("point"),
+                "stake": kelly_stake_prop,
+                "real_entry_price": p.get("best_price") or p["price"],
+                "real_entry_point": p.get("point"),
+                "slippage": 0.0,
+                "result": None,
+                "pnl": 0.0,
+                "real_pnl": 0.0,
+                "clv_delta": 0.0,
+                "regime": p.get("regime", "normal"),
+                "agent_contributions": p.get("category_scores", {}),
+                "metadata": {"player": p.get("prop_player", ""), "espn_event_id": p.get("espn_event_id", "")}
+            })
+        except Exception as e:
+            print(f"[Main] Failed to publish prop evaluation track event: {e}")
     dbmod.commit(db)
     # Cache-only slots (run_share==0) stay quiet on the NOISE only: no fetch-warnings, no "no picks",
     # no self-test ping. Digests/parlays stay ungated — cached lines <=15min old can still legitimately
