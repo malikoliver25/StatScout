@@ -372,6 +372,10 @@ def init_schema(db):
     except sqlite3.OperationalError:
         pass
     try:
+        db.execute("ALTER TABLE prop_picks ADD COLUMN player TEXT")
+    except sqlite3.OperationalError:
+        pass
+    try:
         db.execute("ALTER TABLE credit_log ADD COLUMN day TEXT")
     except sqlite3.OperationalError:
         pass
