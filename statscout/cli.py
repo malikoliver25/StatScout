@@ -57,6 +57,22 @@ def create_parser():
     subparsers.add_parser("research-status", help="Show research session status")
     subparsers.add_parser("research-auto", help="Run auto-promote/demote + pending research")
     
+    # Post-mortem commands
+    pm_p = subparsers.add_parser("postmortem", help="Run post-mortem on a specific lost bet")
+    pm_p.add_argument("--event-id", required=True, help="Event ID from picks/prop_picks")
+    pm_p.add_argument("--bet-type", required=True, choices=["pick", "prop", "parlay", "sgp"], help="Bet type")
+    pm_p.add_argument("--market", required=True, help="Market (h2h, spreads, totals, player_points, etc.)")
+    pm_p.add_argument("--side", required=True, help="Side taken (home, away, over, under, player_name)")
+    pm_p.add_argument("--outcome", required=True, choices=["win", "loss", "push", "void"], help="Outcome")
+    pm_p.add_argument("--model-prob", type=float, required=True, help="Model probability at pick time")
+    pm_p.add_argument("--edge", type=float, required=True, help="Model edge at pick time")
+    pm_p.add_argument("--entry-price", type=int, required=True, help="Entry odds (American)")
+    pm_p.add_argument("--entry-point", type=float, help="Spread/total line")
+    pm_p.add_argument("--player", help="Player name (for props)")
+    
+    batch_p = subparsers.add_parser("postmortem-batch", help="Run post-mortem on all recent losses")
+    batch_p.add_argument("--days", type=int, default=7, help="Days back to analyze")
+    
     # Agent commands
     agent_p = subparsers.add_parser("agent", help="Agent management commands")
     agent_sub = agent_p.add_subparsers(dest="agent_cmd", help="Agent commands", metavar="AGENT_CMD")
@@ -306,6 +322,83 @@ def main():
         # Run any pending research sessions
         results = agent.run_pending_research(max_sessions=2)
         print(f"[RESEARCH-AUTO] Auto-promote/demote + {len(results)} deep research sessions completed")
+    
+    elif args.cmd == "postmortem":
+        from .research.game_postmortem import run_postmortem, BetType
+        from datetime import datetime
+        
+        result = run_postmortem(
+            event_id=args.event_id,
+            bet_type=args.bet_type,
+            market=args.market,
+            side=args.side,
+            outcome=args.outcome,
+            model_prob=args.model_prob,
+            edge=args.edge,
+            entry_price=args.entry_price,
+            entry_point=args.entry_point,
+            player=args.player,
+        )
+        
+        print(f"\n=== POST-MORTEM: {result.event_id} ===")
+        print(f"Sport: {result.sport} ({result.league})")
+        print(f"Game: {result.away_team} @ {result.home_team} on {result.game_date.date()}")
+        print(f"Final: {result.final_score or 'N/A'}")
+        print(f"Bet: {result.request.bet_type.value} {result.request.market} {result.request.side}")
+        print(f"Result: {result.request.outcome} | Model: {result.request.model_prob:.1%} | Edge: {result.request.edge:+.1%}")
+        print(f"\n{result.summary}")
+        print(f"\nMissed Signals ({len(result.missed_signals)}):")
+        for s in result.missed_signals:
+            print(f"  [{s.category}] {s.signal}")
+            print(f"    Expected: {s.expected}")
+            print(f"    Actual:   {s.actual}")
+            print(f"    Impact:   {s.impact}")
+            print(f"    Fix:      {s.fix}")
+            print(f"    Conf:     {s.confidence:.0%}")
+        print(f"\nAdjustments ({len(result.adjustments)}):")
+        for a in result.adjustments:
+            print(f"  {a.adjustment_type.value}: {a.target} delta={a.delta:+.3f} priority={a.priority.name}")
+    
+    elif args.cmd == "postmortem-batch":
+        from .research.game_postmortem import run_postmortem, BetType
+        from . import db as dbmod
+        
+        # Run post-mortem on all losing picks from last N days
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        
+        days = args.days
+        rows = db.execute("""
+            SELECT event_id, sport, market, outcome, entry_price, entry_point,
+                   model_prob, edge, side, player
+            FROM picks 
+            WHERE result = 'loss' 
+            AND date(ts, 'unixepoch') >= date('now', ? || ' days')
+        """, (f'-{days}',)).fetchall()
+        
+        print(f"[POSTMORTEM-BATCH] Analyzing {len(rows)} losses from last {days} days...")
+        
+        for i, row in enumerate(rows):
+            if row['sport'] == 'parlay':
+                continue  # Skip parlays for now
+            
+            print(f"\n[{i+1}/{len(rows)}] {row['event_id']} {row['market']} {row['side']}")
+            try:
+                result = run_postmortem(
+                    event_id=row['event_id'],
+                    bet_type='pick',
+                    market=row['market'],
+                    side=row['side'],
+                    outcome='loss',
+                    model_prob=row['model_prob'] or 0.55,
+                    edge=row['edge'] or 0.05,
+                    entry_price=row['entry_price'] or -110,
+                    entry_point=row['entry_point'],
+                    player=row['player'],
+                )
+                print(f"  Signals: {len(result.missed_signals)}, Adjustments: {len(result.adjustments)}")
+            except Exception as e:
+                print(f"  ERROR: {e}")
     
     elif args.cmd == "ledger":
         db = dbmod.connect()
