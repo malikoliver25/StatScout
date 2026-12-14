@@ -199,6 +199,12 @@ class AgentOrchestrator:
             "layered_memory": self._create_layered_memory,
             "live_evaluation": self._create_live_evaluation,
             "config_manager": self._create_config_manager,
+            "meta_learning": self._create_meta_learning,
+            "causal_inference": self._create_causal_inference,
+            "counterfactual": self._create_counterfactual,
+            "typed_contracts": self._create_typed_contracts,
+            "population_training": self._create_population_training,
+            "adversarial": self._create_adversarial,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "performance_dashboard": self._create_dashboard_agent,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
@@ -549,6 +555,99 @@ class AgentOrchestrator:
         )
         return await create_config_manager(config, self.event_bus)
     
+    async def _create_meta_learning(self):
+        from .meta_learning import create_meta_learning_agent
+        config = AgentConfig(
+            name="MetaLearning",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("meta_learning", {
+                "db_path": "statscout_meta.db",
+                "exploration_rate": 0.1,
+                "min_confidence_threshold": 0.3,
+                "exploration_bonus": 0.05,
+            })
+        )
+        return await create_meta_learning_agent(config, self.event_bus)
+    
+    async def _create_causal_inference(self):
+        from .causal_inference import create_causal_inference_agent
+        config = AgentConfig(
+            name="CausalInference",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("causal_inference", {
+                "db_path": "statscout_causal.db",
+                "min_sample_size": 30,
+                "significance_level": 0.05,
+                "max_hypotheses_per_run": 10,
+            })
+        )
+        return await create_causal_inference_agent(config, self.event_bus)
+    
+    async def _create_counterfactual(self):
+        from .counterfactual import create_counterfactual_agent
+        config = AgentConfig(
+            name="Counterfactual",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("counterfactual", {
+                "db_path": "statscout_counterfactual.db",
+                "lookback_days": 30,
+                "min_candidates": 50,
+                "cache_ttl_hours": 6,
+                "deploy_threshold": 0.0,
+            })
+        )
+        return await create_counterfactual_agent(config, self.event_bus)
+    
+    async def _create_typed_contracts(self):
+        from .typed_contracts import create_typed_contracts_agent
+        config = AgentConfig(
+            name="TypedContracts",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("typed_contracts", {
+                "strict_mode": True,
+                "validate_on_subscribe": True,
+                "auto_register": True,
+            })
+        )
+        return await create_typed_contracts_agent(config, self.event_bus)
+    
+    async def _create_population_training(self):
+        from .population_training import create_population_training_agent
+        config = AgentConfig(
+            name="PopulationTraining",
+            interval_seconds=3600,  # Run evolution hourly
+            config=self.config.agent_configs.get("population_training", {
+                "db_path": "statscout_pbt.db",
+                "population_size": 20,
+                "elite_fraction": 0.2,
+                "tournament_size": 3,
+                "crossover_rate": 0.7,
+                "mutation_rate": 0.3,
+                "mutation_strength": 0.1,
+                "min_fitness_improvement": 0.01,
+                "eval_lookback_days": 30,
+                "min_eval_candidates": 50,
+                "auto_deploy": True,
+                "deploy_threshold": 0.02,
+            })
+        )
+        return await create_population_training_agent(config, self.event_bus)
+    
+    async def _create_adversarial(self):
+        from .adversarial import create_adversarial_agent
+        config = AgentConfig(
+            name="Adversarial",
+            interval_seconds=3600,  # Run adversarial tests hourly
+            config=self.config.agent_configs.get("adversarial", {
+                "db_path": "statscout_adversarial.db",
+                "run_interval_minutes": 60,
+                "max_concurrent_tests": 3,
+                "fuzz_enabled": True,
+                "fuzz_mutation_rate": 0.1,
+            })
+        )
+        return await create_adversarial_agent(config, self.event_bus)
+    
     async def _create_kelly_sizing(self):
         from .kelly_sizing import create_kelly_sizing_agent
         config = AgentConfig(
@@ -770,6 +869,42 @@ class AgentOrchestrator:
         self.event_bus.subscribe("config.request_change", self._on_config_request_change)
         self.event_bus.subscribe("config.changed", self._on_config_changed)
         self.event_bus.subscribe("config.loaded", self._on_config_loaded)
+        
+        # Meta-Learning
+        self.event_bus.subscribe("meta.record_decision", self._on_meta_record_decision)
+        self.event_bus.subscribe("meta.record_outcome", self._on_meta_record_outcome)
+        self.event_bus.subscribe("meta.weights_result", self._on_meta_weights_result)
+        self.event_bus.subscribe("meta.rankings_result", self._on_meta_rankings_result)
+        
+        # Causal Inference
+        self.event_bus.subscribe("causal.hypotheses_generated", self._on_causal_hypotheses_generated)
+        self.event_bus.subscribe("causal.experiment_result", self._on_causal_experiment_result)
+        self.event_bus.subscribe("causal.pathways_result", self._on_causal_pathways_result)
+        self.event_bus.subscribe("causal.counterfactual_result", self._on_causal_counterfactual_result)
+        
+        # Counterfactual
+        self.event_bus.subscribe("counterfactual.simulate_result", self._on_counterfactual_simulate_result)
+        self.event_bus.subscribe("counterfactual.report_result", self._on_counterfactual_report_result)
+        self.event_bus.subscribe("counterfactual.completed", self._on_counterfactual_completed)
+        
+        # Typed Contracts
+        self.event_bus.subscribe("contracts.validate_result", self._on_contracts_validate_result)
+        self.event_bus.subscribe("contracts.schema_result", self._on_contracts_schema_result)
+        self.event_bus.subscribe("contracts.schemas_result", self._on_contracts_schemas_result)
+        self.event_bus.subscribe("contracts.stats_result", self._on_contracts_stats_result)
+        
+        # Population Training
+        self.event_bus.subscribe("pbt.evolve_result", self._on_pbt_evolve_result)
+        self.event_bus.subscribe("pbt.best_config_result", self._on_pbt_best_config_result)
+        self.event_bus.subscribe("pbt.population_result", self._on_pbt_population_result)
+        self.event_bus.subscribe("pbt.history_result", self._on_pbt_history_result)
+        
+        # Adversarial
+        self.event_bus.subscribe("adversarial.scenario_result", self._on_adversarial_scenario_result)
+        self.event_bus.subscribe("adversarial.all_result", self._on_adversarial_all_result)
+        self.event_bus.subscribe("adversarial.fuzz_result", self._on_adversarial_fuzz_result)
+        self.event_bus.subscribe("adversarial.results_result", self._on_adversarial_results_result)
+        self.event_bus.subscribe("adversarial.scenarios_result", self._on_adversarial_scenarios_result)
     
     # ============================================================
     # Event Handlers (wire agents together)
@@ -1198,6 +1333,143 @@ class AgentOrchestrator:
         """Config loaded → log."""
         print(f"[Orchestrator] Config loaded/updated")
     
+    # Meta-Learning handlers
+    async def _on_meta_record_decision(self, event: Event) -> None:
+        """Meta-learning decision recorded."""
+        pass  # MetaLearning handles directly
+    
+    async def _on_meta_record_outcome(self, event: Event) -> None:
+        """Meta-learning outcome recorded."""
+        pass
+    
+    async def _on_meta_weights_result(self, event: Event) -> None:
+        """Meta-learning weights computed."""
+        data = event.data
+        regime = data.get("regime", "normal")
+        weights = data.get("weights", {})
+        print(f"[Orchestrator] Meta weights for {regime}: {len(weights)} agents")
+    
+    async def _on_meta_rankings_result(self, event: Event) -> None:
+        """Meta-learning agent rankings."""
+        data = event.data
+        regime = data.get("regime", "normal")
+        rankings = data.get("rankings", [])
+        print(f"[Orchestrator] Meta rankings for {regime}: top {min(3, len(rankings))} agents")
+    
+    # Causal Inference handlers
+    async def _on_causal_hypotheses_generated(self, event: Event) -> None:
+        """Causal hypotheses generated from post-mortem."""
+        data = event.data
+        hypotheses = data.get("hypotheses", [])
+        print(f"[Orchestrator] Causal hypotheses generated: {len(hypotheses)}")
+    
+    async def _on_causal_experiment_result(self, event: Event) -> None:
+        """Causal experiment completed."""
+        data = event.data
+        success = data.get("success", False)
+        print(f"[Orchestrator] Causal experiment: {'success' if success else 'failed'}")
+    
+    async def _on_causal_pathways_result(self, event: Event) -> None:
+        """Causal pathways discovered."""
+        data = event.data
+        pathways = data.get("pathways", [])
+        print(f"[Orchestrator] Causal pathways: {len(pathways)}")
+    
+    async def _on_causal_counterfactual_result(self, event: Event) -> None:
+        """Causal counterfactual estimated."""
+        data = event.data
+        print(f"[Orchestrator] Counterfactual estimate: {data.get('estimate', {})}")
+    
+    # Counterfactual handlers
+    async def _on_counterfactual_simulate_result(self, event: Event) -> None:
+        """Counterfactual simulation started."""
+        data = event.data
+        exp_id = data.get("experiment_id")
+        print(f"[Orchestrator] Counterfactual simulation started: {exp_id}")
+    
+    async def _on_counterfactual_report_result(self, event: Event) -> None:
+        """Counterfactual report ready."""
+        data = event.data
+        rec = data.get("report", {}).get("recommendation", "unknown")
+        print(f"[Orchestrator] Counterfactual recommendation: {rec}")
+    
+    async def _on_counterfactual_completed(self, event: Event) -> None:
+        """Counterfactual experiment completed."""
+        data = event.data
+        print(f"[Orchestrator] Counterfactual experiment completed")
+    
+    # Typed Contracts handlers
+    async def _on_contracts_validate_result(self, event: Event) -> None:
+        """Schema validation result."""
+        data = event.data
+        valid = data.get("valid", True)
+        if not valid:
+            print(f"[Orchestrator] Schema validation FAILED: {data.get('errors', [])}")
+    
+    async def _on_contracts_schema_result(self, event: Event) -> None:
+        """Schema retrieved."""
+        pass
+    
+    async def _on_contracts_schemas_result(self, event: Event) -> None:
+        """Schemas listed."""
+        pass
+    
+    async def _on_contracts_stats_result(self, event: Event) -> None:
+        """Validation stats."""
+        data = event.data
+        stats = data.get("stats", {})
+        print(f"[Orchestrator] Contracts stats: {stats.get('passed', 0)} passed, {stats.get('failed', 0)} failed")
+    
+    # Population Training handlers
+    async def _on_pbt_evolve_result(self, event: Event) -> None:
+        """PBT evolution completed."""
+        data = event.data
+        regime = data.get("regime", "unknown")
+        deployed = data.get("deployed", False)
+        print(f"[Orchestrator] PBT evolution for {regime}: {'deployed' if deployed else 'no deploy'}")
+    
+    async def _on_pbt_best_config_result(self, event: Event) -> None:
+        """Best PBT config retrieved."""
+        pass
+    
+    async def _on_pbt_population_result(self, event: Event) -> None:
+        """Population state retrieved."""
+        pass
+    
+    async def _on_pbt_history_result(self, event: Event) -> None:
+        """Evolution history retrieved."""
+        pass
+    
+    # Adversarial handlers
+    async def _on_adversarial_scenario_result(self, event: Event) -> None:
+        """Adversarial scenario completed."""
+        data = event.data
+        status = data.get("result", {}).get("status", "unknown")
+        scenario = data.get("result", {}).get("scenario_id", "unknown")
+        print(f"[Orchestrator] Adversarial test {scenario}: {status}")
+    
+    async def _on_adversarial_all_result(self, event: Event) -> None:
+        """All adversarial scenarios completed."""
+        data = event.data
+        results = data.get("results", [])
+        failed = sum(1 for r in results if r.get("result", {}).get("status") == "failed")
+        print(f"[Orchestrator] Adversarial batch: {len(results)} tests, {failed} failed")
+    
+    async def _on_adversarial_fuzz_result(self, event: Event) -> None:
+        """Fuzzing completed."""
+        data = event.data
+        result = data.get("result", {})
+        crashes = result.get("crashes", 0)
+        print(f"[Orchestrator] Fuzzing: {result.get('mutations_tested', 0)} tests, {crashes} crashes")
+    
+    async def _on_adversarial_results_result(self, event: Event) -> None:
+        """Adversarial results retrieved."""
+        pass
+    
+    async def _on_adversarial_scenarios_result(self, event: Event) -> None:
+        """Scenarios listed."""
+        pass
+    
     async def _on_execution_order_filled(self, event: Event) -> None:
         """Execution order filled → update LiveRisk."""
         pass  # LiveRisk handles via event bus subscription
@@ -1328,6 +1600,12 @@ async def main():
             "layered_memory",
             "live_evaluation",
             "config_manager",
+            "meta_learning",
+            "causal_inference",
+            "counterfactual",
+            "typed_contracts",
+            "population_training",
+            "adversarial",
             # "gate_agent",  # DISABLED - replaced by GateCouncil
         ],
         agent_configs={
