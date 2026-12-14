@@ -411,3 +411,7 @@ async def create_regime_detection_agent(config: AgentConfig = None, event_bus: E
     agent = RegimeDetectionAgent(config, event_bus)
     await agent.start()
     return agent
+
+
+# Alias for backward compatibility
+create_regime_detection = create_regime_detection_agent
