@@ -12,13 +12,16 @@ from .engine import clv as clv_mod
 from .engine import odds_math as om
 from .notify import telegram
 
-os.environ["STATSCOUT_DRY_RUN"] = "1"
+# STATSCOUT_DRY_RUN is no longer forced; scheduled runs via GitHub Actions/Cloudflare Worker
+# run statscout.main directly without this CLI module, so they don't inherit this.
+# Local CLI runs default to live (use Odds API). Pass STATSCOUT_DRY_RUN=1 explicitly if needed.
 
 
 def create_parser():
     """Create the argument parser with all commands."""
     ap = argparse.ArgumentParser(prog="statscout")
     ap.add_argument("--config", help="Path to config.yaml")
+    ap.add_argument("--dry-run", action="store_true", help="Zero Odds-API spend (free endpoints + cache only)")
     
     subparsers = ap.add_subparsers(dest="cmd", help="Commands", metavar="CMD")
     
@@ -190,6 +193,9 @@ def create_parser():
 def main():
     ap = create_parser()
     args = ap.parse_args()
+    
+    if args.dry_run:
+        os.environ["STATSCOUT_DRY_RUN"] = "1"
     
     cfg = load_config(args.config)
     

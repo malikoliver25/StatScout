@@ -797,7 +797,8 @@ def log_pick(db, pick_data: dict) -> None:
             model_prob, win_prob, implied_prob, fallback_no_edge, edge,
             ev_per_unit, venues, confidence, kelly_frac, stake, units,
             pinnacle_close_price, pinnacle_close_ts, clv_delta, result,
-            clv_excluded, model_version, sport, category_scores, paper
+            clv_excluded, model_version, sport, category_scores, paper,
+            result_graded_ts
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             pick_data.get("ts", datetime.datetime.now(datetime.timezone.utc).isoformat()),
@@ -831,6 +832,7 @@ def log_pick(db, pick_data: dict) -> None:
             pick_data.get("sport", ""),
             pick_data.get("category_scores", "{}"),
             pick_data.get("paper", 0),
+            pick_data.get("result_graded_ts"),
         )
     )
     db.commit()

@@ -409,11 +409,13 @@ def _build_sides(ev, cfg):
                     side["prop_side"] = name
                     side["side_team"] = side["prop_player"]
                 
-                # Add side_role and prop_side for props
-                side["side_role"] = name if m["key"].startswith("player_") else None
+                # Handle player props
                 if m["key"].startswith("player_"):
+                    side["prop_player"] = description or ev.get("game", {}).get("teams", "")
                     side["prop_side"] = name
-                    side["side_team"] = side.get("prop_player")
+                    side["side_team"] = side["prop_player"]
+                    side["side_role"] = name  # Over/Under for props
+                # For non-props, side_role and side_team are already set correctly above
                 
                 ev.setdefault("sides", []).append(side)
 
@@ -1096,18 +1098,28 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 team_adv[_sp] = espn.team_season_advanced(_sp)
             except Exception as e:
                 import sys as _sys; print(f"WARN swallowed at main.py:756: {type(e).__name__}", file=_sys.stderr)
-    if ratings_cache:
-        for sport in rot:
-            if sport != "basketball_nba":
-                continue  # ratings_cache is keyed by NBA abbreviations; non-NBA teams would never match
-            try:
-                for t in (espn.teams(sport) or []):
-                    disp = t.get("team", {}).get("displayName", "")
-                    abbr = t.get("team", {}).get("abbreviation", "")
-                    if disp and abbr in ratings_cache:
-                        rating_name_map[disp] = abbr
-            except Exception as e:
-                import sys as _sys; print(f"WARN swallowed at main.py:768: {type(e).__name__}", file=_sys.stderr)
+        if ratings_cache:
+            for sport in rot:
+                if sport != "basketball_nba":
+                    continue  # ratings_cache is keyed by NBA abbreviations; non-NBA teams would never match
+                try:
+                    for t in (espn.teams(sport) or []):
+                        disp = t.get("team", {}).get("displayName", "")
+                        abbr = t.get("team", {}).get("abbreviation", "")
+                        # Map ESPN abbreviations to RAPTOR CSV abbreviations
+                        # ESPN uses "SA" for San Antonio; CSV uses "SAS"
+                        # ESPN uses "NO" for New Orleans Pelicans; CSV uses "NOH"/"NOJ"/"NOK"/"NOP" (historical)
+                        # ESPN uses "GS" for Golden State Warriors; CSV uses "GSW"
+                        abbr_map = {
+                            "SA": "SAS",
+                            "NO": "NOP",  # New Orleans Pelicans - current abbreviation
+                            "GS": "GSW",  # Golden State Warriors
+                        }
+                        csv_abbr = abbr_map.get(abbr, abbr)
+                        if disp and csv_abbr in ratings_cache:
+                            rating_name_map[disp] = csv_abbr
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed at main.py:768: {type(e).__name__}", file=_sys.stderr)
     try:
         remaining = odds_api.quota_remaining()
     except Exception as e:
@@ -3784,6 +3796,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             except Exception as _e:
                 import sys as _sys; print(f"WARN paper prop log swallowed: {type(_e).__name__}", file=_sys.stderr)
         print(f"PAPER logged {_np} kill-list prop shadow rows (of {len(_paper_prop_kills)} stashed)")
+
     # dedup: one row per (player, market, line, side) at the BEST price — the book rows for the
     # same prop were showing as 3-4 identical rows in the digest
     _best = {}
@@ -3960,6 +3973,51 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     for p in dfs:
         if "summary" not in p:
             p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
+
+    # Log regular pick paper kills (gate-dropped candidates) for shadow grading
+    _np_picks = 0
+    for _p in _paper_kills:
+        try:
+            if db.execute("SELECT 1 FROM picks WHERE event_id=? AND market=? AND outcome=? AND paper=1 AND date(ts,'unixepoch')=date('now') LIMIT 1",
+                          (_p["event_id"], _p.get("market", "h2h"), _p.get("side", ""))).fetchone():
+                continue
+            dbmod.log_pick(db, {
+                "ts": time.time(),
+                "event_id": _p["event_id"],
+                "event_label": _p.get("event_label", ""),
+                "side_role": _p.get("side_role", _p.get("side", "")),
+                "market": _p.get("market", "h2h"),
+                "outcome": _p.get("side", ""),
+                "book": _p.get("best_venue") or "",
+                "entry_price": _p.get("best_price") or _p.get("price"),
+                "entry_point": _p.get("point"),
+                "commence_time": _p.get("commence_time", ""),
+                "live": 0,
+                "model_prob": _p.get("model_prob"),
+                "win_prob": _p.get("win_prob"),
+                "implied_prob": _p.get("implied"),
+                "fallback_no_edge": 0,
+                "edge": _p.get("edge"),
+                "ev_per_unit": _p.get("ev"),
+                "venues": str(_p.get("venues", {})),
+                "confidence": "P",
+                "kelly_frac": 0,
+                "stake": 0,
+                "units": 0,
+                "pinnacle_close_price": None,
+                "pinnacle_close_ts": None,
+                "clv_delta": None,
+                "result": None,
+                "clv_excluded": 0,
+                "model_version": dbmod.MODEL_VERSION,
+                "sport": _p.get("sport", ""),
+                "category_scores": json.dumps(_p.get("category_scores", {})),
+                "paper": 1,
+            })
+            _np_picks += 1
+        except Exception as _e:
+            import sys as _sys; print(f"WARN paper pick log swallowed: {type(_e).__name__}", file=_sys.stderr)
+    print(f"PAPER logged {_np_picks} kill-list pick shadow rows (of {len(_paper_kills)} stashed)")
 
     for p in final:
         # dedup: skip if this pick (event/market/outcome) was already logged today

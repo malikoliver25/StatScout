@@ -1827,9 +1827,20 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     ev_teams = game.get("teams", "")
     side_team = game.get("side_team", "")
     market = game.get("market", "h2h")
+    event_id = game.get("event_id")
+    
+    # Simple in-memory cache keyed by (event_id, market, side, point)
+    # Cache lives in the game dict itself to persist across calls within one score_slate
+    if "_market_clv_cache" not in game:
+        game["_market_clv_cache"] = {}
+    cache = game["_market_clv_cache"]
+    cache_key = (event_id, market, side_team, game.get("point"))
+    if cache_key in cache:
+        return cache[cache_key]
+    
     # NCAAF open->close movement from CFBD /lines (free, zero credits): if the line moved toward
     _cfbd_move = (ctx or {}).get("cfbd_line_moves") or {}
-    _mv = _cfbd_move.get(game.get("event_id")) if isinstance(_cfbd_move, dict) else None
+    _mv = _cfbd_move.get(event_id) if isinstance(_cfbd_move, dict) else None
     if _mv:
         role = (game.get("side_role") or "").lower()
         _shifts = []
@@ -1845,9 +1856,11 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             if market == "totals" or market == "team_totals":
                 _helps = _avg if "over" in str(game.get("side_team") or game.get("side") or "").lower() or "over" in str(side_team).lower() else -_avg
             score = 0.5 + max(-0.08, min(0.08, _helps * 0.04))  # ±2pt move = ±0.08
-            if db is not None and game.get("event_id"):
+            if db is not None and event_id:
                 ctx.setdefault("line_moved_for", None)
-            return max(0.0, min(1.0, score))
+            result = max(0.0, min(1.0, score))
+            cache[cache_key] = result
+            return result
     point = game.get("point")
     latest_price = game.get("price")
     latest_point = point
