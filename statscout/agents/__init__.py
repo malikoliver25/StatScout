@@ -32,6 +32,11 @@ from .online_pricing import OnlinePricingAgent, create_online_pricing_agent
 from .conformal_prediction import ConformalPredictionAgent, create_conformal_prediction_agent
 from .risk_parity_cvar import RiskParityCVaRAgent, create_risk_parity_cvar_agent
 from .multimodal_fusion import MultiModalFusionAgent, create_multimodal_fusion_agent
+from .rl_live_wagering import RLLiveWageringAgent, create_rl_live_wagering_agent
+from .dynamic_wager_placement import DynamicWagerPlacementAgent, create_dynamic_wager_placement_agent
+from .transfer_learning import TransferLearningAgent, create_transfer_learning_agent
+from .social_intelligence import SocialIntelligenceAgent, create_social_intelligence_agent
+from .profitability_optimization import ProfitabilityOptimizationAgent, create_profitability_optimization_agent
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
@@ -216,6 +221,16 @@ __all__ = [
     "create_risk_parity_cvar_agent",
     "MultiModalFusionAgent",
     "create_multimodal_fusion_agent",
+    "RLLiveWageringAgent",
+    "create_rl_live_wagering_agent",
+    "DynamicWagerPlacementAgent",
+    "create_dynamic_wager_placement_agent",
+    "TransferLearningAgent",
+    "create_transfer_learning_agent",
+    "SocialIntelligenceAgent",
+    "create_social_intelligence_agent",
+    "ProfitabilityOptimizationAgent",
+    "create_profitability_optimization_agent",
     "FeatureStoreAgent",
     "create_feature_store",
     "MLPipelineAgent",

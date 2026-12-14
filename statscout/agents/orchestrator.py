@@ -59,6 +59,12 @@ class OrchestratorConfig:
         "config_integration",  # ConfigService hot-reload for gates
         "model_selector",  # Tier 4: Model Registry selection & A/B testing
         "observability_integration",  # Full observability for all agents
+        # Research-Backed Big Wins (Tier 5)
+        "rl_live_wagering",
+        "dynamic_wager_placement",
+        "transfer_learning",
+        "social_intelligence",
+        "profitability_optimization",
     ])
     
     # Agent-specific configs
@@ -210,6 +216,11 @@ class AgentOrchestrator:
             "conformal_prediction": self._create_conformal_prediction,
             "risk_parity_cvar": self._create_risk_parity_cvar,
             "multimodal_fusion": self._create_multimodal_fusion,
+            "rl_live_wagering": self._create_rl_live_wagering,
+            "dynamic_wager_placement": self._create_dynamic_wager_placement,
+            "transfer_learning": self._create_transfer_learning,
+            "social_intelligence": self._create_social_intelligence,
+            "profitability_optimization": self._create_profitability_optimization,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "performance_dashboard": self._create_dashboard_agent,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
@@ -736,19 +747,79 @@ class AgentOrchestrator:
         )
         return await create_multimodal_fusion_agent(config, self.event_bus)
     
-    async def _create_kelly_sizing(self):
-        from .kelly_sizing import create_kelly_sizing_agent
+    async def _create_rl_live_wagering(self):
+        from .rl_live_wagering import create_rl_live_wagering_agent
         config = AgentConfig(
-            name="KellySizing",
-            interval_seconds=0,  # Event-driven
-            config=self.config.agent_configs.get("kelly_sizing", {
+            name="RLLiveWagering",
+            interval_seconds=5,
+            config=self.config.agent_configs.get("rl_live_wagering", {
+                "hidden_dim": 256,
+                "batch_size": 64,
+                "gamma": 0.99,
+                "epsilon_start": 1.0,
+                "epsilon_min": 0.05,
+                "epsilon_decay": 0.9995,
+                "target_update_freq": 1000,
+                "train_freq": 4,
+                "cvar_lambda": 0.1,
                 "kelly_fraction": 0.25,
-                "kelly_fraction_max": 0.50,
-                "props_kelly_fraction": 0.025,
-                "max_total_exposure_pct": 0.20,
             })
         )
-        return await create_kelly_sizing_agent(config, self.event_bus)
+        return await create_rl_live_wagering_agent(self.event_bus, config.config)
+    
+    async def _create_dynamic_wager_placement(self):
+        from .dynamic_wager_placement import create_dynamic_wager_placement_agent
+        config = AgentConfig(
+            name="DynamicWagerPlacement",
+            interval_seconds=10,
+            config=self.config.agent_configs.get("dynamic_wager_placement", {
+                "n_estimators": 200,
+                "max_depth": 6,
+                "learning_rate": 0.05,
+                "buffer_size": 10000,
+                "min_samples_train": 100,
+                "retrain_freq": 500,
+            })
+        )
+        return await create_dynamic_wager_placement_agent(self.event_bus, config.config)
+    
+    async def _create_transfer_learning(self):
+        from .transfer_learning import create_transfer_learning_agent
+        config = AgentConfig(
+            name="TransferLearning",
+            interval_seconds=300,
+            config=self.config.agent_configs.get("transfer_learning", {})
+        )
+        return await create_transfer_learning_agent(self.event_bus, config.config)
+    
+    async def _create_social_intelligence(self):
+        from .social_intelligence import create_social_intelligence_agent
+        config = AgentConfig(
+            name="SocialIntelligence",
+            interval_seconds=60,
+            config=self.config.agent_configs.get("social_intelligence", {
+                "expert_min_picks": 50,
+            })
+        )
+        return await create_social_intelligence_agent(self.event_bus, config.config)
+    
+    async def _create_profitability_optimization(self):
+        from .profitability_optimization import create_profitability_optimization_agent
+        config = AgentConfig(
+            name="ProfitabilityOptimization",
+            interval_seconds=60,
+            config=self.config.agent_configs.get("profitability_optimization", {
+                "max_daily_loss": 0.05,
+                "max_drawdown_limit": 0.15,
+                "max_single_bet": 0.05,
+                "min_edge_threshold": 0.02,
+                "arb_threshold": 0.01,
+                "use_ensemble": True,
+            })
+        )
+        return await create_profitability_optimization_agent(self.event_bus, config.config)
+    
+    async def _create_kelly_sizing(self):
     
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent
@@ -1022,6 +1093,30 @@ class AgentOrchestrator:
         self.event_bus.subscribe("fusion.predict_result", self._on_fusion_predict_result)
         self.event_bus.subscribe("fusion.outcome", self._on_fusion_outcome)
         self.event_bus.subscribe("fusion.metrics_result", self._on_fusion_metrics_result)
+        
+        # RL Live Wagering
+        self.event_bus.subscribe("rl.raw_prediction", self._on_rl_raw_prediction)
+        self.event_bus.subscribe("rl.bet_decision", self._on_rl_bet_decision)
+        self.event_bus.subscribe("rl.outcome", self._on_rl_outcome)
+        self.event_bus.subscribe("rl.metrics_result", self._on_rl_metrics_result)
+        
+        # Dynamic Wager Placement
+        self.event_bus.subscribe("dwp.raw_prediction", self._on_dwp_raw_prediction)
+        self.event_bus.subscribe("dwp.decision", self._on_dwp_decision)
+        self.event_bus.subscribe("dwp.outcome", self._on_dwp_outcome)
+        self.event_bus.subscribe("dwp.metrics_result", self._on_dwp_metrics_result)
+        
+        # Transfer Learning
+        self.event_bus.subscribe("transfer.model_update", self._on_transfer_model_update)
+        self.event_bus.subscribe("transfer.prediction", self._on_transfer_prediction)
+        
+        # Social Intelligence
+        self.event_bus.subscribe("social.signal", self._on_social_signal)
+        self.event_bus.subscribe("consensus.result", self._on_consensus_result)
+        
+        # Profitability Optimization
+        self.event_bus.subscribe("profitability.bet_recommendation", self._on_profitability_bet_rec)
+        self.event_bus.subscribe("profitability.optimize_response", self._on_profitability_optimize_response)
     
     # ============================================================
     # Event Handlers (wire agents together)
@@ -1694,6 +1789,71 @@ class AgentOrchestrator:
     
     async def _on_fusion_metrics_result(self, event: Event) -> None:
         """Fusion metrics updated."""
+        pass
+    
+    # RL Live Wagering handlers
+    async def _on_rl_raw_prediction(self, event: Event) -> None:
+        """Raw RL prediction."""
+        pass
+    
+    async def _on_rl_bet_decision(self, event: Event) -> None:
+        """RL bet decision made."""
+        data = event.data
+        print(f"[Orchestrator] RL Bet Decision: {data.get('action_type')} @ {data.get('stake_fraction'):.3f}")
+    
+    async def _on_rl_outcome(self, event: Event) -> None:
+        """RL bet outcome."""
+        pass
+    
+    async def _on_rl_metrics_result(self, event: Event) -> None:
+        """RL metrics updated."""
+        pass
+    
+    # Dynamic Wager Placement handlers
+    async def _on_dwp_raw_prediction(self, event: Event) -> None:
+        """Raw DWP prediction."""
+        pass
+    
+    async def _on_dwp_decision(self, event: Event) -> None:
+        """DWP decision made."""
+        data = event.data
+        print(f"[Orchestrator] DWP Decision: {data.get('market')} {data.get('side')} @ {data.get('stake_fraction'):.3f}")
+    
+    async def _on_dwp_outcome(self, event: Event) -> None:
+        """DWP outcome."""
+        pass
+    
+    async def _on_dwp_metrics_result(self, event: Event) -> None:
+        """DWP metrics updated."""
+        pass
+    
+    # Transfer Learning handlers
+    async def _on_transfer_model_update(self, event: Event) -> None:
+        """Transfer model updated."""
+        pass
+    
+    async def _on_transfer_prediction(self, event: Event) -> None:
+        """Transfer prediction made."""
+        pass
+    
+    # Social Intelligence handlers
+    async def _on_social_signal(self, event: Event) -> None:
+        """Social signal received."""
+        pass
+    
+    async def _on_consensus_result(self, event: Event) -> None:
+        """Consensus result."""
+        data = event.data
+        print(f"[Orchestrator] Consensus: {data.get('consensus_side')} ({data.get('consensus_strength'):.2f})")
+    
+    # Profitability Optimization handlers
+    async def _on_profitability_bet_rec(self, event: Event) -> None:
+        """Profitability bet recommendation."""
+        data = event.data
+        print(f"[Orchestrator] Profitability Rec: {data.get('market')} @ {data.get('stake_fraction'):.3f} via {data.get('strategy')}")
+    
+    async def _on_profitability_optimize_response(self, event: Event) -> None:
+        """Profitability optimization response."""
         pass
     
     async def _on_execution_order_filled(self, event: Event) -> None:
