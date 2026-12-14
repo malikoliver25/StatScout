@@ -59,6 +59,18 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - run: python -m statscout.cli ledger
+      - run: python -m statscout.main --auto-promote
+        env:
+          STATSCOUT_BUDGET_PER_RUN: "260"
+          STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}
+          STATSCOUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
+          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+          BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - run: python -c "from statscout import db as dbmod; db=dbmod.connect(); rows=db.execute('SELECT ts, sport, event_label, market, outcome, entry_price, entry_point, result, units, clv_delta FROM picks ORDER BY ts DESC LIMIT 60').fetchall(); [print(dict(r)) for r in rows]; print('SUMMARY', dict(db.execute(\"SELECT COUNT(*) total, SUM(result='win') w, SUM(result='loss') l, SUM(result='push') p, SUM(result IS NULL) ungraded, COALESCE(SUM(units),0) units FROM picks\").fetchone()))"
       - name: Durable DB backup (VACUUM INTO, committed as artifact)
         run: |
@@ -125,6 +137,18 @@ jobs:
           python-version: "3.15"
       - run: pip install -r requirements.txt
       - run: python -m statscout.cli backtest --days 30
+      - run: python -m statscout.main --auto-promote
+        env:
+          STATSCOUT_BUDGET_PER_RUN: "260"
+          STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}
+          STATSCOUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
+          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+          BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - name: Push weekly record card to Telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -134,7 +158,7 @@ jobs:
           from statscout import db as dbmod
           from statscout.engine import clv as clv_mod, calibrate
           db = dbmod.connect(); dbmod.migrate(db)
-          rows = db.execute("SELECT result, units, sport, market, clv_delta, date(ts,'unixepoch') d FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days') ORDER BY ts").fetchall()
+          rows = db.execute("SELECT result, units, sport, market, clv_delta, date(ts,'unixepoch') d FROM picks WHERE result IN ('win','loss') AND date(ts,'unixepoch') >= date('now','-7 days') ORDER BY ts").fetchall()
           w = sum(1 for r in rows if r["result"] == "win"); l = sum(1 for r in rows if r["result"] == "loss"); p = sum(1 for r in rows if r["result"] == "push")
           units = sum(r["units"] or 0 for r in rows)
           clv = clv_mod.rolling_clv(db)
@@ -151,7 +175,7 @@ jobs:
           if by:
               best = max(by.items(), key=lambda kv: kv[1][3]); worst = min(by.items(), key=lambda kv: kv[1][3])
               lines.append(""); lines.append(f"best: {best[0]} ({best[1][3]:+.2f}u) | worst: {worst[0]} ({worst[1][3]:+.2f}u)")
-          daily = db.execute("SELECT date(ts,'unixepoch') d, COALESCE(SUM(units),0) u FROM picks WHERE result IS NOT NULL AND date(ts,'unixepoch') >= date('now','-7 days') GROUP BY d ORDER BY d").fetchall()
+          daily = db.execute("SELECT date(ts,'unixepoch') d, COALESCE(SUM(units),0) u FROM picks WHERE result IN ('win','loss') AND date(ts,'unixepoch') >= date('now','-7 days') GROUP BY d ORDER BY d").fetchall()
           if daily:
               mx = max(1e-9, max(abs(r["u"]) for r in daily))
               lines.append(""); lines.append("daily:")

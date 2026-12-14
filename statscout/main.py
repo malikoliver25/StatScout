@@ -4371,8 +4371,17 @@ def main():
                     help="Run ONLY agent pipeline (no production pipeline)")
     ap.add_argument("--hybrid", action="store_true",
                     help="Enable Phase 3 Hybrid: main.py delegates gates to GateAgent")
+    ap.add_argument("--auto-promote", action="store_true",
+                    help="Run auto-promote/demote based on paper ledger (no picks)")
     args = ap.parse_args()
     cfg = load_config(args.config)
+    
+    if args.auto_promote:
+        # Run auto-promote/demote and exit
+        from statscout.research.agent import ResearchAgent
+        agent = ResearchAgent(cfg)
+        agent.run_scheduled_research()
+        return
     
     if args.agent_pipeline_only:
         # Run only the agent pipeline
@@ -4380,6 +4389,15 @@ def main():
     else:
         # Normal production run (with optional agent sidecar and hybrid mode)
         run(cfg, agent_pipeline=args.agent_pipeline, hybrid_enabled=args.hybrid)
+        
+        # Run auto-promote/demote after pipeline completes
+        try:
+            from statscout.research.agent import ResearchAgent
+            agent = ResearchAgent(cfg)
+            agent.run_scheduled_research()
+        except Exception as e:
+            import sys
+            print(f"[AUTO-PROMOTE] Error: {e}", file=sys.stderr)
 
 
 
