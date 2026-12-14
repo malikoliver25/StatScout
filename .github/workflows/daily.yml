@@ -45,6 +45,7 @@ jobs:
         with:
           python-version: "3.15"
       - run: pip install -r requirements.txt
+      - run: python -c "from statscout import db as dbmod; db=dbmod.connect(); dbmod.migrate(db); print('DB migrated')"
       - run: python -m pytest -v || true
       - run: python -m statscout.main
         env:
@@ -117,8 +118,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest
+          key: statscout-db-latest-v4
           restore-keys: |
+            statscout-db-latest-v4
             statscout-db-latest
       - uses: actions/setup-python@v5
         with:
@@ -180,9 +182,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest-v3
+          key: statscout-db-latest-v4
           restore-keys: |
-            statscout-db-latest-v3
+            statscout-db-latest-v4
             statscout-db-latest
       - uses: actions/setup-python@v5
         with:
@@ -209,9 +211,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest-v3
+          key: statscout-db-latest-v4
           restore-keys: |
-            statscout-db-latest-v3
+            statscout-db-latest-v4
             statscout-db-latest
       - uses: actions/setup-python@v5
         with:
