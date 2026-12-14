@@ -205,6 +205,11 @@ class AgentOrchestrator:
             "typed_contracts": self._create_typed_contracts,
             "population_training": self._create_population_training,
             "adversarial": self._create_adversarial,
+            "online_calibration": self._create_online_calibration,
+            "online_pricing": self._create_online_pricing,
+            "conformal_prediction": self._create_conformal_prediction,
+            "risk_parity_cvar": self._create_risk_parity_cvar,
+            "multimodal_fusion": self._create_multimodal_fusion,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "performance_dashboard": self._create_dashboard_agent,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
@@ -648,6 +653,89 @@ class AgentOrchestrator:
         )
         return await create_adversarial_agent(config, self.event_bus)
     
+    async def _create_online_calibration(self):
+        from .online_calibration import create_online_calibration_agent
+        config = AgentConfig(
+            name="OnlineCalibration",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("online_calibration", {
+                "db_path": "statscout_calibration.db",
+                "window_size": 1000,
+                "min_samples_per_bin": 20,
+                "calibration_method": "isotonic",  # isotonic, platt, beta
+                "n_bins": 10,
+                "auto_select": True,
+            })
+        )
+        return await create_online_calibration_agent(config, self.event_bus)
+    
+    async def _create_online_pricing(self):
+        from .online_pricing import create_online_pricing_agent
+        config = AgentConfig(
+            name="OnlinePricing",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("online_pricing", {
+                "db_path": "statscout_pricing.db",
+                "pricing_algorithm": "ogd",  # ftl, ogd, exp3
+                "learning_rate": 0.01,
+                "regret_window": 1000,
+                "sharp_threshold": 0.7,
+                "max_spread_bps": 500,
+            })
+        )
+        return await create_online_pricing_agent(config, self.event_bus)
+    
+    async def _create_conformal_prediction(self):
+        from .conformal_prediction import create_conformal_prediction_agent
+        config = AgentConfig(
+            name="ConformalPrediction",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("conformal_prediction", {
+                "db_path": "statscout_conformal.db",
+                "target_coverage": 0.9,
+                "calibration_fraction": 0.2,
+                "method": "split",  # split, cross, jackknife+
+                "score_function": "absolute",
+                "min_calibration_size": 50,
+                "recalibrate_interval": 100,
+            })
+        )
+        return await create_conformal_prediction_agent(config, self.event_bus)
+    
+    async def _create_risk_parity_cvar(self):
+        from .risk_parity_cvar import create_risk_parity_cvar_agent
+        config = AgentConfig(
+            name="RiskParityCVaR",
+            interval_seconds=300,  # Rebalance every 5 min
+            config=self.config.agent_configs.get("risk_parity_cvar", {
+                "db_path": "statscout_risk.db",
+                "risk_aversion": 1.0,
+                "cvar_alpha": 0.05,
+                "max_weight": 0.20,
+                "min_weight": 0.0,
+                "transaction_cost": 0.001,
+                "rebalance_threshold": 0.05,
+                "lookback_window": 252,
+            })
+        )
+        return await create_risk_parity_cvar_agent(config, self.event_bus)
+    
+    async def _create_multimodal_fusion(self):
+        from .multimodal_fusion import create_multimodal_fusion_agent
+        config = AgentConfig(
+            name="MultiModalFusion",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("multimodal_fusion", {
+                "db_path": "statscout_fusion.db",
+                "modalities": ["injuries", "weather", "stats", "news", "line_movement", "referee", "pace", "rest"],
+                "hidden_dim": 64,
+                "fusion_method": "attention",
+                "min_modalities": 2,
+                "ablation_interval": 1000,
+            })
+        )
+        return await create_multimodal_fusion_agent(config, self.event_bus)
+    
     async def _create_kelly_sizing(self):
         from .kelly_sizing import create_kelly_sizing_agent
         config = AgentConfig(
@@ -905,6 +993,35 @@ class AgentOrchestrator:
         self.event_bus.subscribe("adversarial.fuzz_result", self._on_adversarial_fuzz_result)
         self.event_bus.subscribe("adversarial.results_result", self._on_adversarial_results_result)
         self.event_bus.subscribe("adversarial.scenarios_result", self._on_adversarial_scenarios_result)
+        
+        # Online Calibration
+        self.event_bus.subscribe("calibration.raw_prediction", self._on_calibration_raw_prediction)
+        self.event_bus.subscribe("calibration.outcome", self._on_calibration_outcome)
+        self.event_bus.subscribe("calibration.calibrated_result", self._on_calibration_calibrated_result)
+        self.event_bus.subscribe("calibration.metrics_result", self._on_calibration_metrics_result)
+        self.event_bus.subscribe("calibration.best_model_result", self._on_calibration_best_model_result)
+        
+        # Online Pricing
+        self.event_bus.subscribe("pricing.price_update", self._on_pricing_price_update)
+        self.event_bus.subscribe("pricing.fair_odds_result", self._on_pricing_fair_odds_result)
+        self.event_bus.subscribe("pricing.metrics_result", self._on_pricing_metrics_result)
+        
+        # Conformal Prediction
+        self.event_bus.subscribe("conformal.raw_prediction", self._on_conformal_raw_prediction)
+        self.event_bus.subscribe("conformal.outcome", self._on_conformal_outcome)
+        self.event_bus.subscribe("conformal.predict_result", self._on_conformal_predict_result)
+        self.event_bus.subscribe("conformal.metrics_result", self._on_conformal_metrics_result)
+        
+        # Risk Parity / CVaR
+        self.event_bus.subscribe("portfolio.cvar_result", self._on_portfolio_cvar_result)
+        self.event_bus.subscribe("portfolio.risk_parity_result", self._on_portfolio_risk_parity_result)
+        self.event_bus.subscribe("portfolio.risk_metrics_result", self._on_portfolio_risk_metrics_result)
+        
+        # Multi-Modal Fusion
+        self.event_bus.subscribe("fusion.modality_data", self._on_fusion_modality_data)
+        self.event_bus.subscribe("fusion.predict_result", self._on_fusion_predict_result)
+        self.event_bus.subscribe("fusion.outcome", self._on_fusion_outcome)
+        self.event_bus.subscribe("fusion.metrics_result", self._on_fusion_metrics_result)
     
     # ============================================================
     # Event Handlers (wire agents together)
@@ -1470,6 +1587,115 @@ class AgentOrchestrator:
         """Scenarios listed."""
         pass
     
+    # Online Calibration handlers
+    async def _on_calibration_raw_prediction(self, event: Event) -> None:
+        """Raw prediction received for calibration."""
+        pass  # OnlineCalibration handles directly
+    
+    async def _on_calibration_outcome(self, event: Event) -> None:
+        """Outcome received for calibration."""
+        pass
+    
+    async def _on_calibration_calibrated_result(self, event: Event) -> None:
+        """Calibrated probability result."""
+        data = event.data
+        raw = data.get("raw_prob", 0)
+        cal = data.get("calibrated_prob", 0)
+        model = data.get("model_name", "unknown")
+        print(f"[Orchestrator] Calibrated {model}: {raw:.3f} -> {cal:.3f}")
+    
+    async def _on_calibration_metrics_result(self, event: Event) -> None:
+        """Calibration metrics updated."""
+        data = event.data
+        metrics = data.get("metrics", {})
+        for key, m in metrics.items():
+            ece = m.get("ece", 0)
+            print(f"[Orchestrator] Calibration {key}: ECE={ece:.4f}")
+    
+    async def _on_calibration_best_model_result(self, event: Event) -> None:
+        """Best calibrated model selected."""
+        data = event.data
+        model = data.get("model_name", "unknown")
+        regime = data.get("regime", "normal")
+        print(f"[Orchestrator] Best calibrated model for {regime}: {model}")
+    
+    # Online Pricing handlers
+    async def _on_pricing_price_update(self, event: Event) -> None:
+        """Price update received for pricing."""
+        pass  # OnlinePricing handles directly
+    
+    async def _on_pricing_fair_odds_result(self, event: Event) -> None:
+        """Fair odds computed."""
+        data = event.data
+        fair = data.get("fair_odds", {})
+        price = fair.get("fair_price", 0)
+        print(f"[Orchestrator] Fair odds update: {price}")
+    
+    async def _on_pricing_metrics_result(self, event: Event) -> None:
+        """Pricing metrics updated."""
+        pass
+    
+    # Conformal Prediction handlers
+    async def _on_conformal_raw_prediction(self, event: Event) -> None:
+        """Raw prediction for conformal."""
+        pass
+    
+    async def _on_conformal_outcome(self, event: Event) -> None:
+        """Outcome for conformal calibration."""
+        pass
+    
+    async def _on_conformal_predict_result(self, event: Event) -> None:
+        """Conformal prediction with interval."""
+        data = event.data
+        pred = data.get("point_prediction", 0)
+        lower = data.get("interval_lower", 0)
+        upper = data.get("interval_upper", 0)
+        print(f"[Orchestrator] Conformal prediction: {pred:.3f} [{lower:.3f}, {upper:.3f}]")
+    
+    async def _on_conformal_metrics_result(self, event: Event) -> None:
+        """Conformal metrics updated."""
+        pass
+    
+    # Risk Parity / CVaR handlers
+    async def _on_portfolio_cvar_result(self, event: Event) -> None:
+        """CVaR optimization completed."""
+        data = event.data
+        success = data.get("success", False)
+        print(f"[Orchestrator] CVaR optimization: {'success' if success else 'failed'}")
+    
+    async def _on_portfolio_risk_parity_result(self, event: Event) -> None:
+        """Risk Parity optimization completed."""
+        data = event.data
+        success = data.get("success", False)
+        print(f"[Orchestrator] Risk Parity: {'success' if success else 'failed'}")
+    
+    async def _on_portfolio_risk_metrics_result(self, event: Event) -> None:
+        """Portfolio risk metrics updated."""
+        data = event.data
+        metrics = data.get("metrics", {})
+        sharpe = metrics.get("sharpe", 0)
+        print(f"[Orchestrator] Portfolio Sharpe: {sharpe:.3f}")
+    
+    # Multi-Modal Fusion handlers
+    async def _on_fusion_modality_data(self, event: Event) -> None:
+        """Modality data received for fusion."""
+        pass
+    
+    async def _on_fusion_predict_result(self, event: Event) -> None:
+        """Fused prediction generated."""
+        data = event.data
+        pred = data.get("prediction", 0)
+        conf = data.get("confidence", 0)
+        print(f"[Orchestrator] Fused prediction: {pred:.3f} (conf={conf:.2f})")
+    
+    async def _on_fusion_outcome(self, event: Event) -> None:
+        """Outcome for fusion model."""
+        pass
+    
+    async def _on_fusion_metrics_result(self, event: Event) -> None:
+        """Fusion metrics updated."""
+        pass
+    
     async def _on_execution_order_filled(self, event: Event) -> None:
         """Execution order filled → update LiveRisk."""
         pass  # LiveRisk handles via event bus subscription
@@ -1606,6 +1832,11 @@ async def main():
             "typed_contracts",
             "population_training",
             "adversarial",
+            "online_calibration",
+            "online_pricing",
+            "conformal_prediction",
+            "risk_parity_cvar",
+            "multimodal_fusion",
             # "gate_agent",  # DISABLED - replaced by GateCouncil
         ],
         agent_configs={

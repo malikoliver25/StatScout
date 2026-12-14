@@ -27,6 +27,11 @@ from .counterfactual import CounterfactualAnalysisAgent, create_counterfactual_a
 from .typed_contracts import TypedContractsAgent, create_typed_contracts_agent
 from .population_training import PopulationTrainingAgent, create_population_training_agent
 from .adversarial import AdversarialAgent, create_adversarial_agent
+from .online_calibration import OnlineCalibrationAgent, create_online_calibration_agent
+from .online_pricing import OnlinePricingAgent, create_online_pricing_agent
+from .conformal_prediction import ConformalPredictionAgent, create_conformal_prediction_agent
+from .risk_parity_cvar import RiskParityCVaRAgent, create_risk_parity_cvar_agent
+from .multimodal_fusion import MultiModalFusionAgent, create_multimodal_fusion_agent
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
@@ -201,6 +206,16 @@ __all__ = [
     "create_population_training_agent",
     "AdversarialAgent",
     "create_adversarial_agent",
+    "OnlineCalibrationAgent",
+    "create_online_calibration_agent",
+    "OnlinePricingAgent",
+    "create_online_pricing_agent",
+    "ConformalPredictionAgent",
+    "create_conformal_prediction_agent",
+    "RiskParityCVaRAgent",
+    "create_risk_parity_cvar_agent",
+    "MultiModalFusionAgent",
+    "create_multimodal_fusion_agent",
     "FeatureStoreAgent",
     "create_feature_store",
     "MLPipelineAgent",
