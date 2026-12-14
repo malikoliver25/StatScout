@@ -3865,6 +3865,27 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Live in-play legs are dropped inside build_parlays itself, so every caller is covered.
     stake_multiplier = 1.0  # defined before first use; the drawdown block below may halve it
     parlays = picks_mod.build_parlays(list(final) + list(dfs), max_legs=cfg.get("max_parlay_legs", 3), min_prob=cfg.get("min_parlay_prob", 0.25), max_leg_edge=cfg.get("max_parlay_leg_edge", cfg.get("max_edge_to_pick")), max_parlay_edge=cfg.get("max_parlay_edge"), min_leg_prob=cfg.get("min_parlay_leg_prob"), max_leg_prob=cfg.get("max_parlay_leg_prob")) if (cfg.get("ship_parlays", True) and (final or dfs)) else []
+    # Same-Game Parlays (SGP): build correlated parlays from picks+props sharing the same event
+    sgps = []
+    if cfg.get("ship_parlays", True) and (final or dfs):
+        try:
+            from .engine.sgp_engine import SGPEngine
+            _all_legs = list(final) + list(dfs)
+            by_event = {}
+            for c in _all_legs:
+                if c.get("live"):
+                    continue
+                by_event.setdefault(c["event_id"], []).append(c)
+            for _eid, legs in by_event.items():
+                if len(legs) >= 2:
+                    _sgp_eng = SGPEngine(db=db, min_legs=2, max_legs=cfg.get("max_parlay_legs", 3))
+                    _event_sgps = _sgp_eng.build_sgps_for_event(_eid, legs[0].get("sport", ""), legs, max_sgps=5)
+                    for s in _event_sgps:
+                        s["event_id"] = _eid
+                        s["event_label"] = legs[0].get("event_label", "")
+                        sgps.append(s)
+        except Exception as _e:
+            import sys as _sys; print(f"WARN SGP build error: {type(_e).__name__}", file=_sys.stderr)
     # Wong teaser: when >=4 same-football-sport spread picks exist and every leg's 6pt tease crosses 3 and 7 (wong_tease_ok), build one
     _teaser = None
     try:
@@ -4296,6 +4317,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 pp = sum(1 for s in prop_settled if s["result"] == "push")
                 punits = sum(s["units"] or 0 for s in prop_settled)
                 lines.append(f"props: {pw}W-{pl}L-{pp}P, units {punits:+.2f} (last 30)")
+            if sgps:
+                lines.append(f"SGPs built: {len(sgps)} (this run)")
+            if parlays:
+                lines.append(f"parlays: {len(parlays)} (this run)")
             try:
                 _cmp = calibrate.compare_models(db)
                 if _cmp["b"]["n"] > 0 and _cmp["a"]["n"] > 0 and _cmp["delta"].get("win_rate") is not None:
@@ -4321,7 +4346,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
         if not ok:
             failures.append("Telegram self-test push failed (see telegram: log line above for HTTP status/body)")
-    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} parlays={len(parlays)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
+    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} parlay/sgp={len(parlays) + len(sgps)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
     for f in failures[:15]:
         print("  failure:", f)
     # zero-slot day alert: count consecutive funded slots that shipped nothing; ping once per UTC day at 3
