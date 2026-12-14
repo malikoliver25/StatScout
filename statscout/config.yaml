@@ -95,7 +95,7 @@ leagues:
   - americanfootball_ncaaf
   - baseball_mlb
   - basketball_wnba
-  daily_sports: 8  # 2026-12-10: was 16 — 16 leagues x 3cr x 3 runs = 144cr/day slate alone, over the 116cr/day pool pace. 8 leagues/run = 72cr/day slate + ~35 watchlist + 9 live + pins/hist leaves headroom; rotation spreads all 16 leagues across days.
+  daily_sports: 6  # 2026-12-14: was 8 — 8 leagues x 3cr x 3 runs = 72cr/day slate; 6 leagues = 54cr/day slate + 135 watchlist + 9 live + 12 pinnacle = 210/day; 16 keys (8 new) gives 8000/mo pool, healthy headroom.
   rotation:
   - basketball_nba
   - americanfootball_nfl
