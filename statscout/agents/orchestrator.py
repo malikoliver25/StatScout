@@ -28,6 +28,9 @@ from .live_risk import LiveRiskAgent, create_live_risk_agent
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
+from .graph_neural_network import GraphNeuralNetworkAgent, create_graph_neural_network_agent
+from .convolutional_attention import ConvolutionalAttentionAgent, create_convolutional_attention_agent
+from .match_comparison_transformer import MatchComparisonTransformerAgent, create_match_comparison_transformer_agent
 from ..notify import send_agent_alert
 from ..notification_hub import NotificationHub, NotificationTemplate, ChannelType, send_notification
 
@@ -65,6 +68,10 @@ class OrchestratorConfig:
         "transfer_learning",
         "social_intelligence",
         "profitability_optimization",
+        # Bleeding-Edge Research (Tier 6 - Oct 2025)
+        "graph_neural_network",
+        "convolutional_attention",
+        "match_comparison_transformer",
     ])
     
     # Agent-specific configs
@@ -221,6 +228,9 @@ class AgentOrchestrator:
             "transfer_learning": self._create_transfer_learning,
             "social_intelligence": self._create_social_intelligence,
             "profitability_optimization": self._create_profitability_optimization,
+            "graph_neural_network": self._create_graph_neural_network,
+            "convolutional_attention": self._create_convolutional_attention,
+            "match_comparison_transformer": self._create_match_comparison_transformer,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
             "performance_dashboard": self._create_dashboard_agent,
             # Tier 2.5: Gates & Filters (replaces inline main.py logic)
@@ -819,6 +829,47 @@ class AgentOrchestrator:
         )
         return await create_profitability_optimization_agent(self.event_bus, config.config)
     
+    async def _create_graph_neural_network(self):
+        from .graph_neural_network import create_graph_neural_network_agent
+        config = AgentConfig(
+            name="GraphNeuralNetwork",
+            interval_seconds=30,
+            config=self.config.agent_configs.get("graph_neural_network", {
+                "hidden_dim": 128,
+                "output_dim": 64,
+                "num_layers": 3,
+                "num_heads": 4,
+            })
+        )
+        return await create_graph_neural_network_agent(self.event_bus, config.config)
+    
+    async def _create_convolutional_attention(self):
+        from .convolutional_attention import create_convolutional_attention_agent
+        config = AgentConfig(
+            name="ConvolutionalAttention",
+            interval_seconds=1,
+            config=self.config.agent_configs.get("convolutional_attention", {
+                "d_model": 64,
+                "num_heads": 4,
+                "sequence_length": 100,
+                "num_blocks": 3,
+            })
+        )
+        return await create_convolutional_attention_agent(self.event_bus, config.config)
+    
+    async def _create_match_comparison_transformer(self):
+        from .match_comparison_transformer import create_match_comparison_transformer_agent
+        config = AgentConfig(
+            name="MatchComparisonTransformer",
+            interval_seconds=60,
+            config=self.config.agent_configs.get("match_comparison_transformer", {
+                "d_model": 256,
+                "num_layers": 4,
+                "num_heads": 8,
+            })
+        )
+        return await create_match_comparison_transformer_agent(self.event_bus, config.config)
+    
     async def _create_kelly_sizing(self):
     
     async def _create_portfolio_construction(self):
@@ -1117,6 +1168,16 @@ class AgentOrchestrator:
         # Profitability Optimization
         self.event_bus.subscribe("profitability.bet_recommendation", self._on_profitability_bet_rec)
         self.event_bus.subscribe("profitability.optimize_response", self._on_profitability_optimize_response)
+        
+        # Graph Neural Network
+        self.event_bus.subscribe("gnn.embeddings_updated", self._on_gnn_embeddings_updated)
+        self.event_bus.subscribe("gnn.intransitive_cycles", self._on_gnn_intransitive_cycles)
+        
+        # Convolutional Attention
+        self.event_bus.subscribe("conv_attn.result", self._on_conv_attn_result)
+        
+        # Match Comparison Transformer
+        self.event_bus.subscribe("mct.response", self._on_mct_response)
     
     # ============================================================
     # Event Handlers (wire agents together)
@@ -1855,6 +1916,38 @@ class AgentOrchestrator:
     async def _on_profitability_optimize_response(self, event: Event) -> None:
         """Profitability optimization response."""
         pass
+    
+    # Graph Neural Network handlers
+    async def _on_gnn_embeddings_updated(self, event: Event) -> None:
+        """GNN embeddings updated."""
+        data = event.data
+        sport = data.get("sport", "")
+        num_embeddings = len(data.get("embeddings", {}))
+        print(f"[Orchestrator] GNN Embeddings Updated: {sport} ({num_embeddings} nodes)")
+    
+    async def _on_gnn_intransitive_cycles(self, event: Event) -> None:
+        """Intransitive dominance cycles detected."""
+        data = event.data
+        cycles = data.get("cycles", [])
+        print(f"[Orchestrator] GNN Intransitive Cycles: {len(cycles)} cycles found")
+    
+    # Convolutional Attention handlers
+    async def _on_conv_attn_result(self, event: Event) -> None:
+        """Convolutional Attention result."""
+        data = event.data
+        market = data.get("market_id", "")
+        preds = data.get("predictions", {})
+        steam = preds.get("steam_probability", 0)
+        liquidity = preds.get("liquidity_score", 0)
+        print(f"[Orchestrator] ConvAttn {market}: steam={steam:.2f}, liq={liquidity:.2f}")
+    
+    # Match Comparison Transformer handlers
+    async def _on_mct_response(self, event: Event) -> None:
+        """Match Comparison Transformer response."""
+        data = event.data
+        similar = data.get("similar_matches", [])
+        agg = data.get("aggregated_prediction", {})
+        print(f"[Orchestrator] MCT: {len(similar)} similar matches, pred={agg}")
     
     async def _on_execution_order_filled(self, event: Event) -> None:
         """Execution order filled → update LiveRisk."""

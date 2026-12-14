@@ -37,6 +37,9 @@ from .dynamic_wager_placement import DynamicWagerPlacementAgent, create_dynamic_
 from .transfer_learning import TransferLearningAgent, create_transfer_learning_agent
 from .social_intelligence import SocialIntelligenceAgent, create_social_intelligence_agent
 from .profitability_optimization import ProfitabilityOptimizationAgent, create_profitability_optimization_agent
+from .graph_neural_network import GraphNeuralNetworkAgent, create_graph_neural_network_agent
+from .convolutional_attention import ConvolutionalAttentionAgent, create_convolutional_attention_agent
+from .match_comparison_transformer import MatchComparisonTransformerAgent, create_match_comparison_transformer_agent
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
@@ -231,6 +234,12 @@ __all__ = [
     "create_social_intelligence_agent",
     "ProfitabilityOptimizationAgent",
     "create_profitability_optimization_agent",
+    "GraphNeuralNetworkAgent",
+    "create_graph_neural_network_agent",
+    "ConvolutionalAttentionAgent",
+    "create_convolutional_attention_agent",
+    "MatchComparisonTransformerAgent",
+    "create_match_comparison_transformer_agent",
     "FeatureStoreAgent",
     "create_feature_store",
     "MLPipelineAgent",
