@@ -118,10 +118,10 @@ leagues:
 live_odds_cap: 9  # 2026-12-10: was 48 — live refresh was 48cr/run x 3 = 144cr/day, a third of the 3500cr/mo pool on in-play lines alone. 9cr funds 3 leagues/run prioritized to those with confirmed in-progress games; the 2026-12-02 in-play-first sort already targets them.
 llm_summarize: true
 max_parlay_legs: 3  # 2026-12-03: 2 -> 3 on user re-enable; still far from the 0W-16L 4-leg era
-max_pick_price: -500
+max_pick_price: -300  # -500 → -300: ledger wins cluster at -160 to +102; -200+ picks overconfident (mp 0.75-0.88) but lose
 max_prop_price: 300
 min_prop_price: -140  # juice floor: blocks -150/-160 props. Breakeven at -160 is 61.5%; at -140 it's 58.3% and pays more per unit at the same model prob, so this costs nothing if the model is right and protects the unproven tail (prop ledger: 0 graded). Game ledger -160 band: n=2. Gafford REB 5.5 @ -160 (edge +20%) would be blocked; the same prop at -140 or better ships.
-min_consensus: 0.3
+min_consensus: 0.4  # 0.3 → 0.4: sharper line agreement; 30% admits ghost lines, 40% requires meaningful book consensus
 min_cover_prob_dog: 0.7
 min_edge_to_pick: 0.05  # 5% edge minimum filters coin flips; goldilocks zone
 max_edge_to_pick: 0.15  # edge 0.12-0.20 had n=39, not conclusive; ceiling at 0.15
