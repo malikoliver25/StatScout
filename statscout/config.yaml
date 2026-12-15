@@ -118,7 +118,7 @@ leagues:
 live_odds_cap: 9  # 2026-12-10: was 48 — live refresh was 48cr/run x 3 = 144cr/day, a third of the 3500cr/mo pool on in-play lines alone. 9cr funds 3 leagues/run prioritized to those with confirmed in-progress games; the 2026-12-02 in-play-first sort already targets them.
 llm_summarize: true
 max_parlay_legs: 3  # 2026-12-03: 2 -> 3 on user re-enable; still far from the 0W-16L 4-leg era
-max_pick_price: -300  # -500 → -300: ledger wins cluster at -160 to +102; -200+ picks overconfident (mp 0.75-0.88) but lose
+max_pick_price: -140  # lowered from -300 — blocks -150/-160 picks. Breakeven at -160 is 61.5%; at -140 it's 58.3% and pays more per unit at same model prob, so this costs nothing if model is right and protects the unproven tail. Game ledger -160 band: n=2.
 max_prop_price: 300
 min_prop_price: -140  # juice floor: blocks -150/-160 props. Breakeven at -160 is 61.5%; at -140 it's 58.3% and pays more per unit at the same model prob, so this costs nothing if the model is right and protects the unproven tail (prop ledger: 0 graded). Game ledger -160 band: n=2. Gafford REB 5.5 @ -160 (edge +20%) would be blocked; the same prop at -140 or better ships.
 min_consensus: 0.4  # 0.3 → 0.4: sharper line agreement; 30% admits ghost lines, 40% requires meaningful book consensus
@@ -166,7 +166,7 @@ max_props_per_player: 1  # one prop per player in the digest — same player's R
 props_off_markets: ["basketball_nba:player_steals", "basketball_nba:player_blocks", "americanfootball_nfl:player_reception_yds", "americanfootball_nfl:player_reception_tds", "americanfootball_nfl:player_first_td", "americanfootball_nfl:player_last_td", "icehockey_nhl:player_goal_scorer_first", "icehockey_nhl:player_goal_scorer_last", "basketball_ncaab:player_steals", "basketball_ncaab:player_blocks", "americanfootball_ncaaf:player_reception_yds", "americanfootball_ncaaf:player_reception_tds", "basketball_wnba:player_steals", "basketball_wnba:player_blocks", "baseball_mlb:batter_runs", "baseball_mlb:batter_rbis", "baseball_mlb:pitcher_outs_recorded"]
 # props_off_markets not set 2026-12-09: all-time player_assists is 1W-9L (-8.4u) but POST-FIX (ts>=2026-12-02) it is only n=2 (1W-1L) — below the n>=20 post-fix bar the config convention requires for kill-list decisions. Paper-trade instead; revisit at n>=20 post-fix.
 max_props_per_event: 2  # at most 2 props per GAME in the digest — same-game props are correlated through game script/pace/injuries (one blowout voids a slate of overs). 0 disables.
-rank_by: edge  # edge-first aligns with picks/parlays strategy; AVO/industry guides optimize for bankroll growth, not hit rate
+rank_by: win_prob_edge  # hybrid: primary win_prob (model_prob), then edge, key-number tiebreak; leads with most likely to win, then by edge
 sport_backfill_budget: 30
 steam_lag_min: 120
 odds_history_cap: 10  # 2026-12-10: was 20 — history sampling halved; CLV still measured, cheaper.

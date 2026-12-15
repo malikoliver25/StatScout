@@ -3381,9 +3381,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     ]
     _paper_kills = [c for c in cands if c not in eligible]
     
-    # Rank per config: win_prob = most-likely winners first; edge = biggest gap.
-    # Key-number lines (right side of 3/7 etc.) get a small boost as tiebreak — high-ROI per key-number economics.
-    # NOTE: model_prob is the model's opinion, not a measured win rate until the ledger has 100+ graded picks.
+    # Rank: primary by win_prob (model_prob), then by edge, with key-number boost as tiebreak.
+    # This leads with most likely to win, then by edge, while respecting key-number value.
+    # Juice floor is enforced by min_pick_price/max_pick_price config.
     rank_by = cfg.get("rank_by", "win_prob")
     def _kn_boost(c):
         pt = c.get("point")
@@ -3395,7 +3395,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         return 0.02 if min(abs(abs(pt) - k) for k in keys) <= 0.5 else 0.0
     if rank_by == "edge":
         final = sorted(eligible, key=lambda c: (c["edge"] + _kn_boost(c), c["model_prob"]), reverse=True)
+    elif rank_by == "win_prob_edge":
+        # Hybrid: primary by win_prob (model_prob), secondary by edge, key-number tiebreak
+        final = sorted(eligible, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
     else:
+        # Default win_prob: primary by win_prob, secondary by edge
         final = sorted(eligible, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
     # Key-number lines (right side of 3/7 etc.) get a small boost as tiebreak — high-ROI per key-number economics.
     # NOTE: model_prob is the model's opinion, not a measured win rate until the ledger has 100+ graded picks.
@@ -3943,6 +3947,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
             dbmod.commit(db)
             p["summary"] = txt
+
+    # Fallback summary for props when LLM is disabled or fails (mirrors picks logic at ~3615)
+    for p in dfs:
+        if "summary" not in p or not p.get("summary"):
+            p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
 
     # Alternate prop lines for the top DFS props: the /events/{id}/odds endpoint with the prop's
     # own market key returns alternate points (Over 24.5 vs 25.5 vs 26.5...) — key-number shopping
