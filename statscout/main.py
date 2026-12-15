@@ -3238,6 +3238,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         print(f"prop CLV: {_prop_clv_n} backfilled, {_prop_clv_skip} skipped (no close/open reference)")
     dbmod.commit(db)
 
+    # Kaggle Pinnacle CLV Grading (if kaggle data available)
+    try:
+        from statscout.engine import kaggle_clv
+        kaggle_result = kaggle_clv.run_kaggle_clv_grading(db)
+        if "error" not in kaggle_result:
+            print(f"Kaggle CLV: {kaggle_result.get('matched', 0)} matched, {kaggle_result.get('matched_count', 0)} updated")
+            if 'metrics' in kaggle_result and 'avg_clv_pct' in kaggle_result['metrics']:
+                print(f"  Avg CLV: {kaggle_result['metrics']['avg_clv_pct']:.2f}%, Win Rate: {kaggle_result['metrics'].get('win_rate', 0):.1%}")
+        elif kaggle_result.get('error') != "No Pinnacle data loaded":
+            print(f"Kaggle CLV skipped: {kaggle_result.get('error')}")
+    except Exception as e:
+        print(f"Kaggle CLV grading skipped: {e}")
+
+
     # Grade unsettled picks using final scores from free league APIs (MLB statsapi, NHL api-web)
     # Not an odds source — only used to mark pick results (win/loss) for calibration.
     grading = calibrate.grade_unsettled_picks(db, cfg)

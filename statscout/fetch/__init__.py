@@ -14,10 +14,14 @@ from . import lineups
 from . import congestion
 from . import csv_cache
 from . import async_client
-from . import public_betting
+from . import prop_history
+from . import kaggle_pinnacle
+from . import nba_stats
+from . import backtestbuddy
 
 __all__ = [
     "espn", "free_sources", "league_apis", "schedule", "odds", "context",
     "news_llm", "public_betting", "park_factors", "soccer_referee",
-    "nba_referee", "nhl_goalies", "lineups", "congestion", "csv_cache", "async_client"
+    "nba_referee", "nhl_goalies", "lineups", "congestion", "csv_cache", "async_client",
+    "prop_history", "kaggle_pinnacle", "nba_stats", "backtestbuddy"
 ]
