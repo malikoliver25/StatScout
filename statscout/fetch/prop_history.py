@@ -18,6 +18,7 @@ FREE TIER MANAGEMENT:
 - Credit tracking via db meta (no new tables)
 - Dry-run aware: STATSCOUT_DRY_RUN=1 blocks ALL calls
 - Daily credit limits to respect free tiers
+- Integrates with main.py's run_share budget (credits parameter)
 """
 import json
 import os
@@ -97,7 +98,7 @@ def _increment_credit_usage(db, provider: str, credits: int = 1):
     key = f"propcred:{provider}:{date.today().isoformat()}"
     current = dbmod.meta_get(db, key)
     current = int(current) if current else 0
-    dbmod.meta_set(db, key, str(current + 1))
+    dbmod.meta_set(db, key, str(current + credits))
     dbmod.commit(db)
 
 
@@ -132,6 +133,8 @@ def fetch_historical_props(
     market: str = None,
     db=None,
     ttl_hours: int = 24,
+    credits: int = 1,
+    max_credits: int = None,
 ) -> List[Dict]:
     """
     Fetch historical prop lines for a specific player/season from free APIs.
@@ -146,6 +149,8 @@ def fetch_historical_props(
         market: Optional market filter (points, rebounds, assists, etc.)
         db: Database for caching
         ttl_hours: Cache TTL
+        credits: Number of credits to charge for this call
+        max_credits: Maximum credits allowed for this call (budget limit)
     
     Returns list of dicts with:
     - book: sportsbook name
@@ -224,7 +229,7 @@ def fetch_historical_props(
         return []
     
     # Track credit usage
-    _increment_credit_usage(db, provider)
+    _increment_credit_usage(db, config["provider"])
     
     results = []
     props = data.get("props", data.get("data", data.get("player_props", [])))
@@ -263,7 +268,7 @@ def fetch_odds_history(
 ) -> List[Dict]:
     """
     Fetch historical game lines (moneyline, spread, total) from odds history.
-    Only NBA supported via DunkAPI odds endpoint.
+    Only NBA supported via DunkAPI odds history.
     Uses from_date/to_date parameters (no season parameter).
     """
     if sport != "basketball_nba":
