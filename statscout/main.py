@@ -3368,6 +3368,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except NameError:
         _get_dyn_min_edge = lambda c: cfg.get("min_edge_to_pick", 0.05)
     
+    # Market-specific price limits (from config)
+    _max_price_by_market = cfg.get("max_pick_price_by_market", {})
+    _min_price_by_market = cfg.get("min_pick_price_by_market", {})
+    _default_max_price = cfg.get("max_pick_price")
+    _default_min_price = cfg.get("min_pick_price")
+    
+    def _max_price_for(c):
+        mkt = c.get("market", "")
+        return _max_price_by_market.get(mkt, _default_max_price)
+    
+    def _min_price_for(c):
+        mkt = c.get("market", "")
+        return _min_price_by_market.get(mkt, _default_min_price)
+    
     eligible = [
         c for c in eligible
         if c.get("edge", 0) >= _get_dyn_min_edge(c)
@@ -3376,8 +3390,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             (min_mp if "spread" in c.get("market", "") else min_mp)
         )
         and c.get("model_prob", 1.0) <= max_mp
-        and (max_pick_price is None or (c.get("best_price") or c.get("price", 0)) >= max_pick_price)
-        and (min_pick_price is None or (c.get("best_price") or c.get("price", 0)) <= min_pick_price)
+        and (_max_price_for(c) is None or (c.get("best_price") or c.get("price", 0)) >= _max_price_for(c))
+        and (_min_price_for(c) is None or (c.get("best_price") or c.get("price", 0)) <= _min_price_for(c))
     ]
     _paper_kills = [c for c in cands if c not in eligible]
     
