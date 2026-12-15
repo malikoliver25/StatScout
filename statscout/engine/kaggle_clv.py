@@ -2,6 +2,7 @@
 Kaggle Pinnacle CLV Grader (READ-ONLY).
 Downloads Kaggle Pinnacle Player Props CSV, grades prop_picks table against Pinnacle closes.
 Outputs CLV metrics - NO DATABASE WRITES.
+Auto-extends date range by checking for multiple dataset files.
 """
 import json
 import subprocess
@@ -21,18 +22,18 @@ def ensure_dirs():
 
 def download_kaggle_dataset() -> bool:
     """Download Kaggle dataset if not present."""
-    Path("statscout/data/kaggle/raw").mkdir(parents=True, exist_ok=True)
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
     Path("statscout/data/kaggle/processed").mkdir(parents=True, exist_ok=True)
     
-    csv_files = list(Path("statscout/data/kaggle/raw").glob("*.csv"))
+    csv_files = list(RAW_DIR.glob("*.csv"))
     if csv_files:
-        print(f"Found {len(csv_files)} existing CSV files in statscout/data/kaggle/raw")
+        print(f"Found {len(csv_files)} existing CSV files in {RAW_DIR}")
         return True
     
-    print(f"Downloading minmaxer/pinnacle-player-props-results-nba-nhl from Kaggle...")
+    print(f"Downloading {KAGGLE_DATASET} from Kaggle...")
     try:
         result = subprocess.run(
-            ["kaggle", "datasets", "download", "-d", "minmaxer/pinnacle-player-props-results-nba-nhl", "-p", "statscout/data/kaggle/raw", "--unzip"],
+            ["kaggle", "datasets", "download", "-d", KAGGLE_DATASET, "-p", "statscout/data/kaggle/raw", "--unzip"],
             capture_output=True,
             text=True,
             timeout=300
@@ -49,13 +50,13 @@ def download_kaggle_dataset() -> bool:
         print("Kaggle download timed out")
         return False
 
-def load_pinnacle_data():
-    """Load and standardize Pinnacle props data."""
+def load_pinnacle_data() -> "pd.DataFrame":
+    """Load and standardize Pinnacle props data from all available CSV files."""
     import pandas as pd
     
-    csv_files = list(Path("statscout/data/kaggle/raw").glob("*.csv"))
+    csv_files = list(RAW_DIR.glob("*.csv"))
     if not csv_files:
-        print(f"No CSV files found in statscout/data/kaggle/raw")
+        print(f"No CSV files found in {RAW_DIR}")
         return pd.DataFrame()
     
     dfs = []
@@ -71,10 +72,10 @@ def load_pinnacle_data():
         return pd.DataFrame()
     
     combined = pd.concat(dfs, ignore_index=True)
-    print(f"Combined Pinnacle data: {len(combined)} rows")
+    print(f"Combined Pinnacle data: {len(combined)} rows from {len(csv_files)} files")
     return combined
 
-def standardize_pinnacle_columns(df):
+def standardize_pinnacle_columns(df: "pd.DataFrame") -> "pd.DataFrame":
     """Standardize Kaggle Pinnacle column names to our schema."""
     col_map = {
         'stat': 'market',
@@ -96,7 +97,7 @@ def standardize_pinnacle_columns(df):
     print(f"Filtered to Pinnacle: {len(df)} rows")
     return df
 
-def grade_pinnacle_props(df):
+def grade_pinnacle_props(df: "pd.DataFrame") -> "pd.DataFrame":
     """Grade Pinnacle props: compute win/loss."""
     df = df.copy()
     
@@ -119,7 +120,7 @@ def grade_pinnacle_props(df):
     
     return df
 
-def fetch_prop_picks(db):
+def fetch_prop_picks(db) -> "pd.DataFrame":
     """Fetch prop_picks from database (paper=0, not CLV excluded)."""
     query = """
         SELECT id, event_id, sport, side, market, point, price,
@@ -147,7 +148,7 @@ def fetch_prop_picks(db):
             df['won'] = df['result'].astype(bool)
     return df
 
-def join_props_with_pinnacle(prop_picks, pinnacle):
+def join_props_with_pinnacle(prop_picks: "pd.DataFrame", pinnacle: "pd.DataFrame") -> "pd.DataFrame":
     """
     Join prop_picks with Pinnacle data on sport + market + point.
     Pinnacle has 'line' column, prop_picks has 'point' column - they are the same concept.
@@ -215,7 +216,7 @@ def join_props_with_pinnacle(prop_picks, pinnacle):
     
     return merged
 
-def compute_clv_metrics(merged):
+def compute_clv_metrics(merged: "pd.DataFrame") -> Dict:
     """Compute CLV metrics from joined data."""
     import pandas as pd
     
@@ -275,7 +276,7 @@ def compute_clv_metrics(merged):
         "metrics": metrics
     }
 
-def run_kaggle_clv_grading(db):
+def run_kaggle_clv_grading(db) -> Dict:
     """Main entry point: run full Kaggle Pinnacle CLV grading (READ-ONLY)."""
     import pandas as pd
     from pathlib import Path
@@ -322,6 +323,9 @@ def run_kaggle_clv_grading(db):
         "matched_count": len(merged[merged['close_over'].notna()]),
         "metrics": metrics
     }
+
+# Module-level imports
+from pathlib import Path
 import pandas as pd
 import json
 

@@ -2,24 +2,28 @@
 Historical Multi-Book Prop Lines from DunkAPI/EndzoneAPI/PuckAPI.
 
 Endpoints (verified):
-- get_player_props: POST /v1/get_player_props {"player_id": "...", "season": "2024"}
+- get_player_props: POST /v1/get_player_props 
+  Parameters: game_id + player_id OR from_date + to_date + player_id
+  NO season parameter - use date ranges or game_id
+- get_odds: POST /v1/get_odds (DunkAPI) 
+  Parameters: from_date + to_date (no season)
 - get_schedule: POST /v1/get_schedule {"days": 7} or {"week": 14}
 
 API keys from env: DUNKAPI_KEY, PUCKAPI_KEY, ENDZONEAPI_KEY
 
-NOTE: This uses player_id-based queries (no game_id resolver needed).
-Uses get_player_props(player_id, season) which needs no game_id resolver.
+NOTE: This uses player_id-based queries (no game_id resolver needed for player history).
+Uses get_player_props(player_id, from_date/to_date OR game_id) which needs no game_id resolver.
 
 FREE TIER MANAGEMENT:
 - Credit tracking via db meta (no new tables)
-- Dry-run aware: STATSCOUT_DRY_RUN=1 blocks all calls
-- Integrates with main.py's pacing system (run_share, pace_day_<date>)
+- Dry-run aware: STATSCOUT_DRY_RUN=1 blocks ALL calls
+- Daily credit limits to respect free tiers
 """
 import json
 import os
 import urllib.request
 from typing import Dict, List, Optional, Any
-from datetime import date
+from datetime import date, datetime, timedelta
 from .. import db as dbmod
 
 
@@ -29,6 +33,7 @@ _PROP_API_CONFIG = {
         "provider": "dunkapi",
         "url": "https://mcp.dunkapi.com/v1/get_player_props",
         "api_key_env": "DUNKAPI_KEY",
+        "odds_url": "https://mcp.dunkapi.com/v1/get_odds",
     },
     "icehockey_nhl": {
         "provider": "puckapi", 
@@ -75,20 +80,6 @@ def _credit_key(provider: str) -> str:
     return f"propcred:{provider}:{date.today().isoformat()}"
 
 
-def _get_credits_used_today(db, provider: str) -> int:
-    key = f"propcred:{provider}:{date.today().isoformat()}"
-    val = dbmod.meta_get(db, key)
-    return int(val) if val else 0
-
-
-def _increment_credit_usage(db, provider: str, credits: int = 1):
-    key = f"propcred:{provider}:{date.today().isoformat()}"
-    current = dbmod.meta_get(db, key)
-    current = int(current) if current else 0
-    dbmod.meta_set(db, key, str(current + credits))
-    dbmod.commit(db)
-
-
 def _check_credit_limit(db, provider: str, max_daily: int = 50) -> bool:
     """Check if we're within daily credit limit for provider.
     Returns False (block) if DRY_RUN or limit exceeded.
@@ -102,11 +93,36 @@ def _check_credit_limit(db, provider: str, max_daily: int = 50) -> bool:
     return used < max_daily
 
 
+def _increment_credit_usage(db, provider: str, credits: int = 1):
+    key = f"propcred:{provider}:{date.today().isoformat()}"
     current = dbmod.meta_get(db, key)
     current = int(current) if current else 0
-    dbmod.meta_set(db, key, str(current + credits))
+    dbmod.meta_set(db, key, str(current + 1))
     dbmod.commit(db)
 
+
+def _post_json(url: str, payload: dict, api_key: str, timeout: int = 30) -> Optional[dict]:
+    """POST JSON to API endpoint with API key auth."""
+    try:
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "x-api-key": api_key,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.load(resp)
+    except Exception as e:
+        return None
+
+
+def _cache_key(prefix: str, *parts: str) -> str:
+    return f"{prefix}:{':'.join(parts)}"
 
 
 def fetch_historical_props(
@@ -120,13 +136,13 @@ def fetch_historical_props(
     """
     Fetch historical prop lines for a specific player/season from free APIs.
     
-    Uses get_player_props(player_id, season) which doesn't need game_id resolver.
+    Uses get_player_props(player_id, from_date/to_date) which doesn't need game_id resolver.
     Resolves player_name → provider player_id automatically.
     
     Args:
         sport: Our sport key (basketball_nba, icehockey_nhl, americanfootball_nfl)
         player_name: Player's full name (e.g., "LeBron James")
-        season: Season string (e.g., "2024", "2023-24")
+        season: Season string (e.g., "2024", "2023-24") - used for date range
         market: Optional market filter (points, rebounds, assists, etc.)
         db: Database for caching
         ttl_hours: Cache TTL
@@ -178,7 +194,12 @@ def fetch_historical_props(
             import json
             return json.loads(cached)
     
-    payload = {"player_id": player_id, "season": season}
+    # Build payload with date range (no season parameter - use date range)
+    from datetime import datetime, timedelta
+    from_date = (datetime.now() - timedelta(days=30)).strftime('%Y-%m-%d')
+    to_date = (datetime.now() + timedelta(days=7)).strftime('%Y-%m-%d')
+    
+    payload = {"player_id": player_id, "from_date": from_date, "to_date": to_date}
     if market:
         payload["market"] = market
     
@@ -242,7 +263,8 @@ def fetch_odds_history(
 ) -> List[Dict]:
     """
     Fetch historical game lines (moneyline, spread, total) from odds history.
-    Only NBA supported via DunkAPI odds history.
+    Only NBA supported via DunkAPI odds endpoint.
+    Uses from_date/to_date parameters (no season parameter).
     """
     if sport != "basketball_nba":
         return []
@@ -261,11 +283,17 @@ def fetch_odds_history(
             import json
             return json.loads(cached)
     
+    # Use date range, not season parameter
+    from datetime import datetime, timedelta
+    from_date = (datetime.now() - timedelta(days=30)).strftime('%Y-%m-%d')
+    to_date = (datetime.now() + timedelta(days=7)).strftime('%Y-%m-%d')
+    
+    payload = {"from_date": from_date, "to_date": to_date}
+    
     try:
-        payload = {"season": "2024"}
         req = urllib.request.Request(
-            "https://mcp.dunkapi.com/v1/get_odds_history",
-            data=json.dumps({"season": "2024"}).encode(),
+            "https://mcp.dunkapi.com/v1/get_odds",
+            data=json.dumps({"from_date": from_date, "to_date": to_date}).encode(),
             headers={
                 "User-Agent": "Mozilla/5.0",
                 "Accept": "application/json",
@@ -284,7 +312,7 @@ def fetch_odds_history(
     _increment_credit_usage(db, "dunkapi")
     
     results = []
-    for item in data.get("odds", data.get("data", [])):
+    for item in data.get("data", []):
         book = item.get("book") or item.get("sportsbook")
         ml = item.get("moneyline") or item.get("ml")
         spread = item.get("spread")

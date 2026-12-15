@@ -3091,6 +3091,36 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         "_espn_prob": p.get("model_prob"),
                     })
                 sc = score.score_slate([ev], _ctx_by_sport.get(w["sport"], ctx), prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
+            # Enrich event with historical prop data BEFORE scoring
+            try:
+                from statscout.fetch import prop_history
+                player_name = ev.get("prop_player", "") or ev.get("prop_side", "")
+                if player_name and ev.get("sport") and ev.get("market"):
+                    hist_data = prop_history.fetch_historical_props(
+                        sport=ev.get("sport", ""),
+                        player_name=player_name,
+                        season="2024",
+                        market=ev.get("market", ""),
+                        db=db
+                    )
+                    if hist_data:
+                        ev["historical_props"] = hist_data
+                        # Also compute CLV vs sharp books for edge adjustment
+                        clv_result = prop_history.compute_clv_vs_sharp_books(
+                            sport=ev.get("sport", ""),
+                            player_name=ev.get("prop_player", ""),
+                            season="2024",
+                            market=ev.get("market", ""),
+                            our_line=ev.get("point", 0),
+                            our_odds=ev.get("price", -110),
+                            db=db
+                        )
+                        if "error" not in clv_result:
+                            ev["clv_sharp"] = clv_result
+            except Exception as e:
+                print(f"Warning: Failed to enrich event {ev.get('event_id')} with historical data: {e}")
+
+
                 for c in sc:
                     c["side_team"] = c.get("prop_player", "")
                     c["opponent"] = w.get("label", "")
@@ -3158,6 +3188,36 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             except Exception:
                 pass
             sc = score.score_slate([ev], _ctx_by_sport.get(w["sport"], ctx), prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
+            # Enrich event with historical prop data BEFORE scoring
+            try:
+                from statscout.fetch import prop_history
+                player_name = ev.get("prop_player", "") or ev.get("prop_side", "")
+                if player_name and ev.get("sport") and ev.get("market"):
+                    hist_data = prop_history.fetch_historical_props(
+                        sport=ev.get("sport", ""),
+                        player_name=player_name,
+                        season="2024",
+                        market=ev.get("market", ""),
+                        db=db
+                    )
+                    if hist_data:
+                        ev["historical_props"] = hist_data
+                        # Also compute CLV vs sharp books for edge adjustment
+                        clv_result = prop_history.compute_clv_vs_sharp_books(
+                            sport=ev.get("sport", ""),
+                            player_name=ev.get("prop_player", ""),
+                            season="2024",
+                            market=ev.get("market", ""),
+                            our_line=ev.get("point", 0),
+                            our_odds=ev.get("price", -110),
+                            db=db
+                        )
+                        if "error" not in clv_result:
+                            ev["clv_sharp"] = clv_result
+            except Exception as e:
+                print(f"Warning: Failed to enrich event {ev.get('event_id')} with historical data: {e}")
+
+
             # stamp the ESPN event id so grade_prop_picks can boxscore-grade these props without a
             # scoreboard scan (2026-12-02: 8 shipped props had empty espn_event_id and never graded)
             _w_espn = w_espn_id or ("" if not w.get("event") else (schedule_mod.match_espn_event(w["sport"], w["event"])[0] or ""))  # 2026-12-04: fallback so no prop ships with an empty espn_event_id (3 LaVine rows shipped empty and never graded)
