@@ -11,16 +11,15 @@ NOTE: This uses player_id-based queries (no game_id resolver needed).
 Uses get_player_props(player_id, season) which needs no game_id resolver.
 
 FREE TIER MANAGEMENT:
-- DUNKAPI_KEY, ENDZONEAPI_KEY, PUCKAPI_KEY from env
 - Credit tracking via db meta (no new tables)
-- Daily credit limits to respect free tiers
-- Graceful degradation when credits exhausted
-- STATSCOUT_DRY_RUN=1 disables all API calls
+- Dry-run aware: STATSCOUT_DRY_RUN=1 blocks all calls
+- Integrates with main.py's pacing system (run_share, pace_day_<date>)
 """
 import json
 import os
 import urllib.request
 from typing import Dict, List, Optional, Any
+from datetime import date
 from .. import db as dbmod
 
 
@@ -42,8 +41,6 @@ _PROP_API_CONFIG = {
         "api_key_env": "ENDZONEAPI_KEY",
     },
 }
-
-_MAX_DAILY_CREDITS = 50  # Free tier daily limit per provider
 
 
 def _post_json(url: str, payload: dict, api_key: str, timeout: int = 30) -> Optional[dict]:
@@ -75,40 +72,66 @@ def _get_dry_run() -> bool:
 
 
 def _credit_key(provider: str) -> str:
-    from datetime import date
-    today = date.today().isoformat()
     return f"propcred:{provider}:{date.today().isoformat()}"
 
 
 def _get_credits_used_today(db, provider: str) -> int:
-    key = _credit_key(provider)
+    key = f"propcred:{provider}:{date.today().isoformat()}"
     val = dbmod.meta_get(db, key)
     return int(val) if val else 0
 
 
 def _increment_credit_usage(db, provider: str, credits: int = 1):
-    key = _credit_key(provider)
+    key = f"propcred:{provider}:{date.today().isoformat()}"
     current = dbmod.meta_get(db, key)
     current = int(current) if current else 0
-    dbmod.meta_set(db, key, str(current + 1))
+    dbmod.meta_set(db, key, str(current + credits))
     dbmod.commit(db)
 
 
 def _check_credit_limit(db, provider: str, max_daily: int = 50) -> bool:
-    if _get_dry_run():
-        return True  # Allow in dry run
-    used = dbmod.meta_get(db, f"propcred:{provider}:{__import__('datetime').date.today().isoformat()}")
+    """Check if we're within daily credit limit for provider.
+    Returns False (block) if DRY_RUN or limit exceeded.
+    """
+    if os.environ.get("STATSCOUT_DRY_RUN") == "1":
+        return False  # Block all calls in dry run
+    
+    key = f"propcred:{provider}:{date.today().isoformat()}"
+    used = dbmod.meta_get(db, key)
     used = int(used) if used else 0
-    return used < 50
+    return used < max_daily
 
 
 def _track_credit_usage(db, provider: str, credits: int = 1):
-    key = f"propcred:{provider}:{__import__('datetime').date.today().isoformat()}"
+    key = f"propcred:{provider}:{date.today().isoformat()}"
     current = dbmod.meta_get(db, key)
     current = int(current) if current else 0
-    dbmod.meta_set(db, key, str(current + 1))
+    dbmod.meta_set(db, key, str(current + credits))
     dbmod.commit(db)
 
+
+def _post_json(url: str, payload: dict, api_key: str, timeout: int = 30) -> Optional[dict]:
+    """POST JSON to API endpoint with API key auth."""
+    try:
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "x-api-key": api_key,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.load(resp)
+    except Exception as e:
+        return None
+
+
+def _cache_key(prefix: str, *parts: str) -> str:
+    return f"{prefix}:{':'.join(parts)}"
 
 
 def fetch_historical_props(
@@ -154,7 +177,7 @@ def fetch_historical_props(
     # Check credit limit before making request
     provider = config["provider"]
     if not _check_credit_limit(db, provider):
-        print(f"Credit limit reached for {provider}, skipping request")
+        print(f"Credit limit reached for {provider} or DRY_RUN=1, skipping request")
         return []
     
     # Resolve player name to provider player_id
