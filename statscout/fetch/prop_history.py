@@ -102,36 +102,11 @@ def _check_credit_limit(db, provider: str, max_daily: int = 50) -> bool:
     return used < max_daily
 
 
-def _track_credit_usage(db, provider: str, credits: int = 1):
-    key = f"propcred:{provider}:{date.today().isoformat()}"
     current = dbmod.meta_get(db, key)
     current = int(current) if current else 0
     dbmod.meta_set(db, key, str(current + credits))
     dbmod.commit(db)
 
-
-def _post_json(url: str, payload: dict, api_key: str, timeout: int = 30) -> Optional[dict]:
-    """POST JSON to API endpoint with API key auth."""
-    try:
-        data = json.dumps(payload).encode()
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode(),
-            headers={
-                "User-Agent": "Mozilla/5.0",
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "x-api-key": api_key,
-            },
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.load(resp)
-    except Exception as e:
-        return None
-
-
-def _cache_key(prefix: str, *parts: str) -> str:
-    return f"{prefix}:{':'.join(parts)}"
 
 
 def fetch_historical_props(
