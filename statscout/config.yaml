@@ -154,12 +154,12 @@ pinnacle_day_cap: 4  # 2026-12-10: max eu Pinnacle closes per UTC day (3cr each 
 pinnacle_pregame_min: 10
 pinnacle_region: eu
 props_min_edge: 0.03  # reverted: 0 graded prop picks exist, so raising this was untested; prop model caps ~0.58. Revisit after Dec 1 when props actually ship and grade.
-props_max_edge: 0.10  # lowered from 0.15 — 13.75% edge lost all 4 recent props; 0.10 ceiling blocks overconfident tail
-props_max_raw_edge: 0.10  # lowered from 0.15 — mirrors props_max_edge; raw edge ceiling vs RAW breakeven
-max_edge_raw: 0.10  # game pick gate: raw edge ceiling lowered to match props
+props_max_edge: 0.15  # 2026-12-09 re-mined POST-FIX (ts>=2026-12-02, n=8): edge 0.20-0.25 has ZERO post-fix rows — the all-time 9W-5L at 0.15-0.25 mixed pre-fix soccer rows. Post-fix edge 0.20-0.25 is 4W-3L (-0.38u, breakeven), >0.25 is 0W-6L. Ceiling stays 0.15.
+props_max_raw_edge: 0.15  # mirrors props_max_edge (post-fix re-mine 2026-12-09); same ceiling but vs RAW breakeven_pct(price), not devigged implied — devigging a -160 pair yields 0.50 implied, so devigged edge overstates true edge by the vig. Defaults to props_max_edge.
+max_edge_raw: 0.15  # game pick gate: raw edge ceiling (vs RAW breakeven_pct(price)), not devigged implied — devigging a -160 pair yields 0.50 implied, so devigged edge overstates true edge by the vig. Mirrors props_max_raw_edge.
 props_max_cv: 0.45  # prop variance gate: CV (stddev/avg from gamelog) above this blocks the prop regardless of edge — high-variance scorers bust lines more often
-props_min_model_prob: 0.50  # lowered from 0.52 — model ceiling 0.566, floor too close; 0.50 admits volume while model fixed
-props_max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) for picks; apply same overconfident cap to props
+props_min_model_prob: 0.52  # lowered from 0.55 — prop model caps ~0.58 but current slate peaks ~0.54; 0.52 admits volume while keeping quality. Monitor win rate.
+props_max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) for picks; apply same overconfident cap to props (AVO: prop estimates noisier, cap prevents overbetting)
 props_off_sports: [soccer_epl, soccer_spain_la_liga, soccer_germany_bundesliga, soccer_italy_serie_a, soccer_france_ligue_one, soccer_usa_mls, soccer_uefa_champs_league]  # 2026-12-07: POST-FIX graded soccer props are 0W-12L (-12u, avg mp 0.52, avg edge 0.21) — flat mp 0.518 from the player-stats path means no real edge; the n>=20 post-fix bar is now met and it is negative. Re-enable only on a positive post-fix bin.
 max_props_per_player: 1  # one prop per player in the digest — same player's REB 3.5 + REB 2.5 are one correlated bet; keep his best, free the slot for another player. Raise to 2+ if you want combos (PRA + PTS same player) back.
 # props_off_markets: standby pool markets in paper-only mode (n>=20 post-fix for promotion)
