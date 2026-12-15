@@ -79,6 +79,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # category 1 matchup: style clash etc.; if team ratings are cached, derive a 0-1 matchup score
     base = game.get("matchup", 0.5)
     _pre_stack = base  # snapshot BEFORE any additive adjustment — the clamp below applies to the delta only
+
+    # Integrate signal registry signals
+    try:
+        from statscout.signals.registry import SIGNAL_REGISTRY
+        signal_results = SIGNAL_REGISTRY.compute_all(game, ctx, db)
+        for signal_name, result in signal_results.items():
+            # Apply signal value to base score
+            base += getattr(result, "value", result.get("value", 0) if isinstance(result, dict) else 0)
+    except Exception:
+        pass  # signals are optional
+
     _hard = False  # 2026-12-04: set True by the prop own-injury hard-zero; bypasses the stack clamp
     pstats, stat_key, pt, side, pmin, avg = {}, "", None, "", None, None  # defined for real inside the prop branch; neutral defaults for game picks — pmin/avg are read on ALL paths (~227, ~248, ~256) so they must be defaulted here, not only inside `if prop_player`
     _pp = str(game.get("prop_player") or "")  # prop_player as str; game picks -> "" so .lower() never crashes

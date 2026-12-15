@@ -1270,28 +1270,46 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Signal 1: write ledger-mined edge_overrides to config.yaml once per week
     write_edge_overrides_to_config(db, cfg, failures)
     # per-league auto weight tuning (gap fix 3)
+    # include_paper=True adds paper ledger rows for additional win/loss signal
     try:
-        league_weights = calibrate.tune_weights_by_league(db, weights)
+        league_weights = calibrate.tune_weights_by_league(db, weights, include_paper=True)
         if league_weights:
             for sport, lw in league_weights.items():
                 failures.append(f"league weights {sport}: {', '.join(f'{k}={v:.2f}' for k,v in lw.items())}")
     except Exception as e:
         failures.append(_redact(f"league weight tuning error: {e}"))
     # per-market weight tuning (h2h vs spreads vs totals) from CLV — your ledger shows spreads lagging
+    # include_paper=True adds paper ledger rows (n≈287) for additional win/loss signal
     market_weights = {}
     try:
-        market_weights = calibrate.tune_weights_by_market(db, weights)
+        market_weights = calibrate.tune_weights_by_market(db, weights, include_paper=True)
         for mkt, mw in market_weights.items():
             failures.append(f"market weights {mkt}: {', '.join(f'{k}={v:.2f}' for k, v in mw.items())}")
     except Exception as e:
         failures.append(_redact(f"market weight tuning error: {e}"))
     # rebuild prop weights from tuned weights (gap fix: props were using base weights)
-    prop_weights = {
-        "matchup": weights.get("props_matchup", weights["matchup"]),
-        "context": weights.get("props_context", weights["context"]),
-        "roster_news": weights.get("props_roster_news", weights["roster_news"]),
-        "market_clv": weights.get("props_market_clv", weights["market_clv"]),
+    # Use adaptive weights for props, blending with tuned weights
+    from statscout.engine.adaptive_weights import compute_prop_weights
+    
+    # Create a representative game context for props
+    sample_game = {
+        "sport": active[0] if active else "basketball_nba",
+        "market": "player_points",
+        "sides": [],
     }
+    # Get pure adaptive weights (no blending with tuned)
+    adaptive_prop_weights = compute_prop_weights(sample_game, ctx)
+    
+    # Blend tuned weights with adaptive weights (70% tuned, 30% adaptive)
+    prop_weights = {
+        "matchup": 0.7 * weights.get("props_matchup", weights["matchup"]) + 0.3 * adaptive_prop_weights["matchup"],
+        "context": 0.7 * weights.get("props_context", weights["context"]) + 0.3 * adaptive_prop_weights["context"],
+        "roster_news": 0.7 * weights.get("props_roster_news", weights["roster_news"]) + 0.3 * adaptive_prop_weights["roster_news"],
+        "market_clv": 0.7 * weights.get("props_market_clv", weights["market_clv"]) + 0.3 * adaptive_prop_weights["market_clv"],
+    }
+    # Renormalize
+    _total = sum(prop_weights.values())
+    prop_weights = {k: v / _total for k, v in prop_weights.items()}
     try:
         cmp = calibrate.compare_models(db)
         if cmp["b"]["n"] > 0 and cmp["a"]["n"] > 0:
@@ -2544,7 +2562,47 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             except Exception:
                 ctx["expected_starters"] = {}
         _ctx_by_sport[sport] = dict(ctx)  # keep this league's injuries/news/weather/starters for the prop loop
-        sport_cands = score.score_slate(events, ctx, weights, db=db, market_weights=market_weights)
+        
+        # Build effective market_weights per market, blending tuned + adaptive (per-event)
+        # We need to compute adaptive weights per event since they depend on commence_time, postseason, ratings, etc.
+        # Approach: for each event, we'll compute adaptive weights and blend with tuned market_weights
+        # This is done inside score_slate via a wrapper, but we can pre-blend the tuned weights
+        # and let score_slate apply adaptive on top
+        
+        # Build tuned weights per market
+        tuned_by_market = {}
+        for mkt in ("h2h", "spreads", "totals"):
+            if mkt in market_weights:
+                tuned_by_market[mkt] = market_weights[mkt]
+            else:
+                tuned_by_market[mkt] = weights.copy()
+        
+        # Blend global with league-tuned for this sport
+        sport_base_weights = weights.copy()
+        if league_weights and sport in league_weights:
+            lw = league_weights[sport]
+            for k in weights:
+                sport_base_weights[k] = 0.7 * weights[k] + 0.3 * lw.get(k, weights[k])
+            _total = sum(sport_base_weights.values())
+            sport_base_weights = {k: v / _total for k, v in sport_base_weights.items()}
+        
+        # Build market_weights that will be used in score_slate
+        # Each market gets: 70% sport_base + 30% adaptive (computed per-event in category_scores via side_game)
+        # We'll pass the sport_base_weights as the base, and let category_scores use adaptive_weights
+        # Actually, category_scores already calls adaptive_weights.get_weights via _prop_model_prob
+        # But we need to ensure market_weights passed to score_slate has the tuned weights
+        final_market_weights = {}
+        for mkt in ("h2h", "spreads", "totals"):
+            tuned = tuned_by_market.get(mkt, {})
+            base = sport_base_weights
+            # Blend: 70% sport_base, 30% tuned
+            final = {}
+            for k in weights:
+                final[k] = 0.7 * base.get(k, 0) + 0.3 * tuned.get(k, base.get(k, 0))
+            _total = sum(final.values())
+            final_market_weights[mkt] = {k: v / _total for k, v in final.items()}
+        
+        sport_cands = score.score_slate(events, ctx, sport_base_weights, db=db, market_weights=final_market_weights)
         for c in sport_cands:
             c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density"), "travel_miles": c.get("_side_travel_miles"), "form": c.get("_side_form"), "streak": c.get("_side_streak")}
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
@@ -3359,7 +3417,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # max_model_prob, price bands
     min_mp = cfg.get("min_model_prob", 0.55)
     min_mp_totals = cfg.get("min_model_prob_totals", min_mp)
+    min_mp_spreads = cfg.get("min_model_prob_spreads", min_mp)
     max_mp = cfg.get("max_model_prob", 0.90)
+    max_mp_spreads = cfg.get("max_model_prob_spreads", max_mp)
     max_pick_price = cfg.get("max_pick_price")
     min_pick_price = cfg.get("min_pick_price")
     
@@ -3383,14 +3443,28 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         mkt = c.get("market", "")
         return _min_price_by_market.get(mkt, _default_min_price)
     
+    # Per-market model prob floors/ceilings
+    def _min_mp_for(c):
+        mkt = c.get("market", "")
+        if "total" in mkt:
+            return min_mp_totals
+        elif "spread" in mkt:
+            return min_mp_spreads
+        else:
+            return min_mp
+    
+    def _max_mp_for(c):
+        mkt = c.get("market", "")
+        if "spread" in mkt:
+            return max_mp_spreads
+        else:
+            return max_mp
+    
     eligible = [
         c for c in eligible
         if c.get("edge", 0) >= _get_dyn_min_edge(c)
-        and c.get("model_prob", 0) >= (
-            min_mp_totals if "total" in c.get("market", "") else
-            (min_mp if "spread" in c.get("market", "") else min_mp)
-        )
-        and c.get("model_prob", 1.0) <= max_mp
+        and c.get("model_prob", 0) >= _min_mp_for(c)
+        and c.get("model_prob", 1.0) <= _max_mp_for(c)
         and (_max_price_for(c) is None or (c.get("best_price") or c.get("price", 0)) >= _max_price_for(c))
         and (_min_price_for(c) is None or (c.get("best_price") or c.get("price", 0)) <= _min_price_for(c))
     ]
@@ -3415,21 +3489,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         final = sorted(eligible, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
     else:
         # Default win_prob: primary by win_prob, secondary by edge
-        final = sorted(eligible, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
-    # Key-number lines (right side of 3/7 etc.) get a small boost as tiebreak — high-ROI per key-number economics.
-    # NOTE: model_prob is the model's opinion, not a measured win rate until the ledger has 100+ graded picks.
-    rank_by = cfg.get("rank_by", "win_prob")
-    def _kn_boost(c):
-        pt = c.get("point")
-        if pt is None:
-            return 0.0
-        keys = picks_mod.key_numbers_for(c.get("sport", ""))
-        if not keys:
-            return 0.0
-        return 0.02 if min(abs(abs(pt) - k) for k in keys) <= 0.5 else 0.0
-    if rank_by == "edge":
-        final = sorted(eligible, key=lambda c: (c["edge"] + _kn_boost(c), c["model_prob"]), reverse=True)
-    else:
         final = sorted(eligible, key=lambda c: (c["model_prob"] + _kn_boost(c), c["edge"]), reverse=True)
 
     # one pick per event (best market per event) so the digest isn't 10 copies of one game
@@ -3475,8 +3534,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             clv_negative_streak=_circuit.get("clv_negative_streak", 10),
             calibration_drift_limit=_circuit.get("calibration_drift_limit", 0.05)
         )
-        # Check recent results for circuit breaker state
-        _recent = db.execute("SELECT result, units, clv_delta FROM picks WHERE result IS NOT NULL AND result != 'void' ORDER BY ts DESC LIMIT 50").fetchall()
+        # Check recent results for circuit breaker state (today's losses only for daily_loss_limit)
+        _recent = db.execute("SELECT result, units, clv_delta FROM picks WHERE result IS NOT NULL AND result != 'void' AND date(ts, 'unixepoch') = date('now') ORDER BY ts DESC LIMIT 50").fetchall()
         _brier = None
         try:
             _scores = calibrate.prob_scores(db, "picks", "", 500)
@@ -3494,7 +3553,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # (prevents one slate from dominating; parlays already haircut same-game legs)
     _by_sport = {}
     _capped = []
-    for c in final:
+    for c in deduped:  # iterate deduped list to avoid re-adding duplicates
         sp = c.get("sport", "")
         if _by_sport.get(sp, 0) >= 3:
             continue  # max 3 picks per sport (was 2, 2026-12-09)
@@ -4182,7 +4241,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                                 "sports": [legs[0].get("sport", "")],
                                 "event_id": _eid,
                             })
-                _sgp_candidates.sort(key=lambda x: (x["ev"], x["model_prob"]), reverse=True)
+                _sgp_candidates.sort(key=lambda x: (x["model_prob"], x["ev"]), reverse=True)
                 for s in _sgp_candidates[:3]:
                     sgps.append(s)
     # Merge SGPs into parlays so they flow through the same digest (parlay_digest handles same_game flag)

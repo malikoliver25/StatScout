@@ -169,8 +169,8 @@ def digest(picks: list[dict]) -> bool:
     if not picks:
         return True   # nothing to send: not a failure
     # repeated league headers IN RANK ORDER: a header prints every time the league changes, so
-    # top-to-bottom reading is strictly by edge then win% and each pick shows its league inline
-    parts = ["StatScout picks (ranked by edge, then win%):"]
+    # top-to-bottom reading follows config rank_by (default: win_prob then edge)
+    parts = ["StatScout picks (ranked by win%, then edge):"]
     _last_sport = None
     for p in picks:
         s = (p.get("sport") or "other").replace("_", " ").upper()
@@ -188,8 +188,10 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
     """DFS section: player props ranked by edge or model_prob per rank_by config, each followed by its event's context note."""
     if not props:
         return True   # nothing to send: not a failure
-    _rank_label = "edge" if rank_by == "edge" else "win%"
-    lines = [f"StatScout Player Props (ranked by {_rank_label}, then {'win%' if rank_by == 'edge' else 'edge'}):"]
+    # rank_by can be "edge", "win_prob", or "win_prob_edge" (default)
+    _is_edge = rank_by == "edge"
+    _rank_label = "edge" if _is_edge else "win%"
+    lines = [f"StatScout Player Props (ranked by {_rank_label}, then {'win%' if _is_edge else 'edge'}):"]
     _last_sport = None
     for p in props:
         s = (p.get("sport") or "other").replace("_", " ").upper()
@@ -203,7 +205,8 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
         ev = p.get("event_label") or p.get("opponent") or ""
         evtxt = f" [{ev}]" if ev else ""
         mktpct = f"{p['implied']:.0%} (devigged)" if not p.get("implied_raw") else f"{p['implied']:.0%} (raw)"
-        lines.append(f"{p['side']} {label}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | model {p['model_prob']:.0%} vs market {mktpct}")
+        live_tag = " [LIVE in-play]" if p.get("live") else ""
+        lines.append(f"{p['side']} {label}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | model {p['model_prob']:.0%} vs market {mktpct}{live_tag}")
         note = p.get("summary") or note
         if note:
             lines.append(f"   {note}")
@@ -215,11 +218,11 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
 
 
 def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
-    """Parlays section: ranked by EV then win%. SGP legs flagged + haircut shown.
+    """Parlays section: ranked by win% then EV. SGP legs flagged + haircut shown.
     Wong teaser (6pt, crosses 3 and 7 on every leg) appended when present."""
     if not parlays and not teaser:
         return True
-    lines = ["StatScout Parlays (ranked by EV, then win%, SGP legs haircut):"]
+    lines = ["StatScout Parlays (ranked by win%, then EV, SGP legs haircut):"]
     for p in parlays:
         tag = " [SGP haircut]" if p.get("same_game") else ""
         _leagues = "+".join(s.replace("_", " ").upper() for s in p.get("sports") or [])

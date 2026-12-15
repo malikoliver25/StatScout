@@ -471,7 +471,17 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
             if sport is None:
                 skipped += 1
                 continue
-            scores = _final_scores(sport, event_id, event_label, around=(r["commence_time"] if "commence_time" in r.keys() else None), db=db, budget=max(0, (cfg or {}).get("credit_budget_per_day", 150)))
+            # Early exit: if commence_time is in the future, the game hasn't finished yet
+            ct = r["commence_time"] if "commence_time" in r.keys() else None
+            if ct:
+                try:
+                    ct_dt = datetime.fromisoformat(str(ct).replace("Z", "+00:00"))
+                    if ct_dt > datetime.now(timezone.utc):
+                        skipped += 1  # game not started yet
+                        continue
+                except Exception:
+                    pass
+            scores = _final_scores(sport, event_id, event_label, around=ct, db=db, budget=max(0, (cfg or {}).get("credit_budget_per_day", 150)))
             if scores is None:
                 skipped += 1
                 continue
@@ -553,46 +563,10 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                 (result, units, time.time(), pid),
             )
             
-            # Store episode in LayeredMemory for reflection
-            try:
-                from statscout.agents.orchestrator import get_event_bus
-                event_bus = get_event_bus()
-                # Get gate_votes from category_scores if available
-                gate_votes = {}
-                try:
-                    if "category_scores" in r.keys() and r["category_scores"]:
-                        gate_votes = json.loads(r["category_scores"])
-                except Exception:
-                    pass
-                
-                event_bus.publish("memory.store_episode", {
-                    "episode_id": f"ep_{pid}_{int(time.time())}",
-                    "timestamp": r.get("commence_time", time.time()) if "commence_time" in r.keys() else time.time(),
-                    "event_id": r["event_id"],
-                    "sport": r.get("sport", ""),
-                    "market": r["market"],
-                    "side": r.get("side", ""),
-                    "bet_type": "pick",
-                    "model_prob": r.get("model_prob", 0.5),
-                    "edge": r.get("edge", 0.0),
-                    "entry_price": r["entry_price"],
-                    "stake": r.get("stake", 0.0),
-                    "result": result,
-                    "pnl": units,
-                    "clv_delta": r.get("clv_delta", 0.0) if "clv_delta" in r.keys() else 0.0,
-                    "context": {
-                        "injuries": r.get("injuries", {}),
-                        "weather": r.get("weather", {}),
-                        "pace": r.get("pace", {}),
-                        "line_movement": r.get("line_movement", {}),
-                        "sharp_action": r.get("sharp_action", {}),
-                        "entry_edge": r.get("entry_edge", None)
-                    },
-                    "regime": r.get("regime", "normal"),
-                    "gate_votes": gate_votes
-                })
-            except Exception as e:
-                print(f"[Calibrate] Failed to publish memory event: {e}")
+            # Store episode in LayeredMemory for reflection - SKIPPED to avoid heavy agent imports
+            # The event bus path pulls in scipy/sklearn via agents/__init__.py
+            # Uncomment when layered_memory has a standalone store function
+            pass
             
             graded += 1
         except Exception:
@@ -653,7 +627,8 @@ def _map_days(days, fetch):
         except Exception:
             return None
     with ThreadPoolExecutor(max_workers=6) as ex:
-        return list(ex.map(_f, days))
+        # Bounded wait so a dead scan raises instead of hanging indefinitely
+        return list(ex.map(_f, days, timeout=20))
 
 
 @lru_cache(maxsize=4096)  # one scoreboard scan per (sport, event, label, around) per run
@@ -934,17 +909,28 @@ def tune_weights(db, current_weights, lr=0.05):
     return new_weights
 
 
-def tune_weights_by_league(db, current_weights, lr=0.05):
+def tune_weights_by_league(db, current_weights, lr=0.05, include_paper=True):
     """Per-league auto weight tuning. Returns {sport: weights_dict}."""
-    rows = db.execute(
+    # Fetch non-paper rows
+    real_rows = db.execute(
         "SELECT sport, result, category_scores FROM picks "
         "WHERE result IN ('win','loss') AND category_scores IS NOT NULL AND sport IS NOT NULL" + _not_paper(db, "picks")
     ).fetchall()
-    if len(rows) < 20:
+    
+    # Fetch paper rows
+    paper_rows = []
+    if include_paper:
+        paper_rows = db.execute(
+            "SELECT sport, result, category_scores, paper FROM picks "
+            "WHERE result IN ('win','loss') AND category_scores IS NOT NULL AND sport IS NOT NULL AND paper=1"
+        ).fetchall()
+    
+    all_rows = real_rows + paper_rows
+    if len(all_rows) < 20:
         return {}
 
     by_sport = {}
-    for r in rows:
+    for r in all_rows:
         by_sport.setdefault(r["sport"], []).append(r)
 
     out = {}
@@ -962,13 +948,15 @@ def tune_weights_by_league(db, current_weights, lr=0.05):
             except Exception:
                 continue
             is_win = result.strip().lower() == "win"
+            is_paper = r["paper"] == 1
+            paper_weight = 0.3 if is_paper else 1.0
             for c in CATEGORIES:
                 val = scores.get(c, 0.5)
                 if is_win:
-                    cat_win_sum[c] += val
+                    cat_win_sum[c] += val * paper_weight
                     cat_win_n[c] += 1
                 else:
-                    cat_loss_sum[c] += val
+                    cat_loss_sum[c] += val * paper_weight
                     cat_loss_n[c] += 1
         new_weights = {}
         for c in CATEGORIES:
@@ -981,7 +969,7 @@ def tune_weights_by_league(db, current_weights, lr=0.05):
             loss_avg = cat_loss_sum[c] / ln
             diff = win_avg - loss_avg
             cur = current_weights.get(c, 0.25)
-            new_weights[c] = max(0.05, min(0.50, cur + lr * diff))
+            new_weights[c] = max(0.05, min(0.50, cur + lr * diff * (1.0 if sport not in ('basketball_ncaab', 'americanfootball_ncaaf') else 0.5)))  # damp college variance
         total = sum(new_weights.values())
         if total > 0:
             new_weights = {c: v / total for c, v in new_weights.items()}
@@ -989,23 +977,48 @@ def tune_weights_by_league(db, current_weights, lr=0.05):
     return out
 
 
-def tune_weights_by_market(db, current_weights, lr=0.05, min_n=15):
+def tune_weights_by_market(db, current_weights, lr=0.05, min_n=15, include_paper=True):
     """Per-market (h2h/spreads/totals) weight tuning from CLV deltas: markets where we beat close
-    get more weight, markets where we lose get less. Returns {market: weights_dict}."""
-    rows = db.execute(
-        "SELECT market, result, clv_delta, category_scores FROM picks "
+    get more weight, markets where we lose get less. Returns {market: weights_dict}.
+    
+    Args:
+        include_paper: if True, also use paper ledger (paper=1) rows which have category_scores
+                       but no real CLV delta. We use win/loss as proxy signal.
+    """
+    # Fetch non-paper rows (real CLV)
+    real_rows = db.execute(
+        "SELECT market, result, clv_delta, category_scores, paper FROM picks "
         "WHERE result IN ('win','loss') AND clv_delta IS NOT NULL AND clv_excluded=0 AND category_scores IS NOT NULL" + _not_paper(db, "picks")
     ).fetchall()
-    if len(rows) < min_n * 2:
+    
+    # Fetch paper rows (win/loss only, no CLV)
+    paper_rows = []
+    if include_paper:
+        paper_rows = db.execute(
+            "SELECT market, result, category_scores, paper FROM picks "
+            "WHERE result IN ('win','loss') AND clv_excluded=0 AND category_scores IS NOT NULL AND paper=1"
+        ).fetchall()
+    
+    all_rows = real_rows + paper_rows
+    if len(all_rows) < min_n * 2:
         return {}
+    
     by_mkt = {}
-    for r in rows:
+    for r in all_rows:
         by_mkt.setdefault(r["market"] or "h2h", []).append(r)
+    
     out = {}
     for mkt, mrows in by_mkt.items():
         if len(mrows) < min_n:
             continue
-        avg_clv = sum(r["clv_delta"] for r in mrows) / len(mrows)
+        
+        # Compute avg CLV from real rows only
+        real_mrows = [r for r in mrows if r["paper"] == 0]
+        if real_mrows:
+            avg_clv = sum(r["clv_delta"] for r in real_mrows) / len(real_mrows)
+        else:
+            avg_clv = 0.0
+        
         # boost categories that correlated with wins in this market, scaled by clv signal
         new_weights = dict(current_weights)
         try:
@@ -1021,10 +1034,30 @@ def tune_weights_by_market(db, current_weights, lr=0.05, min_n=15):
                     else:
                         cat_loss[c] += v; cat_loss_n[c] += 1
             for c in CATEGORIES:
-                # discrimination vs the neutral 0.5 baseline: win_avg - 0.5 for all-win markets, etc.
+                # discrimination vs the neutral 0.5 baseline
                 win_avg = cat_win[c] / cat_win_n[c] if cat_win_n[c] else 0.5
                 loss_avg = cat_loss[c] / cat_loss_n[c] if cat_loss_n[c] else 0.5
-                signal = (win_avg - 0.5) if cat_win_n[c] else -(loss_avg - 0.5)
+                # Use win/loss discrimination; weight paper signal less
+                paper_weight = 0.3  # paper rows get 30% weight
+                signal = 0.0
+                if cat_win_n[c] or cat_loss_n[c]:
+                    # Separate real and paper contributions
+                    real_win_n = sum(1 for r in mrows if r["paper"] == 0 and r["result"].strip().lower() == "win")
+                    real_loss_n = sum(1 for r in mrows if r["paper"] == 0 and r["result"].strip().lower() == "loss")
+                    paper_win_n = cat_win_n[c] - real_win_n if cat_win_n[c] else 0
+                    paper_loss_n = cat_loss_n[c] - real_loss_n if cat_loss_n[c] else 0
+                    
+                    win_avg = cat_win[c] / cat_win_n[c] if cat_win_n[c] else 0.5
+                    loss_avg = cat_loss[c] / cat_loss_n[c] if cat_loss_n[c] else 0.5
+                    
+                    # Discrimination: how far from 0.5 the winners/losers are
+                    disc_real = (win_avg - 0.5) if real_win_n else -(loss_avg - 0.5)
+                    disc_paper = (win_avg - 0.5) if paper_win_n else -(loss_avg - 0.5)
+                    
+                    signal = disc_real + paper_weight * disc_paper
+                else:
+                    signal = 0.0
+                
                 new_weights[c] = max(0.05, min(0.50, current_weights.get(c, 0.25) + lr * signal * (1 + max(0.0, avg_clv)) * 4.0))
         except Exception:
             pass

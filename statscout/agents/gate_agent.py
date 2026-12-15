@@ -554,6 +554,7 @@ class GateAgent(BaseAgent):
         """Min model probability floor (different for spreads/totals/h2h)."""
         min_mp = params.get("min_model_prob", 0.55)
         min_mp_totals = params.get("min_model_prob_totals", min_mp)
+        min_mp_spreads = params.get("min_model_prob_spreads", min_mp)
         min_cover_dog = params.get("min_cover_prob_dog")
         
         kept = []
@@ -563,8 +564,9 @@ class GateAgent(BaseAgent):
             if "spread" in mkt:
                 has_strength = c.get("_has_rdiff", False)
                 wp = c.get("win_prob", c.get("model_prob", 0.0))
+                # win_prob uses base floor (0.55), model_prob uses spreads floor (0.57)
                 wp_ok = wp >= min_mp if has_strength else True
-                dog_floor = min_cover_dog if (min_cover_dog and (c.get("point") or 0) > 0) else min_mp
+                dog_floor = min_cover_dog if (min_cover_dog and (c.get("point") or 0) > 0) else min_mp_spreads
                 mp_ok = c.get("model_prob", 0.0) >= dog_floor
                 if wp_ok and mp_ok:
                     kept.append(c)
@@ -594,8 +596,22 @@ class GateAgent(BaseAgent):
     def _gate_max_model_prob(self, candidates: List[Dict], params: Dict) -> tuple:
         """Max model probability cap (overconfident live tail)."""
         max_mp = params.get("max_model_prob", 0.95)
-        kept = [c for c in candidates if c.get("model_prob", 0.0) <= max_mp]
-        dropped = [c for c in candidates if c.get("model_prob", 0.0) > max_mp]
+        max_mp_spreads = params.get("max_model_prob_spreads", max_mp)
+        
+        kept = []
+        dropped = []
+        for c in candidates:
+            mkt = c.get("market", "h2h")
+            if "spread" in mkt:
+                if c.get("model_prob", 0.0) <= max_mp_spreads:
+                    kept.append(c)
+                else:
+                    dropped.append(c)
+            else:
+                if c.get("model_prob", 0.0) <= max_mp:
+                    kept.append(c)
+                else:
+                    dropped.append(c)
         return kept, dropped
     
     def _gate_price_band(self, candidates: List[Dict], params: Dict) -> tuple:

@@ -291,5 +291,5 @@ def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob:
         out = [p for p in out if all(c.get("edge", 0.0) <= max_leg_edge for c in p["legs"])]
     if max_parlay_edge is not None:
         out = [p for p in out if (p["model_prob"] - (1.0 / p["payout_decimal"])) <= max_parlay_edge]
-    out.sort(key=lambda x: (x["ev"], x["model_prob"]), reverse=True)  # rank by EV, tie-break win prob
+    out.sort(key=lambda x: (x["model_prob"], x["ev"]), reverse=True)  # rank by win% (model_prob), tie-break edge (EV)
     return out[:top_n]

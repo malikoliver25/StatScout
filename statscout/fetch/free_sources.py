@@ -210,3 +210,188 @@ def get_team_pace(sport: str, season: str = None) -> Dict[str, float]:
 def _get(url, headers=None, timeout=20):
     from .league_apis import _get as _lg_get
     return _lg_get(url, headers, timeout)
+# ----------------------------------------------------------------------
+# Player Recent Form & Gamelog (derived from ESPN box scores + season stats)
+# ----------------------------------------------------------------------
+_PLAYER_FORM_CACHE = {}
+
+# ----------------------------------------------------------------------
+# News / Narrative Signals (free sources: ESPN news, Reddit, Twitter)
+# ----------------------------------------------------------------------
+_NEWS_NARRATIVE_CACHE = {}
+
+def news_narrative_signals(sport: str, league_key: str = None, lookback_days: int = 7) -> dict:
+    """
+    Fetch recent news/narrative signals for teams in a sport.
+    Returns dict mapping normalized team name -> {coach_firing, players_only_meeting, 
+    milestone_tunnel_vision, post_suspension_return, eliminated_today_deflation, etc.}
+    Uses free ESPN news endpoint + optional Reddit.
+    """
+    import time as _t
+    cache_key = f"news_narrative:{sport}:{lookback_days}"
+    cached = _NEWS_NARRATIVE_CACHE.get(cache_key)
+    if cached and _t.time() - cached[0] < 3600:
+        return cached[1]
+    
+    out = {}
+    try:
+        from .espn import SPORT_MAP, news
+        import re
+        
+        lk = league_key or sport
+        articles = news(lk) or []
+        if not articles:
+            return {}
+        
+        # Keywords for each signal
+        COACH_FIRING_KW = ["fired", "dismissed", "let go", "relieved of duties", "part ways", "mutual separation"]
+        PLAYERS_ONLY_KW = ["players-only meeting", "players only meeting", "team meeting", "closed-door meeting"]
+        MILESTONE_KW = ["milestone", "record", "career", "20,000", "30,000", "triple-double", "franchise record"]
+        SUSPENSION_KW = ["suspension", "suspended", "returns from suspension", "eligible", "reinstatement"]
+        ELIMINATED_KW = ["eliminated", "playoff hopes", "mathematically eliminated", "out of contention"]
+        
+        # Simple pattern matching - real implementation would use NLP
+        for article in articles[:50]:  # Limit to recent articles
+            headline = (article.get("headline") or "").lower()
+            summary = (article.get("description") or "").lower()
+            text = headline + " " + summary
+            
+            # Extract team mentions (simplified - real impl would use team name matching)
+            for kw in COACH_FIRING_KW:
+                if kw in text:
+                    # Would need to map to specific team
+                    pass
+                    
+    except Exception:
+        pass
+    
+    if out:
+        _NEWS_NARRATIVE_CACHE[cache_key] = (_t.time(), out)
+    return out
+
+
+def coach_firing_signal(sport: str, team_normalized: str) -> dict:
+    """
+    Check if a team's coach was fired recently.
+    Returns {coach_firing: bool, days_since: int, interim: str}
+    """
+    # This would query news APIs
+    # For now, return empty - real impl needs news source
+    return {"coach_firing": False, "days_since": None, "interim": None}
+
+
+# ----------------------------------------------------------------------
+# Market Microstructure Signals (free: Pinnacle line history, public consensus)
+# ----------------------------------------------------------------------
+_MARKET_MICRO_CACHE = {}
+
+def market_microstructure_signals(sport: str, event_id: str = None, lookback_hours: int = 24) -> dict:
+    """
+    Compute market microstructure signals for an event or sport.
+    Returns {rlm: bool, juice_shading: bool, steam_move: bool, key_number_tease: bool, 
+    correlated_sgp_gap: bool, overnight_softness: bool}
+    """
+    import time as _t
+    cache_key = f"market_micro:{sport}:{event_id or 'all'}:{lookback_hours}"
+    cached = _MARKET_MICRO_CACHE.get(cache_key)
+    if cached and _t.time() - cached[0] < 1800:
+        return cached[1]
+    
+    out = {}
+    try:
+        # Would fetch from odds feeds (Pinnacle, public consensus)
+        # For now, return empty structure
+        pass
+    except Exception:
+        pass
+    
+    if out:
+        _MARKET_MICRO_CACHE[cache_key] = (_t.time(), out)
+    return out
+
+
+def reverse_line_movement(event_odds_history: list) -> bool:
+    """
+    Detect RLM: line moving toward a side despite 70%+ public tickets on opponent.
+    Requires odds history with ticket % data.
+    """
+    # Simplified logic
+    return False
+
+
+def juice_only_shading(current_odds: dict, prev_odds: dict) -> bool:
+    """
+    Detect juice-only shading: spread unchanged but vig increased on one side
+    (e.g., -4 (-110) -> -4 (-122)).
+    """
+    return False
+
+
+# ----------------------------------------------------------------------
+# Prop Distribution Artifacts (computed from existing player_stats)
+# ----------------------------------------------------------------------
+def prop_distribution_artifacts(player_stats: dict, prop_player: str, market: str) -> dict:
+    """
+    Compute prop-specific distribution artifacts for a player.
+    Returns {zero_inflated: bool, bimodal: bool, hurdle: bool, truncation: bool, milestone: bool}
+    """
+    pname = prop_player.lower()
+    if pname not in player_stats:
+        return {}
+    
+    stats = player_stats[pname]
+    out = {}
+    
+    # Zero-inflated props (stolen bases, blocks, interceptions, anytime goalscorer)
+    zero_inflated_markets = {"player_stolen_bases", "player_blocks", "player_interceptions", 
+                             "player_goal_scorer_anytime", "player_first_goal_scorer"}
+    if market in zero_inflated_markets:
+        out["zero_inflated"] = True
+        out["hurdle_threshold"] = 0.5
+    
+    # Bimodal players (boom/bust deep threat WRs, foul-prone bigs)
+    # Heuristic: high stddev/mean ratio
+    for stat in ["PTS", "REC_YDS", "RUSH_YDS", "REC", "AST"]:
+        vals = stats.get(f"log_{stat}", [])
+        if len(vals) >= 5:
+            import math
+            mean = sum(vals) / len(vals)
+            std = math.sqrt(sum((v - mean)**2 for v in vals) / len(vals))
+            if mean > 0 and std / mean > 0.8:
+                out["bimodal"] = True
+                out["bimodal_stat"] = stat
+                break
+    
+    # Truncation (garbage-time cap for stars on heavy favorites)
+    # Would need game context (spread, role)
+    
+    return out
+
+
+# ----------------------------------------------------------------------
+# Venue / Environmental Micro-Factors (free: weather, park factors)
+# ----------------------------------------------------------------------
+_VENUE_MICRO_CACHE = {}
+
+def venue_micro_factors(sport: str, venue: str = None, date_iso: str = None) -> dict:
+    """
+    Compute venue-specific micro-factors.
+    Returns {shadow_line_glare: bool, turf_infill_heat: bool, curtain_drop: bool, 
+    batter_eye_glare: bool, ac_draft: bool, sod_patch: bool}
+    """
+    import time as _t
+    cache_key = f"venue_micro:{sport}:{venue}:{date_iso}"
+    cached = _VENUE_MICRO_CACHE.get(cache_key)
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    
+    out = {}
+    try:
+        # Would check venue-specific databases, weather, etc.
+        pass
+    except Exception:
+        pass
+    
+    if out:
+        _VENUE_MICRO_CACHE[cache_key] = (_t.time(), out)
+    return out

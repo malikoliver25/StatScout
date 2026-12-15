@@ -109,8 +109,8 @@ class SGPEngine:
                 if sgp and sgp.edge >= self.min_joint_edge:
                     sgps.append(sgp)
         
-        # Sort by EV descending
-        sgps.sort(key=lambda x: x.ev, reverse=True)
+        # Sort by win% (joint_prob) then edge (EV) — universal ranking
+        sgps.sort(key=lambda x: (x.joint_prob, x.ev), reverse=True)
         
         return [sgp.to_dict() for sgp in sgps[:max_sgps]]
     
