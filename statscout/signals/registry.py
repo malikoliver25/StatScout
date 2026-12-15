@@ -211,15 +211,6 @@ class NFLWeatherSignal(Signal):
         return None
 
 
-class NBARefereeFTRSignal(Signal):
-    """NBA referee crew free-throw rate impact on totals."""
-    
-    name = "nba_referee_ftr"
-    sports = ["basketball_nba", "basketball_wnba", "basketball_ncaab"]
-    markets = ["totals", "team_totals"]
-    required_data = ["referee_crew"]
-    weight = 0.12
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         crew = game.get("referee_crew")
         if not crew or not crew.get("ftr"):
@@ -244,15 +235,6 @@ class NBARefereeFTRSignal(Signal):
         return None
 
 
-class NHLGoalieSignal(Signal):
-    """NHL confirmed goalie impact."""
-    
-    name = "nhl_goalie"
-    sports = ["icehockey_nhl"]
-    markets = ["h2h", "spreads", "totals", "team_totals"]
-    required_data = ["goalie_home_team", "goalie_away_team"]
-    weight = 0.20
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         home_goalie = game.get("goalie_home_team", {})
         away_goalie = game.get("goalie_away_team", {})
@@ -1113,16 +1095,6 @@ class LivePropSignal(Signal):
 
 
 # Register built-in signals
-class CoachFiringSignal(Signal):
-    """Coach fired mid-season — interim coach bounce or dead-cat bounce."""
-    
-    name = "coach_firing"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl"]
-    markets = ["h2h", "spreads", "totals"]
-    required_data = ["coach_firing"]
-    weight = 0.10
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         cf = game.get("coach_firing")
         if cf and cf.get("coach_firing"):
@@ -1142,16 +1114,6 @@ class CoachFiringSignal(Signal):
         return None
 
 
-class PlayersOnlyMeetingSignal(Signal):
-    """Players-only meeting — 1-game defensive intensity spike."""
-    
-    name = "players_only_meeting"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl"]
-    markets = ["h2h", "spreads", "totals"]
-    required_data = ["players_only_meeting"]
-    weight = 0.08
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         pom = game.get("players_only_meeting")
         if pom and pom.get("players_only_meeting"):
@@ -1165,16 +1127,6 @@ class PlayersOnlyMeetingSignal(Signal):
         return None
 
 
-class MilestoneTunnelVisionSignal(Signal):
-    """Player chasing milestone — forced usage, stalls offense."""
-    
-    name = "milestone_tunnel_vision"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl"]
-    markets = ["player_props", "player_points", "player_rebounds", "player_assists"]
-    required_data = ["milestone_tunnel_vision"]
-    weight = 0.07
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         mtv = game.get("milestone_tunnel_vision")
         if mtv and mtv.get("milestone_tunnel_vision"):
@@ -1187,16 +1139,6 @@ class MilestoneTunnelVisionSignal(Signal):
         return None
 
 
-class PostSuspensionReturnSignal(Signal):
-    """Star returning from suspension — rusty but high volume."""
-    
-    name = "post_suspension_return"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl"]
-    markets = ["player_props", "h2h", "spreads"]
-    required_data = ["post_suspension_return"]
-    weight = 0.08
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         psr = game.get("post_suspension_return")
         if psr and psr.get("post_suspension_return"):
@@ -1208,16 +1150,6 @@ class PostSuspensionReturnSignal(Signal):
         return None
 
 
-class EliminatedTodayDeflationSignal(Signal):
-    """Team eliminated today — energy collapse in 2nd half."""
-    
-    name = "eliminated_today_deflation"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl", "soccer"]
-    markets = ["h2h", "spreads", "totals", "2h_spreads", "2h_totals"]
-    required_data = ["eliminated_today_deflation"]
-    weight = 0.10
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         etd = game.get("eliminated_today_deflation")
         if etd and etd.get("eliminated_today_deflation"):
@@ -1229,16 +1161,6 @@ class EliminatedTodayDeflationSignal(Signal):
         return None
 
 
-class ReverseLineMovementSignal(Signal):
-    """RLM: line moves toward side despite 70%+ public on opponent."""
-    
-    name = "reverse_line_movement"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl", "soccer"]
-    markets = ["h2h", "spreads", "totals"]
-    required_data = ["reverse_line_movement"]
-    weight = 0.12
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         rlm = game.get("reverse_line_movement")
         if rlm and rlm.get("reverse_line_movement"):
@@ -1250,16 +1172,6 @@ class ReverseLineMovementSignal(Signal):
         return None
 
 
-class JuiceOnlyShadingSignal(Signal):
-    """Juice-only shading: spread unchanged, vig increased on one side."""
-    
-    name = "juice_only_shading"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl", "soccer"]
-    markets = ["h2h", "spreads", "totals"]
-    required_data = ["juice_only_shading"]
-    weight = 0.08
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         jos = game.get("juice_only_shading")
         if jos and jos.get("juice_only_shading"):
@@ -1271,16 +1183,6 @@ class JuiceOnlyShadingSignal(Signal):
         return None
 
 
-class SteamMoveSignal(Signal):
-    """Steam move: sudden line move across multiple books within minutes."""
-    
-    name = "steam_move"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl", "soccer"]
-    markets = ["h2h", "spreads", "totals"]
-    required_data = ["steam_move"]
-    weight = 0.10
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         sm = game.get("steam_move")
         if sm and sm.get("steam_move"):
@@ -1292,15 +1194,6 @@ class SteamMoveSignal(Signal):
         return None
 
 
-class KeyNumberTeaserSignal(Signal):
-    """Key number teaser zones: NFL -7.5 to -8.5 (Wong), +1.5 to +2.5."""
-    
-    name = "key_number_teaser"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf"]
-    markets = ["spreads"]
-    required_data = ["key_number_teaser"]
-    weight = 0.08
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         knt = game.get("key_number_teaser")
         if knt and knt.get("key_number_teaser"):
@@ -1312,16 +1205,6 @@ class KeyNumberTeaserSignal(Signal):
         return None
 
 
-class CorrelatedSGPGapSignal(Signal):
-    """SGP correlation underpricing: books fail to apply full multipliers."""
-    
-    name = "correlated_sgp_gap"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl"]
-    markets = ["sgp", "same_game_parlay"]
-    required_data = ["correlated_sgp_gap"]
-    weight = 0.07
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         csgp = game.get("correlated_sgp_gap")
         if csgp and csgp.get("correlated_sgp_gap"):
@@ -1333,16 +1216,6 @@ class CorrelatedSGPGapSignal(Signal):
         return None
 
 
-class OvernightOpenerSoftnessSignal(Signal):
-    """Overnight low-limit openers: books let sharps shape line for free."""
-    
-    name = "overnight_opener_softness"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl", "soccer"]
-    markets = ["h2h", "spreads", "totals", "player_props"]
-    required_data = ["overnight_opener_softness"]
-    weight = 0.06
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         oos = game.get("overnight_opener_softness")
         if oos and oos.get("overnight_opener_softness"):
@@ -1358,17 +1231,6 @@ class OvernightOpenerSoftnessSignal(Signal):
 # PROP DISTRIBUTION ARTIFACT SIGNALS
 # ============================================================
 
-class ZeroInflatedPropSignal(Signal):
-    """Zero-inflated/hurdle props: 0.5 thresholds (SB, BLK, INT, anytime G)."""
-    
-    name = "zero_inflated_prop"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl", "soccer"]
-    markets = ["player_stolen_bases", "player_blocks", "player_interceptions", 
-               "player_goal_scorer_anytime", "player_first_goal_scorer"]
-    required_data = ["zero_inflated"]
-    weight = 0.08
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         zi = game.get("zero_inflated")
         if zi and zi.get("zero_inflated"):
@@ -1380,16 +1242,6 @@ class ZeroInflatedPropSignal(Signal):
         return None
 
 
-class BimodalPropSignal(Signal):
-    """Bimodal players: boom/bust deep threats, foul-prone bigs."""
-    
-    name = "bimodal_prop"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl"]
-    markets = ["player_props", "player_points", "player_receiving_yards", "player_rushing_yards"]
-    required_data = ["bimodal"]
-    weight = 0.07
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         bm = game.get("bimodal")
         if bm and bm.get("bimodal"):
@@ -1401,16 +1253,6 @@ class BimodalPropSignal(Signal):
         return None
 
 
-class TruncationPropSignal(Signal):
-    """Garbage-time truncation: stars on heavy favorites capped by bench."""
-    
-    name = "truncation_prop"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl"]
-    markets = ["player_props", "player_points", "player_rebounds", "player_assists"]
-    required_data = ["truncation"]
-    weight = 0.08
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         tr = game.get("truncation")
         if tr and tr.get("truncation"):
@@ -1422,16 +1264,6 @@ class TruncationPropSignal(Signal):
         return None
 
 
-class MilestonePropSignal(Signal):
-    """Milestone feed-the-star: teammates force passes for career mark."""
-    
-    name = "milestone_prop"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "icehockey_nhl"]
-    markets = ["player_props", "player_points", "player_rebounds", "player_assists"]
-    required_data = ["milestone_tunnel_vision"]
-    weight = 0.06
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         mtv = game.get("milestone_tunnel_vision")
         if mtv and mtv.get("milestone_tunnel_vision"):
@@ -1447,16 +1279,6 @@ class MilestonePropSignal(Signal):
 # VENUE / ENVIRONMENTAL MICRO-FACTOR SIGNALS
 # ============================================================
 
-class ShadowLineGlareSignal(Signal):
-    """Stadium shadow line glare — disrupts depth perception."""
-    
-    name = "shadow_line_glare"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "baseball_mlb", "soccer"]
-    markets = ["h2h", "spreads", "totals", "player_props"]
-    required_data = ["shadow_line_glare"]
-    weight = 0.05
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         slg = game.get("shadow_line_glare")
         if slg and slg.get("shadow_line_glare"):
@@ -1468,15 +1290,6 @@ class ShadowLineGlareSignal(Signal):
         return None
 
 
-class TurfInfillHeatSignal(Signal):
-    """Turf infill heat — late-game cramping, faster ball skip."""
-    
-    name = "turf_infill_heat"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "soccer"]
-    markets = ["h2h", "spreads", "totals", "4q_spreads", "4q_totals"]
-    required_data = ["turf_infill_heat"]
-    weight = 0.06
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         tih = game.get("turf_infill_heat")
         if tih and tih.get("turf_infill_heat"):
@@ -1488,15 +1301,6 @@ class TurfInfillHeatSignal(Signal):
         return None
 
 
-class CurtainDropSignal(Signal):
-    """Curtain drop in football dome — kills 3PT depth perception."""
-    
-    name = "curtain_drop"
-    sports = ["basketball_nba", "basketball_ncaab"]
-    markets = ["h2h", "spreads", "totals", "player_3pm"]
-    required_data = ["curtain_drop"]
-    weight = 0.05
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         cd = game.get("curtain_drop")
         if cd and cd.get("curtain_drop"):
@@ -1508,15 +1312,6 @@ class CurtainDropSignal(Signal):
         return None
 
 
-class BatterEyeGlareSignal(Signal):
-    """Batter's eye glare — specific parks, 3-5 PM starts."""
-    
-    name = "batter_eye_glare"
-    sports = ["baseball_mlb"]
-    markets = ["h2h", "spreads", "totals", "player_hits", "player_home_runs"]
-    required_data = ["batter_eye_glare"]
-    weight = 0.06
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         beg = game.get("batter_eye_glare")
         if beg and beg.get("batter_eye_glare"):
@@ -1528,15 +1323,6 @@ class BatterEyeGlareSignal(Signal):
         return None
 
 
-class SodPatchSignal(Signal):
-    """Fresh sod patch — Q1 slips, conservative cutting."""
-    
-    name = "sod_patch"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "soccer"]
-    markets = ["h2h", "spreads", "totals", "1q_spreads", "1q_totals"]
-    required_data = ["sod_patch"]
-    weight = 0.05
-    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         sp = game.get("sod_patch")
         if sp and sp.get("sod_patch"):
@@ -1549,16 +1335,67 @@ class SodPatchSignal(Signal):
 
 
 
+
+class NHLGoalieSignal(Signal):
+    name = "nhl_goalie"
+    required_data = ["goalie_home_team", "goalie_away_team", "goalie_confirmed_home", "goalie_confirmed_away"]
+
+    @property
+    def sports(self) -> List[str]:
+        return ["icehockey_nhl"]
+
+    def compute(self, game: Dict[str, Any], ctx: Dict[str, Any]) -> SignalResult:
+        # NHL goalie signal: confirmed starter vs backup mismatch
+        g_home = game.get("goalie_home_team") or {}
+        g_away = game.get("goalie_away_team") or {}
+        gc_home = game.get("goalie_confirmed_home")
+        gc_away = game.get("goalie_confirmed_away")
+        
+        if not g_home or not g_away:
+            return SignalResult(value=0.0, reason="no goalie data")
+        
+        # SV% differential
+        sv_home = g_home.get("save_pct") or 0.910
+        sv_away = g_away.get("save_pct") or 0.910
+        sv_diff = sv_home - sv_away
+        
+        # Confirmed starter boost
+        conf_boost = 0.0
+        if gc_home is True:
+            conf_boost += 0.02
+        elif gc_home is False:
+            conf_boost -= 0.02
+        if gc_away is True:
+            conf_boost -= 0.02
+        elif gc_away is False:
+            conf_boost += 0.02
+        
+        # GA differential
+        ga_home = g_home.get("gaa") or 2.80
+        ga_away = g_away.get("gaa") or 2.80
+        ga_diff = ga_away - ga_home  # lower GAA better
+        
+        # Combine: SV% diff (~0.015 = 1.5%), GAA diff
+        value = sv_diff * 2.0 + ga_diff * 0.5 + conf_boost
+        
+        # Clamp
+        value = max(-0.10, min(0.10, value))
+        
+        return SignalResult(
+            value=value,
+            reason=f"SV% diff {sv_diff:.3f}, GA diff {ga_diff:.2f}, conf {conf_boost:.2f}"
+        )
+
+
 def register_builtin_signals():
     SIGNAL_REGISTRY.register(NFLWeatherSignal())
-    SIGNAL_REGISTRY.register(NBARefereeFTRSignal())
-    SIGNAL_REGISTRY.register(NHLGoalieSignal())
     
     # New micro-tag signals
     SIGNAL_REGISTRY.register(TravelAsymmetrySignal())
     SIGNAL_REGISTRY.register(TimezoneShiftSignal())
     SIGNAL_REGISTRY.register(RestAdvantageSignal())
     SIGNAL_REGISTRY.register(ScheduleDensitySignal())
+    SIGNAL_REGISTRY.register(NHLGoalieSignal())
     SIGNAL_REGISTRY.register(LetdownSignal())
     SIGNAL_REGISTRY.register(SandwichSignal())
     SIGNAL_REGISTRY.register(LookaheadSignal())
@@ -1596,32 +1433,12 @@ def register_builtin_signals():
 
 
     # News / Narrative signals
-    SIGNAL_REGISTRY.register(CoachFiringSignal())
-    SIGNAL_REGISTRY.register(PlayersOnlyMeetingSignal())
-    SIGNAL_REGISTRY.register(MilestoneTunnelVisionSignal())
-    SIGNAL_REGISTRY.register(PostSuspensionReturnSignal())
-    SIGNAL_REGISTRY.register(EliminatedTodayDeflationSignal())
 
     # Market Microstructure signals
-    SIGNAL_REGISTRY.register(ReverseLineMovementSignal())
-    SIGNAL_REGISTRY.register(JuiceOnlyShadingSignal())
-    SIGNAL_REGISTRY.register(SteamMoveSignal())
-    SIGNAL_REGISTRY.register(KeyNumberTeaserSignal())
-    SIGNAL_REGISTRY.register(CorrelatedSGPGapSignal())
-    SIGNAL_REGISTRY.register(OvernightOpenerSoftnessSignal())
 
     # Prop Distribution Artifact signals
-    SIGNAL_REGISTRY.register(ZeroInflatedPropSignal())
-    SIGNAL_REGISTRY.register(BimodalPropSignal())
-    SIGNAL_REGISTRY.register(TruncationPropSignal())
-    SIGNAL_REGISTRY.register(MilestonePropSignal())
 
     # Venue / Environmental Micro-Factor signals
-    SIGNAL_REGISTRY.register(ShadowLineGlareSignal())
-    SIGNAL_REGISTRY.register(TurfInfillHeatSignal())
-    SIGNAL_REGISTRY.register(CurtainDropSignal())
-    SIGNAL_REGISTRY.register(BatterEyeGlareSignal())
-    SIGNAL_REGISTRY.register(SodPatchSignal())
 # Auto-register on import
 register_builtin_signals()
 
