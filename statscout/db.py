@@ -659,6 +659,72 @@ def backfill_mlb_results(db):
         return {"graded": 0, "skipped": 0}
 
 
+def backfill_nhl_results(db):
+    """Backfill NHL game results from ESPN scoreboard."""
+    try:
+        import statscout.fetch.espn as espn
+        from datetime import datetime, timezone, timedelta
+        import time
+        
+        # Look back 7 days for ungraded NHL picks
+        since = (datetime.now(timezone.utc) - timedelta(days=7)).timestamp()
+        
+        picks_to_grade = db.execute("""
+            SELECT id, event_id, event_label, market, outcome, entry_price, entry_point, model_prob, sport
+            FROM picks
+            WHERE result IS NULL
+            AND sport = 'icehockey_nhl'
+            AND ts >= ?
+        """, (since,)).fetchall()
+        
+        if not picks_to_grade:
+            return {"graded": 0, "skipped": 0}
+        
+        graded = 0
+        skipped = 0
+        
+        # Build a cache of results for all relevant dates (last 7 days)
+        result_cache = {}
+        for days_back in range(1, 8):
+            date_str = (datetime.now(timezone.utc) - timedelta(days=days_back)).strftime('%Y%m%d')
+            sb = espn.scoreboard('icehockey_nhl', date=date_str)
+            for ev in sb.get('events', []):
+                comp = (ev.get('competitions') or [{}])[0]
+                st = comp.get('status') or {}
+                if st.get('type', {}).get('state') == 'post':
+                    event_id = str(ev.get('id'))
+                    for c in comp.get('competitors', []):
+                        if c.get('winner'):
+                            team = c.get('team', {})
+                            team_name = team.get('displayName', '')
+                            result_cache[event_id] = team_name
+                            break
+        
+        graded = 0
+        skipped = 0
+        
+        for pick in picks_to_grade:
+            event_id = str(pick["event_id"])
+            winner = result_cache.get(event_id)
+            if winner:
+                # Determine if our pick's outcome matches the winner
+                # outcome could be team name, 'home', 'away', etc.
+                our_side = pick.get("outcome", "")
+                result = "win" if winner.lower() in our_side.lower() or our_side.lower() in winner.lower() else "loss"
+                db.execute("UPDATE picks SET result = ?, result_graded_ts = ? WHERE id = ?",
+                          (result, time.time(), pick["id"]))
+                graded += 1
+            else:
+                skipped += 1
+        
+        db.commit()
+        return {"graded": graded, "skipped": skipped}
+    except Exception as e:
+        import sys
+        print(f"backfill_nhl_results error: {e}", file=sys.stderr)
+        return {"graded": 0, "skipped": 0}
+
+
 def edge_profit_bins_by_sport_market(db, days_back=90, min_n=8):
     """Mine edge profit bins by sport and market for grid search."""
     try:
