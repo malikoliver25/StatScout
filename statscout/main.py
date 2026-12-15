@@ -3967,6 +3967,131 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if "summary" not in p or not p.get("summary"):
             p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
 
+    # LLM summaries for props with full depth (mirrors picks logic at ~3550)
+    if cfg.get("llm_summarize", False):
+        from statscout import llm as _llm
+        for p in dfs:
+            ck = f"llm:{p['event_id']}:{p['side']}"
+            row = db.execute("SELECT headline FROM seen_news WHERE h=?", (ck,)).fetchone()
+            if row:
+                p["summary"] = row["headline"]
+                continue
+            pctx = p.get("ctx") or ctx
+            facts = []
+            ev_teams = [t for t in (p.get("event_label") or "").split(" vs ") if t]
+            st = p.get("prop_player") or p.get("side_team") or ""
+            opp = p.get("opponent") or ""
+            # Injury flags relevant to this player/team
+            facts += [f for f in pctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f) or (ev_teams and any(t in f for t in ev_teams))][:4]
+            # Event news
+            facts += [n.get("title", "") for n in (pctx.get("event_news") or [])[:3]]
+            facts += [n.get("headline") or n.get("title", "") for n in (pctx.get("news_items") or []) if any(t in (n.get("headline") or n.get("title") or "") for t in ev_teams)][:3]
+            # Context factors (rest, density, form, streak, travel)
+            for _k, _f in (("rest_days", lambda v: f"{st} on {v}d rest" if v is not None else None),
+                           ("density", lambda v: f"{v}-games-in-4-days schedule density" if v else None),
+                           ("form", lambda v: f"{st} L10 form {v:.0%}" if v is not None else None),
+                           ("streak", lambda v: f"{st} on a {'W' if v > 0 else 'L'}{abs(v)} streak" if v else None),
+                           ("travel_miles", lambda v: f"{v:.0f}mi travel since last game" if v else None)):
+                _v = pctx.get(_k)
+                if _v is not None:
+                    _s = _f(_v)
+                    if _s:
+                        facts.append(_s)
+            # Weather
+            _wx = pctx.get("weather") or {}
+            if _wx.get("wind_mph"):
+                facts.append(f"wind {_wx['wind_mph']}mph at venue")
+            if pctx.get("altitude_ft"):
+                facts.append(f"venue altitude {pctx['altitude_ft']:.0f}ft")
+            # Public betting
+            _pp = (pctx.get("public_betting_pct") or {}).get(p.get("event_id")) or {}
+            if _pp:
+                _pmkt = (p.get("market_key") or p.get("market") or "h2h")
+                _prow = _pp.get({"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_pmkt, _pmkt)) if isinstance(_pp, dict) else None
+                if _prow is None and isinstance(_pp, dict) and any(k in _pp for k in ("home", "away")):
+                    _prow = _pp
+                _prow = _prow or {}
+                if _pmkt in ("totals", "team_totals") or (st or "").lower() in ("over", "under"):
+                    _side_pct = _prow.get("home") if (st or "").lower() in ("over", "o") else _prow.get("away")
+                else:
+                    _side_pct = _prow.get("away") if st == (p.get("_teams") or "").split(" vs ")[-1] else _prow.get("home")
+                if _side_pct is not None:
+                    facts.append(f"public betting {_side_pct:.0%} on {st} side")
+            # Line movement
+            if p.get("_open_price") and p.get("best_price") or p.get("price"):
+                _o, _e = p.get("_open_price"), p.get("best_price") or p.get("price")
+                if _o is not None and _e is not None and _o != _e:
+                    facts.append(f"line moved {_o:+.0f} -> {_e:+.0f} since open")
+            if p.get("alt_lines"):
+                _al = "; ".join(f"{a['point']} @ {a['price']:+.0f} ({a['book']})" for a in p["alt_lines"][:3])
+                facts.append(f"alt lines: {_al}")
+            if p.get("_close_price"):
+                facts.append(f"sharp (Pinnacle) close at {p['_close_price']:+.0f}")
+            # Team history / defensive rating
+            _th = p.get("team_history") or {}
+            _opp_dr = (_th.get(opp) or {}).get("def_rating")
+            if _opp_dr is not None:
+                facts.append(f"{opp} defensive rating {_opp_dr:.2f} ({(_th.get(opp) or {}).get('def_rating_src', '')})")
+            # CFBD line moves
+            _cfbd = (pctx.get("cfbd_line_moves") or {})
+            if _cfbd:
+                facts.append(f"CFBD open->close moves available for {len(_cfbd)} games")
+            # Player stats context
+            _ps = p.get("player_stats") or {}
+            _pl = _ps.get((p.get("prop_player") or "").lower())
+            if _pl:
+                _min = _pl.get("MIN")
+                if _min is not None:
+                    facts.append(f"{st} avg {_min:.1f} min/game")
+            fb = p.get("summary") or ""
+            txt = _llm.summarize_facts(p.get("event_label", ""), facts, fb)
+            db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
+            dbmod.commit(db)
+            p["summary"] = txt
+
+    # Fallback summary for props when LLM is disabled or fails (mirrors picks logic at ~3615)
+    for p in dfs:
+        if "summary" not in p or not p.get("summary"):
+            p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}))
+
+    # LLM summaries for parlays/SGPs with full depth (mirrors picks logic at ~3550)
+    if cfg.get("llm_summarize", False):
+        from statscout import llm as _llm
+        for p in parlays:
+            ck = f"llm:parlay:{p.get('label', p.get('event_id', ''))}"
+            row = db.execute("SELECT headline FROM seen_news WHERE h=?", (ck,)).fetchone()
+            if row:
+                p["summary"] = row["headline"]
+                continue
+            pctx = p.get("ctx") or ctx
+            facts = []
+            # Collect facts from all legs
+            leg_facts = []
+            for leg in p.get("legs", []):
+                ev_teams = [t for t in (leg.get("event_label") or "").split(" vs ") if t]
+                st = leg.get("prop_player") or leg.get("side_team") or leg.get("side") or ""
+                opp = leg.get("opponent") or ""
+                facts += [f for f in pctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f) or (ev_teams and any(t in f for t in ev_teams))][:4]
+                leg_facts.append(f"{st} {leg.get('market','')} {leg.get('point','') or ''} @ {leg.get('best_price', leg.get('price')):+.0f}")
+            facts.extend(leg_facts[:10])  # Limit total facts
+            # Add parlay-level facts
+            facts.append(f"Parlay: {len(p.get('legs', []))} legs | Win prob {p.get('model_prob', 0):.1%} | EV {p.get('ev', 0)*100:+.1f}% | Payout {p.get('payout_decimal', 0):.2f}x")
+            if p.get("same_game"):
+                facts.append("Same-Game Parlay (correlated legs, haircut applied)")
+            fb = p.get("summary") or ""
+            txt = _llm.summarize_facts(p.get("label", "Parlay"), facts, fb)
+            db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
+            dbmod.commit(db)
+            p["summary"] = txt
+
+    # Fallback summary for parlays/SGPs when LLM is disabled or fails
+    for p in parlays:
+        if "summary" not in p or not p.get("summary"):
+            leg_strs = []
+            for leg in p.get("legs", []):
+                leg_strs.append(f"{leg.get('side','')} {leg.get('market','')} {leg.get('point','') or ''} @ {leg.get('best_price', leg.get('price')):+.0f}")
+            p["summary"] = f"{len(p.get('legs', []))}-leg parlay: {' + '.join(leg_strs)} | Win {p.get('model_prob', 0):.1%} | EV {p.get('ev', 0)*100:+.1f}% | Payout {p.get('payout_decimal', 0):.2f}x"
+
     # Alternate prop lines for the top DFS props: the /events/{id}/odds endpoint with the prop's
     # own market key returns alternate points (Over 24.5 vs 25.5 vs 26.5...) — key-number shopping
     # for CLV. 3cr per event; capped by prop_alt_lines_cap and the day-remainder guard like alt lines.
