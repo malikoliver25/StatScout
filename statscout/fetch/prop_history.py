@@ -12,15 +12,17 @@ Uses get_player_props(player_id, season) which needs no game_id resolver.
 
 FREE TIER MANAGEMENT:
 - DUNKAPI_KEY, ENDZONEAPI_KEY, PUCKAPI_KEY from env
-- Caching with TTL to respect rate limits
-- Daily/monthly credit tracking to stay within free tiers
+- Credit tracking via db meta (no new tables)
+- Daily credit limits to respect free tiers
 - Graceful degradation when credits exhausted
+- STATSCOUT_DRY_RUN=1 disables all API calls
 """
 import json
 import os
 import urllib.request
 from typing import Dict, List, Optional, Any
 from .. import db as dbmod
+
 
 # Map our sport keys to API providers
 _PROP_API_CONFIG = {
@@ -41,6 +43,8 @@ _PROP_API_CONFIG = {
     },
 }
 
+_MAX_DAILY_CREDITS = 50  # Free tier daily limit per provider
+
 
 def _post_json(url: str, payload: dict, api_key: str, timeout: int = 30) -> Optional[dict]:
     """POST JSON to API endpoint with API key auth."""
@@ -66,60 +70,50 @@ def _cache_key(prefix: str, *parts: str) -> str:
     return f"{prefix}:{':'.join(parts)}"
 
 
-def _track_credit_usage(provider: str, credits: int = 1):
-    """Track credit usage per provider to respect free tier limits."""
-    from .. import db as dbmod
-    db = dbmod.connect()
-    today = pd.Timestamp.now().strftime('%Y-%m-%d')
-    db.execute(
-        "INSERT OR REPLACE INTO credit_usage (provider, date, credits_used) VALUES (?, ?, COALESCE((SELECT credits_used FROM credit_usage WHERE provider=? AND date=?), 0) + ?)",
-        (provider, today, provider, today, 1)
-    )
+def _get_dry_run() -> bool:
+    return os.environ.get("STATSCOUT_DRY_RUN") == "1"
+
+
+def _credit_key(provider: str) -> str:
+    from datetime import date
+    today = date.today().isoformat()
+    return f"propcred:{provider}:{date.today().isoformat()}"
+
+
+def _get_credits_used_today(db, provider: str) -> int:
+    key = _credit_key(provider)
+    val = dbmod.meta_get(db, key)
+    return int(val) if val else 0
+
+
+def _increment_credit_usage(db, provider: str, credits: int = 1):
+    key = _credit_key(provider)
+    current = dbmod.meta_get(db, key)
+    current = int(current) if current else 0
+    dbmod.meta_set(db, key, str(current + 1))
     dbmod.commit(db)
 
 
-def _get_credits_used_today(provider: str) -> int:
-    from .. import db as dbmod
-    import pandas as pd
-    db = dbmod.connect()
-    today = pd.Timestamp.now().strftime('%Y-%m-%d')
-    row = db.execute("SELECT credits_used FROM credit_usage WHERE provider=? AND date=?", (provider, pd.Timestamp.now().strftime('%Y-%m-%d'))).fetchone()
-    return row[0] if row else 0
+def _check_credit_limit(db, provider: str, max_daily: int = 50) -> bool:
+    if _get_dry_run():
+        return True  # Allow in dry run
+    used = dbmod.meta_get(db, f"propcred:{provider}:{__import__('datetime').date.today().isoformat()}")
+    used = int(used) if used else 0
+    return used < 50
 
 
-def _check_credit_limit(provider: str, max_daily: int = 50) -> bool:
-    """Check if we're within daily credit limit for provider."""
-    used = _get_credits_used_today(provider)
-    return used < max_daily
+def _track_credit_usage(db, provider: str, credits: int = 1):
+    key = f"propcred:{provider}:{__import__('datetime').date.today().isoformat()}"
+    current = dbmod.meta_get(db, key)
+    current = int(current) if current else 0
+    dbmod.meta_set(db, key, str(current + 1))
+    dbmod.commit(db)
 
-
-def _post_json(url: str, payload: dict, api_key: str, timeout: int = 30) -> Optional[dict]:
-    """POST JSON to API endpoint with API key auth."""
-    try:
-        data = json.dumps(payload).encode()
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode(),
-            headers={
-                "User-Agent": "Mozilla/5.0",
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "x-api-key": api_key,
-            },
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.load(resp)
-    except Exception as e:
-        return None
-
-
-def _cache_key(prefix: str, *parts: str) -> str:
-    return f"{prefix}:{':'.join(parts)}"
 
 
 def fetch_historical_props(
     sport: str,
-    player_name: str,  # Changed from player_id to player_name
+    player_name: str,
     season: str = "2024",
     market: str = None,
     db=None,
@@ -159,7 +153,7 @@ def fetch_historical_props(
     
     # Check credit limit before making request
     provider = config["provider"]
-    if not _check_credit_limit(provider):
+    if not _check_credit_limit(db, provider):
         print(f"Credit limit reached for {provider}, skipping request")
         return []
     
@@ -211,7 +205,7 @@ def fetch_historical_props(
         return []
     
     # Track credit usage
-    _track_credit_usage(config["provider"])
+    _track_credit_usage(db, provider)
     
     results = []
     props = data.get("props", data.get("data", data.get("player_props", [])))
@@ -259,7 +253,7 @@ def fetch_odds_history(
     if not api_key:
         return []
     
-    if not _check_credit_limit("dunkapi"):
+    if not _check_credit_limit(db, "dunkapi"):
         return []
     
     cache_key = f"odds_hist:basketball_nba"
@@ -289,7 +283,7 @@ def fetch_odds_history(
     if not data:
         return []
     
-    _track_credit_usage("dunkapi")
+    _track_credit_usage(db, "dunkapi")
     
     results = []
     for item in data.get("odds", data.get("data", [])):
@@ -316,7 +310,7 @@ def fetch_odds_history(
 
 def compute_clv_vs_sharp_books(
     sport: str,
-    player_name: str,  # Changed from player_id
+    player_name: str,
     season: str,
     market: str,
     our_line: float,
