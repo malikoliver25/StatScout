@@ -149,6 +149,159 @@ min_pick_price_by_market:
   h2h: 200
   spreads: 250
   totals: 250
+
+# Market-specific price limits for props (overrides global max_prop_price/min_prop_price)
+# Based on industry research and graded prop analysis:
+# NBA: Rebs/Assists/PRA typically -102 to +128, Points -105 to -102
+# NFL: Passing/Rushing/Receiving yards typically -115 to -105; TD props +100 to +300
+# NHL: Shots on goal typically -115 to -105; Goals/Assists +100 to +200
+# MLB: Strikeouts -120 to -110; Hits/Total bases -115 to -105; HR +300 to +500
+max_prop_price_by_market:
+  # NBA
+  basketball_nba:player_points: 150
+  basketball_nba:player_rebounds: 150
+  basketball_nba:player_assists: 150
+  basketball_nba:player_points_rebounds: 150
+  basketball_nba:player_points_rebounds_assists: 150
+  basketball_nba:player_steals: 200
+  basketball_nba:player_blocks: 200
+  basketball_nba:player_threes: 200
+  basketball_nba:player_turnovers: 200
+  # NFL
+  americanfootball_nfl:player_pass_yds: 150
+  americanfootball_nfl:player_pass_tds: 200
+  americanfootball_nfl:player_rush_yds: 150
+  americanfootball_nfl:player_rush_tds: 200
+  americanfootball_nfl:player_receptions: 150
+  americanfootball_nfl:player_receiving_yds: 150
+  americanfootball_nfl:player_anytime_td: 300
+  americanfootball_nfl:player_first_td: 500
+  americanfootball_nfl:player_last_td: 500
+  americanfootball_nfl:player_reception_yds: 150
+  americanfootball_nfl:player_reception_tds: 300
+  americanfootball_nfl:player_first_td: 500
+  americanfootball_nfl:player_last_td: 500
+  # NHL
+  icehockey_nhl:player_shots_on_goal: 150
+  icehockey_nhl:player_goals: 200
+  icehockey_nhl:player_assists: 150
+  icehockey_nhl:player_points: 150
+  icehockey_nhl:player_total_saves: 150
+  icehockey_nhl:player_blocked_shots: 200
+  icehockey_nhl:player_goal_scorer_first: 400
+  icehockey_nhl:player_goal_scorer_last: 400
+  # MLB
+  baseball_mlb:batter_hits: 150
+  baseball_mlb:batter_total_bases: 150
+  baseball_mlb:batter_home_runs: 300
+  baseball_mlb:batter_hits_runs_rbis: 150
+  baseball_mlb:pitcher_strikeouts: 150
+  baseball_mlb:batter_runs: 200
+  baseball_mlb:batter_rbis: 200
+  baseball_mlb:pitcher_outs_recorded: 150
+  # WNBA
+  basketball_wnba:player_points: 150
+  basketball_wnba:player_rebounds: 150
+  basketball_wnba:player_assists: 150
+  basketball_wnba:player_points_rebounds: 150
+  basketball_wnba:player_points_rebounds_assists: 150
+  basketball_wnba:player_steals: 200
+  basketball_wnba:player_blocks: 200
+  # NCAAB
+  basketball_ncaab:player_points: 150
+  basketball_ncaab:player_rebounds: 150
+  basketball_ncaab:player_assists: 150
+  basketball_ncaab:player_points_rebounds: 150
+  basketball_ncaab:player_points_rebounds_assists: 150
+  basketball_ncaab:player_steals: 200
+  basketball_ncaab:player_blocks: 200
+  # NCAAF
+  americanfootball_ncaaf:player_pass_yds: 150
+  americanfootball_ncaaf:player_pass_tds: 200
+  americanfootball_ncaaf:player_rush_yds: 150
+  americanfootball_ncaaf:player_rush_tds: 200
+  americanfootball_ncaaf:player_receptions: 150
+  americanfootball_ncaaf:player_receiving_yds: 150
+  americanfootball_ncaaf:player_anytime_td: 300
+  americanfootball_ncaaf:player_first_td: 500
+  americanfootball_ncaaf:player_last_td: 500
+  americanfootball_ncaaf:player_reception_yds: 150
+  americanfootball_ncaaf:player_reception_tds: 300
+
+min_prop_price_by_market:
+  # NBA - juice floor at -140 for standard markets, +100 for exotic
+  basketball_nba:player_points: -140
+  basketball_nba:player_rebounds: -140
+  basketball_nba:player_assists: -140
+  basketball_nba:player_points_rebounds: -140
+  basketball_nba:player_points_rebounds_assists: -140
+  basketball_nba:player_steals: 100
+  basketball_nba:player_blocks: 100
+  basketball_nba:player_threes: 100
+  basketball_nba:player_turnovers: 100
+  # NFL
+  americanfootball_nfl:player_pass_yds: -140
+  americanfootball_nfl:player_pass_tds: 100
+  americanfootball_nfl:player_rush_yds: -140
+  americanfootball_nfl:player_rush_tds: 100
+  americanfootball_nfl:player_receptions: -140
+  americanfootball_nfl:player_receiving_yds: -140
+  americanfootball_nfl:player_anytime_td: 100
+  americanfootball_nfl:player_first_td: 200
+  americanfootball_nfl:player_last_td: 200
+  americanfootball_nfl:player_reception_yds: -140
+  americanfootball_nfl:player_reception_tds: 100
+  americanfootball_nfl:player_first_td: 200
+  americanfootball_nfl:player_last_td: 200
+  # NHL
+  icehockey_nhl:player_shots_on_goal: -140
+  icehockey_nhl:player_goals: 100
+  icehockey_nhl:player_assists: -140
+  icehockey_nhl:player_points: -140
+  icehockey_nhl:player_total_saves: -140
+  icehockey_nhl:player_blocked_shots: 100
+  icehockey_nhl:player_goal_scorer_first: 200
+  icehockey_nhl:player_goal_scorer_last: 200
+  # MLB
+  baseball_mlb:batter_hits: -140
+  baseball_mlb:batter_total_bases: -140
+  baseball_mlb:batter_home_runs: 100
+  baseball_mlb:batter_hits_runs_rbis: -140
+  baseball_mlb:pitcher_strikeouts: -140
+  baseball_mlb:batter_runs: 100
+  baseball_mlb:batter_rbis: 100
+  baseball_mlb:pitcher_outs_recorded: -140
+  # WNBA
+  basketball_wnba:player_points: -140
+  basketball_wnba:player_rebounds: -140
+  basketball_wnba:player_assists: -140
+  basketball_wnba:player_points_rebounds: -140
+  basketball_wnba:player_points_rebounds_assists: -140
+  basketball_wnba:player_steals: 100
+  basketball_wnba:player_blocks: 100
+  # NCAAB
+  basketball_ncaab:player_points: -140
+  basketball_ncaab:player_rebounds: -140
+  basketball_ncaab:player_assists: -140
+  basketball_ncaab:player_points_rebounds: -140
+  basketball_ncaab:player_points_rebounds_assists: -140
+  basketball_ncaab:player_steals: 100
+  basketball_ncaab:player_blocks: 100
+  # NCAAF
+  americanfootball_ncaaf:player_pass_yds: -140
+  americanfootball_ncaaf:player_pass_tds: 100
+  americanfootball_ncaaf:player_rush_yds: -140
+  americanfootball_ncaaf:player_rush_tds: 100
+  americanfootball_ncaaf:player_receptions: -140
+  americanfootball_ncaaf:player_receiving_yds: -140
+  americanfootball_ncaaf:player_anytime_td: 100
+  americanfootball_ncaaf:player_first_td: 200
+  americanfootball_ncaaf:player_last_td: 200
+  americanfootball_ncaaf:player_reception_yds: -140
+  americanfootball_ncaaf:player_reception_tds: 100
+  americanfootball_ncaaf:player_first_td: 200
+  americanfootball_ncaaf:player_last_td: 200
+
 min_parlay_prob: 0.42  # 2026-12-03: 0.60 made 3-leg parlays nearly unshippable (needs ~0.84/leg = the 0W-9L tail); 0.42 ≈ 3 legs at ~0.75 each
 max_parlay_edge: 0.08  # combined edge ceiling (leg edges up to 0.20+ built the 0W-29L ledger)
 min_parlay_leg_prob: 0.58  # each leg's own model_prob floor inside build_parlays

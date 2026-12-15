@@ -4187,6 +4187,45 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Merge SGPs into parlays so they flow through the same digest (parlay_digest handles same_game flag)
     if sgps:
         parlays = list(parlays) + sgps
+    
+    # LLM summaries for parlays/SGPs with full depth (mirrors picks logic at ~3550)
+    if cfg.get("llm_summarize", False) and parlays:
+        from statscout import llm as _llm
+        for p in parlays:
+            ck = f"llm:parlay:{p.get('label', p.get('event_id', ''))}"
+            row = db.execute("SELECT headline FROM seen_news WHERE h=?", (ck,)).fetchone()
+            if row:
+                p["summary"] = row["headline"]
+                continue
+            pctx = p.get("ctx") or ctx
+            facts = []
+            # Collect facts from all legs
+            leg_facts = []
+            for leg in p.get("legs", []):
+                ev_teams = [t for t in (leg.get("event_label") or "").split(" vs ") if t]
+                st = leg.get("prop_player") or leg.get("side_team") or leg.get("side") or ""
+                opp = leg.get("opponent") or ""
+                facts += [f for f in pctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f) or (ev_teams and any(t in f for t in ev_teams))][:4]
+                leg_facts.append(f"{st} {leg.get('market','')} {leg.get('point','') or ''} @ {leg.get('best_price', leg.get('price')):+.0f}")
+            facts.extend(leg_facts[:10])  # Limit total facts
+            # Add parlay-level facts
+            facts.append(f"Parlay: {len(p.get('legs', []))} legs | Win prob {p.get('model_prob', 0):.1%} | EV {p.get('ev', 0)*100:+.1f}% | Payout {p.get('payout_decimal', 0):.2f}x")
+            if p.get("same_game"):
+                facts.append("Same-Game Parlay (correlated legs, haircut applied)")
+            fb = p.get("summary") or ""
+            txt = _llm.summarize_facts(p.get("label", "Parlay"), facts, fb)
+            db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
+            dbmod.commit(db)
+            p["summary"] = txt
+
+    # Fallback summary for parlays/SGPs when LLM is disabled or fails
+    for p in parlays:
+        if "summary" not in p or not p.get("summary"):
+            leg_strs = []
+            for leg in p.get("legs", []):
+                leg_strs.append(f"{leg.get('side','')} {leg.get('market','')} {leg.get('point','') or ''} @ {leg.get('best_price', leg.get('price')):+.0f}")
+            p["summary"] = f"{len(p.get('legs', []))}-leg parlay: {' + '.join(leg_strs)} | Win {p.get('model_prob', 0):.1%} | EV {p.get('ev', 0)*100:+.1f}% | Payout {p.get('payout_decimal', 0):.2f}x"
+
     # Wong teaser: when >=4 same-football-sport spread picks exist and every leg's 6pt tease crosses 3 and 7 (wong_tease_ok), build one
     _teaser = None
     try:
