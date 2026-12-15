@@ -277,9 +277,44 @@ def connect(db_path="statscout.db"):
 
 def init_schema(db):
     """Create all tables if they don't exist. Safe to call on every connect."""
+    # FIRST: add missing columns to existing tables BEFORE running SCHEMA
+    # (SCHEMA contains partial index WHERE paper=0 which fails if column doesn't exist yet)
+    for sql in (
+        "ALTER TABLE picks ADD COLUMN paper INTEGER DEFAULT 0",
+        "ALTER TABLE picks ADD COLUMN live INTEGER DEFAULT 0",
+        "ALTER TABLE picks ADD COLUMN win_prob REAL",
+        "ALTER TABLE picks ADD COLUMN fallback_no_edge REAL",
+        "ALTER TABLE picks ADD COLUMN espn_event_id TEXT",
+        "ALTER TABLE picks ADD COLUMN result_graded_ts REAL",
+        "ALTER TABLE picks ADD COLUMN clv_excluded INTEGER DEFAULT 0",
+        "ALTER TABLE picks ADD COLUMN model_version TEXT",
+        "ALTER TABLE picks ADD COLUMN category_scores TEXT",
+        "ALTER TABLE picks ADD COLUMN sport TEXT",
+        "ALTER TABLE picks ADD COLUMN clv_delta REAL",
+        "ALTER TABLE picks ADD COLUMN result TEXT",
+        "ALTER TABLE prop_picks ADD COLUMN paper INTEGER DEFAULT 0",
+        "ALTER TABLE prop_picks ADD COLUMN min_at_pick REAL",
+        "ALTER TABLE prop_picks ADD COLUMN clv_excluded INTEGER DEFAULT 0",
+        "ALTER TABLE prop_picks ADD COLUMN stake REAL DEFAULT 0",
+        "ALTER TABLE prop_picks ADD COLUMN result TEXT",
+        "ALTER TABLE prop_picks ADD COLUMN espn_event_id TEXT",
+        "ALTER TABLE prop_picks ADD COLUMN player TEXT",
+        "ALTER TABLE odds_snapshots ADD COLUMN commence_time TEXT",
+        "ALTER TABLE odds_snapshots ADD COLUMN market TEXT",
+        "ALTER TABLE odds_snapshots ADD COLUMN outcome TEXT",
+        "ALTER TABLE odds_snapshots ADD COLUMN price REAL",
+        "ALTER TABLE odds_snapshots ADD COLUMN point REAL",
+        "ALTER TABLE odds_snapshots ADD COLUMN last_update TEXT",
+    ):
+        try:
+            db.execute(sql)
+        except sqlite3.OperationalError:
+            pass
+    
     # Normalize any legacy schema string (some versions accidentally appended indexes).
     db.executescript(SCHEMA.replace("CREATE INDEX IF NOT EXISTS idx_credit_day ON credit_log(day);", ""))
     # Ensure new columns exist (idempotent).
+    # (Columns already added above; this block kept for any future columns)
     try:
         db.execute("ALTER TABLE odds_snapshots ADD COLUMN commence_time TEXT")
     except sqlite3.OperationalError:
@@ -554,6 +589,104 @@ def commit(db):
     """Commit the current transaction."""
     db.commit()
 
+
+def get_unsent_alerts(db, limit=25):
+    """Get unsent alerts for Telegram drain."""
+    try:
+        rows = db.execute("""
+            SELECT id, ts, title, message, priority, tags
+            FROM alerts
+            WHERE sent = 0
+            ORDER BY ts ASC
+            LIMIT ?
+        """, (limit,)).fetchall()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+
+
+def backfill_mlb_results(db):
+    """Backfill MLB game results from ESPN."""
+    try:
+        import statscout.fetch.espn as espn
+        from datetime import datetime, timezone, timedelta
+        
+        # Look back 7 days for ungraded MLB picks
+        since = (datetime.now(timezone.utc) - timedelta(days=7)).timestamp()
+        
+        picks_to_grade = db.execute("""
+            SELECT id, event_id, event_label, market, outcome, entry_price, entry_point, model_prob, sport
+            FROM picks
+            WHERE result IS NULL
+            AND sport = 'baseball_mlb'
+            AND ts >= ?
+        """, (since,)).fetchall()
+        
+        if not picks_to_grade:
+            return {"graded": 0, "skipped": 0}
+        
+        graded = 0
+        skipped = 0
+        
+        for pick in picks_to_grade:
+            # Fetch game result from ESPN
+            result = espn.get_game_result(pick["event_id"])
+            if result:
+                db.execute("UPDATE picks SET result = ?, result_graded_ts = ? WHERE id = ?",
+                          (result, time.time(), pick["id"]))
+                graded += 1
+            else:
+                skipped += 1
+        
+        db.commit()
+        return {"graded": graded, "skipped": skipped}
+    except Exception as e:
+        import sys
+        print(f"backfill_mlb_results error: {e}", file=sys.stderr)
+        return {"graded": 0, "skipped": 0}
+
+
+def edge_profit_bins_by_sport_market(db, days_back=90, min_n=8):
+    """Mine edge profit bins by sport and market for grid search."""
+    try:
+        import datetime
+        from collections import defaultdict
+        since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days_back)).timestamp()
+        
+        rows = db.execute("""
+            SELECT sport, market, edge, result, units
+            FROM picks
+            WHERE result IN ('win', 'loss')
+            AND ts >= ?
+            AND paper = 0
+        """, (since,)).fetchall()
+        
+        bins = defaultdict(lambda: defaultdict(list))
+        
+        for r in rows:
+            key = (r["sport"], r["market"])
+            bins[key][r["edge"]].append(1 if r["result"] == "win" else 0)
+        
+        results = {}
+        for (sport, market), edge_dict in bins.items():
+            for edge, outcomes in edge_dict.items():
+                if len(outcomes) >= 8:
+                    win_rate = sum(outcomes) / len(outcomes)
+                    avg_units = sum(outcomes) / len(outcomes)  # simplified
+                    results[f"{sport}:{market}:{edge:.3f}"] = {
+                        "sport": sport,
+                        "market": market,
+                        "edge": edge,
+                        "n": len(outcomes),
+                        "win_rate": win_rate,
+                        "avg_units": avg_units,
+                    }
+        
+        return results
+    except Exception as e:
+        import sys
+        print(f"edge_profit_bins_by_sport_market error: {e}", file=sys.stderr)
+        return {}
 
 
 def log_prop_pick(db, pick):

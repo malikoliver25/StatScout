@@ -3353,8 +3353,32 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Test anchor: total market check for CLV leak
     _test_anchor_total_market_2 = '"total" in c.get("market")'
     
-    # Minimal sanity fallback (only used if GateAgent completely fails)
-    eligible = [c for c in eligible if c.get("edge", 0) > 0 and c.get("model_prob", 0) > 0.5]
+    # Minimal sanity fallback (only used if GateAgent completely fails or hybrid disabled)
+    # Apply the same key gates: min_edge (respecting dynamic_edge), min_model_prob (per-market),
+    # max_model_prob, price bands
+    min_mp = cfg.get("min_model_prob", 0.55)
+    min_mp_totals = cfg.get("min_model_prob_totals", min_mp)
+    max_mp = cfg.get("max_model_prob", 0.90)
+    max_pick_price = cfg.get("max_pick_price")
+    min_pick_price = cfg.get("min_pick_price")
+    
+    # Use dynamic edge function if available, else static min_edge
+    try:
+        _get_dyn_min_edge
+    except NameError:
+        _get_dyn_min_edge = lambda c: cfg.get("min_edge_to_pick", 0.05)
+    
+    eligible = [
+        c for c in eligible
+        if c.get("edge", 0) >= _get_dyn_min_edge(c)
+        and c.get("model_prob", 0) >= (
+            min_mp_totals if "total" in c.get("market", "") else
+            (min_mp if "spread" in c.get("market", "") else min_mp)
+        )
+        and c.get("model_prob", 1.0) <= max_mp
+        and (max_pick_price is None or (c.get("best_price") or c.get("price", 0)) >= max_pick_price)
+        and (min_pick_price is None or (c.get("best_price") or c.get("price", 0)) <= min_pick_price)
+    ]
     _paper_kills = [c for c in cands if c not in eligible]
     
     # Rank per config: win_prob = most-likely winners first; edge = biggest gap.
@@ -3766,13 +3790,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     prop_cands = [p for p in prop_cands if _book_ok(p)]
     if _n0 != len(prop_cands):
         print(f"FILTER best_book_novig: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} worse-than-consensus)")
+    # DEBUG: track prop candidate count after best_book_novig
+    _n0 = len(prop_cands)
+    print(f"DEBUG prop_cands after best_book_novig: {_n0}")
     min_mp = cfg.get("props_min_model_prob", cfg.get("min_model_prob"))
     if min_mp is not None:
+        _n0 = len(prop_cands)
         _kept = [p for p in prop_cands if p.get("model_prob", 0.0) >= min_mp]
         _paper_prop_kills += [p for p in prop_cands if p.get("model_prob", 0.0) < min_mp]  # shadow the below-floor band
         prop_cands = _kept  # prop-specific floor; game-level min_model_prob is too high for the prop model's narrow spread
-    elif rank_by != "edge":
+        if _n0 != len(prop_cands):
+            print(f"FILTER props_min_model_prob={min_mp}: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} below floor)")
+    # DEBUG: track prop candidate count after min_model_prob filter
+    _n0 = len(prop_cands)
+    print(f"DEBUG prop_cands after min_model_prob: {_n0}")
+    if rank_by != "edge":
+        _n0 = len(prop_cands)
         prop_cands = [p for p in prop_cands if p.get("model_prob", 0.5) >= 0.5]  # win_prob ranking: model is a win prob, must beat even-money; edge ranking keeps biggest gaps instead
+        if _n0 != len(prop_cands):
+            print(f"FILTER win_prob_ranking_floor: {len(prop_cands)} (dropped {_n0 - len(prop_cands)} below 0.5)")
     # 2026-12-08 paper ledger write for props: kill-listed props that passed the same gates as
     # real props (player-out / CLV-leak / edge / price / mp floor) are logged paper=1, stake=0,
     # clv_excluded=1. Dedup per (event, market, side) per day — 3 runs/day must not triple-count.
@@ -3817,6 +3853,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if k not in _best or (p.get("best_price") or p["price"]) > (_best[k].get("best_price") or _best[k]["price"]):
             _best[k] = p
     prop_cands = list(_best.values())
+    # Additional global dedupe: one pick per (event_id, market, side) across ALL sources
+    # This prevents duplicates from agent pipeline + production pipeline
+    _global_dedup = {}
+    for p in prop_cands:
+        k = (p.get("event_id"), p.get("market", "player_props"), p.get("side", ""))
+        if k not in _global_dedup or (p.get("best_price") or p["price"]) > (_global_dedup[k].get("best_price") or _global_dedup[k]["price"]):
+            _global_dedup[k] = p
+    prop_cands = list(_global_dedup.values())
     # tie-break by best price (higher American = better value): same player/model on two lines
     # (REB 3.5 @ +140 vs 2.5 @ -170) resolves to the one paying more for the same prob
     _prop_key = (lambda p: (p["edge"], p["model_prob"], p.get("best_price") or p["price"])) if rank_by == "edge" else (lambda p: (p["model_prob"], p["edge"], p.get("best_price") or p["price"]))
@@ -3826,6 +3870,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # 2026-12-05: per-EVENT cap — props in the same game are correlated through game script,
     # pace and injuries (one blowout voids a whole slate of overs). Default 2; 0 disables.
     _per_event = cfg.get("max_props_per_event", 2)
+    _n0 = len(prop_cands)
+    print(f"DEBUG prop_cands before per-player/event caps: {_n0}")
     _ranked = sorted(prop_cands, key=_prop_key, reverse=True)
     _seen_players = {}
     _seen_events = {}
@@ -3844,9 +3890,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _picked.append(p)
         if len(_picked) >= 14:
             break  # prop digest cap 14 (was 10, 2026-12-09)
+    _n1 = len(_picked)
+    print(f"DEBUG prop_cands after per-player/event caps: {_n1} (dropped {_n0 - _n1})")
     dfs = _picked  # cap 14 (2026-12-09, was 10), per-player cap applied, never pad
 
-    # LLM summaries for props (dfs) - same logic as picks
     if cfg.get("llm_summarize", False):
         from statscout import llm as _llm
         for p in dfs:
@@ -3950,6 +3997,48 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         sgps.append(s)
         except Exception as _e:
             import sys as _sys; print(f"WARN SGP build error: {type(_e).__name__}", file=_sys.stderr)
+    # Fallback: if no SGPs built but we have multi-leg events, build simple correlated parlays
+    if not sgps and cfg.get("ship_parlays", True) and (final or dfs):
+        from collections import defaultdict as _dd
+        by_event = _dd(list)
+        for c in list(final) + list(dfs):
+            if c.get("live"):
+                continue
+            by_event[c["event_id"]].append(c)
+        for _eid, legs in by_event.items():
+            if len(legs) >= 2:
+                # Build a simple SGP-like parlay using the existing build_parlays logic
+                # but allow same-game (which build_parlays normally skips)
+                _sgp_candidates = []
+                import itertools
+                for n_legs in range(2, min(len(legs), cfg.get("max_parlay_legs", 3)) + 1):
+                    for combo in itertools.combinations(legs, n_legs):
+                        p = 1.0
+                        for c in combo:
+                            p *= max(0.01, min(0.99, c.get("model_prob", 0.5)))
+                        # Apply mild same-game correlation haircut
+                        p *= 0.90 ** (n_legs - 1)
+                        prices = [c.get("best_price") or c["price"] for c in combo]
+                        payout = om.parlay_odds(prices)
+                        ev = p * payout - 1.0
+                        if ev > 0.02:  # Minimum 2% EV
+                            _sgp_candidates.append({
+                                "legs": list(combo),
+                                "events": {_eid},
+                                "same_game": True,
+                                "model_prob": p,
+                                "payout_decimal": payout,
+                                "ev": ev,
+                                "label": "SGP: " + " + ".join(f"{c['side']} ({c.get('market','')})" for c in combo),
+                                "sports": [legs[0].get("sport", "")],
+                                "event_id": _eid,
+                            })
+                _sgp_candidates.sort(key=lambda x: (x["ev"], x["model_prob"]), reverse=True)
+                for s in _sgp_candidates[:3]:
+                    sgps.append(s)
+    # Merge SGPs into parlays so they flow through the same digest (parlay_digest handles same_game flag)
+    if sgps:
+        parlays = list(parlays) + sgps
     # Wong teaser: when >=4 same-football-sport spread picks exist and every leg's 6pt tease crosses 3 and 7 (wong_tease_ok), build one
     _teaser = None
     try:
