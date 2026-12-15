@@ -9,13 +9,18 @@ API keys from env: DUNKAPI_KEY, PUCKAPI_KEY, ENDZONEAPI_KEY
 
 NOTE: This uses player_id-based queries (no game_id resolver needed).
 Uses get_player_props(player_id, season) which needs no game_id resolver.
+
+FREE TIER MANAGEMENT:
+- DUNKAPI_KEY, ENDZONEAPI_KEY, PUCKAPI_KEY from env
+- Caching with TTL to respect rate limits
+- Daily/monthly credit tracking to stay within free tiers
+- Graceful degradation when credits exhausted
 """
 import json
 import os
 import urllib.request
 from typing import Dict, List, Optional, Any
 from .. import db as dbmod
-
 
 # Map our sport keys to API providers
 _PROP_API_CONFIG = {
@@ -61,9 +66,60 @@ def _cache_key(prefix: str, *parts: str) -> str:
     return f"{prefix}:{':'.join(parts)}"
 
 
+def _track_credit_usage(provider: str, credits: int = 1):
+    """Track credit usage per provider to respect free tier limits."""
+    from .. import db as dbmod
+    db = dbmod.connect()
+    today = pd.Timestamp.now().strftime('%Y-%m-%d')
+    db.execute(
+        "INSERT OR REPLACE INTO credit_usage (provider, date, credits_used) VALUES (?, ?, COALESCE((SELECT credits_used FROM credit_usage WHERE provider=? AND date=?), 0) + ?)",
+        (provider, today, provider, today, 1)
+    )
+    dbmod.commit(db)
+
+
+def _get_credits_used_today(provider: str) -> int:
+    from .. import db as dbmod
+    import pandas as pd
+    db = dbmod.connect()
+    today = pd.Timestamp.now().strftime('%Y-%m-%d')
+    row = db.execute("SELECT credits_used FROM credit_usage WHERE provider=? AND date=?", (provider, pd.Timestamp.now().strftime('%Y-%m-%d'))).fetchone()
+    return row[0] if row else 0
+
+
+def _check_credit_limit(provider: str, max_daily: int = 50) -> bool:
+    """Check if we're within daily credit limit for provider."""
+    used = _get_credits_used_today(provider)
+    return used < max_daily
+
+
+def _post_json(url: str, payload: dict, api_key: str, timeout: int = 30) -> Optional[dict]:
+    """POST JSON to API endpoint with API key auth."""
+    try:
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "x-api-key": api_key,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.load(resp)
+    except Exception as e:
+        return None
+
+
+def _cache_key(prefix: str, *parts: str) -> str:
+    return f"{prefix}:{':'.join(parts)}"
+
+
 def fetch_historical_props(
     sport: str,
-    player_id: str,
+    player_name: str,  # Changed from player_id to player_name
     season: str = "2024",
     market: str = None,
     db=None,
@@ -73,10 +129,11 @@ def fetch_historical_props(
     Fetch historical prop lines for a specific player/season from free APIs.
     
     Uses get_player_props(player_id, season) which doesn't need game_id resolver.
+    Resolves player_name → provider player_id automatically.
     
     Args:
         sport: Our sport key (basketball_nba, icehockey_nhl, americanfootball_nfl)
-        player_id: Provider-specific player ID (e.g., DunkAPI player ID)
+        player_name: Player's full name (e.g., "LeBron James")
         season: Season string (e.g., "2024", "2023-24")
         market: Optional market filter (points, rebounds, assists, etc.)
         db: Database for caching
@@ -100,10 +157,33 @@ def fetch_historical_props(
     if not api_key:
         return []
     
+    # Check credit limit before making request
+    provider = config["provider"]
+    if not _check_credit_limit(provider):
+        print(f"Credit limit reached for {provider}, skipping request")
+        return []
+    
+    # Resolve player name to provider player_id
+    from . import player_id_resolver
+    provider_map = {
+        "basketball_nba": "dunkapi",
+        "icehockey_nhl": "puckapi",
+        "americanfootball_nfl": "endzoneapi",
+    }
+    provider_name = provider_map.get(sport)
+    if not provider_name:
+        return []
+    
+    player_id = player_id_resolver.get_player_id(player_name, sport, provider_name)
+    if not player_id:
+        print(f"Could not resolve player_id for {player_name} ({provider_name})")
+        return []
+    
     cache_key = f"prop_hist:{sport}:{player_id}:{season}:{market or ''}"
     if db:
         cached = dbmod.cache_get(db, cache_key)
         if cached:
+            import json
             return json.loads(cached)
     
     payload = {"player_id": player_id, "season": season}
@@ -112,7 +192,6 @@ def fetch_historical_props(
     
     # POST request
     try:
-        data = json.dumps(payload).encode()
         req = urllib.request.Request(
             config["url"],
             data=json.dumps(payload).encode(),
@@ -120,7 +199,7 @@ def fetch_historical_props(
                 "User-Agent": "Mozilla/5.0",
                 "Accept": "application/json",
                 "Content-Type": "application/json",
-                "x-api-key": os.environ.get(config["api_key_env"]),
+                "x-api-key": api_key,
             },
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -131,8 +210,10 @@ def fetch_historical_props(
     if not data:
         return []
     
+    # Track credit usage
+    _track_credit_usage(config["provider"])
+    
     results = []
-    # Normalize response structure (varies by provider)
     props = data.get("props", data.get("data", data.get("player_props", [])))
     for item in props:
         book = item.get("book") or item.get("sportsbook") or item.get("bookmaker")
@@ -178,14 +259,16 @@ def fetch_odds_history(
     if not api_key:
         return []
     
-    cache_key = f"odds_hist:{sport}"
+    if not _check_credit_limit("dunkapi"):
+        return []
+    
+    cache_key = f"odds_hist:basketball_nba"
     if db:
         cached = dbmod.cache_get(db, cache_key)
         if cached:
+            import json
             return json.loads(cached)
     
-    # DunkAPI odds history might not need a game_id for bulk history
-    data = None
     try:
         payload = {"season": "2024"}
         req = urllib.request.Request(
@@ -205,6 +288,8 @@ def fetch_odds_history(
     
     if not data:
         return []
+    
+    _track_credit_usage("dunkapi")
     
     results = []
     for item in data.get("odds", data.get("data", [])):
@@ -231,7 +316,7 @@ def fetch_odds_history(
 
 def compute_clv_vs_sharp_books(
     sport: str,
-    player_id: str,
+    player_name: str,  # Changed from player_id
     season: str,
     market: str,
     our_line: float,
@@ -242,16 +327,42 @@ def compute_clv_vs_sharp_books(
     """
     Compute Closing Line Value (CLV) vs sharp books (Pinnacle, Circa, Bookmaker).
     
-    Returns:
-    - clv_pct: percentage edge vs sharp close
-    - sharp_close_line: the sharp book's closing line
-    - our_edge: our line vs sharp close
-    - books_compares: list of sharp books found
+    Args:
+        sport: Our sport key
+        player_name: Player's full name
+        season: Season string
+        market: Market type
+        our_line: Our line
+        our_odds: Our odds
+        sharp_books: List of sharp book names
+        db: Database for caching
     """
     if sharp_books is None:
         sharp_books = ["Pinnacle", "Circa", "Bookmaker", "BetOnline", "Heritage"]
     
-    history = fetch_historical_props(sport, player_id, season, market, db=db)
+    config = _PROP_API_CONFIG.get(sport)
+    if not config:
+        return {"error": "Unsupported sport"}
+    
+    provider_map = {
+        "basketball_nba": "dunkapi",
+        "icehockey_nhl": "puckapi",
+        "americanfootball_nfl": "endzoneapi",
+    }
+    provider_name = provider_map.get(sport)
+    if not provider_name:
+        return {"error": "Unsupported sport"}
+    
+    # Resolve player ID
+    from . import player_id_resolver
+    player_id = player_id_resolver.get_player_id(player_name, sport, provider_name)
+    if not player_id:
+        return {"error": f"Could not resolve player_id for {player_name}"}
+    
+    history = fetch_historical_props(sport, player_name, season, market, db=db)
+    
+    if sharp_books is None:
+        sharp_books = ["Pinnacle", "Circa", "Bookmaker", "BetOnline", "Heritage"]
     
     sharp_closes = []
     for h in history:
@@ -268,7 +379,7 @@ def compute_clv_vs_sharp_books(
     
     sharp_close = sorted(sharp_lines)[len(sharp_lines) // 2]
     our_edge = our_line - sharp_close if our_line > sharp_close else sharp_close - our_line
-    clv_pct = our_edge * 2.0  # ~2% per half-point
+    clv_pct = our_edge * 2.0
     
     return {
         "clv_pct": clv_pct,

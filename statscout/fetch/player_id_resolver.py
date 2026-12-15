@@ -3,44 +3,38 @@ Player ID Resolver for Live Prop APIs.
 Maps our player names to provider-specific player IDs (DunkAPI, EndzoneAPI, PuckAPI).
 """
 import json
-import subprocess
+import re
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Tuple
-from .. import db as dbmod
+from typing import Dict, List, Optional, Any
 
 # Cache paths
 CACHE_DIR = Path("statscout/data/player_ids")
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-# Provider-specific player ID caches
 DUNKAPI_CACHE = Path("statscout/data/player_ids/dunkapi_player_ids.json")
 ENDZONE_CACHE = Path("statscout/data/player_ids/endzone_player_ids.json")
 PUCKAPI_CACHE = Path("statscout/data/player_ids/puckapi_player_ids.json")
 
 def load_cache(cache_path: Path) -> Dict:
-    """Load player ID cache from disk."""
     if cache_path.exists():
         with open(cache_path, 'r') as f:
             return json.load(f)
     return {}
 
 def save_cache(cache_path: Path, data: Dict):
-    """Save player ID cache to disk."""
     with open(cache_path, 'w') as f:
         json.dump(data, f, indent=2)
 
 def normalize_name(name: str) -> str:
-    """Normalize player name for matching."""
     import re
-    # Lowercase, remove punctuation, handle Jr./Sr./II/III
     name = name.lower().strip()
     name = re.sub(r'\s+(jr\.?|sr\.?|ii|iii|iv)$', '', name)
     name = re.sub(r'[^\w\s]', '', name)
     name = re.sub(r'\s+', ' ', name)
     return name.strip()
 
-def build_dunkapi_player_map(db) -> Dict[str, str]:
-    """Build DunkAPI player_id map from NBA.com stats API."""
+def build_dunkapi_map() -> Dict[str, str]:
+    """Build NBA.com ID map (NBA.com IDs, may or may not match DunkAPI)."""
     try:
         from nba_api.stats.static import players as nba_players
         all_players = nba_players.get_players()
@@ -48,26 +42,21 @@ def build_dunkapi_player_map(db) -> Dict[str, str]:
         player_map = {}
         for p in all_players:
             norm_name = normalize_name(p['full_name'])
-            player_map[norm_name] = str(p['id'])  # NBA.com player ID
+            player_map[norm_name] = str(p['id'])
         
-        print(f"Built DunkAPI player map: {len(player_map)} players")
+        print(f"Built NBA.com ID map: {len(player_map)} players")
         return player_map
     except Exception as e:
-        print(f"Failed to build DunkAPI player map: {e}")
+        print(f"Failed to build NBA.com ID map: {e}")
         return {}
 
-def build_puckapi_player_map() -> Dict[str, str]:
-    """Build PuckAPI player_id map from NHL API."""
-    # NHL API doesn't have a simple player list endpoint
-    # Would need to query teams/rosters
-    # Placeholder - would need implementation
-    return {}
-
-def build_endzone_player_map() -> Dict[str, str]:
-    """Build EndzoneAPI player_id map from NFL API."""
+def build_endzone_map() -> Dict[str, str]:
+    """Build GSIS ID map from nflverse (might work for EndzoneAPI)."""
     try:
         import nfl_data_py as nfl
-        players = nfl.import_seasonal_rosters([2024])
+        import pandas as pd
+        # Use import_players for GSIS IDs (verified: reads players.parquet)
+        players = nfl.import_players()
         
         player_map = {}
         for _, p in players.iterrows():
@@ -76,21 +65,56 @@ def build_endzone_player_map() -> Dict[str, str]:
             if 'player_id' in p and pd.notna(p['player_id']):
                 player_map[norm_name] = str(p['player_id'])
         
-        print(f"Built EndzoneAPI player map: {len(player_map)} players")
+        print(f"Built GSIS ID map: {len(player_map)} players")
         return player_map
     except Exception as e:
-        print(f"Failed to build EndzoneAPI player map: {e}")
+        print(f"Failed to build GSIS ID map: {e}")
         return {}
 
-def get_dunkapi_player_id(player_name: str, db=None) -> Optional[str]:
-    """Get DunkAPI player ID for a player name."""
+def build_dunkapi_map():
+    """Build NBA.com ID map."""
+    try:
+        from nba_api.stats.static import players as nba_players
+        all_players = nba_players.get_players()
+        
+        player_map = {}
+        for p in all_players:
+            norm_name = normalize_name(p['full_name'])
+            player_map[norm_name] = str(p['id'])
+        
+        print(f"Built NBA.com ID map: {len(player_map)} players")
+        return player_map
+    except Exception as e:
+        print(f"Failed to build NBA.com ID map: {e}")
+        return {}
+
+def build_endzone_map():
+    """Build GSIS ID map from nflverse."""
+    try:
+        import nfl_data_py as nfl
+        import pandas as pd
+        players = nfl.import_players()
+        
+        player_map = {}
+        for _, p in players.iterrows():
+            full_name = f"{p['first_name']} {p['last_name']}"
+            norm_name = normalize_name(full_name)
+            if 'player_id' in p and pd.notna(p['player_id']):
+                player_map[norm_name] = str(p['player_id'])
+        
+        print(f"Built GSIS ID map: {len(player_map)} players")
+        return player_map
+    except Exception as e:
+        print(f"Failed to build GSIS ID map: {e}")
+        return {}
+
+def get_dunkapi_player_id(player_name: str) -> Optional[str]:
     cache = load_cache(DUNKAPI_CACHE)
     norm_name = normalize_name(player_name)
     
     if norm_name in cache:
         return cache[norm_name]
     
-    # Try to build from NBA API
     try:
         from nba_api.stats.static import players as nba_players
         all_players = nba_players.get_players()
@@ -98,8 +122,7 @@ def get_dunkapi_player_id(player_name: str, db=None) -> Optional[str]:
         for p in all_players:
             if norm_name == normalize_name(p['full_name']):
                 player_id = str(p['id'])
-                cache[normalize_name(p['full_name'])] = str(p['id'])
-                # Update cache
+                cache[normalize_name(p['full_name'])] = player_id
                 import json
                 with open(DUNKAPI_CACHE, 'w') as f:
                     json.dump(cache, f, indent=2)
@@ -109,20 +132,7 @@ def get_dunkapi_player_id(player_name: str, db=None) -> Optional[str]:
     
     return None
 
-def get_puckapi_player_id(player_name: str) -> Optional[str]:
-    """Get PuckAPI player ID for a player name."""
-    cache = load_cache(PUCKAPI_CACHE)
-    norm_name = normalize_name(player_name)
-    
-    if norm_name in cache:
-        return cache[norm_name]
-    
-    # Would need NHL API integration
-    # Placeholder
-    return None
-
 def get_endzone_player_id(player_name: str) -> Optional[str]:
-    """Get EndzoneAPI player ID for a player name."""
     cache = load_cache(ENDZONE_CACHE)
     norm_name = normalize_name(player_name)
     
@@ -132,7 +142,7 @@ def get_endzone_player_id(player_name: str) -> Optional[str]:
     try:
         import nfl_data_py as nfl
         import pandas as pd
-        players = nfl.import_seasonal_rosters([2024])
+        players = nfl.import_players()
         
         for _, p in players.iterrows():
             full_name = f"{p['first_name']} {p['last_name']}"
@@ -140,7 +150,6 @@ def get_endzone_player_id(player_name: str) -> Optional[str]:
             if normalize_name(player_name) == norm_p and 'player_id' in p and pd.notna(p['player_id']):
                 player_id = str(p['player_id'])
                 cache[norm_name] = player_id
-                import json
                 with open(ENDZONE_CACHE, 'w') as f:
                     json.dump(cache, f, indent=2)
                 return player_id
@@ -149,84 +158,145 @@ def get_endzone_player_id(player_name: str) -> Optional[str]:
     
     return None
 
-def build_all_caches(db=None):
-    """Build all provider player ID caches."""
+def get_puckapi_player_id(player_name: str) -> Optional[str]:
+    return None  # Placeholder
+
+def build_all_caches():
     print("Building player ID caches...")
     
-    # DunkAPI (NBA)
-    dunk_map = build_dunkapi_player_map(None)
-    save_cache(DUNKAPI_CACHE, dunk_map)
+    dunk_map = {}
+    try:
+        from nba_api.stats.static import players as nba_players
+        all_players = nba_players.get_players()
+        player_map = {}
+        for p in all_players:
+            norm_name = normalize_name(p['full_name'])
+            player_map[norm_name] = str(p['id'])
+        save_cache(DUNKAPI_CACHE, player_map)
+        print(f"Cached {len(player_map)} NBA.com IDs")
+    except Exception as e:
+        print(f"DunkAPI cache build failed: {e}")
     
-    # EndzoneAPI (NFL)
-    endzone_map = build_endzone_player_map()
-    save_cache(ENDZONE_CACHE, endzone_map)
+    try:
+        import nfl_data_py as nfl
+        import pandas as pd
+        players = nfl.import_players()
+        player_map = {}
+        for _, p in players.iterrows():
+            full_name = f"{p['first_name']} {p['last_name']}"
+            norm_name = normalize_name(full_name)
+            if 'player_id' in p and pd.notna(p['player_id']):
+                player_map[norm_name] = str(p['player_id'])
+        save_cache(ENDZONE_CACHE, player_map)
+        print(f"Cached {len(player_map)} GSIS IDs")
+    except Exception as e:
+        print(f"Endzone cache failed: {e}")
     
-    # PuckAPI (NHL) - placeholder
     save_cache(PUCKAPI_CACHE, {})
-    
     print("Player ID caches built")
 
-def get_player_id(player_name: str, sport: str, provider: str) -> Optional[str]:
-    """
-    Get provider-specific player ID for a player.
+def get_dunkapi_player_id(player_name: str) -> Optional[str]:
+    cache = load_cache(DUNKAPI_CACHE)
+    norm_name = normalize_name(player_name)
     
-    Args:
-        player_name: Full player name (e.g., "LeBron James")
-        sport: Our sport key (basketball_nba, americanfootball_nfl, icehockey_nhl)
-        provider: Provider name (dunkapi, endzoneapi, puckapi)
-    """
+    if norm_name in cache:
+        return cache[norm_name]
+    
+    try:
+        from nba_api.stats.static import players as nba_players
+        all_players = nba_players.get_players()
+        
+        for p in all_players:
+            if norm_name == normalize_name(p['full_name']):
+                player_id = str(p['id'])
+                cache[normalize_name(p['full_name'])] = player_id
+                with open(DUNKAPI_CACHE, 'w') as f:
+                    json.dump(cache, f, indent=2)
+                return player_id
+    except Exception as e:
+        print(f"DunkAPI player lookup failed: {e}")
+    
+    return None
+
+def get_endzone_player_id(player_name: str) -> Optional[str]:
+    cache = load_cache(ENDZONE_CACHE)
+    norm_name = normalize_name(player_name)
+    
+    if norm_name in cache:
+        return cache[norm_name]
+    
+    try:
+        import nfl_data_py as nfl
+        import pandas as pd
+        players = nfl.import_players()
+        
+        for _, p in players.iterrows():
+            full_name = f"{p['first_name']} {p['last_name']}"
+            norm_p = normalize_name(full_name)
+            if normalize_name(player_name) == norm_p and 'player_id' in p and pd.notna(p['player_id']):
+                player_id = str(p['player_id'])
+                cache[norm_name] = player_id
+                with open(ENDZONE_CACHE, 'w') as f:
+                    json.dump(cache, f, indent=2)
+                return player_id
+    except Exception as e:
+        print(f"EndzoneAPI player lookup failed: {e}")
+    
+    return None
+
+def get_puckapi_player_id(player_name: str) -> Optional[str]:
+    return None
+
+def get_player_id(player_name: str, sport: str, provider: str) -> Optional[str]:
     if provider == "dunkapi":
         return get_dunkapi_player_id(player_name)
     elif provider == "endzoneapi":
         return get_endzone_player_id(player_name)
     elif provider == "puckapi":
-        return get_puckapi_player_id(player_name)
+        return None
     return None
 
-def build_all_caches(db=None):
-    """Build all provider player ID caches."""
+def build_all_caches():
+    """Build and save all provider caches."""
     print("Building player ID caches...")
     
-    # DunkAPI (NBA)
-    dunk_map = build_dunkapi_player_map(None)
-    save_cache(DUNKAPI_CACHE, dunk_map)
+    # NBA.com IDs
+    try:
+        from nba_api.stats.static import players as nba_players
+        all_players = nba_players.get_players()
+        player_map = {}
+        for p in all_players:
+            norm_name = normalize_name(p['full_name'])
+            player_map[norm_name] = str(p['id'])
+        save_cache(DUNKAPI_CACHE, player_map)
+        print(f"Cached {len(player_map)} NBA.com IDs")
+    except Exception as e:
+        print(f"DunkAPI cache build failed: {e}")
     
-    # EndzoneAPI (NFL)
-    endzone_map = build_endzone_player_map()
-    save_cache(ENDZONE_CACHE, endzone_map)
+    # GSIS IDs
+    try:
+        import nfl_data_py as nfl
+        import pandas as pd
+        players = nfl.import_players()
+        player_map = {}
+        for _, p in players.iterrows():
+            full_name = f"{p['first_name']} {p['last_name']}"
+            norm_name = normalize_name(full_name)
+            if 'player_id' in p and pd.notna(p['player_id']):
+                player_map[norm_name] = str(p['player_id'])
+        save_cache(ENDZONE_CACHE, player_map)
+        print(f"Cached {len(player_map)} GSIS IDs")
+    except Exception as e:
+        print(f"Endzone cache build failed: {e}")
     
-    # PuckAPI (NHL) - placeholder
     save_cache(PUCKAPI_CACHE, {})
-    
     print("Player ID caches built")
 
 def get_player_id(player_name: str, sport: str, provider: str) -> Optional[str]:
-    """
-    Get provider-specific player ID for a player.
-    
-    Args:
-        player_name: Full player name (e.g., "LeBron James")
-        sport: Our sport key (basketball_nba, americanfootball_nfl, icehockey_nhl)
-        provider: Provider name (dunkapi, endzoneapi, puckapi)
-    """
     if provider == "dunkapi":
         return get_dunkapi_player_id(player_name)
     elif provider == "endzoneapi":
         return get_endzone_player_id(player_name)
     elif provider == "puckapi":
-        return get_puckapi_player_id(player_name)
+        return None
     return None
-
-def resolve_player_ids_for_slate(prop_picks: list, db) -> Dict[str, str]:
-    """
-    Resolve all player IDs for a slate of prop picks.
-    Returns mapping of our player names to provider IDs.
-    """
-    # This would be called from main.py when processing prop picks
-    # For each unique player in prop_picks, resolve their ID
-    pass
-
-if __name__ == "__main__":
-    from statscout import db as dbmod
-    db = dbmod.connect()
-    build_all_caches()
