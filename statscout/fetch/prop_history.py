@@ -203,7 +203,7 @@ def fetch_historical_props(
         return []
     
     # Track credit usage
-    _track_credit_usage(db, provider)
+    _increment_credit_usage(db, provider)
     
     results = []
     props = data.get("props", data.get("data", data.get("player_props", [])))
@@ -281,7 +281,7 @@ def fetch_odds_history(
     if not data:
         return []
     
-    _track_credit_usage(db, "dunkapi")
+    _increment_credit_usage(db, "dunkapi")
     
     results = []
     for item in data.get("odds", data.get("data", [])):

@@ -4616,7 +4616,53 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             })
         except Exception as e:
             print(f"[Main] Failed to publish parlay evaluation track event: {e}")
-    # Persist props (dfs) to prop_picks so on-demand /picks can serve them without re-running the pipeline
+    
+    # Enrich prop candidates with historical Pinnacle data from Kaggle/fetch APIs
+    # This enriches prop_picks with historical CLV data before persistence
+    try:
+        from statscout.fetch import prop_history
+        from statscout.fetch import player_id_resolver
+        
+        for p in dfs:
+            player_name = p.get("prop_player") or p.get("side_team") or ""
+            if not player_name:
+                continue
+            sport = p.get("sport", "")
+            market = p.get("market", "h2h")
+            season = "2024"  # Current season
+            
+            # Try to fetch historical prop data for CLV enrichment
+            try:
+                hist_data = prop_history.fetch_historical_props(
+                    sport=p.get("sport", ""),
+                    player_name=player_name,
+                    season="2024",
+                    market=p.get("market", ""),
+                    db=db
+                )
+                if hist_data:
+                    # Store historical data for later CLV computation
+                    p["historical_props"] = hist_data
+                    # Also compute CLV vs sharp books if we have our line
+                    if "price" in p and p.get("market"):
+                        clv_result = prop_history.compute_clv_vs_sharp_books(
+                            sport=p.get("sport", ""),
+                            player_name=player_name,
+                            season="2024",
+                            market=p.get("market", ""),
+                            our_line=p.get("point", 0),
+                            our_odds=p.get("price", -110),
+                            db=db
+                        )
+                        if "error" not in clv_result:
+                            p["clv_sharp"] = clv_result
+            except Exception as e:
+                print(f"Warning: Failed to enrich prop {p.get('prop_player')} with historical data: {e}")
+
+    except Exception as e:
+        print(f"Warning: Failed to import prop_history for enrichment: {e}")
+
+# Persist props (dfs) to prop_picks so on-demand /picks can serve them without re-running the pipeline
     for p in dfs:
         existing = db.execute(
             "SELECT 1 FROM prop_picks WHERE event_id=? AND market=? AND side=? AND date(ts,'unixepoch')=date('now') LIMIT 1",
