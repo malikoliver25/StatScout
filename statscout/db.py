@@ -594,7 +594,9 @@ def get_unsent_alerts(db, limit=25):
     """Get unsent alerts for Telegram drain."""
     try:
         rows = db.execute("""
-            SELECT id, ts, title, message, priority, tags
+            SELECT id, ts, sport, market, event_id, event_label,
+                   alert_type, side, point, price, prev_price,
+                   prev_point, move_bps, sportsbook
             FROM alerts
             WHERE sent = 0
             ORDER BY ts ASC
@@ -603,6 +605,17 @@ def get_unsent_alerts(db, limit=25):
         return [dict(r) for r in rows]
     except Exception:
         return []
+
+
+def mark_alert_sent(db, alert_id):
+    """Mark an alert as sent."""
+    try:
+        db.execute("UPDATE alerts SET sent = 1, ts_sent = ? WHERE id = ?",
+                   (time.time(), alert_id))
+        db.commit()
+        return True
+    except Exception:
+        return False
 
 
 def backfill_mlb_results(db):
