@@ -1016,6 +1016,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     backfill = cfg.get("backfill_results", True)
     cands = []
     failures = []
+    parlays = []  # initialize early to avoid UnboundLocalError if circuit breaker triggers
     from statscout.engine.pregame_baseline import get_pregame_baseline_store
     _pregame_store = get_pregame_baseline_store()
     _pregame_store.clear()  # reset per run; _build_sides writes pregame spread/total here for the live trigger
@@ -4123,11 +4124,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # cross-league/cross-event by default, same-game legs allowed but SGP-haircut.
     # Live in-play legs are dropped inside build_parlays itself, so every caller is covered.
     stake_multiplier = 1.0  # defined before first use; the drawdown block below may halve it
-    try:
-        parlays = picks_mod.build_parlays(list(final) + list(dfs), max_legs=cfg.get("max_parlay_legs", 3), min_prob=cfg.get("min_parlay_prob", 0.25), max_leg_edge=cfg.get("max_parlay_leg_edge", cfg.get("max_edge_to_pick")), max_parlay_edge=cfg.get("max_parlay_edge"), min_leg_prob=cfg.get("min_parlay_leg_prob"), max_leg_prob=cfg.get("max_parlay_leg_prob")) if (cfg.get("ship_parlays", True) and (final or dfs)) else []
-    except Exception as _e:
-        import sys as _sys; print(f"WARN build_parlays error: {type(_e).__name__}: {_e}", file=_sys.stderr)
-        parlays = []
+    parlays = picks_mod.build_parlays(list(final) + list(dfs), max_legs=cfg.get("max_parlay_legs", 3), min_prob=cfg.get("min_parlay_prob", 0.25), max_leg_edge=cfg.get("max_parlay_leg_edge", cfg.get("max_edge_to_pick")), max_parlay_edge=cfg.get("max_parlay_edge"), min_leg_prob=cfg.get("min_parlay_leg_prob"), max_leg_prob=cfg.get("max_parlay_leg_prob")) if (cfg.get("ship_parlays", True) and (final or dfs)) else []
     # Same-Game Parlays (SGP): build correlated parlays from picks+props sharing the same event
     sgps = []
     if cfg.get("ship_parlays", True) and (final or dfs):
