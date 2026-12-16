@@ -1770,6 +1770,121 @@ class GameScriptSignal(Signal):
 # 7. BOOKMAKER BEHAVIOR
 # ============================================================
 
+# ============================================================
+# ODDS OUTLIER SIGNAL
+# ============================================================
+
+class OddsOutlierSignal(Signal):
+    """Detects when a single book's odds significantly deviate from market consensus.
+    
+    Compares each book's price vs median of 3+ other books using MAD (Median Absolute Deviation).
+    Flags outliers where |price - median| > threshold * MAD.
+    Weighted by book sharpness (sharp books more likely to be right).
+    """
+    name = "odds_outlier"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "moneylines", "player_props", "player_props_sgp"]
+    weight = 0.10
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    # Book sharpness weights for outlier confidence
+    BOOK_SHARPNESS = {
+        "Pinnacle": 1.0, "Circa": 0.95, "Bookmaker": 0.9,
+        "BetOnline": 0.8, "Heritage": 0.75, "LowVig": 0.7,
+        "DraftKings": 0.3, "FanDuel": 0.25, "BetMGM": 0.3,
+        "Bet365": 0.35, "BetRivers": 0.3, "Fanatics": 0.2,
+    }
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        line_moves = game.get("line_moves", ctx.get("line_moves", []))
+        
+        if len(line_moves) < 3:
+            return None
+        
+        # Group by market/outcome
+        from collections import defaultdict
+        market_groups = defaultdict(list)
+        for move in line_moves:
+            key = (move.get("market", ""), move.get("outcome", ""))
+            market_groups[key].append(move)
+        
+        best_signal = None
+        best_value = 0.0
+        
+        for (market, outcome), moves in market_groups.items():
+            if len(moves) < 3:
+                continue
+            
+            # Get prices from each book
+            prices = {}
+            for move in moves:
+                book = move.get("book", "")
+                new_line = move.get("new_line")
+                if new_line is not None:
+                    prices[book] = new_line
+            
+            if len(prices) < 3:
+                continue
+            
+            # Calculate median and MAD for each book vs others
+            import statistics
+            all_prices = list(prices.values())
+            median_price = statistics.median(all_prices)
+            
+            # MAD
+            deviations = [abs(p - median_price) for p in all_prices]
+            mad = statistics.median(deviations) if deviations else 0
+            
+            # If MAD is 0 (most prices identical), fall back to std deviation
+            if mad == 0:
+                std_dev = statistics.stdev(all_prices) if len(all_prices) > 1 else 0
+                if std_dev == 0:
+                    continue
+                scale = std_dev
+            else:
+                scale = mad
+            
+            # Check each book for outlier
+            for book, price in prices.items():
+                deviation = abs(price - median_price)
+                z_score = deviation / scale if scale > 0 else 0
+                
+                # Threshold: 2.0 MADs/std devs (practical outlier detection)
+                if z_score >= 2.0:
+                    sharpness = self.BOOK_SHARPNESS.get(book, 0.3)
+                    direction = "high" if price > median_price else "low"
+                    
+                    # Value weighted by sharpness and z-score
+                    value = min(0.15, 0.05 + sharpness * (z_score / 10.0))
+                    
+                    if value > best_value:
+                        best_value = value
+                        best_signal = SignalResult(
+                            name=self.name,
+                            value=value,
+                            metadata={
+                                "type": "ODDS_OUTLIER",
+                                "book": book,
+                                "market": market,
+                                "outcome": outcome,
+                                "price": price,
+                                "median": median_price,
+                                "mad": mad,
+                                "std_dev": statistics.stdev(all_prices) if len(all_prices) > 1 else 0,
+                                "z_score": z_score,
+                                "sharpness": sharpness,
+                                "direction": direction,
+                                "confidence": min(sharpness * (z_score / 5.0), 1.0),
+                            }
+                        )
+        
+        return best_signal
+
+
 class BookmakerBehaviorSignal(Signal):
     name = "bookmaker_behavior"
     sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
@@ -1901,6 +2016,7 @@ def register_builtin_signals():
     # Market Microstructure signals
     SIGNAL_REGISTRY.register(SteamMoveSignal())
     SIGNAL_REGISTRY.register(RLMDetectorSignal())
+    SIGNAL_REGISTRY.register(OddsOutlierSignal())
     SIGNAL_REGISTRY.register(BookmakerBehaviorSignal())
 
     # Prop Distribution Artifact signals

@@ -219,7 +219,11 @@ class KellySizingAgent(BaseAgent):
         return groups
     
     def _get_regime_multiplier(self) -> float:
-        """Get Kelly multiplier based on current regime."""
+        """Get Kelly multiplier based on current regime.
+        
+        Supports both legacy regime names and HMM regime names.
+        Priority: HMM regime (if high confidence) > legacy regime.
+        """
         regime_multipliers = {
             "normal": 1.0,
             "high_vol": 0.5,
@@ -228,6 +232,22 @@ class KellySizingAgent(BaseAgent):
             "mean_reverting": 0.9,
             "crisis": 0.3,
         }
+        
+        # Try HMM regime first if available with high confidence
+        hmm_regime = getattr(self, '_hmm_regime', None)
+        hmm_conf = getattr(self, '_hmm_confidence', 0.0)
+        
+        if hmm_conf > 0.6:
+            regime_multipliers = {
+                "normal": 1.0,
+                "high_vol": 0.6,
+                "low_vol": 1.3,
+                "trending": 1.15,
+                "mean_reverting": 0.85,
+                "crisis": 0.2,
+            }
+            return regime_multipliers.get(hmm_regime, 1.0)
+        
         return regime_multipliers.get(self._regime, 1.0)
     
     def _apply_exposure_limit(self, stakes: List[PickStake]) -> List[PickStake]:
@@ -261,6 +281,8 @@ class KellySizingAgent(BaseAgent):
     async def _on_regime_change(self, event: Event) -> None:
         """Update regime for Kelly adjustment."""
         self._regime = event.data.get("regime", "normal")
+        self._hmm_regime = event.data.get("hmm_regime", "normal")
+        self._hmm_confidence = event.data.get("hmm_confidence", 0.0)
         print(f"[KellySizing] Regime changed to: {self._regime}")
     
     def _stake_to_dict(self, stake: PickStake) -> Dict:

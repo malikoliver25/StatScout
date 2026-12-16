@@ -3,12 +3,221 @@ RegimeDetectionAgent - Detects market regime and broadcasts to all agents.
 
 Regimes: normal, high_vol, low_vol, trending, mean_reverting, crisis
 Broadcasts regime changes so all agents (GateAgent, KellySizing, Model, etc.) can adapt.
+
+Enhanced with HMM (Hidden Markov Model) for probabilistic regime detection.
+Combines threshold-based rules with probabilistic HMM inference for robust detection.
 """
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any
 from datetime import datetime, timedelta
 import asyncio
 import statistics
+import math
+import random
+
+from .base import BaseAgent, AgentConfig
+from .event_bus import EventBus, Event, get_event_bus
+from .. import db as dbmod
+
+
+# HMM Implementation for Regime Detection
+class RegimeHMM:
+    """Hidden Markov Model for regime detection.
+    
+    States: crisis, high_vol, normal, low_vol, trending, mean_reverting
+    Observations: CLV vol, win_rate, correlation, vix_equiv, momentum
+    """
+    
+    def __init__(self, n_states: int = 6, n_obs: int = 5):
+        self.n_states = n_states
+        self.n_obs = n_obs
+        self.state_names = ["crisis", "high_vol", "low_vol", "trending", "mean_reverting", "normal"]
+        
+        # Initialize transition matrix (learned from data or priors)
+        self.transition_matrix = self._init_transition_matrix()
+        
+        # Emission parameters: Gaussian for each state/observation
+        self.emission_means = self._init_emission_means()
+        self.emission_stds = self._init_emission_stds()
+        
+        # Prior state distribution
+        self.initial_probs = [0.05, 0.10, 0.50, 0.10, 0.10, 0.15]
+        
+        # Sufficient statistics for online learning
+        self.transition_counts = [[1.0] * n_states for _ in range(n_states)]  # Dirichlet prior
+        self.emission_counts = [[0.0] * n_obs for _ in range(n_states)]
+        self.emission_sums = [[0.0] * n_obs for _ in range(n_states)]
+        self.emission_sq_sums = [[0.0] * n_obs for _ in range(n_states)]
+        self.state_counts = [1.0] * n_states  # Dirichlet prior
+        
+    def _init_transition_matrix(self) -> List[List[float]]:
+        """Initialize transition matrix with regime persistence priors."""
+        n = self.n_states
+        # High persistence on diagonal, low probability of jumping to crisis
+        matrix = [[0.1] * n for _ in range(n)]
+        for i in range(n):
+            matrix[i][i] = 0.7  # High self-transition
+        # Crisis rarely transitions out
+        matrix[0] = [0.6, 0.2, 0.05, 0.05, 0.05, 0.05]
+        # Normal is central
+        matrix[5] = [0.02, 0.10, 0.15, 0.15, 0.10, 0.48]
+        # Normalize rows
+        for i in range(n):
+            row_sum = sum(matrix[i])
+            matrix[i] = [x / row_sum for x in matrix[i]]
+        return matrix
+    
+    def _init_emission_means(self) -> List[List[float]]:
+        """Emission means for each state: [clv_vol, win_rate, correlation, vix_equiv, momentum]"""
+        return [
+            [5.0, 0.35, 0.8, 40, -0.5],  # crisis
+            [3.0, 0.40, 0.6, 25, -0.2],  # high_vol
+            [1.0, 0.52, 0.3, 15, 0.0],   # low_vol
+            [2.0, 0.55, 0.4, 20, 0.7],   # trending
+            [2.5, 0.50, 0.5, 18, 0.0],   # mean_reverting
+            [1.5, 0.50, 0.4, 20, 0.1],   # normal
+        ]
+    
+    def _init_emission_stds(self) -> List[List[float]]:
+        """Emission standard deviations."""
+        return [
+            [1.5, 0.1, 0.15, 10, 0.3],  # crisis
+            [1.0, 0.08, 0.1, 8, 0.2],   # high_vol
+            [0.5, 0.05, 0.1, 5, 0.1],   # low_vol
+            [1.0, 0.07, 0.1, 8, 0.2],   # trending
+            [1.0, 0.08, 0.1, 8, 0.2],   # mean_reverting
+            [0.8, 0.05, 0.1, 6, 0.15],  # normal
+        ]
+    
+    def _gaussian_pdf(self, x: float, mean: float, std: float) -> float:
+        """Gaussian probability density."""
+        if std <= 0:
+            return 1e-10
+        return (1.0 / (std * math.sqrt(2 * math.pi))) * math.exp(-0.5 * ((x - mean) / std) ** 2)
+    
+    def _observation_likelihood(self, obs: List[float], state: int) -> float:
+        """Likelihood of observation given state."""
+        likelihood = 1.0
+        for i, x in enumerate(obs):
+            mean = self.emission_means[state][i]
+            std = self.emission_stds[state][i]
+            likelihood *= self._gaussian_pdf(x, mean, std)
+        return max(likelihood, 1e-50)
+    
+    def forward(self, observations: List[List[float]]) -> List[List[float]]:
+        """Forward algorithm: compute alpha probabilities."""
+        T = len(observations)
+        alpha = [[0.0] * self.n_states for _ in range(T)]
+        
+        # Initialization
+        for s in range(self.n_states):
+            alpha[0][s] = self.initial_probs[s] * self._observation_likelihood(observations[0], s)
+        
+        # Normalize
+        scale = sum(alpha[0])
+        if scale > 0:
+            alpha[0] = [a / scale for a in alpha[0]]
+        
+        # Induction
+        for t in range(1, T):
+            for s in range(self.n_states):
+                sum_prob = 0.0
+                for s_prev in range(self.n_states):
+                    sum_prob += alpha[t-1][s_prev] * self.transition_matrix[s_prev][s]
+                alpha[t][s] = sum_prob * self._observation_likelihood(observations[t], s)
+            
+            # Normalize
+            scale = sum(alpha[t])
+            if scale > 0:
+                alpha[t] = [a / scale for a in alpha[t]]
+        
+        return alpha
+    
+    def viterbi(self, observations: List[List[float]]) -> List[int]:
+        """Viterbi algorithm: find most likely state sequence."""
+        T = len(observations)
+        delta = [[0.0] * self.n_states for _ in range(T)]
+        psi = [[0] * self.n_states for _ in range(T)]
+        
+        # Initialization
+        for s in range(self.n_states):
+            delta[0][s] = math.log(self.initial_probs[s] + 1e-50) + math.log(self._observation_likelihood(observations[0], s) + 1e-50)
+            psi[0][s] = 0
+        
+        # Recursion
+        for t in range(1, T):
+            for s in range(self.n_states):
+                max_prob = -float('inf')
+                max_state = 0
+                for s_prev in range(self.n_states):
+                    prob = delta[t-1][s_prev] + math.log(self.transition_matrix[s_prev][s] + 1e-50)
+                    if prob > max_prob:
+                        max_prob = prob
+                        max_state = s_prev
+                delta[t][s] = max_prob + math.log(self._observation_likelihood(observations[t], s) + 1e-50)
+                psi[t][s] = max_state
+        
+        # Termination
+        best_path = [0] * T
+        best_path[T-1] = max(range(self.n_states), key=lambda s: delta[T-1][s])
+        
+        # Backtrack
+        for t in range(T-2, -1, -1):
+            best_path[t] = psi[t+1][best_path[t+1]]
+        
+        return best_path
+    
+    def get_state_probs(self, observations: List[List[float]]) -> Dict[str, float]:
+        """Get posterior state probabilities for latest observation."""
+        alpha = self.forward(observations)
+        latest = alpha[-1] if alpha else self.initial_probs
+        total = sum(latest)
+        if total > 0:
+            latest = [x / total for x in latest]
+        return {self.state_names[i]: latest[i] for i in range(self.n_states)}
+    
+    def update_online(self, observation: List[float], true_state: int = None) -> None:
+        """Online parameter update using EM-like updates."""
+        # Update state counts
+        probs = self.get_state_probs([observation])
+        for i, state_name in enumerate(self.state_names):
+            prob = probs[state_name]
+            self.state_counts[i] += prob
+            
+            # Update emission statistics
+            for j, x in enumerate(observation):
+                self.emission_sums[i][j] += prob * x
+                self.emission_sq_sums[i][j] += prob * x * x
+                self.emission_counts[i][j] += prob
+            
+            # Update emission parameters
+            if self.emission_counts[i][j] > 1:
+                mean = self.emission_sums[i][j] / self.emission_counts[i][j]
+                var = (self.emission_sq_sums[i][j] / self.emission_counts[i][j]) - mean * mean
+                self.emission_means[i][j] = mean
+                self.emission_stds[i][j] = max(math.sqrt(max(var, 1e-4)), 0.01)
+        
+        # If true state known, use it for hard assignment
+        if true_state is not None:
+            self.state_counts[true_state] += 1.0
+            for j, x in enumerate(observation):
+                self.emission_sums[true_state][j] += x
+                self.emission_sq_sums[true_state][j] += x * x
+                self.emission_counts[true_state][j] += 1.0
+                mean = self.emission_sums[true_state][j] / self.emission_counts[true_state][j]
+                var = (self.emission_sq_sums[true_state][j] / self.emission_counts[true_state][j]) - mean * mean
+                self.emission_means[true_state][j] = mean
+                self.emission_stds[true_state][j] = max(math.sqrt(max(var, 1e-4)), 0.01)
+    
+    def get_current_regime(self, observations: List[List[float]]) -> tuple:
+        """Get most likely current regime and confidence."""
+        probs = self.get_state_probs(observations)
+        best_state = max(probs.items(), key=lambda x: x[1])
+        return best_state[0], best_state[1]
+
+
+# Add the HMM to the regime detection agent
+
 
 from .base import BaseAgent, AgentConfig
 from .event_bus import EventBus, Event, get_event_bus
@@ -247,7 +456,24 @@ class RegimeDetectionAgent(BaseAgent):
         return indicators
     
     def _classify_regime(self, indicators: Dict[str, float]) -> tuple:
-        """Classify regime based on indicators."""
+        """Classify regime based on indicators - combines threshold rules with HMM."""
+        # Initialize HMM if not exists
+        if not hasattr(self, '_hmm'):
+            self._hmm = RegimeHMM()
+        
+        # Build observation vector: [clv_vol, win_rate, correlation, vix_equiv, momentum]
+        obs = [
+            indicators.get('clv_vol', 1.5),
+            indicators.get('win_rate_7d', 0.5),
+            indicators.get('cross_sport_correlation', 0.4),
+            indicators.get('vix_equivalent', 20),
+            indicators.get('momentum', 0.0),
+        ]
+        
+        # Get HMM regime probabilities
+        hmm_probs = self._hmm.get_state_probs([obs])
+        
+        # Threshold-based scores (existing logic)
         scores = {}
         
         # Crisis detection (highest priority)
@@ -296,12 +522,21 @@ class RegimeDetectionAgent(BaseAgent):
         # Normal (baseline)
         scores['normal'] = 0.5
         
+        # Combine with HMM (weighted average: 70% HMM, 30% thresholds)
+        for regime in scores:
+            if regime in hmm_probs:
+                scores[regime] = 0.7 * hmm_probs[regime] + 0.3 * scores[regime]
+        
         # Pick highest scoring regime
         if not scores:
             return "normal", 0.5
         
         best_regime = max(scores, key=scores.get)
         confidence = scores[best_regime]
+        
+        # Update HMM online with current observation
+        true_state = None  # We don't have ground truth
+        self._hmm.update_online(obs)
         
         return best_regime, confidence
     

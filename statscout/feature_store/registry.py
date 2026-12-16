@@ -197,6 +197,367 @@ class FeatureRegistry:
 default_registry = FeatureRegistry()
 
 
+# ============================================================
+# CORE SPORTS BETTING FEATURES - Register on import
+# ============================================================
+
+def register_core_features():
+    """Register all core sports betting features."""
+    features = [
+        # NFL Features
+        FeatureDefinition(
+            name="nfl_qb_epa_per_play",
+            feature_type=FeatureType.NUMERICAL,
+            description="QB Expected Points Added per play (Next Gen Stats)",
+            owner="player_tracking",
+            tags=["nfl", "qb", "epa", "efficiency"],
+            source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, epa_per_play FROM player_tracking_profiles WHERE sport='americanfootball_nfl' AND position='QB'",
+        ),
+        FeatureDefinition(
+            name="nfl_qb_cpoe",
+            feature_type=FeatureType.NUMERICAL,
+            description="QB Completion Percentage Over Expected",
+            owner="player_tracking",
+            tags=["nfl", "qb", "cpoe", "passing"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nfl_rb_yards_after_contact",
+            feature_type=FeatureType.NUMERICAL,
+            description="RB Yards After Contact per attempt",
+            owner="player_tracking",
+            tags=["nfl", "rb", "yac", "rushing"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nfl_wr_separation",
+            feature_type=FeatureType.NUMERICAL,
+            description="WR Average Separation (yards)",
+            owner="player_tracking",
+            tags=["nfl", "wr", "separation", "receiving"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nfl_wr_yac_per_reception",
+            feature_type=FeatureType.NUMERICAL,
+            description="WR Yards After Catch per reception",
+            owner="player_tracking",
+            tags=["nfl", "wr", "yac", "receiving"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nfl_def_vs_pos_epa_allowed",
+            feature_type=FeatureType.NUMERICAL,
+            description="Defense EPA allowed vs position (QB/RB/WR/TE)",
+            owner="player_tracking",
+            tags=["nfl", "defense", "epa_allowed", "matchup"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nfl_team_pace",
+            feature_type=FeatureType.NUMERICAL,
+            description="Team plays per game (pace)",
+            owner="player_tracking",
+            tags=["nfl", "team", "pace", "tempo"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        
+        # NBA Features
+        FeatureDefinition(
+            name="nba_player_usage_rate",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player Usage Rate (%)",
+            owner="player_tracking",
+            tags=["nba", "usage", "role"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nba_player_efg_pct",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player Effective FG%",
+            owner="player_tracking",
+            tags=["nba", "shooting", "efficiency"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nba_player_ts_pct",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player True Shooting%",
+            owner="player_tracking",
+            tags=["nba", "shooting", "efficiency"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nba_player_pace",
+            feature_type=FeatureType.NUMERICAL,
+            description="Team Pace (possessions per 48 min)",
+            owner="player_tracking",
+            tags=["nba", "team", "pace", "tempo"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nba_def_vs_pos_rating",
+            feature_type=FeatureType.NUMERICAL,
+            description="Defensive rating vs position (PG/SG/SF/PF/C)",
+            owner="player_tracking",
+            tags=["nba", "defense", "matchup"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nba_player_recent_form_3g",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player fantasy points last 3 games (recency weighted)",
+            owner="player_tracking",
+            tags=["nba", "form", "recency"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nba_player_recent_form_5g",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player fantasy points last 5 games (recency weighted)",
+            owner="player_tracking",
+            tags=["nba", "form", "recency"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        
+        # MLB Features
+        FeatureDefinition(
+            name="mlb_pitcher_xera",
+            feature_type=FeatureType.NUMERICAL,
+            description="Pitcher Expected ERA (xERA)",
+            owner="player_tracking",
+            tags=["mlb", "pitcher", "xera", "projection"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="mlb_pitcher_k_rate",
+            feature_type=FeatureType.NUMERICAL,
+            description="Pitcher Strikeout Rate (K/9)",
+            owner="player_tracking",
+            tags=["mlb", "pitcher", "strikeout"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="mlb_pitcher_bb_rate",
+            feature_type=FeatureType.NUMERICAL,
+            description="Pitcher Walk Rate (BB/9)",
+            owner="player_tracking",
+            tags=["mlb", "pitcher", "control"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="mlb_batter_woba",
+            feature_type=FeatureType.NUMERICAL,
+            description="Batter Weighted On-Base Average",
+            owner="player_tracking",
+            tags=["mlb", "batter", "woba", "offense"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="mlb_batter_xwoba",
+            feature_type=FeatureType.NUMERICAL,
+            description="Batter Expected wOBA (Statcast)",
+            owner="player_tracking",
+            tags=["mlb", "batter", "xwoba", "quality_of_contact"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="mlb_batter_barrel_rate",
+            feature_type=FeatureType.NUMERICAL,
+            description="Batter Barrel Rate (%)",
+            owner="player_tracking",
+            tags=["mlb", "batter", "power", "hard_hit"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="mlb_team_bullpen_fatigue",
+            feature_type=FeatureType.NUMERICAL,
+            description="Team bullpen innings last 3/5/7 days",
+            owner="player_tracking",
+            tags=["mlb", "bullpen", "fatigue", "team"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        
+        # NHL Features
+        FeatureDefinition(
+            name="nhl_player_corsi_for_pct",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player Corsi For% (5v5)",
+            owner="player_tracking",
+            tags=["nhl", "possession", "corsi", "5v5"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nhl_player_expected_goals",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player Expected Goals (xG)",
+            owner="player_tracking",
+            tags=["nhl", "xg", "offense"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nhl_goalie_goals_saved_above_expected",
+            feature_type=FeatureType.NUMERICAL,
+            description="Goalie Goals Saved Above Expected (GSAx)",
+            owner="player_tracking",
+            tags=["nhl", "goalie", "gsax", "performance"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="nhl_player_shot_rate",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player Shots per 60 (5v5)",
+            owner="player_tracking",
+            tags=["nhl", "shots", "volume"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        
+        # Soccer Features
+        FeatureDefinition(
+            name="soccer_player_xg_per_90",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player Expected Goals per 90 min",
+            owner="player_tracking",
+            tags=["soccer", "xg", "offense"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="soccer_player_xa_per_90",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player Expected Assists per 90 min",
+            owner="player_tracking",
+            tags=["soccer", "xa", "creativity"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="soccer_player_progressive_passes",
+            feature_type=FeatureType.NUMERICAL,
+            description="Player Progressive Passes per 90",
+            owner="player_tracking",
+            tags=["soccer", "passing", "progression"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="soccer_team_xg_for_per_game",
+            feature_type=FeatureType.NUMERICAL,
+            description="Team xG For per game",
+            owner="player_tracking",
+            tags=["soccer", "team", "xg"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        
+        # Universal Features (cross-sport)
+        FeatureDefinition(
+            name="player_recent_form_3g",
+            feature_type=FeatureType.NUMERICAL,
+            description="Recency-weighted performance last 3 games",
+            owner="player_tracking",
+            tags=["form", "recency", "universal"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="player_recent_form_5g",
+            feature_type=FeatureType.NUMERICAL,
+            description="Recency-weighted performance last 5 games",
+            owner="player_tracking",
+            tags=["form", "recency", "universal"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="player_recent_form_10g",
+            feature_type=FeatureType.NUMERICAL,
+            description="Recency-weighted performance last 10 games",
+            owner="player_tracking",
+            tags=["form", "recency", "universal"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="player_home_away_split",
+            feature_type=FeatureType.NUMERICAL,
+            description="Home vs Away performance differential",
+            owner="player_tracking",
+            tags=["split", "home_away", "universal"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="player_rest_days",
+            feature_type=FeatureType.NUMERICAL,
+            description="Days since last game",
+            owner="player_tracking",
+            tags=["rest", "schedule", "universal"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="player_vs_opponent_history",
+            feature_type=FeatureType.NUMERICAL,
+            description="Historical performance vs specific opponent",
+            owner="player_tracking",
+            tags=["matchup", "history", "universal"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        FeatureDefinition(
+            name="player_venue_performance",
+            feature_type=FeatureType.NUMERICAL,
+            description="Performance at specific venue/stadium",
+            owner="player_tracking",
+            tags=["venue", "stadium", "universal"],
+            source_tables=["player_tracking_profiles"],
+        ),
+        
+        # Market Features
+        FeatureDefinition(
+            name="market_line_movement",
+            feature_type=FeatureType.NUMERICAL,
+            description="Line movement from open to current",
+            owner="market_microstructure",
+            tags=["market", "line_move", "clv"],
+            source_tables=["odds_snapshots"],
+        ),
+        FeatureDefinition(
+            name="market_sharp_action",
+            feature_type=FeatureType.NUMERICAL,
+            description="Sharp book action indicator",
+            owner="market_microstructure",
+            tags=["market", "sharp", "steam"],
+            source_tables=["odds_snapshots"],
+        ),
+        FeatureDefinition(
+            name="market_public_pct",
+            feature_type=FeatureType.NUMERICAL,
+            description="Public betting percentage on side",
+            owner="market_microstructure",
+            tags=["market", "public", "fade"],
+            source_tables=["public_betting_pct"],
+        ),
+        FeatureDefinition(
+            name="market_vig",
+            feature_type=FeatureType.NUMERICAL,
+            description="Market vigorish/overround",
+            owner="market_microstructure",
+            tags=["market", "vig", "efficiency"],
+            source_tables=["odds_snapshots"],
+        ),
+        FeatureDefinition(
+            name="market_clv",
+            feature_type=FeatureType.NUMERICAL,
+            description="Closing Line Value (CLV)",
+            owner="market_microstructure",
+            tags=["market", "clv", "edge"],
+            source_tables=["odds_snapshots", "picks"],
+        ),
+    ]
+    
+    for feature in features:
+        default_registry.register(feature)
+    
+    print(f"Registered {len(features)} core features")
+
+
+# Auto-register core features on import
+register_core_features()
+
+
 async def create_feature_registry(redis_client=None) -> FeatureRegistry:
     """Create and initialize feature registry."""
     return FeatureRegistry(redis_client)

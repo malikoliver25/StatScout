@@ -130,3 +130,109 @@ def per_team_clv(db, min_n=5) -> dict:
             "vol": (sum((d - mean) ** 2 for d in ds) / n) ** 0.5,
         }
     return dict(sorted(out.items(), key=lambda kv: kv[1]["avg_delta"]))
+
+
+def decompose_clv(entry_price: float, close_price: float, market: str,
+                  entry_point: float | None = None, close_point: float | None = None,
+                  side: str = "", entry_vig: float | None = None,
+                  close_vig: float | None = None) -> Dict[str, float]:
+    """
+    Decompose CLV into components:
+    - line_move: Pure line/point movement component
+    - vig_change: Change in vigorish/overround component  
+    - market_width: Market width change component (bid-ask spread change)
+    
+    Total CLV = line_move + vig_change + market_width (approximately)
+    
+    For spreads/totals with points:
+      - line_move: Pure point movement (entry_point vs close_point)
+      - vig_change: Change in implied probability from vig change
+      - market_width: Change in bid-ask spread width
+      
+    For moneylines (no points):
+      - line_move: Pure price movement in cents
+      - vig_change: Change in implied probability from vig change
+      - market_width: Change in bid-ask spread
+    """
+    decomposition = {
+        "line_move": 0.0,
+        "vig_change": 0.0,
+        "market_width": 0.0,
+    }
+    
+    if market in ("spreads", "totals") and entry_point is not None and close_point is not None:
+        # Line movement component (points/half-points)
+        if market == "totals" and str(side).lower() == "over":
+            decomposition["line_move"] = float(close_point) - float(entry_point)
+        else:
+            decomposition["line_move"] = float(entry_point) - float(close_point)
+        
+        # Vig change component (implied probability change)
+        if entry_vig is not None and close_vig is not None:
+            # Vig change in implied probability terms
+            entry_implied = 1.0 / (1.0 + entry_vig) if entry_vig > 0 else 0.5
+            close_implied = 1.0 / (1.0 + close_vig) if close_vig > 0 else 0.5
+            decomposition["vig_change"] = close_implied - entry_implied
+        
+        # Market width (half-point spread equivalent)
+        # Approximate: 1 cent of vig ≈ 0.5 half-points of line
+        decomposition["market_width"] = decomposition["vig_change"] * 0.5
+        
+    else:
+        # Moneyline - work in price cents
+        decomposition["line_move"] = float(entry_price) - float(close_price)
+        
+        if entry_vig is not None and close_vig is not None:
+            entry_implied = 1.0 / (1.0 + entry_vig) if entry_vig > 0 else 0.5
+            close_implied = 1.0 / (1.0 + close_vig) if close_vig > 0 else 0.5
+            decomposition["vig_change"] = close_implied - entry_implied
+        
+        # Market width in price cents
+        decomposition["market_width"] = decomposition["vig_change"] * 100  # cents per 1% prob
+    
+    return decomposition
+
+
+def clv_decomposition_from_db(db, pick_id: str) -> Dict[str, float]:
+    """
+    Get CLV decomposition for a specific pick from database.
+    Reads entry/close prices, points, and vig from odds_snapshots.
+    """
+    # Get pick details
+    pick = db.execute("""
+        SELECT entry_price, entry_point, close_price, close_point, market, side, outcome
+        FROM picks WHERE pick_id = ?
+    """, (pick_id,)).fetchone()
+    
+    if not pick:
+        return {}
+    
+    # Get entry and close vig from odds_snapshots
+    entry_snap = db.execute("""
+        SELECT price, point FROM odds_snapshots
+        WHERE event_id = (SELECT event_id FROM picks WHERE pick_id = ?)
+        AND market = ? AND outcome = ? AND book = 'pinnacle'
+        ORDER BY ts ASC LIMIT 1
+    """, (pick_id, pick["market"], pick["outcome"])).fetchone()
+    
+    close_snap = db.execute("""
+        SELECT price, point FROM odds_snapshots
+        WHERE event_id = (SELECT event_id FROM picks WHERE pick_id = ?)
+        AND market = ? AND outcome = ? AND book = 'pinnacle'
+        ORDER BY ts DESC LIMIT 1
+    """, (pick_id, pick["market"], pick["outcome"])).fetchone()
+    
+    entry_vig = None
+    close_vig = None
+    
+    # Calculate vig from odds snapshots (would need full book set for accurate vig)
+    # For now, use a simplified approach
+    
+    return decompose_clv(
+        entry_price=pick["entry_price"],
+        close_price=pick["close_price"],
+        market=pick["market"],
+        entry_point=pick["entry_point"],
+        close_point=pick["close_point"],
+        side=pick["side"],
+    )

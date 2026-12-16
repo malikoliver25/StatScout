@@ -40,6 +40,57 @@ class ModelFramework(str, Enum):
     PYTORCH = "pytorch"
     ONNX = "onnx"
     CUSTOM = "custom"
+    ENSEMBLE = "ensemble"  # Stacked/ensemble models
+
+
+class EnsembleMethod(str, Enum):
+    """Ensemble combination methods."""
+    WEIGHTED_AVERAGE = "weighted_average"
+    STACKING = "stacking"
+    RANK_AVERAGE = "rank_average"
+    LIGHTGBM_RANKER = "lightgbm_ranker"  # Learning-to-rank meta-learner
+    BAYESIAN_MODEL_AVERAGING = "bayesian_model_averaging"
+
+
+@dataclass
+class EnsembleConfig:
+    """Configuration for ensemble models."""
+    method: EnsembleMethod = EnsembleMethod.WEIGHTED_AVERAGE
+    base_models: List[str] = field(default_factory=list)  # List of base model IDs
+    weights: List[float] = field(default_factory=list)    # Weights for weighted average
+    meta_learner: Optional[str] = None                    # Meta-learner model ID for stacking
+    cv_folds: int = 5                                     # Cross-validation folds for stacking
+    use_oof_predictions: bool = True                      # Use out-of-fold predictions for meta-learner
+    retrain_meta_learner: bool = True                     # Retrain meta-learner periodically
+    meta_learner_retrain_interval: int = 7                # Days between meta-learner retraining
+    weight_optimization_method: str = "grid_search"       # How to optimize weights
+    
+    def to_dict(self) -> Dict:
+        return {
+            "method": self.method.value,
+            "base_models": self.base_models,
+            "weights": self.weights,
+            "meta_learner": self.meta_learner,
+            "cv_folds": self.cv_folds,
+            "use_oof_predictions": self.use_oof_predictions,
+            "retrain_meta_learner": self.retrain_meta_learner,
+            "meta_learner_retrain_interval": self.meta_learner_retrain_interval,
+            "weight_optimization_method": self.weight_optimization_method,
+        }
+    
+    @classmethod
+    def from_dict(cls, data: Dict) -> "EnsembleConfig":
+        return cls(
+            method=EnsembleMethod(data.get("method", "weighted_average")),
+            base_models=data.get("base_models", []),
+            weights=data.get("weights", []),
+            meta_learner=data.get("meta_learner"),
+            cv_folds=data.get("cv_folds", 5),
+            use_oof_predictions=data.get("use_oof_predictions", True),
+            retrain_meta_learner=data.get("retrain_meta_learner", True),
+            meta_learner_retrain_interval=data.get("meta_learner_retrain_interval", 7),
+            weight_optimization_method=data.get("weight_optimization_method", "grid_search"),
+        )
 
 
 @dataclass
@@ -102,18 +153,25 @@ class ModelMetadata:
     experiment_id: str = ""
     run_id: str = ""
     
+    # Ensemble (for stacked/ensemble models)
+    ensemble_config: Optional[EnsembleConfig] = None
+    
     # Deployment
     deployed_at: Optional[datetime] = None
     deployed_by: str = ""
+    created_by: str = ""
     deployment_config: Dict[str, Any] = field(default_factory=dict)
     
     # Timestamps
     created_at: datetime = field(default_factory=datetime.utcnow)
     updated_at: datetime = field(default_factory=datetime.utcnow)
-    created_by: str = ""
     
     # Custom metadata
     custom_metadata: Dict[str, Any] = field(default_factory=dict)
+    
+    def is_ensemble(self) -> bool:
+        """Check if this is an ensemble model."""
+        return self.framework == ModelFramework.ENSEMBLE or self.ensemble_config is not None
     
     @property
     def model_id(self) -> str:
@@ -390,6 +448,196 @@ class ModelRegistry:
                 for k in set(m_a.metrics.__dict__.keys()) | set(m_b.metrics.__dict__.keys())
             },
         }
+    
+    # ============================================================
+    # Ensemble Methods
+    # ============================================================
+    
+    async def register_ensemble(self, name: str, version: str, base_models: List[str],
+                               ensemble_config: EnsembleConfig,
+                               metadata: ModelMetadata = None) -> ModelVersion:
+        """Register an ensemble model with base models and configuration."""
+        if metadata is None:
+            metadata = ModelMetadata(
+                name=name,
+                version=version,
+                framework=ModelFramework.ENSEMBLE,
+                ensemble_config=ensemble_config,
+                description=f"Ensemble of {len(base_models)} base models using {ensemble_config.method.value}",
+                tags=["ensemble", ensemble_config.method.value],
+            )
+        else:
+            metadata.framework = ModelFramework.ENSEMBLE
+            metadata.ensemble_config = ensemble_config
+        
+        # Validate base models exist
+        for base_model_id in base_models:
+            base_name = base_model_id.split(":")[0] if ":" in base_model_id else base_model_id
+            base_version = base_model_id.split(":")[1] if ":" in base_model_id else None
+            base_model = await self.get_model(base_name, base_version)
+            if not base_model:
+                raise ValueError(f"Base model not found: {base_model_id}")
+            
+            # Update ensemble config with base model info
+            if base_model_id not in ensemble_config.base_models:
+                ensemble_config.base_models.append(base_model_id)
+        
+        # Register ensemble model
+        version_obj = await self.register(metadata)
+        
+        # Store ensemble relationship
+        ensemble_metadata = {
+            "ensemble_method": ensemble_config.method.value,
+            "base_model_count": len(base_models),
+            "base_models": base_models,
+            "created_at": datetime.utcnow().isoformat(),
+        }
+        
+        version_obj.metadata.custom_metadata["ensemble"] = ensemble_metadata
+        
+        if self._storage:
+            await self._persist_version(version_obj)
+        
+        return version_obj
+    
+    async def get_ensemble_components(self, name: str, version: str = None) -> Dict:
+        """Get ensemble components (base models and meta-learner)."""
+        version_obj = await self.get_model(name, version)
+        if not version_obj or not version_obj.metadata.is_ensemble():
+            return {}
+        
+        ensemble_config = version_obj.metadata.ensemble_config
+        if not ensemble_config:
+            return {}
+        
+        components = {
+            "method": ensemble_config.method.value,
+            "base_models": [],
+            "meta_learner": None,
+        }
+        
+        # Get base model details
+        for base_model_id in ensemble_config.base_models:
+            base_name = base_model_id.split(":")[0] if ":" in base_model_id else base_model_id
+            base_version = base_model_id.split(":")[1] if ":" in base_model_id else None
+            base_model = await self.get_model(base_name, base_version)
+            if base_model:
+                components["base_models"].append({
+                    "model_id": base_model_id,
+                    "version": base_model.version,
+                    "stage": base_model.metadata.stage.value,
+                    "metrics": base_model.metadata.metrics.__dict__,
+                })
+        
+        # Get meta-learner if exists
+        if ensemble_config.meta_learner:
+            meta_name = ensemble_config.meta_learner.split(":")[0] if ":" in ensemble_config.meta_learner else ensemble_config.meta_learner
+            meta_version = ensemble_config.meta_learner.split(":")[1] if ":" in ensemble_config.meta_learner else None
+            meta_model = await self.get_model(meta_name, meta_version)
+            if meta_model:
+                components["meta_learner"] = {
+                    "model_id": ensemble_config.meta_learner,
+                    "version": meta_model.version,
+                    "stage": meta_model.metadata.stage.value,
+                    "metrics": meta_model.metadata.metrics.__dict__,
+                }
+        
+        return components
+    
+    async def update_ensemble_weights(self, name: str, version: str, new_weights: List[float]) -> bool:
+        """Update ensemble weights for weighted average method."""
+        version_obj = await self.get_model(name, version)
+        if not version_obj or not version_obj.metadata.is_ensemble():
+            return False
+        
+        ensemble_config = version_obj.metadata.ensemble_config
+        if not ensemble_config or ensemble_config.method != EnsembleMethod.WEIGHTED_AVERAGE:
+            return False
+        
+        if len(new_weights) != len(ensemble_config.base_models):
+            return False
+        
+        # Normalize weights
+        total = sum(new_weights)
+        if total > 0:
+            new_weights = [w / total for w in new_weights]
+        
+        ensemble_config.weights = new_weights
+        
+        # Persist
+        if self._storage:
+            version_obj.metadata.updated_at = datetime.utcnow()
+            await self._persist_version(await self.get_model(name, version))
+        
+        return True
+    
+    async def retrain_meta_learner(self, name: str, version: str, X_train, y_train) -> bool:
+        """Retrain meta-learner for stacking ensemble."""
+        version_obj = await self.get_model(name, version)
+        if not version_obj or not version_obj.metadata.is_ensemble():
+            return False
+        
+        ensemble_config = version_obj.metadata.ensemble_config
+        if not ensemble_config or ensemble_config.method != EnsembleMethod.STACKING:
+            return False
+        
+        if not ensemble_config.meta_learner:
+            return False
+        
+        # Get meta-learner model
+        meta_name = ensemble_config.meta_learner.split(":")[0] if ":" in ensemble_config.meta_learner else ensemble_config.meta_learner
+        meta_version = ensemble_config.meta_learner.split(":")[1] if ":" in ensemble_config.meta_learner else None
+        meta_model = await self.get_model(meta_name, meta_version)
+        
+        if not meta_model:
+            return False
+        
+        # Get base model predictions for training data
+        base_models = []
+        for base_model_id in ensemble_config.base_models:
+            base_name = base_model_id.split(":")[0] if ":" in base_model_id else base_model_id
+            base_version = base_model_id.split(":")[1] if ":" in base_model_id else None
+            base_model = await self.get_model(base_name, base_version)
+            if base_model:
+                base_models.append(base_model)
+        
+        # This is a placeholder - actual implementation would:
+        # 1. Get out-of-fold predictions from base models
+        # 2. Train meta-learner on those predictions
+        # 3. Update meta-learner model
+        
+        # For now, just update the timestamp
+        meta_model.metadata.updated_at = datetime.utcnow()
+        if self._storage:
+            await self._persist_version(meta_model)
+        
+        return True
+    
+    async def optimize_ensemble_weights(self, name: str, version: str, X_val, y_val) -> List[float]:
+        """Optimize ensemble weights using validation data."""
+        version_obj = await self.get_model(name, version)
+        if not version_obj or not version_obj.metadata.is_ensemble():
+            return []
+        
+        ensemble_config = version_obj.metadata.ensemble_config
+        if not ensemble_config:
+            return []
+        
+        # Get base model predictions
+        base_predictions = []
+        for base_model_id in ensemble_config.base_models:
+            base_name = base_model_id.split(":")[0] if ":" in base_model_id else base_model_id
+            base_version = base_model_id.split(":")[1] if ":" in base_model_id else None
+            base_model = await self.get_model(base_name, base_version)
+            if base_model:
+                # This would call the base model's predict_proba on X_val
+                # For now, return equal weights
+                base_predictions.append(None)
+        
+        # Placeholder: optimize weights using validation data
+        # Actual implementation would use grid search, Bayesian optimization, etc.
+        n_models = len(ensemble_config.base_models)
+        return [1.0 / n_models] * n_models if n_models > 0 else []
 
 
 # ============================================================

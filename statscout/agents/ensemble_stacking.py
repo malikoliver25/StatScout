@@ -180,8 +180,14 @@ class MetaLearner:
         self.model = None
         self.is_trained = False
     
-    def fit(self, X: np.ndarray, y: np.ndarray):
-        """X: (n_samples, n_base_models) - base model predictions"""
+    def fit(self, X: np.ndarray, y: np.ndarray, group: np.ndarray = None):
+        """X: (n_samples, n_base_models) - base model predictions
+        
+        Args:
+            X: Base model predictions (n_samples, n_base_models)
+            y: True labels
+            group: Group sizes for ranking (required for LightGBM Ranker)
+        """
         if self.learner_type == "ridge":
             from sklearn.linear_model import Ridge, LogisticRegression
             if self.task == "regression":
@@ -200,8 +206,40 @@ class MetaLearner:
                 self.model = MLPRegressor(hidden_layer_sizes=(64, 32), max_iter=200)
             else:
                 self.model = MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=200)
+        elif self.learner_type == "lightgbm_ranker":
+            import lightgbm as lgb
+            if self.task == "regression":
+                self.model = lgb.LGBMRanker(
+                    objective="lambdarank",
+                    metric="ndcg",
+                    n_estimators=200,
+                    max_depth=4,
+                    learning_rate=0.05,
+                    min_child_samples=10,
+                    subsample=0.8,
+                    colsample_bytree=0.8,
+                    random_state=42,
+                    verbosity=-1
+                )
+            else:
+                self.model = lgb.LGBMRanker(
+                    objective="lambdarank",
+                    metric="ndcg",
+                    n_estimators=200,
+                    max_depth=4,
+                    learning_rate=0.05,
+                    min_child_samples=10,
+                    subsample=0.8,
+                    colsample_bytree=0.8,
+                    random_state=42,
+                    verbosity=-1
+                )
         
-        self.model.fit(X, y)
+        # Fit with group info for ranking
+        if self.learner_type == "lightgbm_ranker" and group is not None:
+            self.model.fit(X, y, group=group)
+        else:
+            self.model.fit(X, y)
         self.is_trained = True
     
     def predict(self, X: np.ndarray) -> np.ndarray:
@@ -260,6 +298,10 @@ class EnsembleStackingAgent(Agent):
             "catboost": lambda: TreeModel("catboost", "catboost",
                                           {"iterations": 200, "depth": 6, "learning_rate": 0.05}),
             "nn": lambda: NeuralNetModel("nn", [128, 64]),
+            "lightgbm_ranker": lambda: TreeModel("lightgbm_ranker", "lightgbm",
+                                                 {"objective": "lambdarank", "metric": "ndcg",
+                                                  "n_estimators": 200, "max_depth": 4,
+                                                   "learning_rate": 0.05, "min_child_samples": 10}),
         }
         
         # Ensemble configurations per sport/market/regime
@@ -292,17 +334,23 @@ class EnsembleStackingAgent(Agent):
                     # Different model mixes per regime
                     if regime in ["crisis", "high_vol"]:
                         base_models = ["linear", "ridge", "xgboost"]  # Simpler models
+                        meta_learner = "ridge"
                     elif regime in ["low_vol", "mean_reverting"]:
-                        base_models = ["xgboost", "lightgbm", "catboost", "nn"]  # Complex models
+                        base_models = ["xgboost", "lightgbm", "catboost", "nn"]
+                        meta_learner = "xgboost"
+                    elif regime in ["trending"]:
+                        base_models = ["xgboost", "lightgbm", "catboost", "nn"]
+                        meta_learner = "lightgbm_ranker"  # Use ranker for trending
                     else:
                         base_models = ["linear", "xgboost", "lightgbm", "nn"]
+                        meta_learner = "xgboost"
                     
                     self.ensemble_configs[key] = EnsembleConfig(
                         sport=sport,
                         market=market,
                         regime=regime,
                         base_models=base_models,
-                        meta_learner="ridge" if regime in ["crisis", "high_vol"] else "xgboost",
+                        meta_learner=meta_learner,
                         task="classification" if market == "h2h" else "regression",
                     )
     
@@ -326,6 +374,112 @@ class EnsembleStackingAgent(Agent):
         
         self.logger.info("Ensemble Stacking Agent started")
     
+    async def walk_forward_retrain(self, key: str, min_train_days: int = 30, min_test_days: int = 10):
+        """Walk-forward retraining for ensemble.
+        
+        Similar to calibrate.walk_forward_cert but for ensemble models.
+        Uses time-based splitting to avoid look-ahead bias.
+        """
+        if key not in self.ensemble_configs:
+            return {"error": f"Unknown ensemble key: {key}"}
+        
+        config = self.ensemble_configs[key]
+        data = self.training_data[key]
+        
+        if len(data["X"]) < min_train_days + min_test_days:
+            return {"error": f"Insufficient data: {len(data['X'])} samples"}
+        
+        X = np.array(data["X"])
+        y = np.array(data["y"])
+        timestamps = np.array(data.get("timestamps", np.arange(len(X))))
+        
+        # Sort by timestamp
+        sort_idx = np.argsort(timestamps)
+        X = X[sort_idx]
+        y = y[sort_idx]
+        timestamps = timestamps[sort_idx]
+        
+        # Walk-forward splits
+        n_splits = 5
+        split_size = len(X) // n_splits
+        results = []
+        
+        for i in range(n_splits - 1):
+            train_end = (i + 1) * split_size
+            test_start = train_end
+            test_end = (i + 2) * split_size
+            
+            X_train, y_train = X[:train_end], y[:train_end]
+            X_test, y_test = X[test_start:test_end], y[test_start:test_end]
+            
+            if len(X_train) < 20 or len(X_test) < 5:
+                continue
+            
+            # Train base models
+            base_models = []
+            for model_name in config.base_models:
+                if model_name in self.base_model_classes:
+                    base_models.append(self.base_model_classes[model_name]())
+            
+            if not base_models:
+                continue
+            
+            # Train on train set
+            for model in base_models:
+                model.fit(X_train, y_train)
+            
+            # Get base predictions
+            base_preds = np.column_stack([m.predict_proba(X_test)[:, 1] if config.task == "classification" else m.predict(X_test) for m in base_models])
+            
+            # Train meta-learner on train OOF
+            oof_preds = np.zeros((len(X_train), len(config.base_models)))
+            from sklearn.model_selection import KFold
+            kf = KFold(n_splits=config.n_folds, shuffle=True, random_state=42)
+            
+            oof_train = np.zeros((len(X_train), len(config.base_models)))
+            for fold, (tr_idx, val_idx) in enumerate(KFold(n_splits=config.n_folds, shuffle=True, random_state=42).split(X_train)):
+                X_tr, X_val = X_train[tr_idx], X_train[val_idx]
+                y_tr, y_val = y[tr_idx], y[val_idx]
+                for i, model in enumerate(base_models):
+                    model.fit(X_tr, y_tr)
+                    oof_train[val_idx, i] = model.predict_proba(X_val)[:, 1] if config.task == "classification" else model.predict(X_val)
+            
+            meta_learner = MetaLearner(config.meta_learner, config.task)
+            meta_learner.fit(oof_train, y[train_idx])
+            
+            # Predict on test
+            base_preds_test = np.column_stack([m.predict_proba(X_test)[:, 1] if config.task == "classification" else m.predict(X_test) for m in base_models])
+            meta_pred = meta_learner.predict(base_preds_test)
+            
+            # Evaluate
+            if config.task == "classification":
+                from sklearn.metrics import log_loss, roc_auc_score
+                score = -log_loss(y[test_start:test_end], meta_pred)
+                auc = roc_auc_score(y[test_start:test_end], meta_pred)
+            else:
+                from sklearn.metrics import mean_squared_error
+                score = -np.sqrt(mean_squared_error(y[test_start:test_end], meta_pred))
+            
+            results.append({
+                "fold": i,
+                "train_size": len(X_train),
+                "test_size": len(X_test),
+                "score": score,
+                "train_end": timestamps[train_end-1] if timestamps is not None else train_end,
+                "test_start": timestamps[test_start] if timestamps is not None else test_start,
+            })
+        
+        # Final retrain on all data
+        # ... (re-train final ensemble on all data)
+        
+        return {
+            "key": key,
+            "n_folds": len(results),
+            "scores": [r["score"] for r in results],
+            "avg_score": np.mean([r["score"] for r in results]) if results else None,
+            "results": results,
+        }
+
     async def stop(self, timeout: float = 30.0) -> None:
         # Save ensembles
         for key, ensemble in self.ensembles.items():

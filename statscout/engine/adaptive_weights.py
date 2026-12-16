@@ -517,7 +517,11 @@ def _adjust_for_game_profile(weights: Dict[str, float], game: dict) -> Dict[str,
     
     return w
 def _detect_regime(game: dict) -> dict:
-    """Detect seasonal regime and return regime info dict."""
+    """Detect seasonal regime and return regime info dict.
+    
+    Now combines calendar-based detection with HMM-based regime detection
+    from the RegimeDetectionAgent for more accurate regime identification.
+    """
     sport = game.get("sport", "").lower()
     commence_time = game.get("commence_time")
     
@@ -579,17 +583,24 @@ def _detect_regime(game: dict) -> dict:
             is_early = False
             is_late = False
     
+    # Try to get HMM regime from agent if available
+    hmm_regime = game.get("_hmm_regime", {})
+    hmm_regime_name = hmm_regime.get("regime", "")
+    hmm_confidence = hmm_regime.get("confidence", 0.0)
+    
     return {
         "is_early": is_early,
         "is_late": is_late,
         "is_postseason": is_postseason,
         "sport": sport,
         "month": month,
+        "hmm_regime": hmm_regime_name,
+        "hmm_confidence": hmm_confidence,
     }
 
 
 def _adjust_for_regime(weights: Dict[str, float], game: dict) -> Dict[str, float]:
-    """Adjust weights based on seasonal regime (early/late season, playoffs)."""
+    """Adjust weights based on seasonal regime (early/late season, playoffs) and HMM regime."""
     w = dict(weights)
     regime = _detect_regime(game)
     
@@ -613,6 +624,29 @@ def _adjust_for_regime(weights: Dict[str, float], game: dict) -> Dict[str, float
         w["matchup"] += 0.08  # ratings more predictive in playoffs
         w["market_clv"] -= 0.08
         w["context"] += 0.02
+    
+    # HMM regime adjustments (high confidence only)
+    hmm_regime = regime.get("hmm_regime", "")
+    hmm_conf = regime.get("hmm_confidence", 0.0)
+    
+    if hmm_conf > 0.6:  # High confidence HMM regime
+        if hmm_regime == "crisis":
+            w["market_clv"] -= 0.15
+            w["context"] += 0.10
+            w["roster_news"] += 0.10
+        elif hmm_regime == "high_vol":
+            w["market_clv"] += 0.10
+            w["context"] += 0.05
+            w["roster_news"] += 0.05
+        elif hmm_regime == "low_vol":
+            w["matchup"] += 0.05
+            w["market_clv"] -= 0.05
+        elif hmm_regime == "trending":
+            w["matchup"] += 0.08
+            w["context"] += 0.03
+        elif hmm_regime == "mean_reverting":
+            w["market_clv"] += 0.05
+            w["roster_news"] -= 0.02
     
     # Store regime info on game for downstream use
     game["_regime"] = regime
@@ -658,6 +692,38 @@ def get_active_features(regime: dict) -> dict:
         "pitcher_rest": regime.get("is_late", False) and "baseball" in regime.get("sport", ""),
         "bowl_opt_outs": regime.get("is_late", False) and "americanfootball_ncaaf" in regime.get("sport", ""),
     }
+    
+    # HMM regime specific features
+    hmm_regime = regime.get("hmm_regime", "")
+    hmm_conf = regime.get("hmm_confidence", 0.0)
+    
+    if hmm_conf > 0.6:
+        if hmm_regime == "crisis":
+            active.update({
+                "crisis_mode": True,
+                "extreme_volatility": True,
+                "reduce_exposure": True,
+            })
+        elif hmm_regime == "high_vol":
+            active.update({
+                "high_volatility": True,
+                "increase_market_weight": True,
+            })
+        elif hmm_regime == "low_vol":
+            active.update({
+                "low_volatility": True,
+                "trust_ratings": True,
+            })
+        elif hmm_regime == "trending":
+            active.update({
+                "trending": True,
+                "momentum_signals": True,
+            })
+        elif hmm_regime == "mean_reverting":
+            active.update({
+                "mean_reverting": True,
+                "fade_momentum": True,
+            })
     
     return active
 

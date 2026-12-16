@@ -12,7 +12,7 @@ from typing import Dict, Tuple, Optional
 from statscout.secrets import odds_api_keys
 from statscout.fetch import odds as _odds
 from statscout.fetch import espn as _e
-from statscout.engine.calibrate import _days_back as _db_days, _map_days as _map_days, _normalize_team as _norm
+from statscout.engine.utils import _days_back as _db_days, _map_days as _map_days, _normalize_team as _norm
 
 # Per-run memos (cleared at start of each run)
 _MATCH_ESPN_MEMO: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str]]] = {}

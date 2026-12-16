@@ -75,6 +75,9 @@ class PaperPick:
     close_price: Optional[float] = None
     close_ts: Optional[float] = None
     
+    # CLV Decomposition
+    clv_decomposition: Dict[str, float] = field(default_factory=dict)  # line_move, vig_change, market_width
+    
     # Metadata
     notes: str = ""
     tags: List[str] = field(default_factory=list)
@@ -168,12 +171,12 @@ class PaperLedger:
                 clv_excluded INTEGER DEFAULT 0,
                 close_price REAL,
                 close_ts REAL,
+                clv_decomposition TEXT,
                 notes TEXT,
                 tags TEXT,
                 PRIMARY KEY (run_id, pick_id)
             )
         """)
-        
         self.db.execute("""
             CREATE TABLE IF NOT EXISTS paper_daily_snapshots (
                 run_id TEXT NOT NULL,
@@ -248,14 +251,27 @@ class PaperLedger:
         pick.close_ts = close_ts
         pick.clv_delta = clv_delta
         
+        # Compute CLV decomposition if we have the data
+        if close_price is not None and pick.entry_price is not None:
+            from statscout.engine.clv import decompose_clv
+            pick.clv_decomposition = decompose_clv(
+                entry_price=pick.entry_price,
+                close_price=close_price,
+                market=pick.market,
+                entry_point=pick.entry_point,
+                close_point=pick.close_point,
+                side=pick.side
+            )
+        
         # Update database
+        import json
         self.db.execute("""
             UPDATE paper_ledger SET
                 actual_result = ?, graded_ts = ?, close_price = ?,
-                close_ts = ?, clv_delta = ?
+                close_ts = ?, clv_delta = ?, clv_decomposition = ?
             WHERE run_id = ? AND pick_id = ?
         """, (result, graded_ts, close_price, close_ts, clv_delta,
-              self.run_id, pick_id))
+              json.dumps(pick.clv_decomposition), self.run_id, pick_id))
         self.db.commit()
         
         # Update bankroll tracking
@@ -278,11 +294,26 @@ class PaperLedger:
             pick.close_ts = close_ts
             pick.clv_excluded = False
             
+            # Compute CLV decomposition
+            from statscout.engine.clv import decompose_clv
+            pick.clv_decomposition = decompose_clv(
+                entry_price=pick.entry_price,
+                close_price=close_price,
+                market=pick.market,
+                entry_point=pick.entry_point,
+                close_point=pick.close_point,
+                side=pick.side
+            )
+            
+            # Update database
+            import json
             self.db.execute("""
                 UPDATE paper_ledger SET
-                    clv_delta = ?, close_price = ?, close_ts = ?, clv_excluded = 0
+                    clv_delta = ?, close_price = ?, close_ts = ?, clv_excluded = 0,
+                    clv_decomposition = ?
                 WHERE run_id = ? AND pick_id = ?
-            """, (clv_delta, close_price, close_ts, self.run_id, pick_id))
+            """, (clv_delta, close_price, close_ts,
+                  json.dumps(pick.clv_decomposition), self.run_id, pick_id))
             self.db.commit()
     
     def snapshot_daily(self, current_date: date, open_pick_ids: List[str]) -> DailySnapshot:
@@ -357,6 +388,7 @@ class PaperLedger:
             clv_excluded=bool(row["clv_excluded"]),
             close_price=row["close_price"],
             close_ts=row["close_ts"],
+            clv_decomposition=json.loads(row["clv_decomposition"] or "{}"),
             notes=row["notes"] or "",
             tags=json.loads(row["tags"] or "[]")
         )
@@ -441,6 +473,16 @@ class PaperLedger:
         clv_pct = sum(1 for p in clv_picks if p.clv_delta > 0) / len(clv_picks) if clv_picks else 0
         avg_clv = sum(p.clv_delta for p in clv_picks) / len(clv_picks) if clv_picks else 0
         
+        # CLV Decomposition metrics
+        decomp_picks = [p for p in clv_picks if p.clv_decomposition]
+        clv_decomp_avg = {}
+        if decomp_picks:
+            components = ["line_move", "vig_change", "market_width"]
+            for comp in components:
+                vals = [p.clv_decomposition.get(comp, 0) for p in decomp_picks if comp in p.clv_decomposition]
+                if vals:
+                    clv_decomp_avg[comp] = sum(vals) / len(vals)
+        
         # Calibration
         preds = []
         outcomes = []
@@ -495,6 +537,7 @@ class PaperLedger:
             "sharpe_ratio": sharpe,
             "clv_pct": clv_pct,
             "avg_clv": avg_clv,
+            "clv_decomposition_avg": clv_decomp_avg,
             "brier": cal.get("brier", 0.0),
             "log_loss": cal.get("log_loss", 0.0),
             "ece": cal.get("ece", 0.0),
@@ -506,3 +549,229 @@ class PaperLedger:
 
 # Import numpy at module level for metrics
 import numpy as np
+
+
+# ============================================================
+# Ablation Framework for Signal Attribution
+# ============================================================
+
+@dataclass
+class AblationResult:
+    """Result of an ablation study for a signal."""
+    signal_name: str
+    base_metrics: Dict[str, float]      # Metrics with all signals
+    ablated_metrics: Dict[str, float]   # Metrics without this signal
+    marginal_contribution: Dict[str, float]  # Difference (base - ablated)
+    n_samples: int
+    confidence: float                   # Statistical confidence
+
+
+class SignalAttributionEngine:
+    """
+    Engine for signal attribution and ablation studies.
+    
+    Tracks marginal contribution of each signal to overall performance,
+    and auto-downweights signals with negative marginal contribution.
+    """
+    
+    def __init__(self, ledger: 'PaperLedger', min_samples: int = 30):
+        self.ledger = ledger
+        self.min_samples = min_samples
+        
+        # Signal registry
+        self.signal_names: List[str] = []
+        
+        # Ablation results cache
+        self._ablation_cache: Dict[str, AblationResult] = {}
+        
+        # Signal weights (start at 1.0, adjusted based on attribution)
+        self.signal_weights: Dict[str, float] = {}
+        
+        # Negative signal tracking
+        self.negative_signal_threshold: float = -0.001  # Units per pick
+        self.downweight_factor: float = 0.5  # Multiply weight by this when negative
+        self.min_weight: float = 0.1
+        self.max_weight: float = 2.0
+        
+        # Attribution history
+        self.attribution_history: List[Dict] = []
+    
+    def register_signal(self, signal_name: str):
+        """Register a signal for attribution tracking."""
+        if signal_name not in self.signal_names:
+            self.signal_names.append(signal_name)
+            self.signal_weights[signal_name] = 1.0
+    
+    def compute_ablation(self, signal_name: str, metric: str = "total_units") -> AblationResult:
+        """Compute marginal contribution of a signal via ablation.
+        
+        Args:
+            signal_name: Name of signal to ablate
+            metric: Metric to measure (total_units, roi, sharpe, etc.)
+        """
+        graded = self.ledger.get_graded_picks()
+        
+        # Filter picks where this signal fired
+        picks_with_signal = [p for p in graded if signal_name in p.tags]
+        picks_without_signal = [p for p in graded if signal_name not in p.tags]
+        
+        if len(picks_with_signal) < self.min_samples or len(picks_without_signal) < self.min_samples:
+            return AblationResult(
+                signal_name=signal_name,
+                base_metrics={},
+                ablated_metrics={},
+                marginal_contribution={},
+                n_samples=len(picks_with_signal),
+                confidence=0.0,
+            )
+        
+        # Compute metric with signal (base)
+        base_value = self._compute_metric(picks_with_signal, metric)
+        
+        # Compute metric without signal (ablated)
+        ablated_value = self._compute_metric(picks_without_signal, metric)
+        
+        # Marginal contribution
+        marginal = base_value - ablated_value
+        
+        # Confidence based on sample sizes and effect size
+        n1, n2 = len(picks_with_signal), len(picks_without_signal)
+        confidence = min(1.0, (n1 + n2) / (self.min_samples * 4))
+        
+        # Statistical significance (simplified)
+        if n1 > 30 and n2 > 30:
+            # Rough t-test approximation
+            se1 = np.std([p.pnl_units() for p in picks_with_signal]) / np.sqrt(n1)
+            se2 = np.std([p.pnl_units() for p in picks_without_signal]) / np.sqrt(n2)
+            pooled_se = np.sqrt(se1**2 + se2**2)
+            t_stat = abs(marginal) / pooled_se if pooled_se > 0 else 0
+            confidence = min(confidence, min(1.0, t_stat / 2.0))  # Rough p<0.05 threshold
+        
+        result = AblationResult(
+            signal_name=signal_name,
+            base_metrics={metric: base_value},
+            ablated_metrics={metric: ablated_value},
+            marginal_contribution={metric: marginal},
+            n_samples=len(picks_with_signal),
+            confidence=confidence,
+        )
+        
+        self._ablation_cache[signal_name] = result
+        return result
+    
+    def _compute_metric(self, picks: List['PaperPick'], metric: str) -> float:
+        """Compute a metric for a list of picks."""
+        if not picks:
+            return 0.0
+        
+        if metric == "total_units":
+            return sum(p.pnl_units() for p in picks)
+        elif metric == "roi":
+            total_units = sum(p.pnl_units() for p in picks)
+            total_stake = sum(p.stake_units for p in picks)
+            return total_units / total_stake if total_stake > 0 else 0.0
+        elif metric == "sharpe":
+            daily_returns = [p.pnl_units() / 100.0 for p in picks]
+            if len(daily_returns) > 1 and np.std(daily_returns) > 0:
+                return np.mean(daily_returns) / np.std(daily_returns) * np.sqrt(252)
+            return 0.0
+        elif metric == "win_rate":
+            wins = sum(1 for p in picks if p.actual_result == "win")
+            losses = sum(1 for p in picks if p.actual_result == "loss")
+            total = wins + losses
+            return wins / total if total > 0 else 0.0
+        elif metric == "avg_clv":
+            clv_picks = [p for p in picks if p.clv_delta is not None and not p.clv_excluded]
+            return sum(p.clv_delta for p in clv_picks) / len(clv_picks) if clv_picks else 0.0
+        else:
+            return 0.0
+    
+    def compute_all_ablations(self, metrics: List[str] = None) -> Dict[str, AblationResult]:
+        """Run ablation for all registered signals."""
+        if metrics is None:
+            metrics = ["total_units", "roi", "sharpe", "win_rate", "avg_clv"]
+        
+        results = {}
+        for signal in self.signal_names:
+            for metric in metrics:
+                result = self.compute_ablation(signal, metric)
+                results[f"{signal}:{metric}"] = result
+        return results
+    
+    def update_signal_weights(self) -> Dict[str, float]:
+        """Auto-update signal weights based on marginal contribution.
+        
+        Downweights signals with negative marginal contribution.
+        """
+        results = self.compute_all_ablations(["total_units", "roi", "sharpe"])
+        
+        for signal in self.signal_names:
+            # Average marginal contribution across metrics
+            marginals = []
+            for metric in ["total_units", "roi", "sharpe"]:
+                key = f"{signal}:{metric}"
+                if key in results:
+                    marginals.append(results[key].marginal_contribution.get("total_units", 0))
+            
+            avg_marginal = np.mean(marginals) if marginals else 0.0
+            
+            # Update weight
+            current_weight = self.signal_weights.get(signal, 1.0)
+            
+            if avg_marginal < self.negative_signal_threshold:
+                # Downweight
+                new_weight = max(self.min_weight, current_weight * self.downweight_factor)
+            elif avg_marginal > 0.01:  # Positive contribution
+                new_weight = min(self.max_weight, current_weight * 1.1)
+            else:
+                new_weight = current_weight  # Neutral
+            
+            self.signal_weights[signal] = new_weight
+        
+        # Log attribution
+        self.attribution_history.append({
+            "timestamp": time.time(),
+            "weights": dict(self.signal_weights),
+            "ablations": {k: {
+                "marginal": v.marginal_contribution,
+                "confidence": v.confidence,
+            } for k, v in self.compute_all_ablations().items()},
+        })
+        
+        return self.signal_weights
+    
+    def get_signal_weights(self) -> Dict[str, float]:
+        """Get current signal weights."""
+        return dict(self.signal_weights)
+    
+    def get_attribution_report(self) -> Dict[str, Any]:
+        """Generate comprehensive attribution report."""
+        results = self.compute_all_ablations()
+        
+        report = {
+            "signal_weights": self.signal_weights,
+            "marginal_contributions": {},
+            "negative_signals": [],
+            "positive_signals": [],
+        }
+        
+        for signal in self.signal_names:
+            key = f"{signal}:total_units"
+            if key in results:
+                marginal = results[key].marginal_contribution.get("total_units", 0)
+                report["marginal_contributions"][signal] = marginal
+                
+                if marginal < self.negative_signal_threshold:
+                    report["negative_signals"].append({
+                        "signal": signal,
+                        "marginal": marginal,
+                        "weight": self.signal_weights.get(signal, 1.0),
+                    })
+                elif marginal > 0.01:
+                    report["positive_signals"].append({
+                        "signal": signal,
+                        "marginal": marginal,
+                        "weight": self.signal_weights.get(signal, 1.0),
+                    })
+        
+        return report

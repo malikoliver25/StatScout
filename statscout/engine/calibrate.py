@@ -11,14 +11,20 @@ import json
 import time
 from functools import lru_cache
 from datetime import datetime, timezone, timedelta
+from typing import Dict, List, Any, Optional, Tuple
 
+from .utils import (
+    _days_back, _map_days, _normalize_team,
+    not_paper as _not_paper_util,
+    _sport_key, _team_to_abbr,
+    _validate_prob, _american_to_decimal, _decimal_to_american,
+)
 from ..fetch import league_apis as la
 from ..fetch import espn as espn_fetch
 
 
 def _not_paper(db, table: str = "picks") -> str:
     """' AND paper=0' when the table has the paper column; '' on minimal test schemas."""
-    from .clv import not_paper
     return not_paper(db, table)
 
 CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]  # local copy — score.py imports from here (circular otherwise)
@@ -157,6 +163,124 @@ def walk_forward_cert(db, ledger: str = "picks", min_train: int = 30, min_test: 
             out[fam] = {"ok": brier_wf <= brier_raw, "n_train": len(tr), "n_test": len(te), "brier_wf": round(brier_wf, 4), "brier_raw": round(brier_raw, 4)}
     _WF_CACHE[ck] = (_t.time(), out)
     return out
+
+
+def get_auto_kill_list(db, ledger: str = "picks", auto_expire_days: int = 30) -> Dict[str, List[str]]:
+    """Get current auto-kill list from database, excluding expired entries.
+    
+    Returns:
+        Dict with 'markets' and 'teams' keys containing lists of auto-killed items.
+    """
+    # Create table if not exists
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS auto_kill_list (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_type TEXT NOT NULL,  -- 'market' or 'team'
+            item_name TEXT NOT NULL,
+            reason TEXT,
+            added_ts INTEGER NOT NULL,
+            expires_ts INTEGER NOT NULL,
+            active INTEGER DEFAULT 1
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_auto_kill_active ON auto_kill_list(active, item_type)")
+    db.commit()
+    
+    now = int(time.time())
+    # Clean expired
+    db.execute(
+        "UPDATE auto_kill_list SET active = 0 WHERE expires_ts < ? AND active = 1",
+        (now,)
+    )
+    db.commit()
+    
+    # Get active items
+    rows = db.execute("""
+        SELECT item_type, item_name, reason FROM auto_kill_list
+        WHERE active = 1 AND expires_ts > ?
+    """, (now,)).fetchall()
+    
+    markets = []
+    teams = []
+    for row in rows:
+        if row["item_type"] == "market":
+            markets.append(row["item_name"])
+        elif row["item_type"] == "team":
+            teams.append(row["item_name"])
+    
+    return {"markets": markets, "teams": teams}
+
+
+def add_to_auto_kill_list(db, item_type: str, item_name: str, reason: str, 
+                          auto_expire_days: int = 30) -> None:
+    """Add item to auto-kill list with expiration."""
+    import time
+    now = int(time.time())
+    expires_ts = now + auto_expire_days * 86400
+    
+    db.execute("""
+        INSERT OR REPLACE INTO auto_kill_list 
+        (item_type, item_name, reason, added_ts, expires_ts, active)
+        VALUES (?, ?, ?, ?, ?, 1)
+    """, (item_type, item_name, reason, now, expires_ts))
+    db.commit()
+
+
+def update_auto_kill_list(db, ledger: str = "picks", 
+                          min_n_market: int = 30, min_n_team: int = 15,
+                          max_avg_delta: float = -0.005,
+                          auto_expire_days: int = 30) -> Dict[str, List[str]]:
+    """Update auto-kill list based on walk-forward and CLV performance.
+    
+    Called periodically (e.g., daily) to refresh the auto-kill list.
+    """
+    from .clv import per_team_clv, rolling_clv
+    from .calibrate import walk_forward_cert
+    
+    # Get walk-forward results
+    wf_results = walk_forward_cert(db, ledger=ledger, min_train=30, min_test=10)
+    
+    # Get CLV for teams
+    team_clv = per_team_clv(db, min_n=min_n_team)
+    
+    # Get rolling CLV by market family
+    rolling = rolling_clv(db, ledger=ledger)
+    
+    # Identify failing markets from walk-forward
+    failing_markets = set()
+    for fam, data in wf_results.items():
+        if data.get("ok", True) == False:
+            failing_markets.add(fam)
+    
+    # Identify leaking markets from CLV
+    leaking_markets = set()
+    for fam, data in rolling.items():
+        if data.get("n", 0) >= min_n_market:
+            avg_delta = data.get("avg_delta", 0)
+            clv_pct = data.get("clv_pct", 0.5)
+            if avg_delta < max_avg_delta or clv_pct < 0.5:
+                leaking_markets.add(fam)
+    
+    # Identify leaking teams
+    leaking_teams = set()
+    for team, data in team_clv.items():
+        if data.get("avg_delta", 0) < max_avg_delta or data.get("clv_pct", 0.5) < 0.5:
+            leaking_teams.add(team)
+    
+    # Combine all kill criteria
+    auto_kill_markets = failing_markets | leaking_markets
+    auto_kill_teams = leaking_teams
+    
+    # Add to database
+    for market in auto_kill_markets:
+        reason = "walk_forward_fail" if market in failing_markets else "clv_leak"
+        add_to_auto_kill_list(db, "market", market, reason, auto_expire_days)
+    
+    for team in auto_kill_teams:
+        add_to_auto_kill_list(db, "team", team, "clv_leak", auto_expire_days)
+    
+    # Return current list
+    return get_auto_kill_list(db, ledger, auto_expire_days)
 
 
 _SCORE_CACHE = {}
@@ -613,23 +737,8 @@ def mkt_is_spread_family(market: str) -> bool:
 
 def mkt_is_total_family(market: str) -> bool:
     return "total" in market  # totals, totals_q1, team_totals, alternate_totals, totals_f5
-def _days_back(n, fmt):
-    """The last n date strings (UTC), oldest..newest not required; fmt like '%Y-%m-%d' or '%Y%m%d'."""
-    return [(datetime.now(timezone.utc) - timedelta(days=off)).strftime(fmt) for off in range(n)]
 
-
-def _map_days(days, fetch):
-    """Parallel-fetch a payload per day string; returns [payload or None] aligned with days."""
-    from concurrent.futures import ThreadPoolExecutor
-    def _f(d):
-        try:
-            return fetch(d)
-        except Exception:
-            return None
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        # Bounded wait so a dead scan raises instead of hanging indefinitely
-        return list(ex.map(_f, days, timeout=20))
-
+# _days_back, _map_days, _normalize_team now imported from .utils
 
 @lru_cache(maxsize=4096)  # one scoreboard scan per (sport, event, label, around) per run
 def _final_scores(sport, event_id, event_label="", around=None, db=None, budget=None):

@@ -116,6 +116,25 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     regime = _detect_regime(_regime_game)
     active_features = get_active_features(regime)
     
+    # Fetch features from feature store for this game/player
+    feature_vector = {}
+    try:
+        from statscout.feature_store.registry import default_registry
+        player_id = game.get("prop_player") or game.get("player_id")
+        if player_id:
+            # Get relevant features based on sport
+            sport = game.get("sport", "")
+            relevant_features = [f.name for f in default_registry.list_features() 
+                               if any(tag in sport.lower() for tag in f.tags) 
+                               or "universal" in f.tags
+                               or "market" in f.tags]
+            for feat_name in relevant_features:
+                feat_def = default_registry.get(feat_name)
+                if feat_def and feat_name in game:
+                    feature_vector[feat_name] = game[feat_name]
+    except Exception:
+        pass  # features optional
+    
     s = {c: 0.5 for c in CATEGORIES}  # neutral default
     sport = game.get("sport", "")  # hoisted: used by matchup (NHL strength) and context blocks below
     # category 1 matchup: style clash etc.; if team ratings are cached, derive a 0-1 matchup score

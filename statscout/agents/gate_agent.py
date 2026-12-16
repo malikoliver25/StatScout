@@ -26,6 +26,7 @@ class GateType(str, Enum):
     MAX_MODEL_PROB = "max_model_prob"
     PRICE_BAND = "price_band"
     KILL_LIST = "kill_list"
+    AUTO_KILL = "auto_kill"
     CLV_LEAK = "clv_leak"
     PUBLIC_FADE = "public_fade"
     STALE_ODDS = "stale_odds"
@@ -90,6 +91,7 @@ class GateAgent(BaseAgent):
             GateType.MAX_MODEL_PROB: self._gate_max_model_prob,
             GateType.PRICE_BAND: self._gate_price_band,
             GateType.KILL_LIST: self._gate_kill_list,
+            GateType.AUTO_KILL: self._gate_auto_kill,
             GateType.CLV_LEAK: self._gate_clv_leak,
             GateType.PUBLIC_FADE: self._gate_public_fade,
             GateType.STALE_ODDS: self._gate_stale_odds,
@@ -190,7 +192,8 @@ class GateAgent(BaseAgent):
         ]
         
         # Now apply research adjustments on top of base config
-        await self._load_research_adjustments()
+        # Deferred to async context - call _load_research_adjustments after start
+        # await self._load_research_adjustments()
     
     async def _load_research_adjustments(self) -> None:
         """Load active research adjustments from DB and apply to gate configs."""
@@ -626,6 +629,71 @@ class GateAgent(BaseAgent):
             kept = [c for c in kept if (c.get("best_price") or c["price"]) <= min_price]
         
         dropped = [c for c in candidates if c not in kept]
+        return kept, dropped
+    
+    def _gate_kill_list(self, candidates: List[Dict], params: Dict) -> tuple:
+        """Kill list - drop proven loser markets."""
+        off_markets = set(params.get("off_markets", []))
+        if not off_markets:
+            return candidates, []
+        
+        def _off_hit(c):
+            return f"{c.get('sport','')}:{c.get('market','h2h')}" in off_markets or c.get("market", "h2h") in off_markets
+        
+        kept = [c for c in candidates if not _off_hit(c)]
+        dropped = [c for c in candidates if _off_hit(c)]
+        return kept, dropped
+    
+    def _gate_auto_kill(self, candidates: List[Dict], params: Dict) -> tuple:
+        """Auto-kill list - automatically add markets/teams to kill list based on performance.
+        
+        Uses walk-forward validation results and recent ROI/CLV to identify consistently losing markets.
+        Markets with n>=30 and brier_wf > brier_raw (walk-forward fails) get auto-killed.
+        Teams with n>=15 and avg_delta < -0.5% get auto-killed.
+        Persists to database with auto-expiration.
+        """
+        from ..engine.calibrate import update_auto_kill_list, get_auto_kill_list
+        
+        min_n_market = params.get("min_n_market", 30)
+        min_n_team = params.get("min_n_team", 15)
+        max_avg_delta = params.get("max_avg_delta", -0.005)  # -0.5%
+        auto_expire_days = params.get("auto_expire_days", 30)
+        
+        # Update auto-kill list in database (persists with expiration)
+        auto_kill_data = update_auto_kill_list(
+            self._db,
+            ledger="picks",
+            min_n_market=min_n_market,
+            min_n_team=min_n_team,
+            max_avg_delta=max_avg_delta,
+            auto_expire_days=auto_expire_days
+        )
+        
+        # Get current active kill list
+        auto_kill_markets = set(auto_kill_data.get("markets", []))
+        auto_kill_teams = set(auto_kill_data.get("teams", []))
+        
+        kept = []
+        dropped = []
+        for c in candidates:
+            market = c.get("market", "")
+            outcome = c.get("outcome") or c.get("side") or ""
+            family = self._market_family(market)
+            
+            kill = False
+            reason = ""
+            if family in auto_kill_markets:
+                kill = True
+                reason = f"auto_kill: market {family} (walk-forward fail or CLV leak)"
+            elif outcome in auto_kill_teams:
+                kill = True
+                reason = f"auto_kill: team {outcome} (CLV leak)"
+            
+            if kill:
+                dropped.append({"candidate": c, "reason": reason})
+            else:
+                kept.append(c)
+        
         return kept, dropped
     
     def _gate_kill_list(self, candidates: List[Dict], params: Dict) -> tuple:

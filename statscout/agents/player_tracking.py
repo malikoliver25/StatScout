@@ -23,6 +23,7 @@ from statscout.agents.base import BaseAgent, AgentConfig
 from statscout.agents.event_bus import EventBus, Event, get_event_bus
 from statscout import db as dbmod
 from statscout.notify import send_agent_alert
+from statscout.feature_store.registry import default_registry, FeatureDefinition, FeatureType
 
 
 class Sport(str, Enum):
@@ -235,6 +236,7 @@ class PlayerTrackingAgent(BaseAgent):
         """Periodic updates."""
         await self._fetch_latest_data()
         await self._analyze_trends()
+        await self._publish_features_to_store()
         await self._cleanup_old_data()
     
     async def _load_profiles(self) -> None:
@@ -472,6 +474,194 @@ class PlayerTrackingAgent(BaseAgent):
         denominator = sum((x[i] - x_mean) ** 2 for i in range(n))
         
         return numerator / denominator if denominator != 0 else 0.0
+    
+    async def _publish_features_to_store(self) -> None:
+        """Publish computed player features to feature store for scoring pipeline."""
+        for profile in self._players.values():
+            if len(self._game_data[profile.player_id]) < 3:
+                continue
+            
+            recent_games = self._game_data[profile.player_id][-10:]
+            
+            # Compute features based on sport
+            features = {}
+            
+            # Universal features
+            features["player_recent_form_3g"] = self._compute_recency_weighted_form(
+                profile.player_id, 3, "fantasy_points")
+            features["player_recent_form_5g"] = self._compute_recency_weighted_form(
+                profile.player_id, 5, "fantasy_points")
+            features["player_recent_form_10g"] = self._compute_recency_weighted_form(
+                profile.player_id, 10, "fantasy_points")
+            
+            # Home/away split
+            home_games = [g for g in recent_games if g.metrics.get("is_home", False)]
+            away_games = [g for g in recent_games if not g.metrics.get("is_home", False)]
+            if home_games and away_games:
+                home_avg = sum(g.metrics.get("fantasy_points", 0) for g in home_games) / len(home_games)
+                away_avg = sum(g.metrics.get("fantasy_points", 0) for g in away_games) / len(away_games)
+                features["player_home_away_split"] = home_avg - away_avg
+            
+            # Rest days
+            if recent_games:
+                last_game_date = recent_games[-1].date
+                features["player_rest_days"] = (datetime.utcnow() - last_game_date).days
+            
+            # Sport-specific features
+            sport_features = self._compute_sport_features(profile, recent_games)
+            features.update(sport_features)
+            
+            # Publish to feature store (as metadata for serving)
+            for name, value in features.items():
+                if value is not None:
+                    feature_def = default_registry.get(name)
+                    if feature_def:
+                        # Store in player profile for quick access
+                        profile.metrics[name] = value
+            
+            # Update profile in database
+            self._update_profile_features(profile.player_id, features)
+    
+    def _compute_recency_weighted_form(self, player_id: str, n_games: int, metric: str) -> Optional[float]:
+        """Compute recency-weighted form (exponential decay)."""
+        games = self._game_data.get(player_id, [])
+        if len(games) < n_games:
+            return None
+        
+        recent = games[-n_games:]
+        values = [g.metrics.get(metric, 0) for g in recent if metric in g.metrics]
+        
+        if not values:
+            return None
+        
+        # Exponential decay: more recent games weighted higher
+        weights = [0.5 ** i for i in range(len(values) - 1, -1, -1)]
+        weighted_sum = sum(v * w for v, w in zip(values, weights))
+        weight_sum = sum(weights)
+        
+        return weighted_sum / weight_sum if weight_sum > 0 else None
+    
+    def _compute_sport_features(self, profile: PlayerTrackingProfile, recent_games: List) -> Dict[str, float]:
+        """Compute sport-specific features."""
+        features = {}
+        
+        if profile.sport == Sport.NFL:
+            # NFL-specific from tracking data
+            sep_values = [g.metrics.get("separation", 0) for g in recent_games if "separation" in g.metrics]
+            if sep_values:
+                features["nfl_wr_separation"] = sum(sep_values) / len(sep_values)
+            
+            yac_values = [g.metrics.get("yac", 0) for g in recent_games if "yac" in g.metrics]
+            if yac_values:
+                features["nfl_wr_yac_per_reception"] = sum(yac_values) / len(yac_values)
+            
+            epa_values = [g.metrics.get("epa_per_play", 0) for g in recent_games if "epa_per_play" in g.metrics]
+            if epa_values:
+                features["nfl_qb_epa_per_play"] = sum(epa_values) / len(epa_values)
+            
+            cpoe_values = [g.metrics.get("cpoe", 0) for g in recent_games if "cpoe" in g.metrics]
+            if cpoe_values:
+                features["nfl_qb_cpoe"] = sum(cpoe_values) / len(cpoe_values)
+            
+            yac_rush = [g.metrics.get("yards_after_contact", 0) for g in recent_games if "yards_after_contact" in g.metrics]
+            if yac_rush:
+                features["nfl_rb_yards_after_contact"] = sum(yac_rush) / len(yac_rush)
+            
+        elif profile.sport == Sport.NBA:
+            usage_values = [g.metrics.get("usage_rate", 0) for g in recent_games if "usage_rate" in g.metrics]
+            if usage_values:
+                features["nba_player_usage_rate"] = sum(usage_values) / len(usage_values)
+            
+            efg_values = [g.metrics.get("efg_pct", 0) for g in recent_games if "efg_pct" in g.metrics]
+            if efg_values:
+                features["nba_player_efg_pct"] = sum(efg_values) / len(efg_values)
+            
+            ts_values = [g.metrics.get("ts_pct", 0) for g in recent_games if "ts_pct" in g.metrics]
+            if ts_values:
+                features["nba_player_ts_pct"] = sum(ts_values) / len(ts_values)
+            
+            pace_values = [g.metrics.get("pace", 0) for g in recent_games if "pace" in g.metrics]
+            if pace_values:
+                features["nba_player_pace"] = sum(pace_values) / len(pace_values)
+            
+        elif profile.sport == Sport.MLB:
+            xera_values = [g.metrics.get("xera", 0) for g in recent_games if "xera" in g.metrics]
+            if xera_values:
+                features["mlb_pitcher_xera"] = sum(xera_values) / len(xera_values)
+            
+            k_rate = [g.metrics.get("k_rate", 0) for g in recent_games if "k_rate" in g.metrics]
+            if k_rate:
+                features["mlb_pitcher_k_rate"] = sum(k_rate) / len(k_rate)
+            
+            bb_rate = [g.metrics.get("bb_rate", 0) for g in recent_games if "bb_rate" in g.metrics]
+            if bb_rate:
+                features["mlb_pitcher_bb_rate"] = sum(bb_rate) / len(bb_rate)
+            
+            woba = [g.metrics.get("woba", 0) for g in recent_games if "woba" in g.metrics]
+            if woba:
+                features["mlb_batter_woba"] = sum(woba) / len(woba)
+            
+            xwoba = [g.metrics.get("xwoba", 0) for g in recent_games if "xwoba" in g.metrics]
+            if xwoba:
+                features["mlb_batter_xwoba"] = sum(xwoba) / len(xwoba)
+            
+            barrel = [g.metrics.get("barrel_rate", 0) for g in recent_games if "barrel_rate" in g.metrics]
+            if barrel:
+                features["mlb_batter_barrel_rate"] = sum(barrel) / len(barrel)
+            
+            bullpen = [g.metrics.get("bullpen_innings_3d", 0) for g in recent_games if "bullpen_innings_3d" in g.metrics]
+            if bullpen:
+                features["mlb_team_bullpen_fatigue"] = sum(bullpen) / len(bullpen)
+            
+        elif profile.sport == Sport.NHL:
+            corsi = [g.metrics.get("corsi_for_pct", 0) for g in recent_games if "corsi_for_pct" in g.metrics]
+            if corsi:
+                features["nhl_player_corsi_for_pct"] = sum(corsi) / len(corsi)
+            
+            xg = [g.metrics.get("expected_goals", 0) for g in recent_games if "expected_goals" in g.metrics]
+            if xg:
+                features["nhl_player_expected_goals"] = sum(xg) / len(xg)
+            
+            gsax = [g.metrics.get("goals_saved_above_expected", 0) for g in recent_games if "goals_saved_above_expected" in g.metrics]
+            if gsax:
+                features["nhl_goalie_goals_saved_above_expected"] = sum(gsax) / len(gsax)
+            
+            shots = [g.metrics.get("shots_per_60", 0) for g in recent_games if "shots_per_60" in g.metrics]
+            if shots:
+                features["nhl_player_shot_rate"] = sum(shots) / len(shots)
+            
+        elif profile.sport == Sport.SOCCER:
+            xg = [g.metrics.get("xg_per_90", 0) for g in recent_games if "xg_per_90" in g.metrics]
+            if xg:
+                features["soccer_player_xg_per_90"] = sum(xg) / len(xg)
+            
+            xa = [g.metrics.get("xa_per_90", 0) for g in recent_games if "xa_per_90" in g.metrics]
+            if xa:
+                features["soccer_player_xa_per_90"] = sum(xa) / len(xa)
+            
+            prog_pass = [g.metrics.get("progressive_passes", 0) for g in recent_games if "progressive_passes" in g.metrics]
+            if prog_pass:
+                features["soccer_player_progressive_passes"] = sum(prog_pass) / len(prog_pass)
+        
+        return features
+    
+    def _update_profile_features(self, player_id: str, features: Dict[str, float]) -> None:
+        """Update player profile with computed features."""
+        import json
+        profile = self._players.get(player_id)
+        if not profile:
+            return
+        
+        profile.metrics.update(features)
+        profile.last_updated = datetime.utcnow()
+        
+        # Update database
+        self._db.execute("""
+            UPDATE player_tracking_profiles 
+            SET metrics_json = ?, last_updated = CURRENT_TIMESTAMP
+            WHERE player_id = ?
+        """, (json.dumps(profile.metrics), player_id))
+        self._db.commit()
     
     async def _cleanup_old_data(self) -> None:
         """Clean up old data."""
