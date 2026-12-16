@@ -516,10 +516,8 @@ def _adjust_for_game_profile(weights: Dict[str, float], game: dict) -> Dict[str,
         w["market_clv"] += 0.05  # combat sports model-heavy
     
     return w
-def _adjust_for_regime(weights: Dict[str, float], game: dict) -> Dict[str, float]:
-    """Adjust weights based on seasonal regime (early/late season, playoffs)."""
-    w = dict(weights)
-    
+def _detect_regime(game: dict) -> dict:
+    """Detect seasonal regime and return regime info dict."""
     sport = game.get("sport", "").lower()
     commence_time = game.get("commence_time")
     
@@ -535,9 +533,11 @@ def _adjust_for_regime(weights: Dict[str, float], game: dict) -> Dict[str, float
     else:
         month = None
         day_of_year = None
-    # Detect regime based on month and sport
+    
     is_early = False
     is_late = False
+    is_postseason = game.get("postseason", False)
+    
     if month is not None:
         # Early season (first ~6 weeks of season)
         # NBA: Oct-Nov (months 10, 11)
@@ -573,36 +573,93 @@ def _adjust_for_regime(weights: Dict[str, float], game: dict) -> Dict[str, float
             is_early = month in (8, 9)    # Aug-Sep (most leagues start)
             is_late = month in (4, 5)     # Apr-May (season end)
         elif "mma" in sport or "boxing" in sport:
-            # Combat sports: no real season, but major events
             is_early = False
             is_late = False
         elif "tennis" in sport or "golf" in sport:
-            # Individual sports: no team season
             is_early = False
             is_late = False
-        
-        if is_early:
-            # Early season: rosters unsettled, ratings unreliable
-            # Market CLV and context more reliable than matchup
-            w["market_clv"] += 0.10
-            w["context"] += 0.05
-            w["matchup"] -= 0.15
-            w["roster_news"] += 0.05  # injury reports critical
-        elif is_late:
-            # Late season / playoff push: ratings more predictive
-            # Teams playing for playoff positioning
-            w["matchup"] += 0.08
-            w["context"] += 0.03
-            w["market_clv"] -= 0.10
-            w["roster_news"] += 0.03  # load management reports
+    
+    return {
+        "is_early": is_early,
+        "is_late": is_late,
+        "is_postseason": is_postseason,
+        "sport": sport,
+        "month": month,
+    }
+
+
+def _adjust_for_regime(weights: Dict[str, float], game: dict) -> Dict[str, float]:
+    """Adjust weights based on seasonal regime (early/late season, playoffs)."""
+    w = dict(weights)
+    regime = _detect_regime(game)
+    
+    if regime["is_early"]:
+        # Early season: rosters unsettled, ratings unreliable
+        # Market CLV and context more reliable than matchup
+        w["market_clv"] += 0.10
+        w["context"] += 0.05
+        w["matchup"] -= 0.15
+        w["roster_news"] += 0.05  # injury reports critical
+    elif regime["is_late"]:
+        # Late season / playoff push: ratings more predictive
+        # Teams playing for playoff positioning
+        w["matchup"] += 0.08
+        w["context"] += 0.03
+        w["market_clv"] -= 0.10
+        w["roster_news"] += 0.03  # load management reports
     
     # Playoffs
-    if game.get("postseason"):
+    if regime["is_postseason"]:
         w["matchup"] += 0.08  # ratings more predictive in playoffs
         w["market_clv"] -= 0.08
         w["context"] += 0.02
     
+    # Store regime info on game for downstream use
+    game["_regime"] = regime
+    
     return w
+
+
+def get_active_features(regime: dict) -> dict:
+    """Return feature activation flags based on regime.
+    
+    Different features matter in different regimes:
+    - Early season: injuries, news, market moves > ratings
+    - Late season: ratings, form, matchup > injuries
+    - Postseason: ratings, form, matchup > everything
+    """
+    active = {
+        # Core always active
+        "matchup": True,
+        "context": True,
+        "roster_news": True,
+        "market_clv": True,
+        
+        # Early season emphasis
+        "injury_reports": regime.get("is_early", False),
+        "depth_chart_changes": regime.get("is_early", False),
+        "preseason_ratings": regime.get("is_early", False),
+        "market_moves": regime.get("is_early", False),
+        "coaching_changes": regime.get("is_early", False),
+        
+        # Late season emphasis
+        "team_form": regime.get("is_late", False),
+        "rest_management": regime.get("is_late", False),
+        "playoff_positioning": regime.get("is_late", False),
+        "schedule_strength": regime.get("is_late", False),
+        
+        # Postseason emphasis
+        "playoff_experience": regime.get("is_postseason", False),
+        "clutch_performance": regime.get("is_postseason", False),
+        "home_court_advantage": regime.get("is_postseason", False),
+        
+        # Sport-specific
+        "load_management": regime.get("is_late", False) and "basketball" in regime.get("sport", ""),
+        "pitcher_rest": regime.get("is_late", False) and "baseball" in regime.get("sport", ""),
+        "bowl_opt_outs": regime.get("is_late", False) and "americanfootball_ncaaf" in regime.get("sport", ""),
+    }
+    
+    return active
 
 
 def compute_prop_weights(game: dict, ctx: dict) -> Dict[str, float]:

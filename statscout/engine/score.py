@@ -109,6 +109,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # Look-ahead bias guard - fails fast if any feature timestamp > prediction time
     _validate_no_lookahead(game, ctx)
     
+    # Regime-aware feature selection
+    from statscout.engine.adaptive_weights import _detect_regime, get_active_features
+    regime = _detect_regime(game)
+    active_features = get_active_features(regime)
+    
     s = {c: 0.5 for c in CATEGORIES}  # neutral default
     sport = game.get("sport", "")  # hoisted: used by matchup (NHL strength) and context blocks below
     # category 1 matchup: style clash etc.; if team ratings are cached, derive a 0-1 matchup score
@@ -146,6 +151,71 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         base += signal_matchup
     except Exception:
         pass  # signals are optional
+
+    # Apply regime-aware feature gating
+    # Store active_features for downstream use in this function
+    game["_active_features"] = active_features
+    
+    # Disable matchup components in early season when ratings unreliable
+    if active_features.get("preseason_ratings") and not game.get("ratings"):
+        base *= 0.7  # reduce matchup weight when no ratings
+    
+    # Early season: boost context signal weight
+    if active_features.get("market_moves"):
+        signal_context *= 1.2  # market moves more reliable early
+    
+    # Late season: boost matchup components
+    if active_features.get("team_form") and game.get("team_history"):
+        base *= 1.1  # boost matchup when form data available
+    
+    # Postseason: boost matchup and context
+    if active_features.get("playoff_experience"):
+        base *= 1.15
+        signal_context *= 1.1
+    
+    # Early season: injury reports more critical
+    if active_features.get("injury_reports"):
+        signal_roster_news *= 1.3  # injuries matter more early
+    
+    # Late season: load management matters
+    if active_features.get("load_management"):
+        signal_roster_news *= 1.2
+    
+    # Postseason: clutch performance matters
+    if active_features.get("clutch_performance"):
+        signal_context *= 1.15
+        signal_matchup *= 1.1
+    
+    # Early season: market moves more reliable
+    if active_features.get("market_moves"):
+        signal_market_clv *= 1.25
+    
+    # Postseason: market CLV less reliable (tighter lines)
+    if active_features.get("playoff_experience"):
+        signal_market_clv *= 0.8
+    
+    # Early season: depth chart changes matter
+    if active_features.get("depth_chart_changes"):
+        signal_roster_news *= 1.2
+    
+    # Late season: rest management matters
+    if active_features.get("rest_management"):
+        signal_context *= 1.15
+    
+    # Apply to base (matchup category)
+    base += signal_matchup
+    # Apply context signals
+    ctx_score_base = game.get("context", 0.5) + signal_context
+    # Apply roster_news signals
+    roster_news_base = 0.5 + signal_roster_news
+    # Apply market_clv signals
+    market_clv_base = signal_market_clv
+    
+    # Store regime-adjusted signals for downstream
+    game["_signal_matchup"] = signal_matchup
+    game["_signal_context"] = signal_context
+    game["_signal_roster_news"] = signal_roster_news
+    game["_signal_market_clv"] = signal_market_clv
 
     _hard = False  # 2026-12-04: set True by the prop own-injury hard-zero; bypasses the stack clamp
     pstats, stat_key, pt, side, pmin, avg = {}, "", None, "", None, None  # defined for real inside the prop branch; neutral defaults for game picks — pmin/avg are read on ALL paths (~227, ~248, ~256) so they must be defaulted here, not only inside `if prop_player`
@@ -1291,12 +1361,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     s["matchup"] = max(0.0, min(1.0, base))
 
     # category 2 context: rest/travel/weather/venue + trend gate
-    ctx_score = game.get("context", 0.5)
+    ctx_score = ctx_score_base
     if not trend_gate_ok(ctx.get("trend_checks") or [True] * 8):
         ctx_score = min(ctx_score, 0.5)  # unverified trend contributes nothing
     
-    # Apply context signals
-    ctx_score += signal_context
+    # Apply context signals already included in ctx_score_base
+    # signal_context already applied in ctx_score_base
 
     # rest penalty: back-to-back / short rest for this side's team
     rest_days = game.get("rest_days")
@@ -1675,7 +1745,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                     ctx_score += 0.05 * _mult  # blowing OUT -> carry/HR up -> over lean
                 elif (315 <= _wind_dir <= 360 or 0 <= _wind_dir <= 45):
                     ctx_score -= 0.04 * _mult  # blowing IN -> under lean
-    s["context"] = max(0.0, min(1.0, ctx_score))  # 2026-12-08: was accumulated into a dead local — context weight was permanently inert
+    s["context"] = max(0.0, min(1.0, ctx_score))
     ev_teams = str(game.get("teams", ""))
     side_team = str(game.get("side_team", ""))
     all_flags = ctx.get("injury_flags", [])
