@@ -78,13 +78,43 @@ class PortfolioConstructionAgent(BaseAgent):
         self._regime_constraints = {}
         self._pending_stakes = {}
         self._pending_picks = {}
+        self._risk_metrics = {}
         
     async def _on_start(self) -> None:
         """Initialize portfolio agent."""
         self.event_bus.subscribe("kelly.stakes", self._on_kelly_stakes)
         self.event_bus.subscribe("regime.adjustments", self._on_regime_adjustments)
         self.event_bus.subscribe("gates.result", self._on_gates_result)
+        self.event_bus.subscribe("portfolio.risk_parity_result", self._on_risk_parity_result)
         print("[PortfolioConstruction] Agent started")
+    
+    async def _on_risk_parity_result(self, event: Event) -> None:
+        """Receive risk parity / CVaR optimization results and apply to portfolio constraints."""
+        data = event.data
+        regime = data.get("regime", "normal")
+        risk_budget = data.get("risk_budget", {})
+        cvar = data.get("cvar", 0)
+        var = data.get("var", 0)
+        max_drawdown = data.get("max_drawdown", 0)
+        
+        # Store risk metrics for regime
+        self._risk_metrics[regime] = {
+            "risk_budget": risk_budget,
+            "cvar": cvar,
+            "var": var,
+            "max_drawdown": max_drawdown,
+            "timestamp": datetime.now().isoformat()
+        }
+        
+        # Update regime constraints with risk-aware limits
+        if regime in self._regime_constraints:
+            max_dd = self._risk_metrics[regime].get("max_drawdown", 0.20)
+            self._regime_constraints[regime]["max_total_exposure_pct"] = min(
+                self._regime_constraints[regime].get("max_total_exposure_pct", 0.20),
+                max_dd * 0.8  # Cap exposure at 80% of max drawdown
+            )
+        
+        print(f"[PortfolioConstruction] Received risk parity result for {regime}: CVaR={cvar:.4f}, VaR={var:.4f}")
     
     async def _on_regime_adjustments(self, event: Event) -> None:
         """Receive regime-specific constraints."""
@@ -101,8 +131,24 @@ class PortfolioConstructionAgent(BaseAgent):
             "min_consensus": adjustments.get("min_consensus", 0.40),
         }
         
+        # Apply risk parity constraints if available
+        if regime in self._risk_metrics:
+            risk = self._risk_metrics[regime]
+            max_dd = risk.get("max_drawdown", 0.20)
+            self._regime_constraints["max_total_exposure_pct"] = min(
+                self._regime_constraints.get("max_total_exposure_pct", 0.20),
+                max_dd * 0.8
+            )
+        
         self._current_regime = regime
         print(f"[PortfolioConstruction] Updated constraints for {regime} regime")
+    
+    async def _on_start(self) -> None:
+        """Initialize portfolio agent."""
+        self.event_bus.subscribe("kelly.stakes", self._on_kelly_stakes)
+        self.event_bus.subscribe("regime.adjustments", self._on_regime_adjustments)
+        self.event_bus.subscribe("gates.result", self._on_gates_result)
+        self.event_bus.subscribe("portfolio.risk_parity_result", self._on_risk_parity_result)
     
     async def _on_gates_result(self, event: Event) -> None:
         """Store filtered picks for portfolio construction."""
@@ -390,7 +436,16 @@ class PortfolioConstructionAgent(BaseAgent):
         self.event_bus.subscribe("kelly.stakes", self._on_kelly_stakes)
         self.event_bus.subscribe("regime.adjustments", self._on_regime_adjustments)
         self.event_bus.subscribe("gates.result", self._on_gates_result)
+        self.event_bus.subscribe("portfolio.risk_parity_result", self._on_risk_parity_result)
         print("[PortfolioConstruction] Agent started")
+    
+    async def _on_stop(self) -> None:
+        """Clean shutdown."""
+        pass
+    
+    async def _run_once(self) -> None:
+        """Periodic portfolio maintenance."""
+        pass
 
 
 async def create_portfolio_construction_agent(config: AgentConfig = None, event_bus: EventBus = None) -> 'PortfolioConstructionAgent':

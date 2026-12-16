@@ -103,6 +103,21 @@ CREATE TABLE IF NOT EXISTS fetch_cache (
     ts REAL NOT NULL,
     payload TEXT NOT NULL
 );
+-- Games table (for schedule and injury agents)
+CREATE TABLE IF NOT EXISTS games (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    home_team TEXT NOT NULL,
+    away_team TEXT NOT NULL,
+    commence_time TEXT NOT NULL,
+    venue TEXT,
+    home_score INTEGER,
+    away_score INTEGER,
+    is_final INTEGER DEFAULT 0,
+    ts REAL NOT NULL,
+    UNIQUE(event_id, sport)
+);
 -- Player tracking tables (for player_tracking agent and feature store)
 CREATE TABLE IF NOT EXISTS player_tracking_profiles (
     player_id TEXT PRIMARY KEY,

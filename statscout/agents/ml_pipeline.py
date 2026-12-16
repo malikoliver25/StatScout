@@ -140,6 +140,7 @@ class MLPipelineAgent(BaseAgent):
         self._mlflow_client = None
         self._optuna_study = None
         self._models: Dict[str, Any] = {}  # sport:market -> model
+        self._model_registry: Dict[str, Dict] = {}  # model_name -> {sport, market, features, trained_at}
         self._feature_store = None
     
     async def _on_start(self) -> None:
@@ -159,6 +160,8 @@ class MLPipelineAgent(BaseAgent):
             self.event_bus.subscribe("ml.predict_requested", self._on_predict_requested)
             self.event_bus.subscribe("ml.optimize_requested", self._on_optimize_requested)
             self.event_bus.subscribe("model.performance_degraded", self._on_performance_degraded)
+            self.event_bus.subscribe("model.retrain_triggered", self._on_retrain_triggered)
+            self.event_bus.subscribe("model.retrain_needed", self._on_retrain_needed)
         
         send_agent_alert(
             self.config.name, "started",
@@ -257,6 +260,55 @@ class MLPipelineAgent(BaseAgent):
         
         if self.ml_config.auto_retrain:
             await self.retrain_model(sport, market)
+    
+    async def _on_retrain_triggered(self, event: Event) -> None:
+        """Handle auto-retrain trigger from drift detection."""
+        data = event.data
+        trigger = data.get("trigger")
+        feature_name = data.get("feature_name")
+        metric_name = data.get("metric_name")
+        drift_type = data.get("drift_type")
+        
+        if not self.ml_config.auto_retrain:
+            return
+        
+        # Find which models might be affected
+        affected_models = []
+        for model_name, model_info in self._model_registry.items():
+            if feature_name in model_info.get("features", []):
+                affected_models.append((model_name, model_info.get("sport"), model_info.get("market")))
+        
+        if not affected_models:
+            # Fallback: retrain models for the sport if we can infer it
+            sport = data.get("sport")
+            if sport:
+                for model_name, model_info in self._model_registry.items():
+                    if model_info.get("sport") == sport:
+                        affected_models.append((model_name, sport, model_info.get("market")))
+        
+        for model_name, sport, market in affected_models:
+            print(f"[MLPipeline] Auto-retrain triggered for {model_name} ({sport}/{market}): {trigger} - {drift_type} in {feature_name}")
+            await self.retrain_model(sport, market)
+    
+    async def _on_retrain_needed(self, event: Event) -> None:
+        """Handle explicit retrain request for a specific model."""
+        data = event.data
+        model_name = data.get("model_name")
+        reason = data.get("reason")
+        
+        if not self.ml_config.auto_retrain:
+            return
+        
+        model_info = self._model_registry.get(model_name)
+        if not model_info:
+            print(f"[MLPipeline] Unknown model for retrain: {model_name}")
+            return
+        
+        sport = model_info.get("sport")
+        market = model_info.get("market")
+        
+        print(f"[MLPipeline] Explicit retrain requested for {model_name}: {reason}")
+        await self.retrain_model(sport, market)
     
     # ============================================================
     # Core ML Operations
@@ -538,10 +590,19 @@ class MLPipelineAgent(BaseAgent):
     async def _save_model(self, sport: str, market: str, model, result: ModelResult) -> None:
         """Save model to disk/database."""
         key = f"{sport}:{market}"
+        model_name = key
         self._models[key] = {
             "model": model,
             "result": result,
             "trained_at": datetime.utcnow(),
+        }
+        
+        # Update model registry for auto-retrain triggers
+        self._model_registry[model_name] = {
+            "sport": sport,
+            "market": market,
+            "features": result.feature_importance.keys() if result.feature_importance else [],
+            "trained_at": datetime.utcnow()
         }
         
         # Save to disk

@@ -1178,7 +1178,7 @@ class RLMDetectorSignal(Signal):
 # ============================================================
 
 class PropCorrelationSignal(Signal):
-    """Computes correlation adjustments for Same-Game Parlays."""
+    """Computes correlation adjustments for Same-Game Parlays with regime-conditional matrices."""
     
     name = "prop_correlation"
     sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
@@ -1191,7 +1191,7 @@ class PropCorrelationSignal(Signal):
     def category(self) -> str:
         return "matchup"
     
-    # Correlation rules
+    # Base correlation rules (used as default/low-vol regime)
     CORRELATION_RULES = {
         "americanfootball_nfl": {
             ("player_pass_yards", "player_pass_tds"): 0.75,
@@ -1232,9 +1232,111 @@ class PropCorrelationSignal(Signal):
         },
     }
     
+    # High-vol regime correlations (increased magnitudes)
+    HIGH_VOL_CORRELATION_RULES = {
+        "americanfootball_nfl": {
+            ("player_pass_yards", "player_pass_tds"): 0.85,
+            ("player_pass_yards", "player_pass_completions"): 0.90,
+            ("player_pass_yards", "player_pass_attempts"): 0.70,
+            ("player_pass_tds", "player_pass_interceptions"): -0.40,
+            ("player_rush_yards", "player_rush_attempts"): 0.90,
+            ("player_rush_yards", "player_rush_tds"): 0.55,
+            ("player_rush_yards", "player_receiving_yards"): -0.35,
+            ("player_receiving_yards", "player_receptions"): 0.80,
+            ("player_receiving_yards", "player_receiving_tds"): 0.60,
+            ("player_receptions", "player_receiving_tds"): 0.65,
+            ("player_pass_yards", "game_total"): 0.50,
+            ("player_rush_yards", "game_total"): 0.30,
+            ("player_pass_yards", "game_spread"): 0.40,
+            ("player_rush_yards", "player_pass_yards"): -0.45,
+            ("player_rush_attempts", "player_pass_attempts"): -0.60,
+        },
+        "basketball_nba": {
+            ("player_points", "player_assists"): 0.45,
+            ("player_points", "player_rebounds"): 0.25,
+            ("player_assists", "player_rebounds"): 0.20,
+            ("player_points", "player_threes"): 0.50,
+            ("player_assists", "player_turnovers"): 0.40,
+            ("team_points", "player_points"): 0.70,
+            ("team_points", "player_assists"): 0.55,
+            ("team_rebounds", "player_rebounds"): 0.65,
+            ("player_points", "player_turnovers"): -0.25,
+            ("player_minutes", "player_turnovers"): 0.35,
+        },
+        "icehockey_nhl": {
+            ("player_goals", "player_shots_on_goal"): 0.65,
+            ("player_assists", "player_points"): 0.85,
+            ("player_goals", "player_points"): 0.90,
+            ("goalie_saves", "opponent_shots_on_goal"): 0.80,
+            ("player_goals", "player_shots"): 0.70,
+            ("player_assists", "player_shots"): 0.40,
+        },
+    }
+    
+    # Low-vol regime correlations (decreased magnitudes)
+    LOW_VOL_CORRELATION_RULES = {
+        "americanfootball_nfl": {
+            ("player_pass_yards", "player_pass_tds"): 0.65,
+            ("player_pass_yards", "player_pass_completions"): 0.80,
+            ("player_pass_yards", "player_pass_attempts"): 0.50,
+            ("player_pass_tds", "player_pass_interceptions"): -0.20,
+            ("player_rush_yards", "player_rush_attempts"): 0.80,
+            ("player_rush_yards", "player_rush_tds"): 0.35,
+            ("player_rush_yards", "player_receiving_yards"): -0.15,
+            ("player_receiving_yards", "player_receptions"): 0.60,
+            ("player_receiving_yards", "player_receiving_tds"): 0.40,
+            ("player_receptions", "player_receiving_tds"): 0.45,
+            ("player_pass_yards", "game_total"): 0.30,
+            ("player_rush_yards", "game_total"): 0.15,
+            ("player_pass_yards", "game_spread"): 0.20,
+            ("player_rush_yards", "player_pass_yards"): -0.25,
+            ("player_rush_attempts", "player_pass_attempts"): -0.40,
+        },
+        "basketball_nba": {
+            ("player_points", "player_assists"): 0.25,
+            ("player_points", "player_rebounds"): 0.10,
+            ("player_assists", "player_rebounds"): 0.05,
+            ("player_points", "player_threes"): 0.30,
+            ("player_assists", "player_turnovers"): 0.20,
+            ("team_points", "player_points"): 0.50,
+            ("team_points", "player_assists"): 0.35,
+            ("team_rebounds", "player_rebounds"): 0.45,
+            ("player_points", "player_turnovers"): -0.10,
+            ("player_minutes", "player_turnovers"): 0.15,
+        },
+        "icehockey_nhl": {
+            ("player_goals", "player_shots_on_goal"): 0.45,
+            ("player_assists", "player_points"): 0.75,
+            ("player_goals", "player_points"): 0.80,
+            ("goalie_saves", "opponent_shots_on_goal"): 0.60,
+            ("player_goals", "player_shots"): 0.50,
+            ("player_assists", "player_shots"): 0.20,
+        },
+    }
+    
     @classmethod
-    def get_correlation(cls, sport: str, market1: str, market2: str) -> float:
-        sport_rules = cls.CORRELATION_RULES.get(sport, {})
+    def get_regime(cls, game: dict, ctx: dict, db) -> str:
+        """Get current regime from HMM or context."""
+        # Check for HMM regime in context
+        regime = ctx.get("hmm_regime") or game.get("hmm_regime")
+        if regime:
+            return regime
+        
+        # Check adaptive weights regime
+        from statscout.engine.adaptive_weights import _detect_regime
+        _regime_game = {**game, "commence_time": game.get("commence_time") or game.get("_ev_commence_time")}
+        return _detect_regime(_regime_game)
+    
+    @classmethod
+    def get_correlation(cls, sport: str, market1: str, market2: str, regime: str = None) -> float:
+        """Get correlation with regime-conditional rules."""
+        if regime == "high_vol":
+            sport_rules = cls.HIGH_VOL_CORRELATION_RULES.get(sport, {})
+        elif regime == "low_vol":
+            sport_rules = cls.LOW_VOL_CORRELATION_RULES.get(sport, {})
+        else:
+            sport_rules = cls.CORRELATION_RULES.get(sport, {})
+        
         key1 = (market1, market2)
         key2 = (market2, market1)
         if key1 in sport_rules:
@@ -1244,17 +1346,17 @@ class PropCorrelationSignal(Signal):
         return 0.0
     
     @classmethod
-    def get_all_correlations(cls, sport: str, markets: List[str]) -> Dict[Tuple[str, str], float]:
+    def get_all_correlations(cls, sport: str, markets: List[str], regime: str = None) -> Dict[Tuple[str, str], float]:
         result = {}
         for i, m1 in enumerate(markets):
             for m2 in markets[i+1:]:
-                corr = cls.get_correlation(sport, m1, m2)
+                corr = cls.get_correlation(sport, m1, m2, regime)
                 if corr != 0.0:
                     result[(m1, m2)] = corr
         return result
     
     @classmethod
-    def adjust_sgp_probability(cls, sport: str, legs: List[Dict]) -> float:
+    def adjust_sgp_probability(cls, sport: str, legs: List[Dict], regime: str = None) -> float:
         if len(legs) < 2:
             return 1.0
         
@@ -1263,7 +1365,7 @@ class PropCorrelationSignal(Signal):
             independent_prob *= leg.get("prob", 0.5)
         
         markets = [leg["market"] for leg in legs]
-        correlations = PropCorrelationSignal.get_all_correlations(sport, markets)
+        correlations = cls.get_all_correlations(sport, markets, regime)
         
         corr_adjustment = 1.0
         for (m1, m2), corr in correlations.items():
@@ -1274,8 +1376,154 @@ class PropCorrelationSignal(Signal):
         
         return independent_prob * corr_adjustment
     
+    @classmethod
+    def get_player_level_correlation(cls, sport: str, player1: str, player2: str, 
+                                      metric1: str, metric2: str, 
+                                      tracking_profiles: Dict = None) -> float:
+        """Get player-level correlation using tracking data.
+        
+        Uses target share, air yards share, RZ share from player_tracking_profiles
+        to dynamically adjust correlations based on player usage patterns.
+        """
+        if not tracking_profiles:
+            return cls.get_correlation(sport, metric1, metric2)
+        
+        p1 = tracking_profiles.get(player1, {})
+        p2 = tracking_profiles.get(player2, {})
+        
+        if not p1 or not p2:
+            return cls.get_correlation(sport, metric1, metric2)
+        
+        # Get usage metrics
+        ts1 = p1.get("target_share", 0)
+        ts2 = p2.get("target_share", 0)
+        ays1 = p1.get("air_yards_share", 0)
+        ays2 = p2.get("air_yards_share", 0)
+        rz1 = p1.get("rz_target_share", 0)
+        rz2 = p2.get("rz_target_share", 0)
+        
+        # Base correlation
+        base_corr = cls.get_correlation(sport, metric1, metric2)
+        
+        # Adjust based on shared usage
+        if metric1.startswith("player_rec") and metric2.startswith("player_rec"):
+            # Both receiving metrics: correlation increases with shared air yards
+            shared_ay = min(ays1, ays2) / max(ays1 + ays2, 0.01)
+            return min(0.95, base_corr + shared_ay * 0.15)
+        
+        if metric1.startswith("player_rush") and metric2.startswith("player_rush"):
+            # Both rushing: negative correlation if both high usage (competition)
+            competition = max(rz1, rz2) if rz1 > 0.15 and rz2 > 0.15 else 0
+            return max(-0.5, base_corr - competition * 0.2)
+        
+        return base_corr
+    
+    @classmethod
+    def get_qb_wr_team_correlation(cls, sport: str, qb_player_id: str, wr_player_ids: List[str],
+                                    regime: str = None, tracking_profiles: Dict = None) -> Dict[str, float]:
+        """Get QB pass yds ↔ WR rec yds ↔ Team total correlations for SGP construction.
+        
+        Returns a dict with correlations for:
+        - qb_pass_yds <-> wr_rec_yds (per WR)
+        - qb_pass_yds <-> team_total
+        - wr_rec_yds <-> team_total (per WR)
+        - wr_rec_yds <-> other_wr_rec_yds (stacking)
+        
+        Uses regime-conditional base rules + tracking profile adjustments.
+        """
+        if sport != "americanfootball_nfl":
+            return {}
+        
+        if not tracking_profiles:
+            return {}
+        
+        qb_profile = tracking_profiles.get(qb_player_id, {})
+        if not qb_profile:
+            return {}
+        
+        qb_air_yds_share = qb_profile.get("air_yards_share", 0)
+        qb_target_share = qb_profile.get("target_share", 0)
+        qb_pass_rate = qb_profile.get("pass_rate", 0)
+        
+        correlations = {}
+        
+        for wr_id in wr_player_ids:
+            wr_profile = tracking_profiles.get(wr_id, {})
+            if not wr_profile:
+                continue
+            
+            wr_target_share = wr_profile.get("target_share", 0)
+            wr_air_yds_share = wr_profile.get("air_yards_share", 0)
+            wr_rz_share = wr_profile.get("rz_target_share", 0)
+            
+            # Base correlations from regime rules
+            base_qb_wr = cls.get_correlation(sport, "player_pass_yards", "player_rec_yards", regime)
+            base_qb_team = cls.get_correlation(sport, "player_pass_yards", "game_total", regime)
+            base_wr_team = cls.get_correlation(sport, "player_rec_yards", "game_total", regime)
+            
+            # Adjust based on actual usage connection
+            # QB air yards share to this WR
+            wr_share_of_qb_air = wr_air_yds_share / max(qb_air_yds_share, 0.01) if qb_air_yds_share > 0 else 0
+            
+            # QB-WR correlation: higher when WR gets more of QB's air yards
+            qb_wr_corr = base_qb_wr + min(0.15, wr_share_of_qb_air * 0.2)
+            
+            # QB-Team correlation: higher when QB pass rate is high
+            qb_team_corr = base_qb_team + min(0.10, qb_pass_rate * 0.15)
+            
+            # WR-Team correlation: higher when WR target share is high
+            wr_team_corr = base_wr_team + min(0.10, wr_target_share * 0.15)
+            
+            correlations[f"qb_pass_yds <-> {wr_id}_rec_yards"] = min(0.95, max(0.0, qb_wr_corr))
+            correlations[f"qb_pass_yds <-> team_total"] = min(0.95, max(0.0, qb_team_corr))
+            correlations[f"{wr_id}_rec_yds <-> team_total"] = min(0.95, max(0.0, wr_team_corr))
+        
+        # WR-WR stacking correlations (negative due to target competition)
+        if len(wr_player_ids) > 1:
+            for i, wr1 in enumerate(wr_player_ids):
+                for wr2 in wr_player_ids[i+1:]:
+                    wr1_profile = tracking_profiles.get(wr1, {})
+                    wr2_profile = tracking_profiles.get(wr2, {})
+                    if wr1_profile and wr2_profile:
+                        ts1 = wr1_profile.get("target_share", 0)
+                        ts2 = wr2_profile.get("target_share", 0)
+                        # Competition reduces positive correlation
+                        comp = max(0.0, (ts1 + ts2 - 0.3) * 0.3) if ts1 + ts2 > 0.3 else 0
+                        correlations[f"{wr1}_rec_yards <-> {wr2}_rec_yards"] = max(-0.4, -comp)
+        
+        return correlations
+    
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        return None
+        # Get regime
+        regime = self.get_regime(game, ctx, db)
+        
+        # Get tracking profiles for player-level correlations
+        tracking_profiles = {}
+        if db:
+            try:
+                rows = db.execute("""
+                    SELECT player_id, metrics_json
+                    FROM player_tracking_profiles
+                    WHERE sport = ?
+                """, (game.get("sport", ""),)).fetchall()
+                for row in rows:
+                    import json
+                    try:
+                        tracking_profiles[row["player_id"]] = json.loads(row["metrics_json"])
+                    except json.JSONDecodeError:
+                        pass
+            except Exception:
+                pass
+        
+        return SignalResult(
+            name=self.name,
+            value=0.0,  # This signal is primarily used via class methods
+            metadata={
+                "regime": regime,
+                "correlation_rules": "high_vol" if regime == "high_vol" else "low_vol" if regime == "low_vol" else "base",
+                "tracking_profiles_loaded": len(tracking_profiles)
+            }
+        )
 
 
 # ============================================================

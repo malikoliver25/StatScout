@@ -207,6 +207,22 @@ class InjuryImpactAgent(BaseAgent):
             self.event_bus.subscribe("injury_impact.query", self._on_impact_query)
             
         print("[InjuryImpactAgent] Started with EPA-based injury quantification")
+    
+    async def _load_epa_baselines(self) -> None:
+        """Load EPA baselines from database."""
+        self._db = dbmod.connect()
+        # Load team EPA baselines from player_tracking_profiles
+        rows = self._db.execute("""
+            SELECT team, json_extract(metrics_json, '$.epa_per_play') as epa
+            FROM player_tracking_profiles
+            WHERE sport = 'americanfootball_nfl' AND position = 'QB'
+        """).fetchall()
+        
+        for row in rows:
+            if row["epa"]:
+                self._epa_cache[row["team"]] = row["epa"]
+                
+        print(f"[InjuryImpactAgent] Loaded EPA baselines for {len(self._epa_cache)} teams")
         
     async def _on_stop(self) -> None:
         pass

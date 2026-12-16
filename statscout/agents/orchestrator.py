@@ -35,6 +35,7 @@ from .void_rules import VoidRulesAgent, create_void_rules_agent, LateSwapAgent, 
 from .schedule_agent import ScheduleAgent, create_schedule_agent
 from .injury_impact import InjuryImpactAgent, create_injury_impact_agent
 from .signal_attribution import SignalAttributionAgent, create_signal_attribution_agent
+from .clv_attribution import CLVAttributionAgent, create_clv_attribution_agent
 from ..notify import send_agent_alert
 from ..notification_hub import NotificationHub, NotificationTemplate, ChannelType, send_notification
 
@@ -72,6 +73,7 @@ class OrchestratorConfig:
         "schedule",
         "injury_impact",
         "signal_attribution",
+        "clv_attribution",
         # Research-Backed Big Wins (Tier 5)
         "rl_live_wagering",
         "dynamic_wager_placement",
@@ -88,6 +90,10 @@ class OrchestratorConfig:
         "bayesian_uncertainty",
         "player_prop_transformer",
         "quantum_portfolio",
+        # Model Quality & Risk Agents
+        "model_drift",
+        "online_calibration",
+        "risk_parity_cvar",
     ])
     
     # Agent-specific configs
@@ -278,6 +284,7 @@ class AgentOrchestrator:
             "schedule": self._create_schedule,
             "injury_impact": self._create_injury_impact,
             "signal_attribution": self._create_signal_attribution,
+            "clv_attribution": self._create_clv_attribution,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -1022,6 +1029,15 @@ class AgentOrchestrator:
         )
         return await create_signal_attribution_agent(config, self.event_bus)
     
+    async def _create_clv_attribution(self):
+        from .clv_attribution import create_clv_attribution_agent
+        config = AgentConfig(
+            name="CLVAttributionAgent",
+            interval_seconds=3600,  # Run hourly
+            config=self.config.agent_configs.get("clv_attribution", {})
+        )
+        return await create_clv_attribution_agent(config, self.event_bus)
+    
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent
         config = AgentConfig(
@@ -1371,6 +1387,13 @@ class AgentOrchestrator:
         self.event_bus.subscribe("signal_attribution.get_weights", self._on_signal_attribution_weights)
         self.event_bus.subscribe("signal_attribution.get_correlations", self._on_signal_attribution_correlations)
         
+        # CLV Attribution
+        self.event_bus.subscribe("clv.record", self._on_clv_record)
+        self.event_bus.subscribe("clv.query", self._on_clv_query)
+        self.event_bus.subscribe("clv.get_multipliers", self._on_clv_get_multipliers)
+        self.event_bus.subscribe("clv.analyze_decay", self._on_clv_analyze_decay)
+        self.event_bus.subscribe("clv.kelly_multiplier_updated", self._on_clv_multiplier_updated)
+        
     # ============================================================
     # Event Handlers (wire agents together)
     # ============================================================
@@ -1580,6 +1603,36 @@ class AgentOrchestrator:
     async def _on_signal_attribution_correlations(self, event: Event) -> None:
         """Get signal correlations."""
         await self.event_bus.publish("signal_attribution.correlations_result", {})
+    
+    # CLV Attribution Handlers
+    async def _on_clv_record(self, event: Event) -> None:
+        """Forward CLV record to CLVAttributionAgent."""
+        pass  # CLVAttributionAgent subscribes directly
+    
+    async def _on_clv_query(self, event: Event) -> None:
+        """Forward CLV query to CLVAttributionAgent."""
+        pass  # CLVAttributionAgent subscribes directly
+    
+    async def _on_clv_get_multipliers(self, event: Event) -> None:
+        """Forward Kelly multiplier request to CLVAttributionAgent."""
+        pass  # CLVAttributionAgent subscribes directly
+    
+    async def _on_clv_analyze_decay(self, event: Event) -> None:
+        """Forward decay analysis request to CLVAttributionAgent."""
+        pass  # CLVAttributionAgent subscribes directly
+    
+    async def _on_clv_multiplier_updated(self, event: Event) -> None:
+        """CLV-based Kelly multiplier updated → forward to KellySizingAgent."""
+        data = event.data
+        signal_name = data.get("signal_name")
+        multiplier = data.get("multiplier")
+        
+        if signal_name and multiplier:
+            await self.event_bus.publish("kelly.signal_multiplier", {
+                "signal_name": signal_name,
+                "multiplier": multiplier,
+                "source": "clv_attribution"
+            })
         
     _pending_parlays: List[Dict] = []
     

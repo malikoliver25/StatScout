@@ -207,6 +207,52 @@ class ScheduleAgent(BaseAgent):
             self.event_bus.subscribe("game.created", self._on_game_created)
             
         print("[ScheduleAgent] Started with schedule analysis")
+    
+    async def _load_schedules(self) -> None:
+        """Load upcoming game schedules from database."""
+        self._db = dbmod.connect()
+        # Load upcoming games for next 30 days
+        cutoff = datetime.utcnow() + timedelta(days=30)
+        rows = self._db.execute("""
+            SELECT event_id, sport, home_team, away_team, commence_time, venue
+            FROM games
+            WHERE commence_time > ? AND commence_time < ?
+            ORDER BY commence_time
+        """, (datetime.utcnow(), cutoff)).fetchall()
+        
+        for row in rows:
+            event_id, sport, home_team, away_team, commence_time, venue = row
+            game_time = datetime.fromisoformat(commence_time.replace("Z", "+00:00"))
+            
+            # Add to home team schedule
+            if home_team not in self._game_schedule:
+                self._game_schedule[home_team] = []
+            self._game_schedule[home_team].append({
+                "event_id": event_id,
+                "sport": sport,
+                "opponent": away_team,
+                "date": game_time,
+                "home": True,
+                "venue": venue or home_team
+            })
+            
+            # Add to away team schedule
+            if away_team not in self._game_schedule:
+                self._game_schedule[away_team] = []
+            self._game_schedule[away_team].append({
+                "event_id": event_id,
+                "sport": sport,
+                "opponent": home_team,
+                "date": game_time,
+                "home": False,
+                "venue": venue or home_team
+            })
+        
+        # Sort schedules by date
+        for team in self._game_schedule:
+            self._game_schedule[team].sort(key=lambda x: x["date"])
+        
+        print(f"[ScheduleAgent] Loaded {len(self._game_schedule)} team schedules")
         
     async def _on_stop(self) -> None:
         pass

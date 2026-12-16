@@ -546,6 +546,39 @@ class ModelDriftAgent(BaseAgent):
                 drift_type, severity,
                 f"{metric_name} = {value:.4f} (threshold: {low}-{medium}-{high})"
             )
+            
+            # Auto-retrain trigger: if CRITICAL drift detected on model features
+            if severity == DriftSeverity.CRITICAL and drift_type in [DriftType.FEATURE_DRIFT, DriftType.PREDICTION_DRIFT]:
+                await self.event_bus.publish("model.retrain_triggered", {
+                    "trigger": "drift_critical",
+                    "feature_name": feature_name,
+                    "metric_name": metric_name,
+                    "metric_value": value,
+                    "drift_type": drift_type.value,
+                    "severity": severity.value,
+                    "timestamp": datetime.utcnow().isoformat()
+                })
+                
+                # Also trigger for associated model if we can identify it
+                model_name = self._find_model_for_feature(feature_name)
+                if model_name:
+                    await self.event_bus.publish("model.retrain_needed", {
+                        "model_name": model_name,
+                        "reason": f"Critical drift in {feature_name} ({metric_name}={value:.4f})",
+                        "drift_details": {
+                            "feature": feature_name,
+                            "metric": metric_name,
+                            "value": value,
+                            "threshold": high
+                        }
+                    })
+    
+    def _find_model_for_feature(self, feature_name: str) -> Optional[str]:
+        """Find model that uses this feature."""
+        for model_name, model_info in self._models.items():
+            if feature_name in model_info.get("features", []):
+                return model_name
+        return None
     
     async def _create_alert(self, feature_name: str, metric_name: str, 
                            value: float, threshold: float,

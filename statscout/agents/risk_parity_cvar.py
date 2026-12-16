@@ -126,6 +126,18 @@ class RiskParityCVaRAgent(BaseAgent):
         # Load from DB
         asyncio.create_task(self._load_from_db())
     
+    async def _on_start(self) -> None:
+        """Initialize agent (already done in __init__)."""
+        print("[RiskParityCVaRAgent] Started")
+    
+    async def _on_stop(self) -> None:
+        """Clean shutdown."""
+        pass
+    
+    async def _run_once(self) -> None:
+        """Periodic portfolio rebalancing."""
+        await self._rebalance_all_regimes()
+    
     def _init_db(self) -> None:
         """Initialize database."""
         with sqlite3.connect(self.db_path) as conn:

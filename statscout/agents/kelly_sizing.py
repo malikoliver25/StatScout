@@ -6,6 +6,7 @@ Replaces static Kelly fractions with dynamic, regime-aware sizing.
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any
 from datetime import datetime
+from collections import defaultdict
 import asyncio
 import math
 
@@ -49,13 +50,27 @@ class KellySizingAgent(BaseAgent):
         self._portfolio_state = {}
         self._regime = "normal"
         self._correlation_groups = {}  # event_id -> group of correlated picks
+        self._signal_multipliers: Dict[str, float] = defaultdict(lambda: 1.0)  # CLV-based signal multipliers
         
     async def _on_start(self) -> None:
         """Initialize Kelly agent."""
         self.event_bus.subscribe("gates.result", self._on_gates_result)
         self.event_bus.subscribe("portfolio.state", self._on_portfolio_state)
         self.event_bus.subscribe("regime.change", self._on_regime_change)
+        self.event_bus.subscribe("kelly.signal_multiplier", self._on_signal_multiplier)
         print("[KellySizing] Agent started")
+    
+    async def _on_signal_multiplier(self, event: Event) -> None:
+        """Handle CLV-based Kelly weight multiplier update."""
+        data = event.data
+        signal_name = data.get("signal_name")
+        multiplier = data.get("multiplier")
+        source = data.get("source")
+        
+        if signal_name and multiplier:
+            # Store the multiplier for this signal
+            self._signal_multipliers[signal_name] = multiplier
+            print(f"[KellySizing] Updated {signal_name} multiplier to {multiplier:.3f} (source: {source})")
     
     async def _on_gates_result(self, event: Event) -> None:
         """Calculate stakes for filtered picks."""
@@ -146,6 +161,29 @@ class KellySizingAgent(BaseAgent):
             if is_prop:
                 prop_kelly_mult = self._cfg.get("props_kelly_fraction", 0.125) / base_kelly
                 stake_fraction *= prop_kelly_mult
+            
+            # Apply CLV-based signal multipliers from category scores
+            category_scores = pick.get("category_scores", {})
+            if isinstance(category_scores, str):
+                import json
+                try:
+                    category_scores = json.loads(category_scores)
+                except json.JSONDecodeError:
+                    category_scores = {}
+            
+            # Average the category multipliers for this pick
+            signal_multipliers = []
+            for category, score in category_scores.items():
+                if category in self._signal_multipliers:
+                    # Weight the multiplier by the category score
+                    mult = self._signal_multipliers[category]
+                    # Only apply if score is meaningful (>0.55 or <0.45)
+                    if score > 0.55 or score < 0.45:
+                        signal_multipliers.append(mult)
+            
+            if signal_multipliers:
+                avg_multiplier = sum(signal_multipliers) / len(signal_multipliers)
+                stake_fraction *= avg_multiplier
             
             stake_units = bankroll * stake_fraction * corr_adj
             stake_units = max(0, stake_units)
@@ -284,6 +322,13 @@ class KellySizingAgent(BaseAgent):
         self._hmm_regime = event.data.get("hmm_regime", "normal")
         self._hmm_confidence = event.data.get("hmm_confidence", 0.0)
         print(f"[KellySizing] Regime changed to: {self._regime}")
+    
+    async def _on_stop(self) -> None:
+        pass
+    
+    async def _run_once(self) -> None:
+        """Periodic Kelly agent maintenance."""
+        pass
     
     def _stake_to_dict(self, stake: PickStake) -> Dict:
         return {
