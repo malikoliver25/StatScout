@@ -222,14 +222,21 @@ class SGPEngine:
         return sum(correlations) / len(correlations) if correlations else 0.0
     
     def _get_correlation(self, leg1: Dict, leg2: Dict) -> float:
-        """Get correlation between two legs."""
-        from ..engine.odds_math import market_pair_correlation
+        """Get correlation between two legs using PropCorrelationSignal for per-sport rules."""
+        from ..signals.registry import SIGNAL_REGISTRY
         
         m1 = leg1.get("market", "")
         m2 = leg2.get("market", "")
+        sport = leg1.get("sport", "") or leg2.get("sport", "")
         
-        # Use market pair correlation
-        corr = market_pair_correlation(m1, m2, sport=None)
+        # Use PropCorrelationSignal for richer per-sport correlations
+        prop_signal = SIGNAL_REGISTRY.get("prop_correlation")
+        if prop_signal:
+            corr = prop_signal.get_correlation(sport, m1, m2)
+        else:
+            # Fallback to generic correlation
+            from ..engine.odds_math import market_pair_correlation
+            corr = market_pair_correlation(m1, m2, sport=None)
         
         # Cap at max_correlation
         return min(corr, self.max_correlation)
