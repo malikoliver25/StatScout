@@ -231,12 +231,12 @@ class BacktestRunner:
             sharpe_ratio=ledger_metrics.get("sharpe_ratio", 0.0),
             clv_pct=ledger_metrics.get("clv_pct", 0.0),
             avg_clv=ledger_metrics.get("avg_clv", 0.0),
+            execution_time_sec=result.execution_time_sec,
+            by_sport=ledger_metrics.get("by_sport", {}),
+            by_market=ledger_metrics.get("by_market", {}),
             brier=ledger_metrics.get("brier", 0.0),
             log_loss=ledger_metrics.get("log_loss", 0.0),
             ece=ledger_metrics.get("ece", 0.0),
-            by_sport=ledger_metrics.get("by_sport", {}),
-            by_market=ledger_metrics.get("by_market", {}),
-            execution_time_sec=result.execution_time_sec,
         )
 
     async def _load_model(self):
@@ -548,12 +548,12 @@ class BacktestRunner:
             sharpe_ratio=sharpe,
             clv_pct=clv_pct,
             avg_clv=avg_clv,
+            execution_time_sec=time.time() - start_time,
+            by_sport=by_sport,
+            by_market=by_market,
             brier=brier,
             log_loss=log_loss,
             ece=ece,
-            by_sport=by_sport,
-            by_market=by_market,
-            execution_time_sec=time.time() - start_time,
         )
 
     async def _save_results(self, result: BacktestResult):
