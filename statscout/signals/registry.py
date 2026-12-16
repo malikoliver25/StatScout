@@ -1048,12 +1048,14 @@ class LivePropSignal(Signal):
 # ============================================================
 
 class SteamMoveSignal(Signal):
-    """Detects synchronized line moves across 3+ books within 5 minutes."""
+    """Detects synchronized line moves across 3+ books within 5 minutes.
     
+    Now supports player props in addition to traditional markets.
+    """
     name = "steam_move"
     sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
               "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
-    markets = ["spreads", "totals", "moneylines"]
+    markets = ["spreads", "totals", "moneylines", "player_props", "player_props_sgp"]
     weight = 0.25
     
     @property
@@ -1125,12 +1127,14 @@ class SteamMoveSignal(Signal):
 
 
 class RLMDetectorSignal(Signal):
-    """Detects Reverse Line Movement."""
+    """Detects Reverse Line Movement.
     
+    Now supports player props in addition to traditional markets.
+    """
     name = "rlm_detector"
     sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
               "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
-    markets = ["spreads", "totals", "moneylines"]
+    markets = ["spreads", "totals", "moneylines", "player_props", "player_props_sgp"]
     weight = 0.20
     
     @property
@@ -3264,6 +3268,130 @@ class CounterfactualSimulationSignal(Signal):
 
 
 # ============================================================
+# MIDDLES DETECTION SIGNAL
+# ============================================================
+
+class MiddlesDetectionSignal(Signal):
+    """Detects middling opportunities across books using odds_math.find_middles.
+    
+    A middle occurs when you can bet both sides of a line at different books
+    and win both if the final score lands in the middle. This signal wraps
+    the existing odds_math.find_middles function.
+    """
+    name = "middles_detection"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "player_props", "alternate_lines"]
+    weight = 0.18
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("id") or game.get("event_id") or game.get("game_id")
+        if not event_id or not db:
+            return None
+        
+        from statscout.engine.odds_math import find_middles
+        
+        # Get sport from game context
+        sport = game.get("sport") or ctx.get("sport")
+        if not sport:
+            return None
+        
+        # Get all lines for spread and total markets
+        rows = db.execute("""
+            SELECT book, market, outcome, price, point
+            FROM odds_snapshots
+            WHERE event_id = ? AND market IN ('spread', 'total')
+            AND price IS NOT NULL AND point IS NOT NULL
+            ORDER BY ts DESC
+        """, (event_id,)).fetchall()
+        
+        if len(rows) < 4:
+            return None
+        
+        # Group by market and process each separately
+        by_market = {}
+        for r in rows:
+            mkt = r["market"]
+            if mkt not in by_market:
+                by_market[mkt] = []
+            # find_middles expects 3-tuples: (book, point, price)
+            by_market[mkt].append((r["book"], r["point"], r["price"]))
+        
+        all_middles = []
+        best_ev = 0.0
+        best_middle = None
+        
+        for market, lines in by_market.items():
+            if len(lines) < 2:
+                continue
+            
+            # find_middles expects: (book, point, price) tuples + sport, market
+            middles = find_middles(lines, sport, market, min_gap=0.5)
+            
+            if not middles:
+                continue
+            
+            # Filter for significant middles (EV > 2%)
+            significant = [m for m in middles if m.get("ev", 0) > 0.02]
+            
+            if not significant:
+                continue
+            
+            for m in significant:
+                m["market"] = market
+                m["sport"] = sport
+                all_middles.append(m)
+                if m.get("ev", 0) > best_ev:
+                    best_ev = m.get("ev", 0)
+                    best_middle = m
+        
+        if not all_middles:
+            return None
+        
+        return SignalResult(
+            name=self.name,
+            value=min(0.20, best_ev * 2),
+            metadata={
+                "type": "MIDDLES_DETECTION",
+                "count": len(all_middles),
+                "best_ev": round(best_ev, 4),
+                "best_middle": {
+                    "market": best_middle.get("market"),
+                    "point1": best_middle.get("point1"),
+                    "point2": best_middle.get("point2"),
+                    "book1": best_middle.get("book1"),
+                    "book2": best_middle.get("book2"),
+                    "price1": best_middle.get("price1"),
+                    "price2": best_middle.get("price2"),
+                    "ev": round(best_middle.get("ev", 0), 4),
+                    "gap": best_middle.get("gap"),
+                    "middle_hit_prob": best_middle.get("middle_hit_prob"),
+                    "push_prob": best_middle.get("push_prob"),
+                } if best_middle else {},
+                "all_middles": [
+                    {
+                        "market": m.get("market"),
+                        "point1": m.get("point1"),
+                        "point2": m.get("point2"),
+                        "book1": m.get("book1"),
+                        "book2": m.get("book2"),
+                        "price1": m.get("price1"),
+                        "price2": m.get("price2"),
+                        "ev": round(m.get("ev", 0), 4),
+                        "gap": m.get("gap"),
+                        "middle_hit_prob": m.get("middle_hit_prob"),
+                    }
+                    for m in all_middles[:5]
+                ]
+            }
+        )
+
+
+# ============================================================
 # 9. WEATHER × SCHEME INTERACTION UPGRADE
 # ============================================================
 
@@ -3645,6 +3773,9 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(TimeDecayAttributionSignal())
     SIGNAL_REGISTRY.register(CounterfactualSimulationSignal())
     # VolumeWeightedAttributionSignal REMOVED - duplicates SharpMoneyTracker
+
+    # Middles Detection signals
+    SIGNAL_REGISTRY.register(MiddlesDetectionSignal())
 
     # Weather × Scheme Interaction Upgrade signals
     SIGNAL_REGISTRY.register(PassHeavyTeamWindSignal())

@@ -123,6 +123,7 @@ class FeatureStoreAgent(BaseAgent):
             self.event_bus.subscribe("feature.set", self._on_feature_set)
             self.event_bus.subscribe("feature.compute", self._on_feature_compute)
             self.event_bus.subscribe("feature.invalidate", self._on_feature_invalidate)
+            self.event_bus.subscribe("feature.freshness.check", self._on_freshness_check)
         
         send_agent_alert(
             self.config.name, "started",
@@ -144,6 +145,181 @@ class FeatureStoreAgent(BaseAgent):
         """Periodic maintenance."""
         await self._cleanup_expired()
         await self._warm_cache()
+        await self._check_freshness()
+    
+    async def _check_freshness(self) -> None:
+        """Check feature freshness and alert on stale features."""
+        stale_features = []
+        now = datetime.utcnow()
+        
+        for cache_key, fs in self._memory_cache.items():
+            if fs.expires_at and now > fs.expires_at:
+                stale_features.append({
+                    "cache_key": cache_key,
+                    "entity_id": fs.entity_id,
+                    "entity_type": fs.entity_type,
+                    "expired_at": fs.expires_at.isoformat(),
+                    "age_hours": (now - fs.expires_at).total_seconds() / 3600
+                })
+            elif fs.expires_at:
+                hours_until_expiry = (fs.expires_at - now).total_seconds() / 3600
+                if hours_until_expiry < 1.0:  # Less than 1 hour until expiry
+                    stale_features.append({
+                        "cache_key": cache_key,
+                        "entity_id": fs.entity_id,
+                        "entity_type": fs.entity_type,
+                        "expires_at": fs.expires_at.isoformat(),
+                        "hours_until_expiry": hours_until_expiry,
+                        "warning": "expiring_soon"
+                    })
+        
+        # Also check persistent storage for features not in memory
+        if self.fs_config.backend == StorageBackend.LOCAL:
+            for file_path in self._local_path.glob("*.json"):
+                try:
+                    with open(file_path, 'r') as f:
+                        data = json.load(f)
+                    if data.get("expires_at"):
+                        expires_at = datetime.fromisoformat(data["expires_at"])
+                        if expires_at < now:
+                            stale_features.append({
+                                "cache_key": file_path.stem,
+                                "expired_at": expires_at.isoformat(),
+                                "age_hours": (now - expires_at).total_seconds() / 3600
+                            })
+                        elif (expires_at - now).total_seconds() / 3600 < 1.0:
+                            stale_features.append({
+                                "cache_key": file_path.stem,
+                                "expires_at": expires_at.isoformat(),
+                                "hours_until_expiry": (expires_at - now).total_seconds() / 3600,
+                                "warning": "expiring_soon"
+                            })
+                except Exception:
+                    pass
+        
+        if stale_features:
+            await self.event_bus.publish("feature.freshness.alert", {
+                "stale_count": len(stale_features),
+                "stale_features": stale_features,
+                "checked_at": datetime.utcnow().isoformat()
+            })
+    
+    async def _on_freshness_check(self, event: Event) -> None:
+        """Handle explicit freshness check request."""
+        await self._check_freshness()
+        
+        # Return freshness status
+        fresh_count = 0
+        stale_count = 0
+        expiring_soon_count = 0
+        
+        for fs in self._memory_cache.values():
+            if fs.expires_at:
+                if datetime.utcnow() > fs.expires_at:
+                    stale_count += 1
+                elif (fs.expires_at - datetime.utcnow()).total_seconds() / 3600 < 1.0:
+                    expiring_soon_count += 1
+                else:
+                    fresh_count += 1
+        
+        await self.event_bus.publish("feature.freshness.status", {
+            "fresh_count": fresh_count,
+            "stale_count": stale_count,
+            "expiring_soon_count": expiring_soon_count,
+            "total_cached": len(self._memory_cache),
+            "checked_at": datetime.utcnow().isoformat()
+        })
+    
+    # ============================================================
+    # Core Feature Store Operations
+    # ============================================================
+    
+    def _cache_key(self, entity_id: str, entity_type: str) -> str:
+        """Generate cache key."""
+        return f"{entity_type}:{entity_id}"
+    
+    def _is_valid(self, fs: FeatureSet, max_age_hours: int = None) -> bool:
+        """Check if feature set is valid."""
+        if fs.expires_at and datetime.utcnow() > fs.expires_at:
+            return False
+        
+        if max_age_hours:
+            age = datetime.utcnow() - fs.computed_at
+            if age > timedelta(hours=max_age_hours):
+                return False
+        
+        return True
+    
+    async def _load_features(self, cache_key: str) -> Optional[FeatureSet]:
+        """Load features from storage backend."""
+        if self.fs_config.backend == StorageBackend.REDIS and self._redis_client:
+            try:
+                data = await self._redis_client.get(f"features:{cache_key}")
+                if data:
+                    return FeatureSet(**json.loads(data))
+            except Exception:
+                pass
+        
+        # Local file storage
+        file_path = self._local_path / f"{cache_key.replace(':', '_')}.json"
+        if file_path.exists():
+            try:
+                with open(file_path, 'r') as f:
+                    data = json.load(f)
+                    # Convert datetime strings back
+                    data["computed_at"] = datetime.fromisoformat(data["computed_at"])
+                    if data.get("expires_at"):
+                        data["expires_at"] = datetime.fromisoformat(data["expires_at"])
+                    return FeatureSet(**data)
+            except Exception:
+                pass
+        
+        return None
+    
+    async def _save_features(self, cache_key: str, fs: FeatureSet) -> None:
+        """Save features to storage backend."""
+        # Prepare data for serialization
+        data = {
+            "entity_id": fs.entity_id,
+            "entity_type": fs.entity_type,
+            "features": fs.features,
+            "computed_at": fs.computed_at.isoformat(),
+            "expires_at": fs.expires_at.isoformat() if fs.expires_at else None,
+            "version": fs.version,
+            "source": fs.source,
+            "metadata": fs.metadata,
+        }
+        
+        if self.fs_config.backend == StorageBackend.REDIS and self._redis_client:
+            try:
+                await self._redis_client.set(
+                    f"features:{cache_key}",
+                    json.dumps(data),
+                    ex=int((fs.expires_at - datetime.utcnow()).total_seconds()) if fs.expires_at else 86400
+                )
+            except Exception:
+                pass
+        
+        # Local file storage
+        file_path = self._local_path / f"{cache_key.replace(':', '_')}.json"
+        try:
+            with open(file_path, 'w') as f:
+                json.dump(data, f)
+        except Exception:
+            pass
+    
+    async def _delete_features(self, cache_key: str) -> None:
+        """Delete features from storage backend."""
+        if self.fs_config.backend == StorageBackend.REDIS and self._redis_client:
+            try:
+                await self._redis_client.delete(f"features:{cache_key}")
+            except Exception:
+                pass
+        
+        # Local file storage
+        file_path = self._local_path / f"{cache_key.replace(':', '_')}.json"
+        if file_path.exists():
+            file_path.unlink()
     
     async def _init_redis(self) -> None:
         """Initialize Redis connection."""
@@ -161,9 +337,33 @@ class FeatureStoreAgent(BaseAgent):
             print(f"Failed to connect to Redis: {e}, falling back to local storage")
             self.fs_config.backend = StorageBackend.LOCAL
     
-    # ============================================================
-    # Core Feature Store Operations
-    # ============================================================
+    async def _cleanup_expired(self) -> None:
+        """Clean up expired features from memory cache."""
+        now = datetime.utcnow()
+        expired_keys = [
+            key for key, fs in self._memory_cache.items()
+            if fs.expires_at and now > fs.expires_at
+        ]
+        for key in expired_keys:
+            del self._memory_cache[key]
+        
+        # Also clean up local files
+        if self.fs_config.backend == StorageBackend.LOCAL:
+            for file_path in self._local_path.glob("*.json"):
+                try:
+                    with open(file_path, 'r') as f:
+                        data = json.load(f)
+                    if data.get("expires_at"):
+                        expires_at = datetime.fromisoformat(data["expires_at"])
+                        if expires_at < datetime.utcnow():
+                            file_path.unlink()
+                except Exception:
+                    pass
+    
+    async def _warm_cache(self) -> None:
+        """Warm up cache with frequently accessed features."""
+        # In production: query upcoming games, pre-compute features
+        pass
     
     async def get_features(
         self,
@@ -197,6 +397,22 @@ class FeatureStoreAgent(BaseAgent):
             return features
         
         return None
+    
+    def _cache_key(self, entity_id: str, entity_type: str) -> str:
+        """Generate cache key."""
+        return f"{entity_type}:{entity_id}"
+    
+    def _is_valid(self, fs: FeatureSet, max_age_hours: int = None) -> bool:
+        """Check if feature set is valid."""
+        if fs.expires_at and datetime.utcnow() > fs.expires_at:
+            return False
+        
+        if max_age_hours:
+            age = datetime.utcnow() - fs.computed_at
+            if age > timedelta(hours=max_age_hours):
+                return False
+        
+        return True
     
     async def set_features(
         self,
@@ -294,141 +510,6 @@ class FeatureStoreAgent(BaseAgent):
         
         feature_names = self.fs_config.feature_groups[group_name]
         return await self.get_features(entity_id, entity_type, feature_names)
-    
-    # ============================================================
-    # Storage Backend Operations
-    # ============================================================
-    
-    def _cache_key(self, entity_id: str, entity_type: str) -> str:
-        """Generate cache key."""
-        return f"{entity_type}:{entity_id}"
-    
-    def _is_valid(self, fs: FeatureSet, max_age_hours: int = None) -> bool:
-        """Check if feature set is valid."""
-        if fs.expires_at and datetime.utcnow() > fs.expires_at:
-            return False
-        
-        if max_age_hours:
-            age = datetime.utcnow() - fs.computed_at
-            if age > timedelta(hours=max_age_hours):
-                return False
-        
-        return True
-    
-    async def _load_features(self, cache_key: str) -> Optional[FeatureSet]:
-        """Load features from storage backend."""
-        if self.fs_config.backend == StorageBackend.REDIS and self._redis_client:
-            try:
-                data = await self._redis_client.get(f"features:{cache_key}")
-                if data:
-                    return FeatureSet(**json.loads(data))
-            except Exception:
-                pass
-        
-        # Local file storage
-        file_path = self._local_path / f"{cache_key.replace(':', '_')}.json"
-        if file_path.exists():
-            try:
-                with open(file_path, 'r') as f:
-                    data = json.load(f)
-                    # Convert datetime strings back
-                    data["computed_at"] = datetime.fromisoformat(data["computed_at"])
-                    if data.get("expires_at"):
-                        data["expires_at"] = datetime.fromisoformat(data["expires_at"])
-                    return FeatureSet(**data)
-            except Exception:
-                pass
-        
-        return None
-    
-    async def _save_features(self, cache_key: str, fs: FeatureSet) -> None:
-        """Save features to storage backend."""
-        # Prepare data for serialization
-        data = {
-            "entity_id": fs.entity_id,
-            "entity_type": fs.entity_type,
-            "features": fs.features,
-            "computed_at": fs.computed_at.isoformat(),
-            "expires_at": fs.expires_at.isoformat() if fs.expires_at else None,
-            "version": fs.version,
-            "source": fs.source,
-            "metadata": fs.metadata,
-        }
-        
-        # Save to memory
-        self._memory_cache[cache_key] = fs
-        
-        # Save to persistent storage
-        if self.fs_config.backend == StorageBackend.REDIS and self._redis_client:
-            try:
-                await self._redis_client.setex(
-                    f"features:{cache_key}",
-                    int((fs.expires_at - datetime.utcnow()).total_seconds()) if fs.expires_at else 86400,
-                    json.dumps(data)
-                )
-            except Exception as e:
-                print(f"Redis save failed: {e}")
-        
-        # Local file storage
-        try:
-            file_path = self._local_path / f"{cache_key.replace(':', '_')}.json"
-            with open(file_path, 'w') as f:
-                json.dump(data, f)
-        except Exception as e:
-            print(f"Local save failed: {e}")
-    
-    async def _delete_features(self, cache_key: str) -> None:
-        """Delete features from storage."""
-        # Memory
-        self._memory_cache.pop(cache_key, None)
-        
-        # Redis
-        if self.fs_config.backend == StorageBackend.REDIS and self._redis_client:
-            try:
-                await self._redis_client.delete(f"features:{cache_key}")
-            except Exception:
-                pass
-        
-        # Local file
-        try:
-            file_path = self._local_path / f"{cache_key.replace(':', '_')}.json"
-            if file_path.exists():
-                file_path.unlink()
-        except Exception:
-            pass
-    
-    async def _cleanup_expired(self) -> None:
-        """Clean up expired features."""
-        # Clean memory cache
-        now = datetime.utcnow()
-        expired_keys = [
-            k for k, v in self._memory_cache.items()
-            if v.expires_at and now > v.expires_at
-        ]
-        for k in expired_keys:
-            del self._memory_cache[k]
-        
-        # Clean local files (files older than max TTL)
-        try:
-            max_age = timedelta(hours=self.fs_config.max_ttl_hours)
-            for file_path in self._local_path.glob("*.json"):
-                try:
-                    with open(file_path, 'r') as f:
-                        data = json.load(f)
-                    expires_at = data.get("expires_at")
-                    if expires_at:
-                        exp = datetime.fromisoformat(expires_at)
-                        if now > exp + max_age:
-                            file_path.unlink()
-                except Exception:
-                    pass
-        except Exception:
-            pass
-    
-    async def _warm_cache(self) -> None:
-        """Pre-warm cache with frequently accessed features."""
-        # In production: pre-compute features for upcoming games/teams
-        pass
     
     # ============================================================
     # Event Handlers

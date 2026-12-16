@@ -103,6 +103,41 @@ CREATE TABLE IF NOT EXISTS fetch_cache (
     ts REAL NOT NULL,
     payload TEXT NOT NULL
 );
+-- Player tracking tables (for player_tracking agent and feature store)
+CREATE TABLE IF NOT EXISTS player_tracking_profiles (
+    player_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    team TEXT NOT NULL,
+    position TEXT NOT NULL,
+    jersey_number INTEGER DEFAULT 0,
+    metrics_json TEXT NOT NULL,
+    last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS game_tracking_data (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    player_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    date TIMESTAMP NOT NULL,
+    metrics_json TEXT NOT NULL,
+    vs_season_avg_json TEXT,
+    vs_opponent_avg_json TEXT
+);
+CREATE TABLE IF NOT EXISTS tracking_alerts (
+    id TEXT PRIMARY KEY,
+    player_id TEXT NOT NULL,
+    player_name TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    change_pct REAL NOT NULL,
+    direction TEXT NOT NULL,
+    current_value REAL NOT NULL,
+    baseline_value REAL NOT NULL,
+    game_id TEXT NOT NULL,
+    timestamp TIMESTAMP NOT NULL,
+    acknowledged BOOLEAN DEFAULT FALSE
+);
 CREATE INDEX IF NOT EXISTS idx_snap_event_ts ON odds_snapshots(event_id, ts);
 CREATE INDEX IF NOT EXISTS idx_snap_sport_ts ON odds_snapshots(sport, ts);
 CREATE INDEX IF NOT EXISTS idx_snap_ev_mkt_out ON odds_snapshots(event_id, market, outcome, ts);
@@ -116,6 +151,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_picks_day_event_market_outcome ON picks(
 ) WHERE paper = 0;
 CREATE INDEX IF NOT EXISTS idx_credit_ts ON credit_log(ts);
 CREATE INDEX IF NOT EXISTS idx_credit_day ON credit_log(day);
+-- Player tracking indexes
+CREATE INDEX IF NOT EXISTS idx_player_tracking_sport ON player_tracking_profiles(sport);
+CREATE INDEX IF NOT EXISTS idx_player_tracking_team ON player_tracking_profiles(team);
+CREATE INDEX IF NOT EXISTS idx_player_tracking_position ON player_tracking_profiles(position);
+CREATE INDEX IF NOT EXISTS idx_game_tracking_game_id ON game_tracking_data(game_id);
+CREATE INDEX IF NOT EXISTS idx_game_tracking_player_id ON game_tracking_data(player_id);
+CREATE INDEX IF NOT EXISTS idx_game_tracking_date ON game_tracking_data(date);
+CREATE INDEX IF NOT EXISTS idx_tracking_alerts_player ON tracking_alerts(player_id);
+CREATE INDEX IF NOT EXISTS idx_tracking_alerts_game ON tracking_alerts(game_id);
+CREATE INDEX IF NOT EXISTS idx_tracking_alerts_metric ON tracking_alerts(metric);
+-- Void rules table for sport/book-specific void/grading rules
+CREATE TABLE IF NOT EXISTS void_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sport TEXT NOT NULL,
+    market TEXT NOT NULL,
+    book TEXT NOT NULL,
+    void_condition TEXT NOT NULL,  -- e.g., 'no_play', 'no_snap', 'did_not_start', 'delayed_48h', 'suspended_36h'
+    void_type TEXT NOT NULL,  -- 'void', 'push', 'stand'
+    reschedule_window_hours INTEGER,  -- hours within which rescheduled game stands
+    notes TEXT,
+    active INTEGER DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_void_rules ON void_rules(sport, market, book, void_condition) WHERE active = 1;
 CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,

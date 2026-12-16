@@ -31,6 +31,10 @@ from .explainability import ExplainabilityAgent, create_explainability_dashboard
 from .graph_neural_network import GraphNeuralNetworkAgent, create_graph_neural_network_agent
 from .convolutional_attention import ConvolutionalAttentionAgent, create_convolutional_attention_agent
 from .match_comparison_transformer import MatchComparisonTransformerAgent, create_match_comparison_transformer_agent
+from .void_rules import VoidRulesAgent, create_void_rules_agent, LateSwapAgent, create_late_swap_agent
+from .schedule_agent import ScheduleAgent, create_schedule_agent
+from .injury_impact import InjuryImpactAgent, create_injury_impact_agent
+from .signal_attribution import SignalAttributionAgent, create_signal_attribution_agent
 from ..notify import send_agent_alert
 from ..notification_hub import NotificationHub, NotificationTemplate, ChannelType, send_notification
 
@@ -62,6 +66,12 @@ class OrchestratorConfig:
         "config_integration",  # ConfigService hot-reload for gates
         "model_selector",  # Tier 4: Model Registry selection & A/B testing
         "observability_integration",  # Full observability for all agents
+        # Void rules and late swap handling
+        "void_rules",
+        "late_swap",
+        "schedule",
+        "injury_impact",
+        "signal_attribution",
         # Research-Backed Big Wins (Tier 5)
         "rl_live_wagering",
         "dynamic_wager_placement",
@@ -263,6 +273,11 @@ class AgentOrchestrator:
             "failover_ha": self._create_failover_ha,
             "disaster_recovery": self._create_disaster_recovery,
             "multi_portfolio": self._create_multi_portfolio,
+            "void_rules": self._create_void_rules,
+            "late_swap": self._create_late_swap,
+            "schedule": self._create_schedule,
+            "injury_impact": self._create_injury_impact,
+            "signal_attribution": self._create_signal_attribution,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -962,6 +977,51 @@ class AgentOrchestrator:
         )
         return await create_kelly_sizing_agent(config, self.event_bus)
     
+    async def _create_void_rules(self):
+        from .void_rules import create_void_rules_agent
+        config = AgentConfig(
+            name="VoidRulesAgent",
+            interval_seconds=3600,  # Refresh rules hourly
+            config=self.config.agent_configs.get("void_rules", {})
+        )
+        return await create_void_rules_agent(config, self.event_bus)
+    
+    async def _create_late_swap(self):
+        from .void_rules import create_late_swap_agent
+        config = AgentConfig(
+            name="LateSwapAgent",
+            interval_seconds=60,  # Check frequently for late swaps
+            config=self.config.agent_configs.get("late_swap", {})
+        )
+        return await create_late_swap_agent(config, self.event_bus)
+    
+    async def _create_schedule(self):
+        from .schedule_agent import create_schedule_agent
+        config = AgentConfig(
+            name="ScheduleAgent",
+            interval_seconds=3600,  # Refresh hourly
+            config=self.config.agent_configs.get("schedule", {})
+        )
+        return await create_schedule_agent(config, self.event_bus)
+    
+    async def _create_injury_impact(self):
+        from .injury_impact import create_injury_impact_agent
+        config = AgentConfig(
+            name="InjuryImpactAgent",
+            interval_seconds=1800,  # Refresh every 30 minutes
+            config=self.config.agent_configs.get("injury_impact", {})
+        )
+        return await create_injury_impact_agent(config, self.event_bus)
+    
+    async def _create_signal_attribution(self):
+        from .signal_attribution import create_signal_attribution_agent
+        config = AgentConfig(
+            name="SignalAttributionAgent",
+            interval_seconds=3600,  # Run hourly
+            config=self.config.agent_configs.get("signal_attribution", {})
+        )
+        return await create_signal_attribution_agent(config, self.event_bus)
+    
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent
         config = AgentConfig(
@@ -1287,7 +1347,30 @@ class AgentOrchestrator:
         # Quantum Portfolio
         self.event_bus.subscribe("portfolio.optimize_response", self._on_portfolio_optimize_response)
         self.event_bus.subscribe("portfolio.rebalance_response", self._on_portfolio_rebalance_response)
-    
+        
+        # Void Rules & Late Swap
+        self.event_bus.subscribe("game_status", self._on_game_status)
+        self.event_bus.subscribe("weather_update", self._on_weather_update)
+        self.event_bus.subscribe("schedule_update", self._on_schedule_update)
+        self.event_bus.subscribe("void_check_needed", self._on_void_check_needed)
+        self.event_bus.subscribe("late_swap_alert", self._on_late_swap_alert)
+        
+        # Schedule Analysis
+        self.event_bus.subscribe("schedule.analyze", self._on_schedule_analyze)
+        self.event_bus.subscribe("schedule.analysis_complete", self._on_schedule_analysis_complete)
+        
+        # Injury Impact
+        self.event_bus.subscribe("injury_report", self._on_injury_report)
+        self.event_bus.subscribe("roster_change", self._on_roster_change)
+        self.event_bus.subscribe("injury.impact_computed", self._on_injury_impact_computed)
+        self.event_bus.subscribe("injury_impact.query", self._on_injury_impact_query)
+        
+        # Signal Attribution
+        self.event_bus.subscribe("signal_attribution.run_ablation", self._on_signal_attribution_ablation)
+        self.event_bus.subscribe("signal_attribution.run_attribution", self._on_signal_attribution_attribution)
+        self.event_bus.subscribe("signal_attribution.get_weights", self._on_signal_attribution_weights)
+        self.event_bus.subscribe("signal_attribution.get_correlations", self._on_signal_attribution_correlations)
+        
     # ============================================================
     # Event Handlers (wire agents together)
     # ============================================================
@@ -1371,6 +1454,133 @@ class AgentOrchestrator:
     # Initialize pending collections
     _pending_picks: List[Dict] = []
     _pending_props: List[Dict] = []
+    _pending_parlays: List[Dict] = []
+    
+    # ============================================================
+    # Void Rules & Late Swap Handlers
+    # ============================================================
+    
+    async def _on_game_status(self, event: Event) -> None:
+        """Game status update (postponed, suspended, final) → forward to VoidRulesAgent."""
+        await self.event_bus.publish("void_rules.game_status", event.data)
+        
+    async def _on_injury_report(self, event: Event) -> None:
+        """Injury report → forward to LateSwapAgent and trigger research."""
+        await self.event_bus.publish("late_swap.injury_report", event.data)
+        await self.event_bus.publish("research.triggered", {
+            "trigger": "injury",
+            "sport": event.data.get("sport"),
+            "team": event.data.get("team"),
+            "player": event.data.get("player"),
+        })
+        
+    async def _on_weather_update(self, event: Event) -> None:
+        """Weather update → forward to LateSwapAgent for delay handling."""
+        await self.event_bus.publish("late_swap.weather_update", event.data)
+        
+    async def _on_schedule_update(self, event: Event) -> None:
+        """Schedule update (postponed, rescheduled) → forward to both agents."""
+        await self.event_bus.publish("void_rules.schedule_update", event.data)
+        await self.event_bus.publish("late_swap.schedule_update", event.data)
+        
+    async def _on_void_check_needed(self, event: Event) -> None:
+        """Void check needed → forward to VoidRulesAgent."""
+        await self.event_bus.publish("void_rules.void_check", event.data)
+        
+    async def _on_late_swap_alert(self, event: Event) -> None:
+        """Late swap alert → notify research and live betting."""
+        await self.event_bus.publish("research.triggered", {
+            "trigger": "late_swap",
+            "player": event.data.get("player_name"),
+            "team": event.data.get("team"),
+            "sport": event.data.get("sport"),
+            "market": event.data.get("market"),
+            "severity": event.data.get("severity"),
+        })
+        await self.event_bus.publish("live.late_swap_alert", event.data)
+    
+    # ============================================================
+    # Schedule Analysis Handlers
+    # ============================================================
+    
+    async def _on_schedule_analyze(self, event: Event) -> None:
+        """Schedule analysis request → forward to ScheduleAgent."""
+        await self.event_bus.publish("schedule.analysis", event.data)
+        
+    async def _on_schedule_analysis_complete(self, event: Event) -> None:
+        """Schedule analysis complete → forward to Kelly/Portfolio for sizing adjustments."""
+        schedule = event.data.get("schedule", {})
+        if schedule.get("net_impact", 0) != 0:
+            # Adjust Kelly sizing based on schedule impact
+            impact = schedule["net_impact"]
+            await self.event_bus.publish("kelly.schedule_adjustment", {
+                "team": event.data.get("team"),
+                "sport": event.data.get("sport"),
+                "game_id": event.data.get("game_id"),
+                "schedule_impact": impact,
+                "fatigue_score": schedule.get("fatigue_score", 0),
+                "rest_days": schedule.get("rest_days"),
+                "travel_miles": schedule.get("travel_miles"),
+            })
+        
+    # ============================================================
+    # Injury Impact Handlers
+    # ============================================================
+    
+    async def _on_roster_change(self, event: Event) -> None:
+        """Roster change (IR, activation, etc.) → forward to InjuryImpactAgent."""
+        await self.event_bus.publish("injury_impact.roster_change", event.data)
+        
+    async def _on_injury_impact_computed(self, event: Event) -> None:
+        """Injury impact computed → forward to Kelly/Portfolio for sizing adjustments."""
+        impact = event.data.get("impact", {})
+        if impact.get("team_epa_impact", 0) != 0 or impact.get("spread_impact", 0) != 0:
+            await self.event_bus.publish("kelly.injury_adjustment", {
+                "player": impact.get("player_name"),
+                "team": impact.get("team"),
+                "position": impact.get("position"),
+                "severity": impact.get("severity"),
+                "team_epa_impact": impact.get("team_epa_impact", 0),
+                "spread_impact": impact.get("spread_impact", 0),
+                "team_total_impact": impact.get("team_total_impact", 0),
+                "player_prop_impacts": impact.get("player_prop_impacts", {}),
+            })
+        
+    async def _on_injury_impact_query(self, event: Event) -> None:
+        """Query injury impact for specific game/team."""
+        game_id = event.data.get("game_id")
+        team = event.data.get("team")
+        if game_id:
+            # Forward to InjuryImpactAgent
+            await self.event_bus.publish("injury_impact.get_game_impact", {
+                "game_id": game_id,
+                "team": event.data.get("team")
+            })
+        
+    # ============================================================
+    # Signal Attribution Handlers
+    # ============================================================
+    
+    async def _on_signal_attribution_ablation(self, event: Event) -> None:
+        """Run signal ablation study."""
+        signal_name = event.data.get("signal_name")
+        if signal_name:
+            await self.event_bus.publish("signal_attribution.ablation_result", {
+                "signal_name": signal_name
+            })
+        
+    async def _on_signal_attribution_attribution(self, event: Event) -> None:
+        """Run signal attribution."""
+        await self.event_bus.publish("signal_attribution.attribution_result", {})
+        
+    async def _on_signal_attribution_weights(self, event: Event) -> None:
+        """Get signal weights."""
+        await self.event_bus.publish("signal_attribution.weights_result", {})
+        
+    async def _on_signal_attribution_correlations(self, event: Event) -> None:
+        """Get signal correlations."""
+        await self.event_bus.publish("signal_attribution.correlations_result", {})
+        
     _pending_parlays: List[Dict] = []
     
     async def _flush_pending_picks(self) -> None:

@@ -69,6 +69,13 @@ class PlayerTrackingProfile:
     shot_contest_rate: float = 0.0
     gravity_score: float = 0.0           # Defensive attention
     spacing_score: float = 0.0           # Offensive spacing
+    # New NBA features
+    defensive_versatility: float = 0.0   # Positions defended (1-5)
+    pnr_frequency: float = 0.0           # Pick-and-Roll frequency (%)
+    isolation_frequency: float = 0.0     # Isolation frequency (%)
+    catch_shoot_frequency: float = 0.0   # Catch-and-Shoot frequency (%)
+    rim_protection: float = 0.0          # Rim protection (blocks+contests per 36)
+    pnr_defense_rating: float = 0.0      # PnR Defense Rating
     
     # MLB Statcast
     avg_exit_velo: float = 0.0           # mph
@@ -584,6 +591,31 @@ class PlayerTrackingAgent(BaseAgent):
             if pace_values:
                 features["nba_player_pace"] = sum(pace_values) / len(pace_values)
             
+            # New NBA features
+            def_vers = [g.metrics.get("defensive_versatility", 0) for g in recent_games if "defensive_versatility" in g.metrics]
+            if def_vers:
+                features["nba_player_defensive_versatility"] = sum(def_vers) / len(def_vers)
+            
+            pnr_freq = [g.metrics.get("pnr_frequency", 0) for g in recent_games if "pnr_frequency" in g.metrics]
+            if pnr_freq:
+                features["nba_player_pnr_frequency"] = sum(pnr_freq) / len(pnr_freq)
+            
+            iso_freq = [g.metrics.get("isolation_frequency", 0) for g in recent_games if "isolation_frequency" in g.metrics]
+            if iso_freq:
+                features["nba_player_isolation_frequency"] = sum(iso_freq) / len(iso_freq)
+            
+            cs_freq = [g.metrics.get("catch_shoot_frequency", 0) for g in recent_games if "catch_shoot_frequency" in g.metrics]
+            if cs_freq:
+                features["nba_player_catch_shoot_frequency"] = sum(cs_freq) / len(cs_freq)
+            
+            rim_prot = [g.metrics.get("rim_protection", 0) for g in recent_games if "rim_protection" in g.metrics]
+            if rim_prot:
+                features["nba_player_rim_protection"] = sum(rim_prot) / len(rim_prot)
+            
+            pnr_def = [g.metrics.get("pnr_defense_rating", 0) for g in recent_games if "pnr_defense_rating" in g.metrics]
+            if pnr_def:
+                features["nba_player_pnr_defense_rating"] = sum(pnr_def) / len(pnr_def)
+            
         elif profile.sport == Sport.MLB:
             xera_values = [g.metrics.get("xera", 0) for g in recent_games if "xera" in g.metrics]
             if xera_values:
@@ -612,6 +644,39 @@ class PlayerTrackingAgent(BaseAgent):
             bullpen = [g.metrics.get("bullpen_innings_3d", 0) for g in recent_games if "bullpen_innings_3d" in g.metrics]
             if bullpen:
                 features["mlb_team_bullpen_fatigue"] = sum(bullpen) / len(bullpen)
+            
+            # New MLB features
+            xba = [g.metrics.get("xba", 0) for g in recent_games if "xba" in g.metrics]
+            if xba:
+                features["mlb_batter_xba"] = sum(xba) / len(xba)
+            
+            xslg = [g.metrics.get("xslg", 0) for g in recent_games if "xslg" in g.metrics]
+            if xslg:
+                features["mlb_batter_xslg"] = sum(xslg) / len(xslg)
+            
+            spin_rate = [g.metrics.get("spin_rate_avg", 0) for g in recent_games if "spin_rate_avg" in g.metrics]
+            if spin_rate:
+                features["mlb_pitcher_spin_rate"] = sum(spin_rate) / len(spin_rate)
+            
+            h_break = [g.metrics.get("horizontal_break", 0) for g in recent_games if "horizontal_break" in g.metrics]
+            if h_break:
+                features["mlb_pitcher_horizontal_break"] = sum(h_break) / len(h_break)
+            
+            v_break = [g.metrics.get("vertical_break", 0) for g in recent_games if "vertical_break" in g.metrics]
+            if v_break:
+                features["mlb_pitcher_vertical_break"] = sum(v_break) / len(v_break)
+            
+            woba_lhp = [g.metrics.get("woba_vs_lhp", 0) for g in recent_games if "woba_vs_lhp" in g.metrics]
+            if woba_lhp:
+                features["mlb_batter_vs_lhp_woba"] = sum(woba_lhp) / len(woba_lhp)
+            
+            woba_rhp = [g.metrics.get("woba_vs_rhp", 0) for g in recent_games if "woba_vs_rhp" in g.metrics]
+            if woba_rhp:
+                features["mlb_batter_vs_rhp_woba"] = sum(woba_rhp) / len(woba_rhp)
+            
+            park = [g.metrics.get("park_factor", 0) for g in recent_games if "park_factor" in g.metrics]
+            if park:
+                features["mlb_park_factor"] = sum(park) / len(park)
             
         elif profile.sport == Sport.NHL:
             corsi = [g.metrics.get("corsi_for_pct", 0) for g in recent_games if "corsi_for_pct" in g.metrics]
@@ -642,6 +707,23 @@ class PlayerTrackingAgent(BaseAgent):
             prog_pass = [g.metrics.get("progressive_passes", 0) for g in recent_games if "progressive_passes" in g.metrics]
             if prog_pass:
                 features["soccer_player_progressive_passes"] = sum(prog_pass) / len(prog_pass)
+            
+            # New Soccer features
+            ppda = [g.metrics.get("ppda", 0) for g in recent_games if "ppda" in g.metrics]
+            if ppda:
+                features["soccer_team_ppda"] = sum(ppda) / len(ppda)
+            
+            high_press = [g.metrics.get("high_press_success", 0) for g in recent_games if "high_press_success" in g.metrics]
+            if high_press:
+                features["soccer_team_high_press_success"] = sum(high_press) / len(high_press)
+            
+            set_piece_xg = [g.metrics.get("set_piece_xg", 0) for g in recent_games if "set_piece_xg" in g.metrics]
+            if set_piece_xg:
+                features["soccer_team_set_piece_xg"] = sum(set_piece_xg) / len(set_piece_xg)
+            
+            buildup_xg = [g.metrics.get("buildup_xg", 0) for g in recent_games if "buildup_xg" in g.metrics]
+            if buildup_xg:
+                features["soccer_team_buildup_xg"] = sum(buildup_xg) / len(buildup_xg)
         
         return features
     
