@@ -1,5 +1,6 @@
 """
 Backtest runner for full pipeline replay.
+Integrates: Paper Ledger, Walk-Forward Validation, Agent Orchestration.
 """
 
 from __future__ import annotations
@@ -26,6 +27,11 @@ from ..engine import calibrate
 from ..models.registry import get_model_registry, ModelRegistry
 from ..engine.sharp_book import compute_calibration_metrics
 
+# New backtest modules
+from .ledger import PaperLedger, PaperPick, DailySnapshot
+from .walkforward import WalkForwardValidator, WalkForwardConfig, WalkForwardResult
+from .agent_orchestrator import AgentPipelineOrchestrator, AgentPipelineConfig, AgentPipelineResult
+
 logger = logging.getLogger(__name__)
 
 
@@ -43,7 +49,18 @@ class BacktestConfig:
     kelly_fraction: float = 0.25
     max_units_per_pick: float = 2.0
     max_daily_units: float = 20.0
-    replay_mode: str = "full"  # "full", "scoring_only", "filter_only"
+    replay_mode: str = "full"  # "full", "scoring_only", "filter_only", "agent_pipeline"
+    
+    # Agent pipeline config
+    enable_agent_pipeline: bool = False
+    
+    # Walk-forward config
+    run_walkforward: bool = True
+    wf_min_train: int = 30
+    wf_min_test: int = 10
+    
+    # Ledger config
+    ledger_run_id: Optional[str] = None
 
 
 @dataclass
@@ -96,12 +113,12 @@ class BacktestResult:
     sharpe_ratio: float
     clv_pct: float
     avg_clv: float
+    execution_time_sec: float
+    by_sport: Dict[str, Any] = field(default_factory=dict)
+    by_market: Dict[str, Any] = field(default_factory=dict)
     brier: float = 0.0
     log_loss: float = 0.0
     ece: float = 0.0
-    by_sport: Dict[str, Any]
-    by_market: Dict[str, Any]
-    execution_time_sec: float
 
 
 class BacktestRunner:
@@ -124,7 +141,10 @@ class BacktestRunner:
         self._model_meta = None
 
     async def run(self) -> BacktestResult:
-        """Run the full backtest."""
+        """Run the full backtest (legacy mode) or agent pipeline."""
+        if self.config.enable_agent_pipeline:
+            return await self._run_agent_pipeline()
+        
         start_time = time.time()
 
         # Load model
@@ -177,6 +197,47 @@ class BacktestRunner:
         await self._save_results(result)
 
         return result
+
+    async def _run_agent_pipeline(self) -> BacktestResult:
+        """Run the agent pipeline backtest."""
+        from .agent_orchestrator import run_agent_pipeline_backtest
+        
+        result = await run_agent_pipeline_backtest(
+            db=self.db,
+            start_date=self.config.start_date,
+            end_date=self.config.end_date,
+            initial_bankroll=self.config.initial_bankroll,
+            model_version=self.config.model_version,
+            min_edge=self.config.min_edge,
+            kelly_fraction=self.config.kelly_fraction,
+            max_units_per_pick=self.config.max_units_per_pick,
+            max_daily_units=self.config.max_daily_units,
+        )
+        
+        # Convert AgentPipelineResult to BacktestResult for compatibility
+        ledger_metrics = result.ledger_metrics
+        
+        return BacktestResult(
+            model_version=result.model_version,
+            start_date=result.start_date,
+            end_date=result.end_date,
+            total_picks=ledger_metrics.get("total_picks", 0),
+            total_wins=ledger_metrics.get("wins", 0),
+            total_losses=ledger_metrics.get("losses", 0),
+            total_pushes=ledger_metrics.get("pushes", 0),
+            total_units=ledger_metrics.get("total_units", 0.0),
+            roi=ledger_metrics.get("roi", 0.0),
+            max_drawdown=ledger_metrics.get("max_drawdown", 0.0),
+            sharpe_ratio=ledger_metrics.get("sharpe_ratio", 0.0),
+            clv_pct=ledger_metrics.get("clv_pct", 0.0),
+            avg_clv=ledger_metrics.get("avg_clv", 0.0),
+            brier=ledger_metrics.get("brier", 0.0),
+            log_loss=ledger_metrics.get("log_loss", 0.0),
+            ece=ledger_metrics.get("ece", 0.0),
+            by_sport=ledger_metrics.get("by_sport", {}),
+            by_market=ledger_metrics.get("by_market", {}),
+            execution_time_sec=result.execution_time_sec,
+        )
 
     async def _load_model(self):
         """Load the model for backtesting."""

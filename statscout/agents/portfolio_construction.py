@@ -248,8 +248,12 @@ class PortfolioConstructionAgent(BaseAgent):
             if len(group_positions) <= 1:
                 continue
             
-            # Get sport from position
-            sport = group_positions[0].sport or self._infer_sport(group_positions)
+            # Get sport from position (passed from pick dict via _merge_picks_and_stakes)
+            sport = group_positions[0].sport
+            
+            if not sport:
+                logger.warning(f"No sport provided for correlation group {group_key}, skipping correlation adjustment")
+                continue
             
             # Extract markets
             markets = [pos.market for pos in group_positions]
@@ -283,7 +287,7 @@ class PortfolioConstructionAgent(BaseAgent):
         return positions
     
     def _infer_sport(self, positions: List[PortfolioPosition]) -> str:
-        """Infer sport from market names or bet types."""
+        """Infer sport from market names or bet types (fallback only)."""
         market = positions[0].market
         if market in ("h2h", "moneyline", "spreads", "totals"):
             if "americanfootball" in str(positions[0].event_id) or "nfl" in str(positions[0].event_id).lower():
@@ -295,10 +299,7 @@ class PortfolioConstructionAgent(BaseAgent):
             elif "icehockey" in str(positions[0].event_id).lower() or "nhl" in str(positions[0].event_id).lower():
                 return "icehockey_nhl"
         elif market.startswith("player_"):
-            # Check bet_category
-            cat = positions[0].bet_category
-            if cat == "prop":
-                return "americanfootball_nfl"  # default, will be overridden by better inference
+            return "americanfootball_nfl"  # default, will be overridden by better inference
         return "americanfootball_nfl"  # default
     
     def _apply_regime_constraints(self, positions: List[PortfolioPosition]) -> List[PortfolioPosition]:
