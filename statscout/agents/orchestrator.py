@@ -36,6 +36,7 @@ from .schedule_agent import ScheduleAgent, create_schedule_agent
 from .injury_impact import InjuryImpactAgent, create_injury_impact_agent
 from .signal_attribution import SignalAttributionAgent, create_signal_attribution_agent
 from .feature_computation import FeatureComputationAgent, create_feature_computation_agent
+from .clv_attribution import CLVAttributionAgent, create_clv_attribution_agent
 from ..notify import send_agent_alert
 from ..notification_hub import NotificationHub, NotificationTemplate, ChannelType, send_notification
 
@@ -74,6 +75,7 @@ class OrchestratorConfig:
         "injury_impact",
         "signal_attribution",
         "feature_computation",
+        "clv_attribution",
         # Research-Backed Big Wins (Tier 5)
         "rl_live_wagering",
         "dynamic_wager_placement",
@@ -286,6 +288,7 @@ class AgentOrchestrator:
             "injury_impact": self._create_injury_impact,
             "signal_attribution": self._create_signal_attribution,
             "feature_computation": self._create_feature_computation,
+            "clv_attribution": self._create_clv_attribution,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -1042,6 +1045,22 @@ class AgentOrchestrator:
         )
         return await create_feature_computation_agent(config, self.event_bus)
     
+    async def _create_clv_attribution(self):
+        from .clv_attribution import create_clv_attribution_agent
+        config = AgentConfig(
+            name="CLVAttributionAgent",
+            interval_seconds=3600,  # Run hourly
+            config=self.config.agent_configs.get("clv_attribution", {
+                "lookback_days": 30,
+                "min_bets_per_signal": 20,
+                "decay_alert_bps_per_hour": 5.0,
+                "min_capture_rate": 0.3,
+                "kelly_multiplier_cap": 1.5,
+                "kelly_multiplier_floor": 0.5
+            })
+        )
+        return await create_clv_attribution_agent(config, self.event_bus)
+    
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent
         config = AgentConfig(
@@ -1402,6 +1421,16 @@ class AgentOrchestrator:
         self.event_bus.subscribe("feature.freshness.alert", self._on_feature_freshness_alert)
         self.event_bus.subscribe("feature.freshness.status", self._on_feature_freshness_status)
         
+        # CLV Attribution
+        self.event_bus.subscribe("kelly.category_multipliers", self._on_kelly_category_multipliers)
+        self.event_bus.subscribe("kelly.category_multiplier_updated", self._on_kelly_category_multiplier_updated)
+        self.event_bus.subscribe("clv.attribution_complete", self._on_clv_attribution_complete)
+        self.event_bus.subscribe("clv.decay_alert", self._on_clv_decay_alert)
+        
+        # Auto-Retrain Triggers
+        self.event_bus.subscribe("model.retrain_triggered", self._on_model_retrain_triggered)
+        self.event_bus.subscribe("model.retrain_needed", self._on_model_retrain_needed)
+        
     # ============================================================
     # Event Handlers (wire agents together)
     # ============================================================
@@ -1693,6 +1722,74 @@ class AgentOrchestrator:
             "total_cached": total,
             "freshness_pct": fresh / max(1, total) * 100
         })
+    
+    # ============================================================
+    # CLV Attribution Handlers
+    # ============================================================
+    
+    async def _on_kelly_category_multipliers(self, event: Event) -> None:
+        """CLV Attribution published category multipliers → forward to KellySizingAgent."""
+        await self.event_bus.publish("kelly.category_multipliers", event.data)
+        
+    async def _on_kelly_category_multiplier_updated(self, event: Event) -> None:
+        """Single category multiplier update → forward to KellySizingAgent."""
+        await self.event_bus.publish("kelly.category_multiplier_updated", event.data)
+        
+    async def _on_clv_attribution_complete(self, event: Event) -> None:
+        """CLV attribution analysis complete → log metrics."""
+        data = event.data
+        signal_metrics = data.get("signal_metrics", {})
+        category_summaries = data.get("category_summaries", {})
+        
+        print(f"[CLVAttribution] Analysis complete: {len(signal_metrics)} signals, {len(category_summaries)} categories")
+        
+        # Publish metrics for monitoring
+        await self.event_bus.publish("metrics.clv_attribution", {
+            "signal_count": len(signal_metrics),
+            "category_count": len(category_summaries),
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        
+    async def _on_clv_decay_alert(self, event: Event) -> None:
+        """CLV decay alert → notify operators."""
+        data = event.data
+        category = data.get("category")
+        decay = data.get("decay_bps_per_hour")
+        threshold = data.get("threshold")
+        
+        print(f"[CLVAttribution] DECAY ALERT: {category} decaying at {decay:.1f} bps/hr (threshold: {threshold:.1f})")
+        
+        # Send notification
+        await self.event_bus.publish("notification.send", {
+            "channel": "telegram",
+            "subject": f"⚠️ CLV Decay Alert: {category}",
+            "body": f"Signal category {category} decaying at {decay:.1f} bps/hr (threshold: {threshold:.1f} bps/hr)",
+            "priority": "high",
+            "metadata": {
+                "alert_type": "clv_decay",
+                "category": category,
+                "decay_bps_per_hour": decay,
+                "threshold": threshold
+            }
+        })
+    
+    # ============================================================
+    # Auto-Retrain Handlers
+    # ============================================================
+    
+    async def _on_model_retrain_triggered(self, event: Event) -> None:
+        """Auto-retrain triggered by drift detection → forward to MLPipelineAgent."""
+        data = event.data
+        print(f"[Orchestrator] Auto-retrain triggered: {data.get('trigger')} - {data.get('drift_type')} in {data.get('feature_name')}")
+        await self.event_bus.publish("model.retrain_triggered", data)
+        
+    async def _on_model_retrain_needed(self, event: Event) -> None:
+        """Explicit retrain request for specific model → forward to MLPipelineAgent."""
+        data = event.data
+        model_name = data.get("model_name")
+        reason = data.get("reason")
+        print(f"[Orchestrator] Explicit retrain needed: {model_name} - {reason}")
+        await self.event_bus.publish("model.retrain_needed", data)
     
     
     _pending_parlays: List[Dict] = []
