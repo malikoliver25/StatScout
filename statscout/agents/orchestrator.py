@@ -1425,7 +1425,7 @@ class AgentOrchestrator:
         self.event_bus.subscribe("clv.attribution_complete", self._on_clv_attribution_complete)
         self.event_bus.subscribe("clv.decay_alert", self._on_clv_decay_alert)
         
-        # Auto-Retrain Triggers (response/ack only - direct producer->consumer for triggers)
+        # Auto-Retrain Triggers (log only - MLPipelineAgent subscribes directly to model.retrain_triggered/needed)
         self.event_bus.subscribe("model.retrain_triggered", self._on_model_retrain_triggered)
         self.event_bus.subscribe("model.retrain_needed", self._on_model_retrain_needed)
         
@@ -1771,18 +1771,16 @@ class AgentOrchestrator:
     # ============================================================
     
     async def _on_model_retrain_triggered(self, event: Event) -> None:
-        """Auto-retrain triggered by drift detection → forward to MLPipelineAgent."""
+        """Auto-retrain triggered by drift detection → log only (MLPipelineAgent subscribes directly)."""
         data = event.data
         print(f"[Orchestrator] Auto-retrain triggered: {data.get('trigger')} - {data.get('drift_type')} in {data.get('feature_name')}")
-        await self.event_bus.publish("model.retrain_triggered", data)
         
     async def _on_model_retrain_needed(self, event: Event) -> None:
-        """Explicit retrain request for specific model → forward to MLPipelineAgent."""
+        """Explicit retrain request for specific model → log only (MLPipelineAgent subscribes directly)."""
         data = event.data
         model_name = data.get("model_name")
         reason = data.get("reason")
         print(f"[Orchestrator] Explicit retrain needed: {model_name} - {reason}")
-        await self.event_bus.publish("model.retrain_needed", data)
     
     # ============================================================
     # Model Rollback Handlers
