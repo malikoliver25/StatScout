@@ -189,7 +189,7 @@ class AgentOrchestrator:
                         cutoff = now - datetime.timedelta(days=2)
                         self._completed_runs = {
                             k for k in self._completed_runs 
-                            if datetime.datetime.strptime(k.split('_')[2] + '_' + k.split('_')[3], '%Y%m%d_%H') > cutoff
+                            if datetime.datetime.strptime(k.split('_')[2] + '_' + k.split('_')[3], '%Y%m%d_%H').replace(tzinfo=datetime.timezone.utc) > cutoff
                         }
                 
                 # Check every 5 minutes
@@ -201,8 +201,9 @@ class AgentOrchestrator:
                 print(f"Daily scheduler error: {e}")
                 await asyncio.sleep(60)
         
-        # Shutdown
-        await self.shutdown()
+        # Loop exited normally (shutdown event set)
+        # Note: Do NOT call self.shutdown() here - that would stop the entire orchestrator
+        # The scheduler task just ends when shutdown_event is set
     
     async def _create_agents(self) -> None:
         """Create all configured agents."""
