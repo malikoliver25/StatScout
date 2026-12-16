@@ -1137,9 +1137,10 @@ class RLMDetectorSignal(Signal):
         return "market_clv"
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        ticket_pct = ctx.get("ticket_pct", 50)
-        handle_pct = ctx.get("handle_pct", 50)
-        line_change = ctx.get("line_change", 0)
+        # Read from game (side_game) where we now put per-side data
+        ticket_pct = game.get("ticket_pct", ctx.get("ticket_pct", 50))
+        handle_pct = game.get("handle_pct", ctx.get("handle_pct", 50))
+        line_change = game.get("line_change", ctx.get("line_change", 0))
         
         # RLM: >70% tickets on one side, line moves opposite
         if ticket_pct >= 70 and line_change < 0:
@@ -1797,37 +1798,34 @@ class BookmakerBehaviorSignal(Signal):
         return [book for book, profile in cls.BOOK_PROFILES.items() if profile.get("sharp", False)]
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        line_moves = ctx.get("line_moves", [])
-        ticket_pct = ctx.get("ticket_pct", 50)
-        handle_pct = ctx.get("handle_pct", 50)
-        line_change = ctx.get("line_change", 0)
+        # Read from game (side_game) where we now put per-side data
+        line_moves = game.get("line_moves", ctx.get("line_moves", []))
+        ticket_pct = game.get("ticket_pct", ctx.get("ticket_pct", 50))
+        handle_pct = game.get("handle_pct", ctx.get("handle_pct", 50))
+        line_change = game.get("line_change", ctx.get("line_change", 0))
         
         # Check for steam
         sharp_books = ["Pinnacle", "Circa", "Bookmaker", "BetOnline", "Heritage"]
         sharp_moves = []
         
-        if "line_moves" in ctx:
-            for move in ctx.get("line_moves", []):
-                if move.get("book") in ["Pinnacle", "Circa", "Bookmaker"]:
-                    sharp_moves.append(move)
+        for move in line_moves:
+            if move.get("book") in ["Pinnacle", "Circa", "Bookmaker"]:
+                sharp_moves.append(move)
         
         if len(sharp_moves) >= 2:
-            directions = [m["new_line"] - m["old_line"] for m in ctx.get("line_moves", []) if m["book"] in ["Pinnacle", "Circa", "Bookmaker"]]
+            directions = [m["new_line"] - m["old_line"] for m in line_moves if m["book"] in ["Pinnacle", "Circa", "Bookmaker"]]
             if all(d > 0 for d in directions) or all(d < 0 for d in directions):
                 return SignalResult(
                     name=self.name,
                     value=0.10,
                     metadata={
                         "type": "STEAM",
-                        "books": [m["book"] for m in ctx.get("line_moves", []) if m["book"] in ["Pinnacle", "Circa", "Bookmaker"]],
-                        "direction": "up" if all(m["new_line"] > m["old_line"] for m in ctx.get("line_moves", []) if m["book"] in ["Pinnacle", "Circa", "Bookmaker"]) else "down",
+                        "books": [m["book"] for m in line_moves if m["book"] in ["Pinnacle", "Circa", "Bookmaker"]],
+                        "direction": "up" if all(m["new_line"] > m["old_line"] for m in line_moves if m["book"] in ["Pinnacle", "Circa", "Bookmaker"]) else "down",
                     }
                 )
         
         # Check RLM
-        ticket_pct = ctx.get("ticket_pct", 50)
-        line_change = ctx.get("line_change", 0)
-        
         if ticket_pct >= 70 and line_change < 0:
             return SignalResult(
                 name=self.name,

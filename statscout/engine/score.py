@@ -2519,6 +2519,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
     ranking is a true most-likely-to-win ordering."""
     out = []
     for ev in events:
+        # Attach ctx to event for signal access (public_betting_pct, etc.)
+        ev["_ctx"] = ctx
         game = ev.get("game", {})
         # precompute each side's raw implied so the two-way overround can be stripped per market
         _other = {}
@@ -2651,6 +2653,56 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["player_h2h"] = game.get("player_h2h") or {}  # 2026-12-04
             side_game["pos_def"] = game.get("pos_def") or {}   # 2026-12-03: per-position (G/F/C) DvP
             side_game["lineup_net"] = game.get("lineup_net")
+            
+            # 2026-12-XX: Add public betting data and line change for market_clv signals
+            # ctx contains public_betting_pct keyed by event_id with per-market breakdown
+            pctx = ev.get("_ctx", {}) if isinstance(ev.get("_ctx"), dict) else {}
+            _pp = (pctx.get("public_betting_pct") or {}).get(ev.get("event_id", "")) or {}
+            if _pp:
+                _pmkt = (side.get("market_key") or side.get("market") or "h2h")
+                _prow = _pp.get({"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_pmkt, _pmkt)) if isinstance(_pp, dict) else None
+                if _prow is None and isinstance(_pp, dict) and any(k in _pp for k in ("home", "away")):
+                    _prow = _pp  # legacy flat shape
+                _prow = _prow or {}
+                
+                # ticket_pct (public tickets %) for this side
+                _st = side.get("side", "").lower()
+                _pmkt_lower = _pmkt.lower()
+                if _pmkt_lower in ("totals", "team_totals") or _st in ("over", "under", "o", "u"):
+                    # totals: "home" = Over, "away" = Under
+                    _side_pct = _prow.get("home") if _st in ("over", "o") else _prow.get("away")
+                else:
+                    # spreads/h2h: "home" = home team, "away" = away team
+                    _st_role = side.get("side_role", "")
+                    if _st_role == "home":
+                        _side_pct = _prow.get("home")
+                    elif _st_role == "away":
+                        _side_pct = _prow.get("away")
+                    else:
+                        # props or other: use side name matching
+                        _side_pct = _prow.get("home") if "home" in str(side.get("name", "")).lower() else _prow.get("away")
+                if _side_pct is not None:
+                    side_game["ticket_pct"] = float(_side_pct) * 100  # convert to percentage
+                
+                # handle_pct (money %) for this side
+                if _pmkt_lower in ("totals", "team_totals") or _st in ("over", "under", "o", "u"):
+                    _money_pct = _prow.get("home_money") if _st in ("over", "o") else _prow.get("away_money")
+                else:
+                    _st_role = side.get("side_role", "")
+                    if _st_role == "home":
+                        _money_pct = _prow.get("home_money")
+                    elif _st_role == "away":
+                        _money_pct = _prow.get("away_money")
+                    else:
+                        _money_pct = _prow.get("home_money") if "home" in str(side.get("name", "")).lower() else _prow.get("away_money")
+                if _money_pct is not None:
+                    side_game["handle_pct"] = float(_money_pct) * 100
+            
+            # line_change: open_price vs best_price
+            _open = side.get("_open_price")
+            _best = side.get("best_price") or side.get("price")
+            if _open is not None and _best is not None:
+                side_game["line_change"] = float(_best) - float(_open)
             side_game["lineup_net_opp"] = game.get("lineup_net_opp")
             side_game["player_stats"] = game.get("player_stats") or {}
             side_game["player_last5"] = game.get("player_last5") or {}
