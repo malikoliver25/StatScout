@@ -60,6 +60,7 @@ class KellySizingAgent(BaseAgent):
         self.event_bus.subscribe("kelly.signal_multiplier", self._on_signal_multiplier)
         self.event_bus.subscribe("kelly.category_multipliers", self._on_category_multipliers)
         self.event_bus.subscribe("kelly.category_multiplier_updated", self._on_category_multiplier_updated)
+        self.event_bus.subscribe("kelly.calibration_penalty_result", self._on_calibration_penalty)
         print("[KellySizing] Agent started")
     
     async def _on_category_multipliers(self, event: Event) -> None:
@@ -82,6 +83,18 @@ class KellySizingAgent(BaseAgent):
         if category and multiplier:
             self._signal_multipliers[category] = multiplier
             print(f"[KellySizing] Updated category {category} multiplier to {multiplier:.3f} (source: {source})")
+    
+    async def _on_calibration_penalty(self, event: Event) -> None:
+        """Handle calibration penalty for a model."""
+        data = event.data
+        model_name = data.get("model_name")
+        penalty = data.get("penalty", 1.0)
+        ece = data.get("ece", 0.0)
+        
+        if model_name:
+            # Store penalty for this model
+            self._signal_multipliers[f"cal_penalty:{model_name}"] = penalty
+            print(f"[KellySizing] Updated calibration penalty for {model_name} to {penalty:.3f} (ECE: {ece:.4f})")
     
     async def _on_signal_multiplier(self, event: Event) -> None:
         """Handle CLV-based Kelly weight multiplier update."""
@@ -207,6 +220,15 @@ class KellySizingAgent(BaseAgent):
             if signal_multipliers:
                 avg_multiplier = sum(signal_multipliers) / len(signal_multipliers)
                 stake_fraction *= avg_multiplier
+            
+            # Apply calibration penalty if available for this model
+            model_name = pick.get("model_name", "")
+            if model_name:
+                cal_penalty_key = f"cal_penalty:{model_name}"
+                if cal_penalty_key in self._signal_multipliers:
+                    cal_penalty = self._signal_multipliers[cal_penalty_key]
+                    stake_fraction *= cal_penalty
+                    print(f"[KellySizing] Applied calibration penalty {cal_penalty:.3f} for model {model_name}")
             
             stake_units = bankroll * stake_fraction * corr_adj
             stake_units = max(0, stake_units)

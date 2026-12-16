@@ -18,6 +18,7 @@ from collections import defaultdict
 import asyncio
 import json
 import statistics
+import numpy as np
 
 from .base import BaseAgent, AgentConfig
 from .event_bus import EventBus, Event, get_event_bus
@@ -104,6 +105,12 @@ class CLVAttributionAgent(BaseAgent):
         self._min_capture_rate = config.config.get("min_capture_rate", 0.3)
         self._kelly_multiplier_cap = config.config.get("kelly_multiplier_cap", 1.5)
         self._kelly_multiplier_floor = config.config.get("kelly_multiplier_floor", 0.5)
+        
+        # Decay curve modeling per market type
+        self._market_decay_rates: Dict[str, float] = {}  # market_type -> decay rate (lambda)
+        self._market_decay_history: Dict[str, List[Tuple[float, float]]] = defaultdict(list)  # market_type -> [(hours_to_game, clv_capture_rate)]
+        self._decay_model_update_threshold = 10  # Minimum bets to update decay model
+        self._prop_decay_alert_multiplier = 2.5  # Alert when prop decay > 2.5x game line decay
         
     async def _on_start(self) -> None:
         """Initialize CLV attribution agent."""
@@ -210,7 +217,7 @@ class CLVAttributionAgent(BaseAgent):
             await self._attribute_bet_clv(bet)
             
         # Compute per-signal metrics
-        self._compute_signal_metrics()
+        await self._compute_signal_metrics()
         
         # Compute category summaries and Kelly multipliers
         self._compute_category_summaries()
@@ -235,6 +242,9 @@ class CLVAttributionAgent(BaseAgent):
             
         # Get regime at bet time
         regime = bet.get("regime", "normal")
+        
+        # Get market type for decay curve modeling
+        market_type = bet.get("market", "unknown")
         
         # Get hours to game start (for decay calculation)
         hours_to_game = 0.0
@@ -284,7 +294,16 @@ class CLVAttributionAgent(BaseAgent):
             if edge != 0:
                 metrics.magnitude_correlation += (attributed_clv / edge) * weight if edge != 0 else 0
                 
-    def _compute_signal_metrics(self) -> None:
+            # Track market-specific decay history
+            if hours_to_game > 0:
+                market_key = f"{market_type}:{bet.get('sport', 'unknown')}"
+                self._market_decay_history[market_key].append((hours_to_game, attributed_clv))
+                
+                # Keep history bounded
+                if len(self._market_decay_history[market_key]) > 1000:
+                    self._market_decay_history[market_key] = self._market_decay_history[market_key][-500:]
+                
+    async def _compute_signal_metrics(self) -> None:
         """Finalize per-signal CLV metrics."""
         for category, metrics in self._signal_metrics.items():
             if metrics.total_bets == 0:
@@ -315,6 +334,53 @@ class CLVAttributionAgent(BaseAgent):
                 if data["bets"] > 0:
                     data["capture_rate"] = data["captured"] / (data["bets"] * metrics.avg_clv_per_bet) if metrics.avg_clv_per_bet > 0 else 0
                     
+            # --- Decay curve modeling per market type ---
+            # Group metrics by market type and fit exponential decay curves
+            for market_key, history in self._market_decay_history.items():
+                if len(history) >= self._decay_model_update_threshold:
+                    # Fit exponential decay: CLV_capture = CLV_0 * exp(-lambda * hours_to_game)
+                    # Using log-linear regression: ln(capture_rate) = ln(CLV_0) - lambda * hours
+                    hours = [h for h, _ in history]
+                    captures = [c for _, c in history]
+                    
+                    # Filter out zero/negative captures for log
+                    valid = [(h, c) for h, c in zip(hours, captures) if c > 0]
+                    if len(valid) >= self._decay_model_update_threshold:
+                        log_captures = [np.log(c) for _, c in valid]
+                        hours_valid = [h for h, _ in valid]
+                        
+                        # Linear regression: ln(capture) = a - lambda * hours
+                        n = len(valid)
+                        sum_x = sum(hours_valid)
+                        sum_y = sum(log_captures)
+                        sum_xy = sum(h * lc for h, lc in zip(hours_valid, log_captures))
+                        sum_x2 = sum(h * h for h in hours_valid)
+                        
+                        denominator = n * sum_x2 - sum_x * sum_x
+                        if denominator != 0:
+                            lambda_decay = (n * sum_xy - sum_x * sum_y) / denominator
+                            # lambda_decay is positive for decay
+                            if lambda_decay > 0:
+                                self._market_decay_rates[market_key] = lambda_decay
+                                
+                                # Alert if prop decay > 2.5x game line decay
+                                if "player_props" in market_key:
+                                    # Find game line decay rates for same sport
+                                    sport = market_key.split(":")[-1] if ":" in market_key else "unknown"
+                                    game_rates = [r for k, r in self._market_decay_rates.items() 
+                                                 if k.startswith("spread:") or k.startswith("total:") or k.startswith("moneyline:")
+                                                 and k.endswith(f":{sport}")]
+                                    if game_rates:
+                                        avg_game_decay = sum(game_rates) / len(game_rates)
+                                        if self._market_decay_rates[market_key] > self._prop_decay_alert_multiplier * avg_game_decay:
+                                            await self._emit_alert("clv_decay_excessive", {
+                                                "category": market_key,
+                                                "decay_bps_per_hour": round(self._market_decay_rates[market_key] * 10000, 2),
+                                                "threshold": round(self._prop_decay_alert_multiplier * avg_game_decay * 10000, 2),
+                                                "capture_rate": 0.0,  # Will be filled by category metrics
+                                                "avg_decay_bps_per_bet": 0.0
+                                            })
+                
     def _compute_category_summaries(self) -> None:
         """Aggregate signal metrics into category summaries for Kelly multipliers."""
         for category, metrics in self._signal_metrics.items():
@@ -365,12 +431,43 @@ class CLVAttributionAgent(BaseAgent):
             return
             
         multipliers = {}
+        decay_adjustments = {}
+        
         for category, summary in self._category_summaries.items():
-            multipliers[category] = summary.kelly_multiplier
+            # Base multiplier from CLV capture rate
+            base_multiplier = summary.kelly_multiplier
+            
+            # Adjust for market decay rates
+            # Higher decay -> lower Kelly weight (more uncertainty)
+            market_decay = 0.0
+            sport = "unknown"
+            for market_key, decay_rate in self._market_decay_rates.items():
+                if category.lower() in market_key.lower() or market_key.endswith(f":{sport}"):
+                    market_decay = decay_rate
+                    sport = market_key.split(":")[-1] if ":" in market_key else "unknown"
+                    break
+            
+            # Adjust multiplier: higher decay reduces confidence
+            # decay_adjustment = exp(-decay * scaling_factor)
+            if market_decay > 0:
+                decay_adjustment = np.exp(-market_decay * 1000)  # Scale factor
+                adjusted_multiplier = base_multiplier * decay_adjustment
+            else:
+                adjusted_multiplier = base_multiplier
+                
+            multipliers[category] = max(self._kelly_multiplier_floor, 
+                                        min(self._kelly_multiplier_cap, adjusted_multiplier))
+            decay_adjustments[category] = {
+                "base_multiplier": round(base_multiplier, 4),
+                "adjusted_multiplier": round(multipliers[category], 4),
+                "market_decay_rate": round(market_decay, 6),
+                "decay_adjustment": round(decay_adjustment if market_decay > 0 else 1.0, 4)
+            }
             
         if multipliers:
             await self.event_bus.publish("kelly.category_multipliers", {
                 "multipliers": multipliers,
+                "decay_adjustments": decay_adjustments,
                 "source": "clv_attribution",
                 "timestamp": datetime.utcnow().isoformat(),
                 "lookback_days": self._lookback_days,
@@ -381,6 +478,7 @@ class CLVAttributionAgent(BaseAgent):
         await self.event_bus.publish("clv.attribution_complete", {
             "signal_metrics": {k: v.to_dict() for k, v in self._signal_metrics.items()},
             "category_summaries": {k: v.to_dict() for k, v in self._category_summaries.items()},
+            "market_decay_rates": {k: round(v, 6) for k, v in self._market_decay_rates.items()},
             "timestamp": datetime.utcnow().isoformat()
         })
         

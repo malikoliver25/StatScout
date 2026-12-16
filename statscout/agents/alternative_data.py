@@ -226,6 +226,10 @@ class AlternativeDataAgent(BaseAgent):
             self.event_bus.subscribe("news.article", self._on_news_article)
             self.event_bus.subscribe("social.post", self._on_social_post)
             self.event_bus.subscribe("alternative_data.query", self._on_data_query)
+            # Subscribe to news sentiment agent events
+            self.event_bus.subscribe("news.classified", self._on_news_classified)
+            self.event_bus.subscribe("news.alert", self._on_news_alert)
+            self.event_bus.subscribe("news.line_move_attribution", self._on_news_line_move_attribution)
         
         # Start background tasks
         asyncio.create_task(self._weather_update_loop())
@@ -307,6 +311,19 @@ class AlternativeDataAgent(BaseAgent):
             
             CREATE INDEX IF NOT EXISTS idx_news_time ON news_articles(published_at);
             CREATE INDEX IF NOT EXISTS idx_news_sport ON news_articles(sport);
+            
+            CREATE TABLE IF NOT EXISTS line_move_attributions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL,
+                market TEXT NOT NULL,
+                move_bps REAL NOT NULL,
+                attribution_confidence REAL NOT NULL,
+                news_items_json TEXT NOT NULL,
+                timestamp TIMESTAMP NOT NULL
+            );
+            
+            CREATE INDEX IF NOT EXISTS idx_attribution_event ON line_move_attributions(event_id);
+            CREATE INDEX IF NOT EXISTS idx_attribution_time ON line_move_attributions(timestamp);
             
             CREATE TABLE IF NOT EXISTS social_posts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -850,6 +867,73 @@ class AlternativeDataAgent(BaseAgent):
     async def _on_news_article(self, event: Event) -> None:
         """News article received."""
         pass
+        
+    async def _on_news_classified(self, event: Event) -> None:
+        """Handle classified news from news sentiment agent."""
+        data = event.data
+        # Store in news_articles table for later retrieval
+        if self._db:
+            try:
+                self._db.execute("""
+                    INSERT OR IGNORE INTO news_articles 
+                    (item_id, source_id, title, category, entities_json, sentiment, 
+                     confidence, direction, magnitude_estimate, published_at, url)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    data.get("item_id"),
+                    data.get("source"),
+                    data.get("title"),
+                    data.get("category"),
+                    json.dumps(data.get("entities", {})),
+                    data.get("sentiment"),
+                    data.get("confidence"),
+                    data.get("direction"),
+                    data.get("magnitude_estimate"),
+                    data.get("published_at"),
+                    data.get("url")
+                ))
+                self._db.commit()
+            except Exception as e:
+                print(f"[AlternativeDataAgent] Error storing news: {e}")
+        
+    async def _on_news_alert(self, event: Event) -> None:
+        """Handle high-impact news alerts."""
+        data = event.data
+        # Could trigger immediate signal generation or Kelly weight adjustment
+        if self.event_bus:
+            await self.event_bus.publish("signals.news_alert", {
+                "item_id": data.get("item_id"),
+                "title": data.get("title"),
+                "category": data.get("category"),
+                "direction": data.get("direction"),
+                "magnitude_estimate": data.get("magnitude_estimate"),
+                "confidence": data.get("confidence"),
+                "source": data.get("source"),
+                "url": data.get("url"),
+                "timestamp": datetime.utcnow().isoformat()
+            })
+        
+    async def _on_news_line_move_attribution(self, event: Event) -> None:
+        """Handle line move attribution from news sentiment."""
+        data = event.data
+        # Store attribution for signal validation
+        if self._db:
+            try:
+                self._db.execute("""
+                    INSERT INTO line_move_attributions
+                    (event_id, market, move_bps, attribution_confidence, news_items_json, timestamp)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (
+                    data.get("event_id"),
+                    data.get("market"),
+                    data.get("move_bps"),
+                    data.get("attribution_confidence"),
+                    json.dumps(data.get("news_items", [])),
+                    data.get("timestamp", datetime.utcnow().isoformat())
+                ))
+                self._db.commit()
+            except Exception as e:
+                print(f"[AlternativeDataAgent] Error storing attribution: {e}")
         
     async def _on_social_post(self, event: Event) -> None:
         """Social post received."""

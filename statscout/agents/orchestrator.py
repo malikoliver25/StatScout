@@ -17,7 +17,8 @@ from .market_maker import MarketMakerAgent, create_market_maker
 from .line_watcher import LineWatcherAgent, create_line_watcher
 from .backtester import BacktesterAgent, create_backtester
 from .sgp_builder import SGPBuilderAgent, create_sgp_builder
-from .live_betting import LiveBettingAgent, create_live_betting
+from .live_betting import LiveBettingAgent, create_live_betting_agent as create_live_betting
+from .news_sentiment import NewsSentimentAgent, create_news_sentiment_agent
 from .prop_correlation import PropCorrelationEngineAgent, create_prop_correlation_engine
 from .regime_detection import RegimeDetectionAgent, create_regime_detection
 from .sharp_money import SharpMoneyTrackerAgent, create_sharp_money_tracker
@@ -38,6 +39,8 @@ from .signal_attribution import SignalAttributionAgent, create_signal_attributio
 from .feature_computation import FeatureComputationAgent, create_feature_computation_agent
 from .clv_attribution import CLVAttributionAgent, create_clv_attribution_agent
 from .alternative_data import AlternativeDataAgent, create_alternative_data_agent
+from .microstructure import MarketMicrostructureAgent, create_microstructure_agent
+from .live_betting import LiveBettingAgent, create_live_betting_agent
 from ..notify import send_agent_alert
 from ..notification_hub import NotificationHub, NotificationTemplate, ChannelType, send_notification
 
@@ -293,6 +296,9 @@ class AgentOrchestrator:
             "feature_computation": self._create_feature_computation,
             "clv_attribution": self._create_clv_attribution,
             "alternative_data": self._create_alternative_data,
+            "microstructure": self._create_microstructure,
+            "live_betting": self._create_live_betting,
+            "news_sentiment": self._create_news_sentiment,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -350,15 +356,6 @@ class AgentOrchestrator:
             config=self.config.agent_configs.get("sgp_builder", {})
         )
         return await create_sgp_builder(config, self.event_bus)
-    
-    async def _create_live_betting(self):
-        from .live_betting import create_live_betting
-        config = AgentConfig(
-            name="LiveBetting",
-            interval_seconds=60,
-            config=self.config.agent_configs.get("live_betting", {})
-        )
-        return await create_live_betting(config, self.event_bus)
     
     async def _create_prop_correlation(self):
         from .prop_correlation import create_prop_correlation_engine
@@ -1078,6 +1075,67 @@ class AgentOrchestrator:
             })
         )
         return await create_alternative_data_agent(config, self.event_bus)
+    
+    async def _create_microstructure(self):
+        from .microstructure import create_microstructure_agent
+        config = AgentConfig(
+            name="MarketMicrostructureAgent",
+            interval_seconds=60,  # 1 minute
+            config=self.config.agent_configs.get("microstructure", {
+                "vpin_bucket_volume": 10000.0,
+                "vpin_window": 50,
+                "vpin_threshold": 0.6,
+                "adverse_selection_threshold": 0.7,
+                "min_volume_for_detection": 1000.0,
+                "toxicity_window_hours": 24,
+                "toxicity_spike_threshold": 0.3,
+                "order_imbalance_threshold": 0.7,
+                "min_orders_for_imbalance": 10
+            })
+        )
+        return await create_microstructure_agent(config, self.event_bus)
+    
+    async def _create_live_betting(self):
+        from .live_betting import create_live_betting_agent
+        config = AgentConfig(
+            name="LiveBettingAgent",
+            interval_seconds=10,  # Frequent for live updates
+            config=self.config.agent_configs.get("live_betting", {
+                "ws_reconnect_delay": 5.0,
+                "ws_max_retries": 10,
+                "ws_heartbeat_interval": 30,
+                "win_prob_update_interval_ms": 500,
+                "min_prob_shift_for_signal": 0.03,
+                "min_arb_profit_bps": 50.0,
+                "arb_expiry_seconds": 5.0,
+                "correlation_update_interval_seconds": 30,
+                "min_correlation_shift": 0.15,
+                "book_configs": {},
+                "enable_win_prob": True,
+                "enable_micro_arb": True,
+                "enable_correlation": True,
+                "enable_momentum": True
+            })
+        )
+        return await create_live_betting_agent(config, self.event_bus)
+    
+    async def _create_news_sentiment(self):
+        from .news_sentiment import create_news_sentiment_agent
+        config = AgentConfig(
+            name="NewsSentimentAgent",
+            interval_seconds=60,
+            config=self.config.agent_configs.get("news_sentiment", {
+                "sources": [],
+                "twitter_poll_interval": 60,
+                "rss_poll_interval": 300,
+                "injury_report_poll_interval": 600,
+                "min_confidence_threshold": 0.5,
+                "min_reliability_for_alert": 0.7,
+                "attribution_window_minutes": 30,
+                "min_line_move_bps": 50.0
+            })
+        )
+        return await create_news_sentiment_agent(config, self.event_bus)
     
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent

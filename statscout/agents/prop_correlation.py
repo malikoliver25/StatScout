@@ -16,6 +16,7 @@ from ..domain.models import Pick, Market, MarketType, BetType
 from ..domain.services import calculate_kelly, calculate_edge
 from ..notify import send_agent_alert
 from .. import db as dbmod
+from ..signals.registry import PropCorrelationSignal
 
 
 class CorrelationType(str, Enum):
@@ -205,13 +206,17 @@ class PropCorrelationEngineAgent(BaseAgent):
         if len(picks) < 2:
             return None
         
+        sport = picks[0].sport
+        regime = await self._get_regime()
+        tracking_profiles = await self._get_tracking_profiles(sport)
+        
         group = CorrelatedPropGroup(
             event_id=event_id,
-            sport=picks[0].sport,
+            sport=sport,
             props=picks,
         )
         
-        # Calculate pairwise correlations
+        # Calculate pairwise correlations using dynamic method
         for i, pick_a in enumerate(picks):
             for j, pick_b in enumerate(picks):
                 if i >= j:
@@ -220,7 +225,9 @@ class PropCorrelationEngineAgent(BaseAgent):
                 prop_a_id = f"{pick_a.market.key}:{pick_a.side}"
                 prop_b_id = f"{pick_b.market.key}:{pick_b.side}"
                 
-                corr, corr_type = await self._calculate_prop_correlation(pick_a, pick_b)
+                corr, corr_type = await self._calculate_dynamic_correlation(
+                    pick_a, pick_b, regime, tracking_profiles
+                )
                 
                 if abs(corr) >= 0.05:  # Only store meaningful correlations
                     group.correlations[(prop_a_id, prop_b_id)] = corr
@@ -238,15 +245,23 @@ class PropCorrelationEngineAgent(BaseAgent):
         pick_a: 'Pick',
         pick_b: 'Pick'
     ) -> Tuple[float, CorrelationType]:
-        """Calculate correlation between two props."""
-        # Check cache
-        cache_key = self._get_cache_key(pick_a, pick_b)
+        """Calculate correlation between two props with dynamic regime-conditional + tracking data."""
+        # Check cache (include regime and tracking data in cache key)
+        regime = await self._get_regime()
+        sport = pick_a.sport
+        cache_key = f"{self._get_cache_key(pick_a, pick_b)}:{regime}"
+        
         if cache_key in self._correlation_cache:
             cached = self._correlation_cache[cache_key]
             return cached.correlation, cached.correlation_type
         
-        # Calculate correlation
-        corr, corr_type = self._heuristic_correlation(pick_a, pick_b)
+        # Get tracking profiles
+        tracking_profiles = await self._get_tracking_profiles(sport)
+        
+        # Calculate correlation using dynamic method
+        corr, corr_type = await self._calculate_dynamic_correlation(
+            pick_a, pick_b, regime, tracking_profiles
+        )
         
         # Cache result
         self._correlation_cache[cache_key] = PropCorrelation(
@@ -254,14 +269,38 @@ class PropCorrelationEngineAgent(BaseAgent):
             prop_b=f"{pick_b.market.key}:{pick_b.side}",
             correlation=corr,
             correlation_type=corr_type,
-            confidence=0.7,
+            confidence=0.8 if tracking_profiles else 0.7,
             sample_size=0,
         )
         
         return corr, corr_type
     
+    async def _get_regime(self) -> str:
+        """Get current regime from HMM or context."""
+        # Try to get regime from context
+        return getattr(self, '_current_regime', 'normal')
+    
+    async def _get_tracking_profiles(self, sport: str) -> Dict:
+        """Load player tracking profiles from database."""
+        profiles = {}
+        if self._db:
+            try:
+                rows = self._db.execute("""
+                    SELECT player_id, metrics_json
+                    FROM player_tracking_profiles
+                    WHERE sport = ?
+                """, (sport,)).fetchall()
+                for row in rows:
+                    try:
+                        profiles[row["player_id"]] = json.loads(row["metrics_json"])
+                    except json.JSONDecodeError:
+                        pass
+            except Exception:
+                pass
+        return profiles
+    
     def _heuristic_correlation(self, pick_a: 'Pick', pick_b: 'Pick') -> Tuple[float, CorrelationType]:
-        """Heuristic correlation based on prop types and players."""
+        """Heuristic correlation based on prop types and players (legacy fallback)."""
         market_a = pick_a.market.key
         market_b = pick_b.market.key
         
@@ -334,6 +373,77 @@ class PropCorrelationEngineAgent(BaseAgent):
             return -0.05, CorrelationType.WEATHER_RELATED  # Slight negative due to variance
         
         return 0.0, CorrelationType.PACE_RELATED
+    
+    async def _calculate_dynamic_correlation(self, pick_a: 'Pick', pick_b: 'Pick', 
+                                              regime: str = None, 
+                                              tracking_profiles: Dict = None) -> Tuple[float, CorrelationType]:
+        """Calculate correlation using dynamic regime-conditional + tracking data."""
+        sport = pick_a.sport
+        market_a = pick_a.market.key
+        market_b = pick_b.market.key
+        
+        player_a = pick_a.metadata.get("player", "")
+        player_b = pick_b.metadata.get("player", "")
+        team_a = pick_a.metadata.get("team", "")
+        team_b = pick_b.metadata.get("team", "")
+        
+        # Use PropCorrelationSignal's dynamic methods
+        
+        # 1. Player-level correlation with tracking profiles
+        if tracking_profiles and player_a and player_b:
+            corr = PropCorrelationSignal.get_player_level_correlation(
+                sport, player_a, player_b, market_a, market_b, tracking_profiles
+            )
+            if corr != 0.0:
+                return corr, CorrelationType.SAME_TEAM_OFFENSE
+        
+        # 2. QB-WR-Team correlations for NFL
+        if sport == "americanfootball_nfl" and tracking_profiles:
+            # Identify QB and WRs
+            qb_player = None
+            wr_players = []
+            
+            # Check if pick_a is QB and pick_b is WR
+            is_qb_a = "pass" in market_a
+            is_wr_b = "receiv" in market_b
+            is_qb_b = "pass" in market_b
+            is_wr_a = "receiv" in market_a
+            
+            if is_qb_a and is_wr_b:
+                qb_player = player_a
+                wr_players = [player_b]
+            elif is_qb_b and is_wr_a:
+                qb_player = player_b
+                wr_players = [player_a]
+            
+            if qb_player and wr_players:
+                qb_wr_corrs = PropCorrelationSignal.get_qb_wr_team_correlation(
+                    sport, qb_player, wr_players, regime, tracking_profiles
+                )
+                # Find the relevant correlation
+                key1 = f"qb_pass_yds <-> {wr_players[0]}_rec_yards"
+                key2 = f"qb_pass_yds <-> {wr_players[0]}_rec_yds"
+                if key1 in qb_wr_corrs:
+                    return qb_wr_corrs[key1], CorrelationType.SAME_TEAM_OFFENSE
+                if key2 in qb_wr_corrs:
+                    return qb_wr_corrs[key2], CorrelationType.SAME_TEAM_OFFENSE
+        
+        # 3. Game total correlations with regime
+        if "total" in market_a.lower() or "total" in market_b.lower():
+            total_market = market_a if "total" in market_a.lower() else market_b
+            prop_market = market_b if "total" in market_a.lower() else market_a
+            
+            corr = PropCorrelationSignal.get_correlation(sport, prop_market, total_market, regime)
+            if corr != 0.0:
+                return corr, CorrelationType.GAME_TOTAL
+        
+        # 4. Base regime-conditional correlation
+        corr = PropCorrelationSignal.get_correlation(sport, market_a, market_b, regime)
+        if corr != 0.0:
+            return corr, CorrelationType.PACE_RELATED
+        
+        # 5. Fallback to heuristic
+        return self._heuristic_correlation(pick_a, pick_b)
     
     def _get_cache_key(self, pick_a: 'Pick', pick_b: 'Pick') -> str:
         """Generate cache key for correlation."""

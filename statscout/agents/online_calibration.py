@@ -104,11 +104,32 @@ class OnlineCalibrationAgent(BaseAgent):
         self.n_bins = config.config.get("n_bins", 10)
         self.auto_select = config.config.get("auto_select", True)
         
+        # Calibration monitoring config
+        self.ece_alert_threshold = config.config.get("ece_alert_threshold", 0.05)  # Alert if ECE > 5%
+        self.brier_alert_threshold = config.config.get("brier_alert_threshold", 0.25)
+        self.recalibrate_on_drift = config.config.get("recalibrate_on_drift", True)
+        self.min_samples_for_recal = config.config.get("min_samples_for_recal", 200)
+        
+        # Kelly weight adjustment
+        self.kelly_penalty_factor = config.config.get("kelly_penalty_factor", 0.5)  # Reduce Kelly weight by this factor on miscalibration
+        
         # State
         self.calibrators: Dict[str, Any] = {}  # key = f"{model}:{sport}:{market}:{regime}"
         self.calibration_data: Dict[str, List[CalibrationDataPoint]] = defaultdict(list)
         self.metrics: Dict[str, CalibrationMetrics] = {}
         self.raw_predictions: Dict[str, List[Tuple[float, int]]] = defaultdict(list)  # for fitting
+        
+        # Per-regime aggregate metrics
+        self.regime_metrics: Dict[str, Dict] = defaultdict(lambda: {
+            "total_samples": 0,
+            "avg_ece": 0.0,
+            "avg_brier": 0.0,
+            "models_tracked": 0,
+            "models_miscalibrated": 0
+        })
+        
+        # Miscalibration tracking
+        self.miscalibrated_models: Dict[str, datetime] = {}  # key -> first detection time
         
         # Subscriptions
         self.event_bus.subscribe("calibration.raw_prediction", self._on_raw_prediction)
@@ -117,6 +138,7 @@ class OnlineCalibrationAgent(BaseAgent):
         self.event_bus.subscribe("calibration.get_metrics", self._on_get_metrics)
         self.event_bus.subscribe("calibration.get_best_model", self._on_get_best_model)
         self.event_bus.subscribe("regime.change", self._on_regime_change)
+        self.event_bus.subscribe("kelly.get_calibration_penalty", self._on_get_calibration_penalty)
         
         # Load from DB
         asyncio.create_task(self._load_from_db())
@@ -375,7 +397,142 @@ class OnlineCalibrationAgent(BaseAgent):
         """Regime changed - ensure calibrators exist for new regime."""
         regime = event.data.get("regime", "normal")
         # Calibrators are created on demand when outcomes arrive
+        # Update regime aggregate metrics
+        self._update_regime_aggregates(regime)
         pass
+    
+    async def _on_get_calibration_penalty(self, event: Event) -> None:
+        """Return Kelly penalty factor for a model based on calibration quality."""
+        data = event.data
+        model_name = data.get("model_name")
+        sport = data.get("sport")
+        market = data.get("market")
+        regime = data.get("regime", "normal")
+        request_id = data.get("request_id")
+        
+        if not model_name:
+            await self.event_bus.publish("kelly.calibration_penalty_result", {
+                "request_id": request_id,
+                "penalty": 1.0,
+                "error": "model_name required"
+            })
+            return
+        
+        key = f"{model_name}:{sport}:{market}:{regime}"
+        
+        if key in self.metrics:
+            metrics = self.metrics[key]
+            penalty = self._calculate_kelly_penalty(metrics)
+        else:
+            # No calibration data - default to slight penalty
+            penalty = 0.9
+        
+        await self.event_bus.publish("kelly.calibration_penalty_result", {
+            "request_id": request_id,
+            "model_name": model_name,
+            "sport": sport,
+            "market": market,
+            "regime": regime,
+            "penalty": penalty,
+            "ece": self.metrics.get(key, type('obj', (object,), {'ece': 0.0})).ece if key in self.metrics else 0.0
+        })
+    
+    async def _run_once(self) -> None:
+        """Periodic maintenance - recalibrate all models and check for miscalibration."""
+        await self._recalibrate_all()
+        await self._check_miscalibration_alerts()
+        await self._update_all_regime_aggregates()
+    
+    def _update_regime_aggregates(self, regime: str) -> None:
+        """Update aggregate metrics for a regime."""
+        regime_data = self.regime_metrics[regime]
+        models_in_regime = [k for k in self.metrics.keys() if k.endswith(f":{regime}")]
+        
+        if models_in_regime:
+            ece_sum = sum(self.metrics[k].ece for k in models_in_regime)
+            brier_sum = sum(self.metrics[k].brier_score for k in models_in_regime)
+            regime_data["avg_ece"] = ece_sum / len(models_in_regime)
+            regime_data["avg_brier"] = brier_sum / len(models_in_regime)
+            regime_data["models_tracked"] = len(models_in_regime)
+            regime_data["models_miscalibrated"] = sum(
+                1 for k in models_in_regime 
+                if self.metrics[k].ece > self.ece_alert_threshold
+            )
+    
+    async def _update_all_regime_aggregates(self) -> None:
+        """Update aggregate metrics for all regimes."""
+        for regime in self.regime_metrics:
+            self._update_regime_aggregates(regime)
+        
+        # Publish regime aggregate metrics
+        if self.event_bus:
+            await self.event_bus.publish("calibration.regime_aggregates", {
+                "regime_metrics": {k: dict(v) for k, v in self.regime_metrics.items()},
+                "timestamp": datetime.utcnow().isoformat()
+            })
+    
+    def _calculate_kelly_penalty(self, metrics: CalibrationMetrics) -> float:
+        """Calculate Kelly weight penalty based on calibration metrics."""
+        # ECE-based penalty: higher ECE = more penalty
+        ece_penalty = max(0.0, min(1.0, (metrics.ece - 0.02) * 10))  # 0 at 2% ECE, 1 at 12% ECE
+        
+        # Brier-based penalty
+        brier_penalty = max(0.0, min(1.0, (metrics.brier_score - 0.15) * 5))
+        
+        # Combined penalty
+        combined_penalty = max(ece_penalty, brier_penalty)
+        
+        # Apply penalty factor
+        penalty = 1.0 - combined_penalty * self.kelly_penalty_factor
+        
+        return max(0.1, min(1.0, penalty))
+    
+    async def _check_miscalibration_alerts(self) -> None:
+        """Check for miscalibrated models and alert."""
+        for key, metrics in self.metrics.items():
+            is_miscalibrated = metrics.ece > self.ece_alert_threshold
+            
+            if is_miscalibrated:
+                if key not in self.miscalibrated_models:
+                    self.miscalibrated_models[key] = datetime.utcnow()
+                    
+                    # Alert on first detection
+                    if self.event_bus:
+                        await self.event_bus.publish("calibration.miscalibration_alert", {
+                            "model_name": metrics.model_name,
+                            "sport": metrics.sport,
+                            "market": metrics.market,
+                            "regime": metrics.regime,
+                            "ece": metrics.ece,
+                            "threshold": self.ece_alert_threshold,
+                            "brier_score": metrics.brier_score,
+                            "n_samples": metrics.n_samples,
+                            "recommended_action": "recalibrate" if metrics.n_samples >= self.min_samples_for_recal else "collect_more_data",
+                            "timestamp": datetime.utcnow().isoformat()
+                        })
+                else:
+                    # Check if auto-recalibration should trigger
+                    time_since_detection = (datetime.utcnow() - self.miscalibrated_models[key]).total_seconds()
+                    if time_since_detection > 3600 and self.recalibrate_on_drift:  # 1 hour
+                        if metrics.n_samples >= self.min_samples_for_recal:
+                            await self._fit_calibrator(key)
+                            await self._compute_metrics(key)
+                            # Check if recalibration helped
+                            if self.metrics.get(key, metrics).ece <= self.ece_alert_threshold:
+                                self.miscalibrated_models.pop(key, None)
+                                if self.event_bus:
+                                    await self.event_bus.publish("calibration.recalibrated", {
+                                        "model_name": metrics.model_name,
+                                        "sport": metrics.sport,
+                                        "market": metrics.market,
+                                        "regime": metrics.regime,
+                                        "new_ece": self.metrics[key].ece,
+                                        "timestamp": datetime.utcnow().isoformat()
+                                    })
+            else:
+                # Not miscalibrated - clear if previously tracked
+                if key in self.miscalibrated_models:
+                    self.miscalibrated_models.pop(key)
     
     # ============================================================
     # Core Calibration Methods

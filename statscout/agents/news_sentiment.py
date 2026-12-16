@@ -1,741 +1,837 @@
 """
-News/Sentiment Agent - NLP analysis of beat writers, press conferences, Twitter.
+NewsSentimentAgent - News and sentiment analysis for sports betting.
 
-Features:
-- Beat writer credibility scoring
-- Injury/lineup leak detection
-- Press conference sentiment analysis
-- Twitter volume & sentiment spikes
-- Real-time alerting on material news
+Handles:
+- Beat reporter Twitter/RSS monitoring
+- Injury/lineup/weather classification
+- Line move attribution
+- Integration with AlternativeDataAgent
 """
+from typing import Dict, List, Optional, Any, Tuple, Set
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from collections import defaultdict, deque
+from enum import Enum
 import asyncio
 import json
 import re
-import uuid
-from collections import defaultdict, deque
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from enum import Enum
-from typing import Any, Dict, List, Optional, Callable
 import hashlib
+import uuid
 
-from statscout.agents.base import BaseAgent, AgentConfig
-from statscout.agents.event_bus import EventBus, Event, get_event_bus
-from statscout import db as dbmod
-from statscout.notify import send_agent_alert
+from .base import BaseAgent, AgentConfig
+from .event_bus import EventBus, Event, get_event_bus
+from .. import db as dbmod
+from ..notify import send_agent_alert
 
 
-class Sentiment(str, Enum):
-    VERY_BEARISH = "very_bearish"
-    BEARISH = "bearish"
-    NEUTRAL = "neutral"
-    BULLISH = "bullish"
-    VERY_BULLISH = "very_bullish"
+class NewsSourceType(str, Enum):
+    """Types of news sources."""
+    BEAT_REPORTER_TWITTER = "beat_reporter_twitter"
+    BEAT_REPORTER_RSS = "beat_reporter_rss"
+    LOCAL_PAPER = "local_paper"
+    NATIONAL_OUTLET = "national_outlet"
+    TEAM_OFFICIAL = "team_official"
+    LEAGUE_OFFICIAL = "league_official"
+    INJURY_REPORT = "injury_report"
+    WEATHER_SERVICE = "weather_service"
 
 
 class NewsCategory(str, Enum):
+    """News classification categories."""
     INJURY = "injury"
-    LINEUP = "lineup"
+    LINEUP_CHANGE = "lineup_change"
     WEATHER = "weather"
-    COACHING = "coaching"
+    MOTIVATIONAL = "motivational"  # Rest, revenge games, etc.
+    SCHEME_CHANGE = "scheme_change"
+    COACHING_DECISION = "coaching_decision"
+    PERSONAL = "personal"  # Off-field issues
+    CONTRACT = "contract"
     TRADE = "trade"
     SUSPENSION = "suspension"
-    PERSONAL = "personal"
-    PRACTICE = "practice"
-    PRESS_CONFERENCE = "press_conference"
-    SOCIAL_MEDIA = "social_media"
+    ROSTER_MOVE = "roster_move"
+    PRACTICE_REPORT = "practice_report"
+    OTHER = "other"
+
+
+class SignalDirection(str, Enum):
+    """Expected line move direction."""
+    HOME_FAVORABLE = "home_favorable"
+    AWAY_FAVORABLE = "away_favorable"
+    TOTAL_OVER = "total_over"
+    TOTAL_UNDER = "total_under"
+    NEUTRAL = "neutral"
 
 
 @dataclass
-class SourceCredibility:
-    """Credibility scoring for news sources."""
+class NewsSource:
+    """News source configuration."""
     source_id: str
     name: str
-    source_type: str  # "beat_writer", "team_official", "national_media", "social_media"
-    sport: str
-    team: Optional[str] = None
-    historical_accuracy: float = 0.5
-    avg_time_to_market: float = 0.0  # minutes
-    followers: int = 0
-    verification_status: str = "unverified"
-    last_updated: datetime = field(default_factory=datetime.utcnow)
+    source_type: NewsSourceType
+    team: str = ""  # Team they cover (empty = national)
+    sport: str = ""
+    twitter_handle: str = ""
+    rss_url: str = ""
+    reliability_score: float = 0.7  # 0-1
+    latency_ms: int = 0  # Typical latency
+    enabled: bool = True
 
 
 @dataclass
 class NewsItem:
-    """A news item with sentiment analysis."""
-    id: str
-    source_id: str
-    source_name: str
-    source_type: str
-    sport: str
-    team: Optional[str]
-    category: NewsCategory
-    headline: str
+    """Parsed news item."""
+    item_id: str
+    source: NewsSource
+    title: str
     content: str
-    url: Optional[str]
-    sentiment: Sentiment
-    sentiment_score: float  # -1 to 1
-    confidence: float  # 0 to 1
-    entities: List[str]  # player names, team names
-    keywords: List[str]
+    url: str
     published_at: datetime
-    ingested_at: datetime = field(default_factory=datetime.utcnow)
-    market_impact: float = 0.0  # estimated line move
-    raw_data: Dict[str, Any] = field(default_factory=dict)
+    category: NewsCategory
+    entities: Dict[str, Any] = field(default_factory=dict)  # players, teams, etc.
+    sentiment: float = 0.0  # -1 to 1
+    confidence: float = 0.5
+    direction: SignalDirection = SignalDirection.NEUTRAL
+    magnitude_estimate: float = 0.0  # Expected line move in points/%
+    raw_data: Dict = field(default_factory=dict)
 
 
 @dataclass
-class SentimentAlert:
-    """Alert for significant sentiment shifts."""
-    id: str
-    sport: str
-    team: Optional[str]
-    category: NewsCategory
-    sentiment_shift: float  # -1 to 1
-    volume_spike: float  # multiple of baseline
-    top_items: List[NewsItem]
-    estimated_line_move: float
-    timestamp: datetime
-    acknowledged: bool = False
+class LineMoveAttribution:
+    """Attribution of line move to news."""
+    event_id: str
+    market: str
+    line_before: float
+    line_after: float
+    move_bps: float
+    news_items: List[NewsItem]
+    attribution_confidence: float
+    timestamp: datetime = field(default_factory=datetime.utcnow)
+
+
+@dataclass
+class NewsSentimentConfig:
+    """Configuration for News Sentiment Agent."""
+    # Source configs
+    sources: List[Dict] = field(default_factory=list)
+    
+    # Polling intervals (seconds)
+    twitter_poll_interval: int = 60
+    rss_poll_interval: int = 300
+    injury_report_poll_interval: int = 600
+    
+    # Classification
+    min_confidence_threshold: float = 0.5
+    min_reliability_for_alert: float = 0.7
+    
+    # Line move attribution
+    attribution_window_minutes: int = 30
+    min_line_move_bps: float = 50.0  # Minimum move to attribute
+    
+    # Keywords for classification
+    injury_keywords: List[str] = field(default_factory=lambda: [
+        "injury", "injured", "hurt", "questionable", "doubtful", "out",
+        "ir", "reserve", "concussion", "knee", "ankle", "shoulder",
+        "hamstring", "quad", "calf", "rib", "back", "illness", "sick"
+    ])
+    lineup_keywords: List[str] = field(default_factory=lambda: [
+        "starting", "starts", "active", "inactive", "scratch", "bench",
+        "healthy scratch", "rotation", "depth chart", "replaces", "promoted"
+    ])
+    weather_keywords: List[str] = field(default_factory=lambda: [
+        "rain", "snow", "wind", "cold", "heat", "temperature", "degrees",
+        "precipitation", "storm", "dome", "roof", "indoor", "outdoor"
+    ])
+    
+    # Team/sport mapping
+    team_aliases: Dict[str, List[str]] = field(default_factory=dict)
 
 
 class NewsSentimentAgent(BaseAgent):
     """
-    News/Sentiment Agent - NLP analysis for betting edges.
+    News Sentiment Agent - Monitors news sources for betting-relevant information.
     
-    Sources monitored:
-    - Beat writers (team-specific reporters)
-    - Official team accounts
-    - National media (ESPN, The Athletic, etc.)
-    - Press conference transcripts
-    - Twitter/X volume & sentiment
-    - Reddit/Discord communities
-    
-    Outputs:
-    - Real-time sentiment alerts
-    - Source credibility scores
-    - Estimated market impact
-    - Injury/lineup leak detection
+    Responsibilities:
+    - Monitor beat reporters (Twitter, RSS)
+    - Classify news by category (injury, lineup, weather, etc.)
+    - Estimate line move direction and magnitude
+    - Attribute line moves to news events
+    - Integrate with AlternativeDataAgent
     """
     
     def __init__(self, config: AgentConfig, event_bus: EventBus = None):
         super().__init__(config, event_bus)
-        self.ns_config = config.config.get("news_sentiment", {})
-        
-        # Source registry
-        self._sources: Dict[str, SourceCredibility] = {}
-        self._news_buffer: deque = deque(maxlen=10000)
-        self._alerts: List[SentimentAlert] = []
-        
-        # NLP components (simplified - would use spaCy/transformers in production)
-        self._team_keywords: Dict[str, List[str]] = {}
-        self._player_keywords: Dict[str, List[str]] = {}
-        self._injury_keywords = ["injury", "injured", "out", "doubtful", "questionable", "probable", 
-                                "ir", "reserve", "surgery", "rehab", "concussion", "hamstring",
-                                "knee", "ankle", "shoulder", "back", "illness", "covid"]
-        self._lineup_keywords = ["start", "bench", "scratch", "lineup", "rotation", "minutes",
-                                "rest", "load management", "dnp", "active", "inactive"]
-        self._coaching_keywords = ["coach", "fired", "hired", "interim", "playcalling", "scheme",
-                                  "offensive coordinator", "defensive coordinator", "head coach"]
-        
-        # Sentiment lexicons (simplified)
-        self._positive_words = ["excellent", "great", "good", "positive", "optimistic", "confident",
-                               "healthy", "ready", "cleared", "improving", "progress", "strong"]
-        self._negative_words = ["out", "injured", "doubtful", "questionable", "concern", "worried",
-                               "setback", "surgery", "rehab", "miss", "absence", "weak", "poor"]
-        
-        # Volume tracking
-        self._volume_baseline: Dict[str, deque] = defaultdict(lambda: deque(maxlen=168))  # 1 week hourly
-        self._sentiment_history: Dict[str, deque] = defaultdict(lambda: deque(maxlen=1000))
-        
-        # Configuration
-        self.check_interval = self.ns_config.get("check_interval_seconds", 300)
-        self.sentiment_threshold = self.ns_config.get("sentiment_threshold", 0.3)
-        self.volume_spike_threshold = self.ns_config.get("volume_spike_threshold", 3.0)
-        self.min_confidence = self.ns_config.get("min_confidence", 0.6)
-        
-        # Database
+        self.ns_config = NewsSentimentConfig(**config.config.get("news_sentiment", {}))
         self._db = None
         
-        # Source configs
-        self._source_configs = self.ns_config.get("sources", {})
+        # Sources
+        self._sources: Dict[str, NewsSource] = {}
+        self._source_by_team: Dict[str, List[NewsSource]] = defaultdict(list)
+        
+        # News cache
+        self._news_cache: Dict[str, NewsItem] = {}  # item_id -> NewsItem
+        self._recent_news: deque = deque(maxlen=10000)
+        
+        # Line move tracking for attribution
+        self._line_moves: Dict[str, deque] = defaultdict(lambda: deque(maxlen=100))
+        
+        # Classification patterns (compiled regex)
+        self._compile_patterns()
+        
+        # NLP models (lazy loaded)
+        self._nlp = None
+        self._sentiment_analyzer = None
+        
+        # Polling tasks
+        self._polling_tasks: Dict[str, asyncio.Task] = {}
+        
+    def _compile_patterns(self) -> None:
+        """Compile regex patterns for classification."""
+        self._injury_pattern = re.compile(
+            r'\b(' + '|'.join(self.ns_config.injury_keywords) + r')\b', re.IGNORECASE
+        )
+        self._lineup_pattern = re.compile(
+            r'\b(' + '|'.join(self.ns_config.lineup_keywords) + r')\b', re.IGNORECASE
+        )
+        self._weather_pattern = re.compile(
+            r'\b(' + '|'.join(self.ns_config.weather_keywords) + r')\b', re.IGNORECASE
+        )
     
     async def _on_start(self) -> None:
         """Initialize news sentiment agent."""
         self._db = dbmod.connect()
         dbmod.migrate(self._db)
         
-        # Create tables
-        self._db.execute("""
-            CREATE TABLE IF NOT EXISTS news_items (
-                id TEXT PRIMARY KEY,
-                source_id TEXT NOT NULL,
-                source_name TEXT NOT NULL,
-                source_type TEXT NOT NULL,
-                sport TEXT NOT NULL,
-                team TEXT,
-                category TEXT NOT NULL,
-                headline TEXT NOT NULL,
-                content TEXT NOT NULL,
-                url TEXT,
-                sentiment TEXT NOT NULL,
-                sentiment_score REAL NOT NULL,
-                confidence REAL NOT NULL,
-                entities_json TEXT,
-                keywords_json TEXT,
-                published_at TIMESTAMP NOT NULL,
-                ingested_at TIMESTAMP NOT NULL,
-                market_impact REAL,
-                raw_data_json TEXT
-            )
-        """)
-        self._db.execute("""
-            CREATE TABLE IF NOT EXISTS source_credibility (
-                source_id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                source_type TEXT NOT NULL,
-                sport TEXT NOT NULL,
-                team TEXT,
-                historical_accuracy REAL DEFAULT 0.5,
-                avg_time_to_market REAL DEFAULT 0,
-                followers INTEGER DEFAULT 0,
-                verification_status TEXT DEFAULT 'unverified',
-                last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        self._db.execute("""
-            CREATE TABLE IF NOT EXISTS sentiment_alerts (
-                id TEXT PRIMARY KEY,
-                sport TEXT NOT NULL,
-                team TEXT,
-                category TEXT NOT NULL,
-                sentiment_shift REAL NOT NULL,
-                volume_spike REAL NOT NULL,
-                top_items_json TEXT NOT NULL,
-                estimated_line_move REAL NOT NULL,
-                timestamp TIMESTAMP NOT NULL,
-                acknowledged BOOLEAN DEFAULT FALSE
-            )
-        """)
-        self._db.commit()
-        
-        # Load sources
+        # Load sources from config
         await self._load_sources()
-        await self._load_team_keywords()
+        
+        if self.event_bus:
+            self.event_bus.subscribe("odds.line_move", self._on_line_move)
+            self.event_bus.subscribe("news.raw", self._on_raw_news)
+        
+        # Start polling tasks
+        await self._start_polling()
         
         send_agent_alert(
             self.config.name, "started",
-            "News/Sentiment Agent started - monitoring beat writers, press conferences, social media",
+            "News Sentiment Agent started",
             priority=2
         )
+        print(f"[NewsSentimentAgent] Started with {len(self._sources)} sources")
     
     async def _on_stop(self) -> None:
+        """Stop news sentiment agent."""
+        # Cancel polling tasks
+        for task in self._polling_tasks.values():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        
+        if self._db:
+            self._db.close()
+        
         send_agent_alert(
             self.config.name, "stopped",
-            "News/Sentiment Agent stopped",
+            "News Sentiment Agent stopped",
             priority=2
         )
     
     async def _run_once(self) -> None:
-        """Run periodic news checks."""
-        await self._check_all_sources()
-        await self._analyze_sentiment_shifts()
-        await self._cleanup_old_data()
+        """Periodic maintenance."""
+        await self._cleanup_old_news()
+        await self._check_source_health()
     
     async def _load_sources(self) -> None:
-        """Load source credibility from database."""
-        cursor = self._db.execute("SELECT * FROM source_credibility")
-        for row in cursor.fetchall():
-            source = SourceCredibility(
-                source_id=row[0],
-                name=row[1],
-                source_type=row[2],
-                sport=row[3],
-                team=row[4],
-                historical_accuracy=row[5],
-                avg_time_to_market=row[6],
-                followers=row[7],
-                verification_status=row[8],
-                last_updated=datetime.fromisoformat(row[9]) if row[9] else datetime.utcnow()
-            )
+        """Load news sources from config and database."""
+        # From config
+        for src_config in self.ns_config.sources:
+            source = NewsSource(**src_config)
             self._sources[source.source_id] = source
+            if source.team:
+                self._source_by_team[source.team].append(source)
         
-        # Add default sources if empty
-        if not self._sources:
-            await self._seed_default_sources()
+        # From database
+        if self._db:
+            try:
+                rows = self._db.execute("""
+                    SELECT source_id, name, source_type, team, sport, twitter_handle,
+                           rss_url, reliability_score, latency_ms, enabled
+                    FROM news_sources
+                    WHERE enabled = 1
+                """).fetchall()
+                for row in rows:
+                    source = NewsSource(**dict(row))
+                    self._sources[source.source_id] = source
+                    if source.team:
+                        self._source_by_team[source.team].append(source)
+            except Exception as e:
+                print(f"[NewsSentimentAgent] Error loading sources: {e}")
     
-    async def _seed_default_sources(self) -> None:
-        """Seed default credible sources."""
-        default_sources = [
-            # NFL beat writers (examples)
-            ("adam_schefter", "Adam Schefter", "national_media", "americanfootball_nfl", None, 0.85, 5.0, 9000000, "verified"),
-            ("ian_rapoport", "Ian Rapoport", "national_media", "americanfootball_nfl", None, 0.82, 5.0, 800000, "verified"),
-            ("tom_pelissero", "Tom Pelissero", "national_media", "americanfootball_nfl", None, 0.80, 5.0, 500000, "verified"),
-            # Team-specific would be added per team
-        ]
-        
-        for source_id, name, stype, sport, team, accuracy, ttm, followers, verified in default_sources:
-            source = SourceCredibility(
-                source_id=source_id,
-                name=name,
-                source_type=stype,
-                sport=sport,
-                team=team,
-                historical_accuracy=accuracy,
-                avg_time_to_market=ttm,
-                followers=followers,
-                verification_status=verified
+    async def _start_polling(self) -> None:
+        """Start polling tasks for each source type."""
+        # Twitter polling
+        twitter_sources = [s for s in self._sources.values() 
+                          if s.source_type == NewsSourceType.BEAT_REPORTER_TWITTER and s.enabled]
+        if twitter_sources:
+            self._polling_tasks['twitter'] = asyncio.create_task(
+                self._poll_twitter_loop(twitter_sources)
             )
-            self._sources[source_id] = source
-            self._save_source(source)
-    
-    def _save_source(self, source: SourceCredibility) -> None:
-        """Save source to database."""
-        self._db.execute(
-            """INSERT OR REPLACE INTO source_credibility
-               (source_id, name, source_type, sport, team, historical_accuracy,
-                avg_time_to_market, followers, verification_status, last_updated)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (source.source_id, source.name, source.source_type, source.sport,
-             source.team, source.historical_accuracy, source.avg_time_to_market,
-             source.followers, source.verification_status, source.last_updated.isoformat())
-        )
-        self._db.commit()
-    
-    async def _load_team_keywords(self) -> None:
-        """Load team/player keywords for entity extraction."""
-        # In production, would load from database
-        # For now, use basic patterns
-        pass
-    
-    async def _check_all_sources(self) -> None:
-        """Check all configured sources for new content."""
-        # In production, would fetch from:
-        # - Twitter API v2
-        # - RSS feeds for beat writers
-        # - Team official sites
-        # - Press conference transcripts
-        # - Reddit API
         
-        # For now, simulate with mock data
-        await self._simulate_source_check()
+        # RSS polling
+        rss_sources = [s for s in self._sources.values() 
+                      if s.source_type == NewsSourceType.BEAT_REPORTER_RSS and s.enabled]
+        if rss_sources:
+            self._polling_tasks['rss'] = asyncio.create_task(
+                self._poll_rss_loop(rss_sources)
+            )
+        
+        # Injury report polling
+        injury_sources = [s for s in self._sources.values() 
+                         if s.source_type == NewsSourceType.INJURY_REPORT and s.enabled]
+        if injury_sources:
+            self._polling_tasks['injury'] = asyncio.create_task(
+                self._poll_injury_reports_loop(injury_sources)
+            )
     
-    async def _simulate_source_check(self) -> None:
-        """Simulate source checking for development."""
-        # This would be replaced with real API calls
+    async def _poll_twitter_loop(self, sources: List[NewsSource]) -> None:
+        """Poll Twitter for beat reporters."""
+        while True:
+            try:
+                for source in sources:
+                    await self._poll_twitter_source(source)
+                
+                await asyncio.sleep(self.ns_config.twitter_poll_interval)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"[NewsSentimentAgent] Twitter polling error: {e}")
+                await asyncio.sleep(60)
+    
+    async def _poll_twitter_source(self, source: NewsSource) -> None:
+        """Poll a single Twitter source."""
+        # In production: use Twitter API v2
+        # For now, simulate
         pass
     
-    def ingest_news(self, source_id: str, headline: str, content: str, 
-                   sport: str, team: Optional[str] = None,
-                   url: Optional[str] = None, published_at: Optional[datetime] = None,
-                   raw_data: Dict = None) -> Optional[NewsItem]:
-        """Ingest a news item and analyze sentiment."""
+    async def _poll_rss_loop(self, sources: List[NewsSource]) -> None:
+        """Poll RSS feeds."""
+        while True:
+            try:
+                for source in sources:
+                    await self._poll_rss_source(source)
+                
+                await asyncio.sleep(self.ns_config.rss_poll_interval)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"[NewsSentimentAgent] RSS polling error: {e}")
+                await asyncio.sleep(300)
+    
+    async def _poll_rss_source(self, source: NewsSource) -> None:
+        """Poll a single RSS feed."""
+        # In production: use feedparser
+        pass
+    
+    async def _poll_injury_reports_loop(self, sources: List[NewsSource]) -> None:
+        """Poll official injury reports."""
+        while True:
+            try:
+                for source in sources:
+                    await self._poll_injury_report(source)
+                
+                await asyncio.sleep(self.ns_config.injury_report_poll_interval)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"[NewsSentimentAgent] Injury report polling error: {e}")
+                await asyncio.sleep(600)
+    
+    async def _poll_injury_report(self, source: NewsSource) -> None:
+        """Poll official injury report."""
+        # In production: parse NFL/NHL/NBA official injury reports
+        pass
+    
+    # ============================================================
+    # Event Handlers
+    # ============================================================
+    
+    async def _on_raw_news(self, event: Event) -> None:
+        """Handle raw news input (from external collectors)."""
+        data = event.data
+        source_id = data.get("source_id", "")
         source = self._sources.get(source_id)
+        
         if not source:
+            return
+        
+        # Parse and classify
+        news_item = await self._parse_news(source, data)
+        if news_item:
+            await self._process_news_item(news_item)
+    
+    async def _on_line_move(self, event: Event) -> None:
+        """Handle line move for attribution."""
+        data = event.data
+        event_id = data.get("event_id", "")
+        market = data.get("market", "")
+        old_line = data.get("old_line", 0)
+        new_line = data.get("new_line", 0)
+        move_bps = data.get("move_bps", 0)
+        
+        if abs(move_bps) < self.ns_config.min_line_move_bps:
+            return
+        
+        # Store for attribution
+        key = f"{event_id}:{market}"
+        self._line_moves[key].append({
+            "line_before": old_line,
+            "line_after": new_line,
+            "move_bps": move_bps,
+            "timestamp": datetime.utcnow()
+        })
+        
+        # Attempt attribution
+        await self._attribute_line_move(event_id, market, old_line, new_line, move_bps)
+    
+    # ============================================================
+    # News Processing
+    # ============================================================
+    
+    async def _parse_news(self, source: NewsSource, data: Dict) -> Optional[NewsItem]:
+        """Parse raw news data into NewsItem."""
+        title = data.get("title", "")
+        content = data.get("content", "")
+        url = data.get("url", "")
+        published_str = data.get("published_at", "")
+        
+        try:
+            published_at = datetime.fromisoformat(published_str.replace('Z', '+00:00'))
+        except (ValueError, AttributeError):
+            published_at = datetime.utcnow()
+        
+        # Generate unique ID
+        content_hash = hashlib.md5(f"{title}{content}{published_at}".encode()).hexdigest()[:12]
+        item_id = f"{source.source_id}:{content_hash}"
+        
+        # Check if already processed
+        if item_id in self._news_cache:
             return None
         
-        # Extract entities
-        entities = self._extract_entities(headline + " " + content, sport)
-        keywords = self._extract_keywords(headline + " " + content)
+        # Classify
+        category, entities = self._classify_news(title, content, source)
         
-        # Categorize
-        category = self._categorize_news(headline + " " + content)
+        # Sentiment analysis
+        sentiment = await self._analyze_sentiment(title + " " + content)
         
-        # Analyze sentiment
-        sentiment, score, confidence = self._analyze_sentiment(headline + " " + content, category)
+        # Estimate line move direction and magnitude
+        direction, magnitude = self._estimate_line_impact(category, entities, sentiment, source)
         
-        # Estimate market impact
-        market_impact = self._estimate_market_impact(sentiment, confidence, category, source)
+        # Confidence based on source reliability and classification confidence
+        confidence = min(1.0, source.reliability_score * 0.7 + 0.3)
         
         news_item = NewsItem(
-            id=f"news_{uuid.uuid4().hex[:12]}",
-            source_id=source_id,
-            source_name=source.name,
-            source_type=source.source_type,
-            sport=sport,
-            team=team,
-            category=category,
-            headline=headline,
-            content=content[:500],  # Truncate
+            item_id=item_id,
+            source=source,
+            title=title,
+            content=content,
             url=url,
-            sentiment=sentiment,
-            sentiment_score=score,
-            confidence=confidence,
+            published_at=published_at,
+            category=category,
             entities=entities,
-            keywords=keywords,
-            published_at=published_at or datetime.utcnow(),
-            market_impact=market_impact,
-            raw_data=raw_data or {}
+            sentiment=sentiment,
+            confidence=confidence,
+            direction=direction,
+            magnitude_estimate=magnitude,
+            raw_data=data
         )
-        
-        # Store
-        self._news_buffer.append(news_item)
-        self._save_news_item(news_item)
-        
-        # Update volume tracking
-        key = f"{sport}:{team or 'all'}:{category.value}"
-        self._volume_baseline[key].append(1)
-        self._sentiment_history[key].append((datetime.utcnow(), news_item.sentiment_score))
-        
-        # Check for alerts
-        if confidence >= self.min_confidence:
-            asyncio.create_task(self._check_alert_conditions(news_item, key))
         
         return news_item
     
-    def _extract_entities(self, text: str, sport: str) -> List[str]:
-        """Extract player/team entities from text."""
-        entities = []
-        text_lower = text.lower()
+    def _classify_news(self, title: str, content: str, source: NewsSource) -> Tuple[NewsCategory, Dict]:
+        """Classify news by category and extract entities."""
+        text = f"{title} {content}".lower()
         
-        # Simple pattern matching for player names (capitalized words)
-        # In production, would use NER model
-        words = re.findall(r'\b[A-Z][a-z]+ [A-Z][a-z]+\b', text)
-        for word in words:
-            if len(word) > 3:
-                entities.append(word)
+        # Check injury
+        if self._injury_pattern.search(text):
+            return self._extract_injury_entities(text, source)
         
-        return list(set(entities))[:10]
+        # Check lineup
+        if self._lineup_pattern.search(text):
+            return self._extract_lineup_entities(text, source)
+        
+        # Check weather
+        if self._weather_pattern.search(text):
+            return self._extract_weather_entities(text, source)
+        
+        # Check other categories
+        if any(kw in text for kw in ["trade", "traded", "acquired"]):
+            return NewsCategory.TRADE, {"type": "trade"}
+        
+        if any(kw in text for kw in ["suspended", "suspension", "ban"]):
+            return NewsCategory.SUSPENSION, {"type": "suspension"}
+        
+        if any(kw in text for kw in ["contract", "extension", "sign", "released"]):
+            return NewsCategory.CONTRACT, {"type": "contract"}
+        
+        if any(kw in text for kw in ["coach", "coordinator", "scheme", "system", "playcall"]):
+            return NewsCategory.SCHEME_CHANGE, {"type": "scheme"}
+        
+        if any(kw in text for kw in ["rest", "load management", "maintenance", "dnp"]):
+            return NewsCategory.MOTIVATIONAL, {"type": "rest"}
+        
+        # Default
+        return NewsCategory.OTHER, {}
     
-    def _extract_keywords(self, text: str) -> List[str]:
-        """Extract relevant keywords."""
-        keywords = []
-        text_lower = text.lower()
+    def _extract_injury_entities(self, text: str, source: NewsSource) -> Tuple[NewsCategory, Dict]:
+        """Extract injury-related entities."""
+        entities = {"type": "injury", "players": [], "body_parts": [], "status": []}
         
-        all_keywords = (self._injury_keywords + self._lineup_keywords + 
-                       self._coaching_keywords)
+        # Extract player names (simplified - in production use NER)
+        # Look for capitalized names near injury keywords
+        player_pattern = re.compile(r'\b([A-Z][a-z]+ [A-Z][a-z]+)\b')
+        potential_players = player_pattern.findall(text)
+        entities["players"] = potential_players[:5]  # Limit
         
-        for kw in all_keywords:
-            if kw in text_lower:
-                keywords.append(kw)
+        # Body parts
+        body_parts = ["knee", "ankle", "shoulder", "hamstring", "quad", "calf", 
+                     "rib", "back", "concussion", "foot", "hand", "wrist", "elbow"]
+        for part in body_parts:
+            if part in text:
+                entities["body_parts"].append(part)
         
-        return list(set(keywords))
+        # Status
+        statuses = ["out", "doubtful", "questionable", "probable", "ir", "reserve"]
+        for status in statuses:
+            if status in text:
+                entities["status"].append(status)
+        
+        return NewsCategory.INJURY, entities
     
-    def _categorize_news(self, text: str) -> NewsCategory:
-        """Categorize news by content."""
-        text_lower = text.lower()
+    def _extract_lineup_entities(self, text: str, source: NewsSource) -> Tuple[NewsCategory, Dict]:
+        """Extract lineup-related entities."""
+        entities = {"type": "lineup", "players": [], "action": []}
         
-        if any(kw in text_lower for kw in self._injury_keywords):
-            return NewsCategory.INJURY
-        elif any(kw in text_lower for kw in self._lineup_keywords):
-            return NewsCategory.LINEUP
-        elif any(kw in text_lower for kw in self._coaching_keywords):
-            return NewsCategory.COACHING
-        elif "press conference" in text_lower or "presser" in text_lower:
-            return NewsCategory.PRESS_CONFERENCE
-        elif "twitter" in text_lower or "tweet" in text_lower or "x.com" in text_lower:
-            return NewsCategory.SOCIAL_MEDIA
-        else:
-            return NewsCategory.PRACTICE
+        player_pattern = re.compile(r'\b([A-Z][a-z]+ [A-Z][a-z]+)\b')
+        potential_players = player_pattern.findall(text)
+        entities["players"] = potential_players[:5]
+        
+        actions = ["start", "starts", "starting", "active", "inactive", "scratch", 
+                  "bench", "promote", "demote", "replace"]
+        for action in actions:
+            if action in text:
+                entities["action"].append(action)
+        
+        return NewsCategory.LINEUP_CHANGE, entities
     
-    def _analyze_sentiment(self, text: str, category: NewsCategory) -> Tuple[Sentiment, float, float]:
-        """Analyze sentiment of text."""
+    def _extract_weather_entities(self, text: str, source: NewsSource) -> Tuple[NewsCategory, Dict]:
+        """Extract weather-related entities."""
+        entities = {"type": "weather", "conditions": [], "temperature": None, "wind": None}
+        
+        conditions = ["rain", "snow", "wind", "cold", "heat", "storm", "clear", "cloudy"]
+        for cond in conditions:
+            if cond in text:
+                entities["conditions"].append(cond)
+        
+        # Extract temperature
+        temp_match = re.search(r'(\d+)\s*degrees?', text)
+        if temp_match:
+            entities["temperature"] = int(temp_match.group(1))
+        
+        # Extract wind
+        wind_match = re.search(r'wind\s*(\d+)\s*mph', text)
+        if wind_match:
+            entities["wind"] = int(wind_match.group(1))
+        
+        return NewsCategory.WEATHER, entities
+    
+    async def _analyze_sentiment(self, text: str) -> float:
+        """Analyze sentiment of text (-1 to 1)."""
+        # Try VADER if available
+        if self._sentiment_analyzer is None:
+            try:
+                from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+                self._sentiment_analyzer = SentimentIntensityAnalyzer()
+            except ImportError:
+                self._sentiment_analyzer = False
+        
+        if self._sentiment_analyzer:
+            scores = self._sentiment_analyzer.polarity_scores(text)
+            return scores['compound']
+        
+        # Fallback: simple keyword-based
+        positive_words = ["good", "great", "excellent", "positive", "healthy", "ready", 
+                         "cleared", "activated", "starting", "improved"]
+        negative_words = ["bad", "poor", "negative", "injured", "hurt", "out", "doubtful",
+                         "questionable", "sick", "illness", "concussion", "surgery"]
+        
         text_lower = text.lower()
+        pos_count = sum(1 for w in positive_words if w in text_lower)
+        neg_count = sum(1 for w in negative_words if w in text_lower)
         
-        pos_count = sum(1 for w in self._positive_words if w in text_lower)
-        neg_count = sum(1 for w in self._negative_words if w in text_lower)
+        if pos_count + neg_count == 0:
+            return 0.0
         
-        # Adjust for category
+        return (pos_count - neg_count) / (pos_count + neg_count)
+    
+    def _estimate_line_impact(self, category: NewsCategory, entities: Dict, 
+                               sentiment: float, source: NewsSource) -> Tuple[SignalDirection, float]:
+        """Estimate line move direction and magnitude."""
+        base_magnitude = 0.0
+        direction = SignalDirection.NEUTRAL
+        
         if category == NewsCategory.INJURY:
-            neg_count *= 1.5  # Injuries are inherently negative
-        elif category == NewsCategory.LINEUP:
-            # Lineup changes can be positive or negative
-            pass
+            # Key player injury = significant move
+            is_key_player = any("qb" in p.lower() or "quarterback" in p.lower() 
+                              or "star" in p.lower() for p in entities.get("players", []))
+            status = entities.get("status", [])
+            
+            if "out" in status or "ir" in status:
+                base_magnitude = 3.0 if is_key_player else 1.5
+            elif "doubtful" in status:
+                base_magnitude = 2.0 if is_key_player else 1.0
+            elif "questionable" in status:
+                base_magnitude = 1.0 if is_key_player else 0.5
+            
+            # Direction: injury hurts the player's team
+            # Would need team context - simplified
+            direction = SignalDirection.AWAY_FAVORABLE  # Placeholder
         
-        total = pos_count + neg_count
-        if total == 0:
-            return Sentiment.NEUTRAL, 0.0, 0.3
+        elif category == NewsCategory.LINEUP_CHANGE:
+            action = entities.get("action", [])
+            if "start" in str(action) or "active" in str(action):
+                base_magnitude = 1.0  # Positive for player's team
+            elif "scratch" in str(action) or "inactive" in str(action):
+                base_magnitude = 1.5  # Negative for player's team
         
-        score = (pos_count - neg_count) / total
-        confidence = min(0.9, total * 0.1)
+        elif category == NewsCategory.WEATHER:
+            conditions = entities.get("conditions", [])
+            wind = entities.get("wind", 0)
+            temp = entities.get("temperature", 70)
+            
+            if "wind" in conditions and wind > 15:
+                base_magnitude = 2.0
+                direction = SignalDirection.TOTAL_UNDER
+            elif "rain" in conditions or "snow" in conditions:
+                base_magnitude = 1.5
+                direction = SignalDirection.TOTAL_UNDER
+            elif "cold" in conditions and temp < 32:
+                base_magnitude = 1.0
+                direction = SignalDirection.TOTAL_UNDER
         
-        if score >= 0.5:
-            return Sentiment.VERY_BULLISH, score, confidence
-        elif score >= 0.2:
-            return Sentiment.BULLISH, score, confidence
-        elif score <= -0.5:
-            return Sentiment.VERY_BEARISH, score, confidence
-        elif score <= -0.2:
-            return Sentiment.BEARISH, score, confidence
-        else:
-            return Sentiment.NEUTRAL, score, confidence
+        elif category == NewsCategory.SCHEME_CHANGE:
+            base_magnitude = 1.0
+        
+        elif category == NewsCategory.MOTIVATIONAL:
+            base_magnitude = 0.5
+        
+        # Scale by source reliability
+        magnitude = base_magnitude * source.reliability_score
+        
+        # Sentiment adjustment
+        if sentiment < -0.3:
+            magnitude *= 1.2
+        elif sentiment > 0.3:
+            magnitude *= 0.8
+        
+        return direction, min(magnitude, 5.0)  # Cap at 5 points/%
     
-    def _estimate_market_impact(self, sentiment: Sentiment, confidence: float, 
-                               category: NewsCategory, source: SourceCredibility) -> float:
-        """Estimate line move in points/cents."""
-        base_impact = {
-            Sentiment.VERY_BULLISH: 1.5,
-            Sentiment.BULLISH: 0.8,
-            Sentiment.NEUTRAL: 0.0,
-            Sentiment.BEARISH: -0.8,
-            Sentiment.VERY_BEARISH: -1.5
-        }
+    async def _process_news_item(self, news_item: NewsItem) -> None:
+        """Process a classified news item."""
+        # Cache
+        self._news_cache[news_item.item_id] = news_item
+        self._recent_news.append(news_item)
         
-        impact = base_impact[sentiment] * confidence
-        
-        # Adjust for category
-        category_multiplier = {
-            NewsCategory.INJURY: 2.0,
-            NewsCategory.LINEUP: 1.5,
-            NewsCategory.COACHING: 1.0,
-            NewsCategory.WEATHER: 1.0,
-            NewsCategory.TRADE: 2.5,
-            NewsCategory.SUSPENSION: 1.5,
-        }
-        impact *= category_multiplier.get(category, 1.0)
-        
-        # Adjust for source credibility
-        impact *= source.historical_accuracy
-        
-        return impact
-    
-    async def _check_alert_conditions(self, item: NewsItem, volume_key: str) -> None:
-        """Check if news item triggers alert."""
-        # Volume spike check
-        baseline = self._volume_baseline.get(volume_key, deque())
-        if len(baseline) >= 24:  # At least 24 hours baseline
-            avg_volume = sum(baseline) / len(baseline)
-            current_volume = len(self._volume_baseline[volume_key])
-            if current_volume > avg_volume * self.volume_spike_threshold:
-                await self._send_volume_alert(item, volume_key, current_volume / max(avg_volume, 1))
-        
-        # Sentiment shift check
-        history = self._sentiment_history.get(volume_key, deque())
-        if len(history) >= 10:
-            recent_scores = [s for _, s in list(history)[-10:]]
-            older_scores = [s for _, s in list(history)[-50:-10]] if len(history) >= 50 else []
-            if older_scores:
-                recent_avg = sum(recent_scores) / len(recent_scores)
-                older_avg = sum(older_scores) / len(older_scores)
-                shift = recent_avg - older_avg
-                if abs(shift) > self.sentiment_threshold:
-                    await self._send_sentiment_shift_alert(item, volume_key, shift)
-        
-        # High impact single item
-        if abs(item.market_impact) >= 2.0 and item.confidence >= 0.8:
-            await self._send_high_impact_alert(item)
-    
-    async def _send_volume_alert(self, item: NewsItem, key: str, spike_multiple: float) -> None:
-        """Send volume spike alert."""
-        alert = SentimentAlert(
-            id=f"alert_{uuid.uuid4().hex[:12]}",
-            sport=item.sport,
-            team=item.team,
-            category=item.category,
-            sentiment_shift=0.0,
-            volume_spike=spike_multiple,
-            top_items=[item],
-            estimated_line_move=item.market_impact,
-            timestamp=datetime.utcnow()
-        )
-        self._alerts.append(alert)
-        await self._send_alert(alert)
-    
-    async def _send_sentiment_shift_alert(self, item: NewsItem, key: str, shift: float) -> None:
-        """Send sentiment shift alert."""
-        alert = SentimentAlert(
-            id=f"alert_{uuid.uuid4().hex[:12]}",
-            sport=item.sport,
-            team=item.team,
-            category=item.category,
-            sentiment_shift=shift,
-            volume_spike=1.0,
-            top_items=[item],
-            estimated_line_move=item.market_impact,
-            timestamp=datetime.utcnow()
-        )
-        self._alerts.append(alert)
-        await self._send_alert(alert)
-    
-    async def _send_high_impact_alert(self, item: NewsItem) -> None:
-        """Send high impact single item alert."""
-        alert = SentimentAlert(
-            id=f"alert_{uuid.uuid4().hex[:12]}",
-            sport=item.sport,
-            team=item.team,
-            category=item.category,
-            sentiment_shift=item.sentiment_score,
-            volume_spike=1.0,
-            top_items=[item],
-            estimated_line_move=item.market_impact,
-            timestamp=datetime.utcnow()
-        )
-        self._alerts.append(alert)
-        await self._send_alert(alert)
-    
-    async def _send_alert(self, alert: SentimentAlert) -> None:
-        """Send alert via event bus and notification."""
-        import json
-        self._db.execute(
-            """INSERT INTO sentiment_alerts
-               (id, sport, team, category, sentiment_shift, volume_spike,
-                top_items_json, estimated_line_move, timestamp)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (alert.id, alert.sport, alert.team, alert.category.value,
-             alert.sentiment_shift, alert.volume_spike,
-             json.dumps([i.__dict__ for i in alert.top_items], default=str),
-             alert.estimated_line_move, alert.timestamp.isoformat())
-        )
-        self._db.commit()
-        
+        # Publish to event bus
         if self.event_bus:
-            await self.event_bus.publish("news.sentiment_alert", {
-                "alert": alert.__dict__
+            await self.event_bus.publish("news.classified", {
+                "item_id": news_item.item_id,
+                "source": news_item.source.source_id,
+                "source_type": news_item.source.source_type.value,
+                "title": news_item.title,
+                "category": news_item.category.value,
+                "entities": news_item.entities,
+                "sentiment": news_item.sentiment,
+                "confidence": news_item.confidence,
+                "direction": news_item.direction.value,
+                "magnitude_estimate": news_item.magnitude_estimate,
+                "published_at": news_item.published_at.isoformat(),
+                "url": news_item.url
             })
         
-        send_agent_alert(
-            self.config.name, f"sentiment_{alert.category.value}",
-            f"Sentiment Alert: {alert.sport} {alert.team or ''} - "
-            f"Shift: {alert.sentiment_shift:.2f}, Volume: {alert.volume_spike:.1f}x, "
-            f"Est. Move: {alert.estimated_line_move:.1f} pts",
-            priority=1 if abs(alert.estimated_line_move) >= 2.0 else 2
-        )
+        # High-confidence alerts
+        if (news_item.confidence >= self.ns_config.min_reliability_for_alert and 
+            news_item.magnitude_estimate >= 1.0):
+            await self._emit_alert(news_item)
     
-    def _save_news_item(self, item: NewsItem) -> None:
-        """Save news item to database."""
-        import json
-        self._db.execute(
-            """INSERT INTO news_items
-               (id, source_id, source_name, source_type, sport, team, category,
-                headline, content, url, sentiment, sentiment_score, confidence,
-                entities_json, keywords_json, published_at, ingested_at,
-                market_impact, raw_data_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (item.id, item.source_id, item.source_name, item.source_type,
-             item.sport, item.team, item.category.value, item.headline,
-             item.content, item.url, item.sentiment.value, item.sentiment_score,
-             item.confidence, json.dumps(item.entities), json.dumps(item.keywords),
-             item.published_at.isoformat(), item.ingested_at.isoformat(),
-             item.market_impact, json.dumps(item.raw_data))
-        )
-        self._db.commit()
-    
-    async def _analyze_sentiment_shifts(self) -> None:
-        """Analyze sentiment shifts across all tracked keys."""
-        for key, history in self._sentiment_history.items():
-            if len(history) < 20:
+    async def _attribute_line_move(self, event_id: str, market: str, 
+                                    old_line: float, new_line: float, move_bps: float) -> None:
+        """Attribute line move to recent news."""
+        # Look for relevant news in attribution window
+        cutoff = datetime.utcnow() - timedelta(minutes=self.ns_config.attribution_window_minutes)
+        
+        relevant_news = []
+        for news in self._recent_news:
+            if news.published_at < cutoff:
                 continue
             
-            recent = [s for _, s in list(history)[-10:]]
-            older = [s for _, s in list(history)[-50:-10]] if len(history) >= 50 else []
+            # Check if news is relevant to this event
+            event_teams = event_id.split("_")  # Simplified
+            news_teams = news_item.entities.get("players", []) + news_item.entities.get("teams", [])
             
-            if older:
-                recent_avg = sum(recent) / len(recent)
-                older_avg = sum(older) / len(older)
-                shift = recent_avg - older_avg
-                
-                if abs(shift) > self.sentiment_threshold * 2:
-                    # Significant shift - would trigger deeper analysis
-                    pass
-    
-    async def _cleanup_old_data(self) -> None:
-        """Clean up old data."""
-        cutoff = datetime.utcnow() - timedelta(days=30)
+            # Simplified relevance check
+            if any(team in str(news.entities) for team in event_teams):
+                relevant_news.append(news)
         
-        # Clean database
-        self._db.execute(
-            "DELETE FROM news_items WHERE ingested_at < ?",
-            (cutoff.isoformat(),)
-        )
-        self._db.execute(
-            "DELETE FROM sentiment_alerts WHERE timestamp < ?",
-            ((datetime.utcnow() - timedelta(days=90)).isoformat(),)
-        )
-        self._db.commit()
+        if not relevant_news:
+            return
+        
+        # Calculate attribution confidence
+        # Based on: temporal proximity, category relevance, magnitude match
+        total_confidence = 0.0
+        for news in relevant_news:
+            time_weight = 1.0 - (datetime.utcnow() - news.published_at).total_seconds() / \
+                          (self.ns_config.attribution_window_minutes * 60)
+            time_weight = max(0, time_weight)
+            
+            category_weight = 1.0 if news.category in [NewsCategory.INJURY, NewsCategory.LINEUP_CHANGE, 
+                                                        NewsCategory.WEATHER] else 0.5
+            
+            magnitude_match = 1.0 - min(abs(news.magnitude_estimate - abs(move_bps/100)) / 5.0, 1.0)
+            
+            confidence = time_weight * category_weight * magnitude_match * news.confidence
+            total_confidence += confidence
+        
+        attribution_confidence = min(1.0, total_confidence / max(len(relevant_news), 1))
+        
+        if attribution_confidence > 0.3:
+            attribution = LineMoveAttribution(
+                event_id=event_id,
+                market=market,
+                line_before=old_line,
+                line_after=new_line,
+                move_bps=move_bps,
+                news_items=relevant_news,
+                attribution_confidence=attribution_confidence
+            )
+            
+            if self.event_bus:
+                await self.event_bus.publish("news.line_move_attribution", {
+                    "event_id": event_id,
+                    "market": market,
+                    "move_bps": move_bps,
+                    "attribution_confidence": attribution_confidence,
+                    "news_items": [{
+                        "item_id": n.item_id,
+                        "category": n.category.value,
+                        "direction": n.direction.value,
+                        "magnitude_estimate": n.magnitude_estimate,
+                        "source": n.source.name
+                    } for n in relevant_news],
+                    "timestamp": datetime.utcnow().isoformat()
+                })
     
-    # ============================================================
-    # Public API
-    # ============================================================
+    async def _emit_alert(self, news_item: NewsItem) -> None:
+        """Emit alert for high-impact news."""
+        if not self.event_bus:
+            return
+        
+        await self.event_bus.publish("news.alert", {
+            "item_id": news_item.item_id,
+            "title": news_item.title,
+            "category": news_item.category.value,
+            "direction": news_item.direction.value,
+            "magnitude_estimate": news_item.magnitude_estimate,
+            "confidence": news_item.confidence,
+            "source": news_item.source.name,
+            "url": news_item.url,
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        
+        send_agent_alert(
+            self.config.name, "news_alert",
+            f"High-impact news: {news_item.title}",
+            priority=1
+        )
     
-    def get_recent_news(self, sport: Optional[str] = None, team: Optional[str] = None,
-                       category: Optional[NewsCategory] = None,
-                       hours: int = 24) -> List[NewsItem]:
+    async def _cleanup_old_news(self) -> None:
+        """Remove old news from cache."""
+        cutoff = datetime.utcnow() - timedelta(hours=24)
+        to_remove = [k for k, v in self._news_cache.items() if v.published_at < cutoff]
+        for k in to_remove:
+            del self._news_cache[k]
+    
+    async def _check_source_health(self) -> None:
+        """Check health of news sources."""
+        # Could monitor last successful poll
+        pass
+    
+    # Public query methods
+    
+    def get_recent_news(self, category: NewsCategory = None, 
+                         team: str = None, hours: int = 24) -> List[NewsItem]:
         """Get recent news items."""
         cutoff = datetime.utcnow() - timedelta(hours=hours)
-        items = [n for n in self._news_buffer if n.ingested_at > cutoff]
+        news = [n for n in self._recent_news if n.published_at > cutoff]
         
-        if sport:
-            items = [n for n in items if n.sport == sport]
-        if team:
-            items = [n for n in items if n.team == team]
         if category:
-            items = [n for n in items if n.category == category]
+            news = [n for n in news if n.category == category]
         
-        return sorted(items, key=lambda x: x.ingested_at, reverse=True)
+        if team:
+            news = [n for n in news if team in str(n.entities)]
+        
+        return list(reversed(news))
     
-    def get_sentiment_summary(self, sport: str, team: Optional[str] = None,
-                             hours: int = 24) -> Dict[str, Any]:
-        """Get sentiment summary for sport/team."""
+    def get_news_for_event(self, event_id: str, hours: int = 6) -> List[NewsItem]:
+        """Get news relevant to a specific event."""
         cutoff = datetime.utcnow() - timedelta(hours=hours)
-        items = [n for n in self._news_buffer 
-                if n.ingested_at > cutoff and n.sport == sport
-                and (team is None or n.team == team)]
+        event_teams = event_id.split("_")  # Simplified
         
-        if not items:
-            return {"status": "no_data", "sport": sport, "team": team}
+        news = [n for n in self._recent_news if n.published_at > cutoff]
+        relevant = [n for n in news if any(team in str(n.entities) for team in event_teams)]
         
-        sentiment_counts = defaultdict(int)
-        total_score = 0
-        total_confidence = 0
-        
-        for item in items:
-            sentiment_counts[item.sentiment.value] += 1
-            total_score += item.sentiment_score * item.confidence
-            total_confidence += item.confidence
-        
-        avg_score = total_score / total_confidence if total_confidence > 0 else 0
-        
-        return {
-            "sport": sport,
-            "team": team,
-            "period_hours": hours,
-            "total_items": len(items),
-            "sentiment_distribution": dict(sentiment_counts),
-            "avg_sentiment_score": avg_score,
-            "avg_confidence": total_confidence / len(items) if items else 0,
-            "categories": dict(Counter(i.category.value for i in items))
-        }
+        return list(reversed(relevant))
     
-    def get_recent_alerts(self, hours: int = 24) -> List[SentimentAlert]:
-        """Get recent sentiment alerts."""
-        cutoff = datetime.utcnow() - timedelta(hours=hours)
-        return [a for a in self._alerts if a.timestamp > cutoff]
-    
-    def get_source_credibility(self, source_id: str) -> Optional[SourceCredibility]:
-        """Get source credibility."""
-        return self._sources.get(source_id)
-    
-    def update_source_accuracy(self, source_id: str, correct: bool) -> None:
-        """Update source accuracy based on outcome."""
-        source = self._sources.get(source_id)
-        if source:
-            # Simple Bayesian update
-            alpha = source.historical_accuracy * 100
-            beta = 100 - alpha
-            if correct:
-                alpha += 1
-            else:
-                beta += 1
-            source.historical_accuracy = alpha / (alpha + beta)
-            source.last_updated = datetime.utcnow()
-            self._save_source(source)
+    async def add_source(self, source: NewsSource) -> None:
+        """Add a new news source dynamically."""
+        self._sources[source.source_id] = source
+        if source.team:
+            self._source_by_team[source.team].append(source)
+        
+        # Restart polling if needed
+        if source.source_type == NewsSourceType.BEAT_REPORTER_TWITTER:
+            if 'twitter' in self._polling_tasks:
+                self._polling_tasks['twitter'].cancel()
+                twitter_sources = [s for s in self._sources.values() 
+                                  if s.source_type == NewsSourceType.BEAT_REPORTER_TWITTER and s.enabled]
+                self._polling_tasks['twitter'] = asyncio.create_task(
+                    self._poll_twitter_loop(twitter_sources)
+                )
 
 
-from collections import Counter
-
-
-# ============================================================
-# Convenience
-# ============================================================
-
-async def create_news_sentiment_agent(config: Dict[str, Any] = None, event_bus: EventBus = None) -> NewsSentimentAgent:
-    """Create and start news sentiment agent."""
-    agent_config = AgentConfig(
-        name="news_sentiment",
-        interval_seconds=300,
-        config=config or {}
-    )
-    agent = NewsSentimentAgent(agent_config, event_bus)
-    await agent.start()
+async def create_news_sentiment_agent(
+    config: AgentConfig = None,
+    event_bus: EventBus = None
+) -> NewsSentimentAgent:
+    """Create and start News Sentiment Agent."""
+    if config is None:
+        config = AgentConfig(
+            name="news_sentiment",
+            interval_seconds=60,
+            enabled=True,
+            config={
+                "news_sentiment": {
+                    "sources": [],
+                    "twitter_poll_interval": 60,
+                    "rss_poll_interval": 300,
+                    "injury_report_poll_interval": 600,
+                    "min_confidence_threshold": 0.5,
+                    "min_reliability_for_alert": 0.7,
+                    "attribution_window_minutes": 30,
+                    "min_line_move_bps": 50.0
+                }
+            }
+        )
+    agent = NewsSentimentAgent(config, event_bus)
+    await agent._on_start()
     return agent

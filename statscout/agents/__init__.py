@@ -9,7 +9,8 @@ from .market_maker import MarketMakerAgent, create_market_maker
 from .line_watcher import LineWatcherAgent, create_line_watcher
 from .backtester import BacktesterAgent, create_backtester
 from .sgp_builder import SGPBuilderAgent, create_sgp_builder
-from .live_betting import LiveBettingAgent, create_live_betting
+from .live_betting import LiveBettingAgent, create_live_betting_agent as create_live_betting
+from .news_sentiment import NewsSentimentAgent, create_news_sentiment_agent
 from .prop_correlation import PropCorrelationEngineAgent, create_prop_correlation_engine
 from .regime_detection import RegimeDetectionAgent, create_regime_detection
 from .sharp_money import SharpMoneyTrackerAgent, create_sharp_money_tracker
@@ -40,6 +41,15 @@ from .profitability_optimization import ProfitabilityOptimizationAgent, create_p
 from .graph_neural_network import GraphNeuralNetworkAgent, create_graph_neural_network_agent
 from .convolutional_attention import ConvolutionalAttentionAgent, create_convolutional_attention_agent
 from .match_comparison_transformer import MatchComparisonTransformerAgent, create_match_comparison_transformer_agent
+from .feature_store import FeatureStoreAgent, create_feature_store
+from .feature_computation import FeatureComputationAgent, create_feature_computation_agent
+from .signal_attribution import SignalAttributionAgent, create_signal_attribution_agent
+from .void_rules import VoidRulesAgent, create_void_rules_agent, LateSwapAgent, create_late_swap_agent
+from .schedule_agent import ScheduleAgent, create_schedule_agent
+from .injury_impact import InjuryImpactAgent, create_injury_impact_agent
+from .clv_attribution import CLVAttributionAgent, create_clv_attribution_agent
+from .alternative_data import AlternativeDataAgent, create_alternative_data_agent
+from .microstructure import MarketMicrostructureAgent, create_microstructure_agent
 from .ensemble_stacking import EnsembleStackingAgent, create_ensemble_stacking_agent
 from .active_learning import ActiveLearningAgent, create_active_learning_agent
 from .bayesian_uncertainty import BayesianUncertaintyAgent, create_bayesian_uncertainty_agent
@@ -73,7 +83,7 @@ from .model_drift import ModelDriftAgent, DriftAlert, DriftType, DriftSeverity, 
 from .ab_testing import ABTestingAgent, Experiment, ExperimentConfig, ExperimentVariant, create_ab_testing_agent
 from .performance_attribution import PerformanceAttributionAgent, BetAttribution, AttributionResult, create_performance_attribution_agent
 # Tier 3: Advanced Alpha Sources
-from .news_sentiment import NewsSentimentAgent, NewsItem, SentimentAlert, SourceCredibility, create_news_sentiment_agent
+from .news_sentiment import NewsSentimentAgent, NewsItem, NewsCategory, SignalDirection, create_news_sentiment_agent
 from .weather_models import WeatherModelsAgent, StadiumWeatherConfig, WeatherImpact, create_weather_models_agent
 from .referee_umpire import RefereeUmpireAgent, OfficialProfile, OfficiatingImpact, create_referee_umpire_agent
 from .market_microstructure import MarketMicrostructureAgent, LiquidityMetrics, MarketMicrostructureAlert, create_market_microstructure_agent
