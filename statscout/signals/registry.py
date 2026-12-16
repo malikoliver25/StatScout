@@ -1545,6 +1545,7 @@ class WeatherMicroSignal(Signal):
             "rain": {"threshold": 0.1, "comp_pct": -0.03, "rush_yds": 0.08, "fumble": 0.15},
             "snow": {"threshold": 0.1, "pass_yds": -0.15, "rush_yds": 0.20, "total": -0.12},
             "cold": {"threshold": 32, "per_deg": {"kick_fg": -0.005, "pass_yds": -0.01}},
+            "altitude": {"denver": {"pass_yards_boost": 1.05, "kick_dist_boost": 1.10}},
         },
         "baseball_mlb": {
             "wind": {"out": {"hr_mult": 1.05}, "in": {"hr_mult": 0.95}, "cross": {"knuckle": 1.1}},
@@ -1653,7 +1654,7 @@ class WeatherMicroSignal(Signal):
                 # Not available from weather API - skip
                 pass
             elif condition_key == "altitude":
-                if "denver" in params and home_team == "DEN":
+                if "denver" in params and home_team == "Denver Broncos":
                     metadata["altitude"] = True
                     for stat, mult in params["denver"].items():
                         if "mult" in stat or "boost" in stat:
