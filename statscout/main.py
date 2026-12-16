@@ -1925,6 +1925,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 last_city_map = {_ntm(k): v for k, v in last_city_map.items()}
                 next_map = {_ntm(k): v for k, v in next_map.items()}
                 prev_map = {_ntm(k): v for k, v in prev_map.items()}
+                cities = {_ntm(k): v for k, v in cities.items()}  # 2026-12-XX: normalize cities map to match Odds-API names
                 for ev in events:
                     g = ev.setdefault("game", {})
                     for side_key, team in (("home_team", ev.get("home_team", "")), ("away_team", ev.get("away_team", ""))):
@@ -1942,7 +1943,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                                 g[f"sandwich_{side_key}"] = True
                 for ev in events:
                     home = ev.get("home_team", "")
-                    city = cities.get(home, "")
+                    city = cities.get(_ntm(home), "")
                     coords = espn.city_coords(city)
                     if coords:
                         lat, lon = coords

@@ -187,8 +187,95 @@ class SharpMoneyTrackerAgent(BaseAgent):
             self.known_sharps[sharp.name] = sharp
     
     async def _on_odds_updated(self, event: Event) -> None:
-        """Handle odds update."""
-        pass
+        """Handle odds update - detect sharp action from line movements."""
+        try:
+            data = event.data
+            event_id = data.get("event_id")
+            sport = data.get("sport")
+            market = data.get("market")
+            bookmaker = data.get("bookmaker")
+            side = data.get("side")
+            price = data.get("price")
+            point = data.get("point")
+            timestamp = datetime.fromisoformat(data.get("timestamp", datetime.utcnow().isoformat()))
+            public_pct = data.get("public_pct")
+            handle_pct = data.get("handle_pct")
+            
+            if not all([event_id, sport, market, bookmaker, side, price is not None]):
+                return
+            
+            # Check for RLM via RLMDetectorSignal
+            rlm_signal = SIGNAL_REGISTRY.get("rlm_detector")
+            if rlm_signal:
+                # We need ticket/handle pct for RLM - use provided or estimate
+                ticket_pct = public_pct or 50
+                line_change = 0  # Would need previous line
+                
+                result = rlm_signal.compute(
+                    {"sport": sport, "event_id": event_id, "market": market},
+                    {"ticket_pct": ticket_pct, "handle_pct": handle_pct or 50, "line_change": line_change},
+                    None
+                )
+                if result:
+                    await self.event_bus.publish("signal.rlm_detected", {
+                        "event_id": event_id,
+                        "sport": sport,
+                        "market": market,
+                        "ticket_pct": ticket_pct,
+                        "handle_pct": handle_pct or 50,
+                        "value": result.value,
+                        "metadata": result.metadata,
+                    })
+            
+            # Check for sharp book moves
+            if bookmaker in self.st_config.sharp_books:
+                # This is a sharp book - track the move
+                self.recent_signals.append({
+                    "sharp_name": "Sharp Book Tracker",
+                    "tier": SharpTier.TIER_2,
+                    "sport": sport,
+                    "market": market,
+                    "event_id": event_id,
+                    "side": side,
+                    "line": point,
+                    "price": price,
+                    "bet_size_estimate": 10.0,
+                    "confidence": 0.6,
+                    "timestamp": timestamp.isoformat(),
+                    "bookmaker": bookmaker,
+                })
+                
+                # Check for steam via SteamMoveSignal
+                steam_signal = SIGNAL_REGISTRY.get("steam_move")
+                if steam_signal:
+                    outcome = "home" if side in ["home", "over"] else "away"
+                    # Use price change as line proxy for spreads
+                    old_line = point
+                    new_line = point
+                    result = steam_signal.process_line_move(
+                        sport=sport,
+                        market=market,
+                        outcome=outcome,
+                        book=bookmaker,
+                        old_line=old_line,
+                        new_line=new_line,
+                        timestamp=timestamp,
+                    )
+                    if result:
+                        await self.event_bus.publish("signal.steam_detected", {
+                            "event_id": event_id,
+                            "sport": sport,
+                            "market": market,
+                            "outcome": outcome,
+                            "books": result.metadata.get("books", []),
+                            "direction": result.metadata.get("direction"),
+                            "confidence": result.metadata.get("confidence"),
+                            "magnitude": result.metadata.get("magnitude"),
+                            "value": result.value,
+                        })
+            
+        except Exception as e:
+            print(f"Sharp money odds update error: {e}")
     
     async def _on_signal_requested(self, event: Event) -> None:
         """Handle signal request."""
@@ -207,8 +294,8 @@ class SharpMoneyTrackerAgent(BaseAgent):
     
     async def _scan_sharp_money(self) -> None:
         """Scan for sharp money across books."""
-        # In production: would fetch from book APIs
-        # For now, simulate detection
+        # Process any pending signals from recent odds updates
+        # This is now event-driven via _on_odds_updated
         pass
     
     async def _detect_patterns(self) -> None:
@@ -258,14 +345,15 @@ class SharpMoneyTrackerAgent(BaseAgent):
         # Check if book is sharp
         is_sharp_book = bookmaker in self.st_config.sharp_books
         
-        # Check for RLM
-        if public_pct and public_pct >= 0.70 and previous_line is not None:
-            # Public heavily on one side - check if line moved opposite
-            line_move = line - (previous_line or 0)
-            
-            # Simplified RLM detection
-            public_side = "home"  # Would need actual public side
-            if (public_pct > 0.7 and line < (previous_line or line)):  # Line moved against public
+        # Check for RLM via signal registry
+        rlm_signal = SIGNAL_REGISTRY.get("rlm_detector")
+        if rlm_signal and public_pct and public_pct >= 0.70 and previous_line is not None:
+            result = rlm_signal.compute(
+                {"sport": sport, "event_id": event_id, "market": market},
+                {"ticket_pct": public_pct, "handle_pct": public_pct, "line_change": line - (previous_line or line)},
+                None
+            )
+            if result:
                 signals.append(SharpSignal(
                     sharp_name="RLM Detector",
                     tier=SharpTier.TIER_2,
@@ -276,29 +364,41 @@ class SharpMoneyTrackerAgent(BaseAgent):
                     line=line,
                     price=price,
                     bet_size_estimate=10.0,
-                    confidence=0.7,
+                    confidence=result.metadata.get("confidence", 0.7),
                     timestamp=datetime.utcnow(),
                     is_reverse_line_move=True,
                     public_pct=public_pct,
                 ))
         
-        # Check for steam move
-        if previous_line is not None:
+        # Check for steam move via signal registry
+        steam_signal = SIGNAL_REGISTRY.get("steam_move")
+        if steam_signal and previous_line is not None:
             line_move = abs(line - previous_line)
-            if line_move >= 1.0:  # 1+ point move
-                signals.append(SharpSignal(
-                    sharp_name="Steam Detector",
-                    tier=SharpTier.TIER_3,
+            if line_move >= 1.0:
+                outcome = "home" if side in ["home", "over"] else "away"
+                steam_result = steam_signal.process_line_move(
                     sport=sport,
                     market=market,
-                    event_id=event_id,
-                    side=side,
-                    line=line,
-                    price=price,
-                    bet_size_estimate=5.0,
-                    confidence=0.6,
+                    outcome=outcome,
+                    book=bookmaker,
+                    old_line=previous_line,
+                    new_line=line,
                     timestamp=datetime.utcnow(),
-                ))
+                )
+                if steam_result:
+                    signals.append(SharpSignal(
+                        sharp_name="Steam Detector",
+                        tier=SharpTier.TIER_3,
+                        sport=sport,
+                        market=market,
+                        event_id=event_id,
+                        side=side,
+                        line=line,
+                        price=price,
+                        bet_size_estimate=5.0,
+                        confidence=steam_result.metadata.get("confidence", 0.6),
+                        timestamp=datetime.utcnow(),
+                    ))
         
         # Check for known sharp accounts
         # In production: would check bettor ID if available

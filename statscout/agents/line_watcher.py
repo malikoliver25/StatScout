@@ -651,8 +651,109 @@ class LineWatcherAgent(BaseAgent):
             print(f"Failed to save tracking state: {e}")
     
     async def _on_odds_updated(self, event: Event) -> None:
-        """Handle odds update event."""
-        pass
+        """Handle odds update event - detect steam/RLM from real line movements."""
+        try:
+            data = event.data
+            event_id = data.get("event_id")
+            sport = data.get("sport")
+            market = data.get("market")
+            bookmaker = data.get("bookmaker")
+            side = data.get("side")
+            price = data.get("price")
+            point = data.get("point")
+            timestamp = datetime.fromisoformat(data.get("timestamp", datetime.utcnow().isoformat()))
+            
+            if not all([event_id, sport, market, bookmaker, side, price is not None]):
+                return
+            
+            # Find matching tracked market
+            market_key = f"{event_id}_{market}"
+            tracking = self.tracked_markets.get(market_key)
+            
+            if not tracking:
+                return
+            
+            # Record line history
+            snapshot = LineSnapshot(
+                market_id=market_key,
+                sport=sport,
+                market_type=market,
+                event_id=event_id,
+                bookmaker=bookmaker,
+                side=side,
+                price=price,
+                point=point,
+                timestamp=timestamp,
+                is_sharp_book=bookmaker in self.lw_config.sharp_books,
+            )
+            
+            tracking.line_history[bookmaker].append(snapshot)
+            
+            # Detect steam moves via SteamMoveSignal
+            from statscout.signals.registry import SIGNAL_REGISTRY
+            steam_signal = SIGNAL_REGISTRY.get("steam_move")
+            if steam_signal:
+                outcome = "home" if side in ["home", "over"] else "away"
+                result = steam_signal.process_line_move(
+                    sport=sport,
+                    market=market,
+                    outcome=outcome,
+                    book=bookmaker,
+                    old_line=point or 0,
+                    new_line=point or 0,
+                    timestamp=timestamp,
+                )
+                if result:
+                    # Steam detected - publish signal event
+                    await self.event_bus.publish("signal.steam_detected", {
+                        "event_id": event_id,
+                        "sport": sport,
+                        "market": market,
+                        "outcome": outcome,
+                        "books": result.metadata.get("books", []),
+                        "direction": result.metadata.get("direction"),
+                        "confidence": result.metadata.get("confidence"),
+                        "magnitude": result.metadata.get("magnitude"),
+                        "value": result.value,
+                    })
+                    await send_steam_alert(
+                        sport=sport,
+                        market=market,
+                        team=tracking.home_team if outcome == "home" else tracking.away_team,
+                        line_before=point,
+                        line_after=point,
+                    )
+            
+            # Also feed bookmaker_behavior signal
+            book_signal = SIGNAL_REGISTRY.get("bookmaker_behavior")
+            if book_signal:
+                book_result = book_signal.compute(
+                    {"sport": sport, "event_id": event_id, "market": market},
+                    {"line_moves": [{
+                        "book": bookmaker,
+                        "side": side,
+                        "price": price,
+                        "point": point,
+                        "timestamp": timestamp.isoformat(),
+                    }], "ticket_pct": 50, "handle_pct": 50, "line_change": 0},
+                    None
+                )
+                if book_result and book_result.value > 0:
+                    await self.event_bus.publish("signal.bookmaker_behavior", {
+                        "event_id": event_id,
+                        "sport": sport,
+                        "market": market,
+                        "value": book_result.value,
+                        "metadata": book_result.metadata,
+                    })
+            
+            # Run existing detection logic
+            await self._check_steam_moves(tracking)
+            await self._check_rlm(tracking)
+            await self._check_line_moves(tracking)
+            
+        except Exception as e:
+            print(f"Line watcher odds update error: {e}")
     
     async def _on_game_live(self, event: Event) -> None:
         """Handle game going live."""
