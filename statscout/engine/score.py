@@ -2588,6 +2588,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["sport"] = ev.get("sport") or ev.get("sport_key", "")
             side_game["weather"] = game.get("weather") or ev.get("game", {}).get("weather") or {}
             side_game["altitude_ft"] = game.get("altitude_ft") or ev.get("game", {}).get("altitude_ft") or 0
+            side_game["venue_city"] = game.get("venue_city") or ev.get("game", {}).get("venue_city") or ""
             side_game["game_spread"] = game.get("game_spread") or ev.get("game", {}).get("game_spread")
             side_game["game_total"] = game.get("game_total") or ev.get("game", {}).get("game_total")
             side_game["home_team"] = ev.get("home_team") or game.get("home_team") or ""

@@ -1987,6 +1987,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     alt = espn.city_altitude(city)
                     if alt:
                         ev.setdefault("game", {})["altitude_ft"] = alt
+                    ev.setdefault("game", {})["venue_city"] = city
                     for side_key, team in (("home_team", home), ("away_team", ev.get("away_team", ""))):
                         _tn = _ntm(team)
                         if _tn in rest_map:

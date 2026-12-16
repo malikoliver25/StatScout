@@ -1522,20 +1522,19 @@ class WeatherMicroSignal(Signal):
     def category(self) -> str:
         return "context"
     
-    # Stadium factors keyed by ESPN displayName (full team name from game["home_team"])
+    # Stadium factors keyed by venue city (from game["venue_city"] set in main.py)
     STADIUM_FACTORS = {
-        "Green Bay Packers": {"wind_mult": 1.4, "cold_mult": 1.3, "snow_mult": 1.2},      # Lambeau Field
-        "Kansas City Chiefs": {"wind_mult": 1.2, "crowd_noise_factor": 1.15},               # Arrowhead Stadium
-        "Buffalo Bills": {"wind_mult": 1.35, "cold_mult": 1.25, "snow_mult": 1.3},    # Highmark Stadium
-        "Denver Broncos": {"altitude": 5280, "kick_dist_boost": 8, "pass_yards_boost": 0.03},  # Empower Field
-        "Colorado Rockies": {"altitude": 5200, "hr_mult": 1.35, "run_mult": 1.15, "carry": 1.25},  # Coors Field
-        "Arizona Diamondbacks": {"retractable": True, "humidity_mult": 0.8},                 # Chase Field
-        "San Diego Padres": {"hr_mult": 0.85, "marine_layer": True},                      # Petco Park
-        "San Francisco Giants": {"wind_mult": 1.2, "cold_mult": 1.1, "hr_suppression": 0.8},  # Oracle Park
-        "Boston Red Sox": {"wall_factor": 1.1, "wind_swirl": True},                    # Fenway Park
-        "Chicago Cubs": {"wind_mult": 1.5, "day_game_hr_boost": 1.2},                # Wrigley Field
-        "New York Yankees": {"short_porch_rf": True, "hr_mult_rhb": 1.3},                # Yankee Stadium
-        "Los Angeles Dodgers": {"pitcher_park": True, "hr_mult": 0.85},                     # Dodger Stadium
+        "Green Bay": {"wind_mult": 1.4, "cold_mult": 1.3, "snow_mult": 1.2},      # Lambeau Field
+        "Kansas City": {"wind_mult": 1.2, "crowd_noise_factor": 1.15},               # Arrowhead Stadium
+        "Buffalo": {"wind_mult": 1.35, "cold_mult": 1.25, "snow_mult": 1.3},    # Highmark Stadium
+        "Denver": {"wind_mult": 1.0, "cold_mult": 1.2, "pass_yards_mult": 1.05, "kick_dist_mult": 1.10},  # Empower Field / Coors Field / Ball Arena
+        "Phoenix": {"retractable": True, "humidity_mult": 0.8},                 # Chase Field (ARI)
+        "San Diego": {"hr_mult": 0.85, "marine_layer": True},                      # Petco Park (SD)
+        "San Francisco": {"wind_mult": 1.2, "cold_mult": 1.1, "hr_suppression": 0.8},  # Oracle Park (SF)
+        "Boston": {"wall_factor": 1.1, "wind_swirl": True},                    # Fenway Park (BOS)
+        "Chicago": {"wind_mult": 1.5, "day_game_hr_boost": 1.2},                # Wrigley Field (CHC)
+        "New York": {"short_porch_rf": True, "hr_mult_rhb": 1.3},                # Yankee Stadium (NYY)
+        "Los Angeles": {"pitcher_park": True, "hr_mult": 0.85},                     # Dodger Stadium (LAD)
     }
     
     WEATHER_IMPACTS = {
@@ -1583,9 +1582,9 @@ class WeatherMicroSignal(Signal):
         rain = precip > 0 and "rain" in (condition or "").lower()
         snow = precip > 0 and ("snow" in (condition or "").lower() or "winter" in (condition or "").lower())
         
-        # Use home team for stadium factors (since venue not available)
-        home_team = game.get("home_team", "")
-        stadium_factors = getattr(self, "STADIUM_FACTORS", {}).get(home_team, {})
+        # Use venue_city for stadium factors (set in main.py -> score.py side_game)
+        venue_city = game.get("venue_city", "")
+        stadium_factors = getattr(self, "STADIUM_FACTORS", {}).get(venue_city, {})
         for factor_name, mult in stadium_factors.items():
             if "mult" in factor_name and isinstance(mult, (int, float)):
                 metadata[f"stadium_{factor_name}"] = mult
@@ -1654,7 +1653,7 @@ class WeatherMicroSignal(Signal):
                 # Not available from weather API - skip
                 pass
             elif condition_key == "altitude":
-                if "denver" in params and home_team == "Denver Broncos":
+                if "denver" in params and venue_city == "Denver":
                     metadata["altitude"] = True
                     for stat, mult in params["denver"].items():
                         if "mult" in stat or "boost" in stat:
