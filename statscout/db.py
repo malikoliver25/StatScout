@@ -118,6 +118,199 @@ CREATE TABLE IF NOT EXISTS games (
     ts REAL NOT NULL,
     UNIQUE(event_id, sport)
 );
+-- Raw data tables (for feature computation agent)
+CREATE TABLE IF NOT EXISTS nfl_player_weekly (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    team TEXT NOT NULL,
+    season INTEGER NOT NULL,
+    week INTEGER NOT NULL,
+    air_yards REAL,
+    targets INTEGER,
+    rz_targets INTEGER,
+    epa REAL,
+    pressures_allowed INTEGER,
+    pass_blocks INTEGER,
+    snap_rate_slot REAL,
+    snap_rate_outside REAL,
+    snap_rate_inline REAL,
+    separation REAL,
+    yac REAL,
+    max_speed REAL,
+    total_snaps INTEGER,
+    receptions INTEGER,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nfl_player_weekly_player ON nfl_player_weekly(player_id);
+CREATE INDEX IF NOT EXISTS idx_nfl_player_weekly_season_week ON nfl_player_weekly(season, week);
+
+CREATE TABLE IF NOT EXISTS nfl_team_game_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    team_id TEXT NOT NULL,
+    season INTEGER NOT NULL,
+    week INTEGER NOT NULL,
+    game_date TEXT NOT NULL,
+    rpo_pct REAL,
+    play_action_pct REAL,
+    motion_pct REAL,
+    shotgun_pct REAL,
+    under_center_pct REAL,
+    pass_plays INTEGER,
+    rush_plays INTEGER,
+    rz_pass_pct REAL,
+    rz_rush_pct REAL,
+    rz_play_action_pct REAL,
+    first_down_pass_pct REAL,
+    second_down_pass_pct REAL,
+    third_down_pass_pct REAL,
+    pass_rate REAL,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nfl_team_game_logs_team ON nfl_team_game_logs(team_id);
+CREATE INDEX IF NOT EXISTS idx_nfl_team_game_logs_season_week ON nfl_team_game_logs(season, week);
+
+CREATE TABLE IF NOT EXISTS nba_player_game_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id TEXT NOT NULL,
+    season INTEGER NOT NULL,
+    game_date TEXT NOT NULL,
+    gravity_score REAL,
+    spacing_score REAL,
+    contested_shots INTEGER,
+    total_shots INTEGER,
+    pnr_ball_handler_freq REAL,
+    pnr_roll_man_freq REAL,
+    isolation_freq REAL,
+    catch_shoot_freq REAL,
+    handoff_freq REAL,
+    post_up_freq REAL,
+    off_screen_freq REAL,
+    rim_contests INTEGER,
+    rim_attempts_against INTEGER,
+    pnr_defense_rating REAL,
+    distance_covered REAL,
+    avg_speed REAL,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nba_player_game_logs_player ON nba_player_game_logs(player_id);
+CREATE INDEX IF NOT EXISTS idx_nba_player_game_logs_season ON nba_player_game_logs(season);
+
+CREATE TABLE IF NOT EXISTS nba_team_game_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    team_id TEXT NOT NULL,
+    season INTEGER NOT NULL,
+    game_date TEXT NOT NULL,
+    pnr_freq REAL,
+    isolation_freq REAL,
+    catch_shoot_freq REAL,
+    handoff_freq REAL,
+    post_up_freq REAL,
+    off_screen_freq REAL,
+    transition_freq REAL,
+    defensive_versatility REAL,
+    rim_protection_team REAL,
+    perimeter_defense REAL,
+    pnr_defense_team REAL,
+    pace REAL,
+    spacing REAL,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nba_team_game_logs_team ON nba_team_game_logs(team_id);
+CREATE INDEX IF NOT EXISTS idx_nba_team_game_logs_season ON nba_team_game_logs(season);
+
+CREATE TABLE IF NOT EXISTS mlb_statcast (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batter_id TEXT,
+    pitcher_id TEXT,
+    batter_team TEXT,
+    pitcher_team TEXT,
+    game_date TEXT NOT NULL,
+    est_ba REAL,
+    est_slg REAL,
+    launch_speed REAL,
+    launch_angle REAL,
+    is_hard_hit INTEGER,
+    is_barrel INTEGER,
+    spin_rate REAL,
+    horizontal_break REAL,
+    vertical_break REAL,
+    pitcher_hand TEXT,
+    batter_hand TEXT,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mlb_statcast_batter ON mlb_statcast(batter_id);
+CREATE INDEX IF NOT EXISTS idx_mlb_statcast_pitcher ON mlb_statcast(pitcher_id);
+CREATE INDEX IF NOT EXISTS idx_mlb_statcast_game_date ON mlb_statcast(game_date);
+
+CREATE TABLE IF NOT EXISTS mlb_team_game_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    team_id TEXT NOT NULL,
+    season INTEGER NOT NULL,
+    game_date TEXT NOT NULL,
+    opponent_starter_hand TEXT,
+    runs_scored INTEGER,
+    runs_allowed INTEGER,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mlb_team_game_logs_team ON mlb_team_game_logs(team_id);
+CREATE INDEX IF NOT EXISTS idx_mlb_team_game_logs_season ON mlb_team_game_logs(season);
+
+CREATE TABLE IF NOT EXISTS mlb_park_factors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    team TEXT NOT NULL,
+    season INTEGER NOT NULL,
+    park_factor REAL NOT NULL,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mlb_park_factors_team ON mlb_park_factors(team);
+
+CREATE TABLE IF NOT EXISTS soccer_player_match_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id TEXT NOT NULL,
+    match_date TEXT NOT NULL,
+    xg REAL,
+    xa REAL,
+    minutes INTEGER,
+    progressive_passes INTEGER,
+    progressive_carries INTEGER,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_soccer_player_match_logs_player ON soccer_player_match_logs(player_id);
+CREATE INDEX IF NOT EXISTS idx_soccer_player_match_logs_match ON soccer_player_match_logs(match_date);
+
+CREATE TABLE IF NOT EXISTS soccer_team_match_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    team_id TEXT NOT NULL,
+    match_date TEXT NOT NULL,
+    passes_allowed INTEGER,
+    defensive_actions INTEGER,
+    high_presses INTEGER,
+    high_press_success INTEGER,
+    set_piece_xg REAL,
+    buildup_xg REAL,
+    xg_for REAL,
+    xg_against REAL,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_soccer_team_match_logs_team ON soccer_team_match_logs(team_id);
+CREATE INDEX IF NOT EXISTS idx_soccer_team_match_logs_match ON soccer_team_match_logs(match_date);
+
+-- Games table (for schedule and injury agents)
+CREATE TABLE IF NOT EXISTS games (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    home_team TEXT NOT NULL,
+    away_team TEXT NOT NULL,
+    commence_time TEXT NOT NULL,
+    venue TEXT,
+    home_score INTEGER,
+    away_score INTEGER,
+    is_final INTEGER DEFAULT 0,
+    ts REAL NOT NULL,
+    UNIQUE(event_id, sport)
+);
 -- Player tracking tables (for player_tracking agent and feature store)
 CREATE TABLE IF NOT EXISTS player_tracking_profiles (
     player_id TEXT PRIMARY KEY,
@@ -126,6 +319,13 @@ CREATE TABLE IF NOT EXISTS player_tracking_profiles (
     team TEXT NOT NULL,
     position TEXT NOT NULL,
     jersey_number INTEGER DEFAULT 0,
+    metrics_json TEXT NOT NULL,
+    last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS team_tracking_profiles (
+    team_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    sport TEXT NOT NULL,
     metrics_json TEXT NOT NULL,
     last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

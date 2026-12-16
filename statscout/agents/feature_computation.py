@@ -896,12 +896,12 @@ class FeatureComputationAgent(BaseAgent):
             return now.year
         return now.year - 1
         
-    def _update_profile_metric(self, entity_id: str, metric_name: str, value: Any) -> None:
+    def _update_profile_metric(self, player_id: str, metric_name: str, value: Any) -> None:
         """Update a metric in player_tracking_profiles.metrics_json."""
         # Get current profile
         row = self._db.execute(
-            "SELECT metrics_json FROM player_tracking_profiles WHERE entity_id = ?",
-            (entity_id,)
+            "SELECT metrics_json FROM player_tracking_profiles WHERE player_id = ?",
+            (player_id,)
         ).fetchone()
         
         if row and row["metrics_json"]:
@@ -916,8 +916,8 @@ class FeatureComputationAgent(BaseAgent):
             metrics[metric_name] = {"value": value, "updated_at": datetime.utcnow().isoformat()}
             
         self._db.execute(
-            "UPDATE player_tracking_profiles SET metrics_json = ?, updated_at = ? WHERE entity_id = ?",
-            (json.dumps(metrics), datetime.utcnow().timestamp(), entity_id)
+            "UPDATE player_tracking_profiles SET metrics_json = ?, updated_at = ? WHERE player_id = ?",
+            (json.dumps(metrics), datetime.utcnow().timestamp(), player_id)
         )
         self._db.commit()
         
