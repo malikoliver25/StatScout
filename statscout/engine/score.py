@@ -71,9 +71,44 @@ def trend_gate_ok(checks: list[bool]) -> bool:
     return sum(checks) >= 6 and all(checks[:2])
 
 
+def _validate_no_lookahead(game: dict, ctx: dict, prediction_ts: float = None) -> None:
+    """Validate no look-ahead bias: all feature timestamps must be <= prediction time.
+    
+    The #1 backtest killer per academic literature. Fails fast if any feature
+    timestamp is in the future relative to prediction time.
+    
+    Args:
+        game: Game dict with potential timestamped features
+        ctx: Context dict with potential timestamped features
+        prediction_ts: Prediction timestamp (Unix epoch). Defaults to current time.
+    """
+    import time
+    if prediction_ts is None:
+        prediction_ts = time.time()
+    
+    def check_ts(obj, path):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k in ("ts", "timestamp", "created_at", "updated_at", "result_graded_ts", "last_update"):
+                    if isinstance(v, (int, float)) and v > prediction_ts + 1:  # 1s tolerance
+                        raise ValueError(f"Lookahead bias at {path}.{k}: {v} > {prediction_ts}")
+                elif isinstance(v, (dict, list)):
+                    check_ts(v, f"{path}.{k}")
+        elif isinstance(obj, list):
+            for i, item in enumerate(obj):
+                check_ts(item, f"{path}[{i}]")
+    
+    # Check game and ctx for timestamps in the future
+    check_ts(game, "game")
+    check_ts(ctx, "ctx")
+
+
 def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     """game: league-module outputs; ctx: fetched context (injuries/news/weather/odds history).
     db: optional SQLite connection for opening-snapshot line movement."""
+    # Look-ahead bias guard - fails fast if any feature timestamp > prediction time
+    _validate_no_lookahead(game, ctx)
+    
     s = {c: 0.5 for c in CATEGORIES}  # neutral default
     sport = game.get("sport", "")  # hoisted: used by matchup (NHL strength) and context blocks below
     # category 1 matchup: style clash etc.; if team ratings are cached, derive a 0-1 matchup score

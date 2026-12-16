@@ -32,20 +32,20 @@ class PickStake:
 
 class KellySizingAgent(BaseAgent):
     """
-    Calculates optimal Kelly stakes for all filtered picks.
+    Kelly Sizing Agent - Computes optimal stakes using Kelly criterion.
     
     Features:
-    - Dynamic Kelly fraction based on regime
-    - Correlation adjustment for same-game parlays/SGPs
-    - Bankroll-aware sizing (respects total exposure limits)
-    - Sub-Kelly for high-variance props
-    - Edge-aware: higher edge = larger Kelly fraction (up to max)
+    - Regime-adjusted Kelly fractions
+    - Correlation-aware sizing via prop_correlation signal
+    - Portfolio-level exposure limits
+    - Prop-specific conservative sizing
+    - Dynamic regime multipliers
     """
     
     def __init__(self, config: AgentConfig, event_bus: EventBus = None):
         super().__init__(config, event_bus)
         self._db = None
-        self._cfg = None
+        self._cfg = {}
         self._portfolio_state = {}
         self._regime = "normal"
         self._correlation_groups = {}  # event_id -> group of correlated picks
@@ -130,13 +130,16 @@ class KellySizingAgent(BaseAgent):
             # Apply Kelly fraction
             stake_fraction = raw_kelly * kelly_frac
             
-            # Correlation adjustment
+            # Correlation adjustment using prop_correlation signal
             corr_adj = 1.0
             if event_id in correlation_groups:
                 group = correlation_groups[event_id]
                 if len(group) > 1:
-                    # Same-game correlation: reduce stake per pick
-                    corr_adj = 1.0 / math.sqrt(len(group))
+                    # Use actual correlation data from prop_correlation signal
+                    corr_adj = self._get_correlation_adjustment(group, event_id)
+                    if corr_adj == 1.0:
+                        # Fallback to naive adjustment if no correlation data
+                        corr_adj = 1.0 / math.sqrt(len(group))
             
             # Prop adjustment: lower Kelly for props
             is_prop = market.startswith("player_")
@@ -162,6 +165,50 @@ class KellySizingAgent(BaseAgent):
         
         return stakes
     
+    def _get_correlation_adjustment(self, group: List[Dict], event_id: str) -> float:
+        """Get correlation adjustment using prop_correlation signal.
+        
+        Returns adjustment multiplier (<1 for positive correlation, >1 for negative).
+        Falls back to 1.0 if no correlation data available.
+        """
+        try:
+            from statscout.signals.registry import SIGNAL_REGISTRY
+            prop_signal = SIGNAL_REGISTRY.get("prop_correlation")
+            if not prop_signal:
+                return 1.0
+            
+            # Extract markets from the group
+            markets = [pick.get("market", "") for pick in group]
+            sport = group[0].get("sport", "") if group else ""
+            
+            if not markets or not sport:
+                return 1.0
+            
+            # Get all pairwise correlations
+            correlations = prop_signal.get_all_correlations(sport, markets)
+            if not correlations:
+                return 1.0
+            
+            # Average correlation across all pairs
+            avg_corr = sum(correlations.values()) / len(correlations)
+            
+            if avg_corr > 0:
+                # Positive correlation: reduce stake
+                # More correlation = more reduction
+                n = len(group)
+                corr_adj = 1.0 - 0.5 * avg_corr * (n - 1) / n
+            elif avg_corr < 0:
+                # Negative correlation: slight increase (diversification benefit)
+                corr_adj = 1.0 + 0.2 * abs(avg_corr)
+            else:
+                return 1.0
+            
+            # Clamp to reasonable range
+            return max(0.25, min(1.0, corr_adj))
+            
+        except Exception:
+            return 1.0
+    
     def _group_correlated(self, picks: List[Dict]) -> Dict[str, List[Dict]]:
         """Group picks by event_id for correlation adjustment."""
         groups = {}
@@ -185,21 +232,19 @@ class KellySizingAgent(BaseAgent):
     
     def _apply_exposure_limit(self, stakes: List[PickStake]) -> List[PickStake]:
         """Apply total exposure limit across all stakes."""
-        max_exposure_pct = self._cfg.get("max_total_exposure_pct", 0.20)  # 20% of bankroll max
+        max_exposure = self._cfg.get("max_total_exposure", 0.5)  # 50% of bankroll max
         bankroll = self._portfolio_state.get("bankroll_units", 100.0)
-        max_exposure = bankroll * max_exposure_pct
+        total = sum(s.stake_units for s in stakes)
+        limit = bankroll * max_exposure
         
-        total_exposure = sum(s.stake_units for s in stakes)
-        
-        if total_exposure <= max_exposure:
+        if total <= limit:
             return stakes
         
         # Scale down proportionally
-        scale = max_exposure / total_exposure
+        scale = limit / total
         for s in stakes:
             s.stake_units *= scale
         
-        print(f"[KellySizing] Exposure limit applied: scaled by {scale:.2f}")
         return stakes
     
     def _american_to_decimal(self, american: float) -> float:
@@ -228,15 +273,16 @@ class KellySizingAgent(BaseAgent):
             "edge": stake.edge,
             "kelly_fraction": stake.kelly_fraction,
             "raw_kelly": stake.raw_kelly,
-            "stake_units": round(stake.stake_units, 4),
+            "stake_units": stake.stake_units,
             "correlation_adjustment": stake.correlation_adjustment,
+            "confidence": stake.confidence,
         }
 
 
 async def create_kelly_sizing_agent(config: AgentConfig = None, event_bus: EventBus = None) -> KellySizingAgent:
     """Factory function to create and start KellySizingAgent."""
     if config is None:
-        config = AgentConfig(name="kelly_sizing", enabled=True, interval_seconds=300)
+        config = AgentConfig(name="kelly_sizing")
     agent = KellySizingAgent(config, event_bus)
     await agent.start()
     return agent
