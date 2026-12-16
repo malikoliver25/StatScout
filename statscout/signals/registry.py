@@ -1971,6 +1971,415 @@ class BookmakerBehaviorSignal(Signal):
         return None
 
 
+# ============================================================
+# 1. ADVERSE SELECTION (Glosten-Milgrom)
+# ============================================================
+
+class AdverseSelectionSignal(Signal):
+    """Detects adverse selection via post-fill price drift (Glosten-Milgrom).
+    
+    Measures post-fill price drift: if a book's quote gets filled and the 
+    price moves against the book, that's adverse selection (toxic flow).
+    """
+    name = "adverse_selection"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "moneylines", "player_props", "player_props_sgp"]
+    weight = 0.12
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("event_id")
+        market = game.get("market") or game.get("market_key")
+        side = game.get("side") or game.get("outcome") or game.get("name")
+        
+        if not event_id or not market or not side or not db:
+            return None
+        
+        # Query odds snapshots for this event/market/outcome around fill time
+        rows = db.execute("""
+            SELECT book, price, point, ts FROM odds_snapshots
+            WHERE event_id = ? AND market = ? AND outcome = ?
+            ORDER BY ts ASC
+        """, (event_id, market, side)).fetchall()
+        
+        if len(rows) < 10:
+            return None
+        
+        # Analyze post-fill price drift per book
+        from collections import defaultdict
+        book_prices = defaultdict(list)
+        book_times = defaultdict(list)
+        
+        for row in rows:
+            book = row["book"]
+            price = row["price"]
+            ts = row["ts"]
+            book_prices[book].append(price)
+            book_times[book].append(ts)
+        
+        best_signal = None
+        best_value = 0.0
+        
+        for book, prices in book_prices.items():
+            if len(prices) < 5:
+                continue
+            
+            # Calculate post-fill drift (price movement after each fill)
+            # Simplified: measure drift from first to last price
+            drift = prices[-1] - prices[0]
+            drift_pct = drift / prices[0] if prices[0] != 0 else 0
+            
+            # Adverse selection = price moves against the book after fills
+            # For spreads: if book offers better price and price moves against it
+            # We'll use absolute drift magnitude as proxy for adverse selection
+            adverse_score = abs(drift_pct) * 10000  # basis points
+            
+            if adverse_score > 10:  # 10+ bps drift
+                value = min(0.15, 0.03 + adverse_score / 10000)
+                
+                if value > 0.05:
+                    return SignalResult(
+                        name=self.name,
+                        value=value,
+                        metadata={
+                            "type": "ADVERSE_SELECTION",
+                            "book": book,
+                            "market": market,
+                            "outcome": side,
+                            "drift_bps": adverse_score,
+                            "drift_pct": drift_pct,
+                            "confidence": min(adverse_score / 5000, 1.0),
+                        }
+                    )
+        
+        return None
+
+
+# ============================================================
+# 2. QUOTE STUFFING (High-Frequency Quote Spikes)
+# ============================================================
+
+class QuoteStuffingSignal(Signal):
+    """Detects quote stuffing: rapid quote updates from a single book.
+    
+    Quote stuffing = rapid quote updates intended to slow down competitors
+    or mask true intentions. Measured as quote rate spike from a single book.
+    """
+    name = "quote_stuffing"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "moneylines", "player_props", "player_props_sgp"]
+    weight = 0.10
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("event_id")
+        market = game.get("market") or game.get("market_key")
+        side = game.get("side") or game.get("outcome") or game.get("name")
+        
+        if not event_id or not market or not side or not db:
+            return None
+        
+        # Query quote frequency in last 60 seconds
+        import time
+        now = time.time()
+        sixty_seconds_ago = now - 60
+        
+        rows = db.execute("""
+            SELECT book, COUNT(*) as quote_count FROM odds_snapshots
+            WHERE event_id = ? AND market = ? AND outcome = ? AND ts > ?
+            GROUP BY book
+            ORDER BY quote_count DESC
+        """, (event_id, market, side, sixty_seconds_ago)).fetchall()
+        
+        if not rows:
+            return None
+        
+        # Detect quote stuffing: single book with quote rate > 10/sec
+        for row in rows:
+            book = row["book"]
+            quote_count = row["quote_count"]
+            rate = quote_count / 60  # quotes per second
+            
+            if rate > 10:  # >10 quotes/second = quote stuffing
+                value = min(0.12, 0.04 + rate / 1000)
+                return SignalResult(
+                    name=self.name,
+                    value=value,
+                    metadata={
+                        "type": "QUOTE_STUFFING",
+                        "book": book,
+                        "market": market,
+                        "outcome": side,
+                        "quote_rate": rate,
+                        "quote_count": row["quote_count"],
+                        "confidence": min(rate / 50, 1.0),
+                    }
+                )
+        
+        return None
+
+
+# ============================================================
+# 3. SPREAD COMPRESSION (Spread Compression/Expansion)
+# ============================================================
+
+class SpreadCompressionSignal(Signal):
+    """Detects spread compression/expansion around news events.
+    
+    Spread compression = narrowing spread around injury/news = sharp info
+    Spread expansion = widening spread = uncertainty = public flow
+    """
+    name = "spread_compression"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "moneylines"]
+    weight = 0.10
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("event_id")
+        market = game.get("market") or game.get("market_key")
+        
+        if not event_id or not market or not db:
+            return None
+        
+        # Query spread/vig changes in last 5 minutes
+        import time
+        now = time.time()
+        five_min_ago = now - 300
+        
+        rows = db.execute("""
+            SELECT book, price, point, ts FROM odds_snapshots
+            WHERE event_id = ? AND market IN ('spreads', 'totals') AND ts > ?
+            ORDER BY book, ts ASC
+        """, (game.get("event_id"), five_min_ago)).fetchall()
+        
+        if len(rows) < 10:
+            return None
+        
+        # Group by book
+        from collections import defaultdict
+        book_data = defaultdict(list)
+        for row in rows:
+            book = row["book"]
+            book_data[book].append((row["ts"], row["price"], row["point"]))
+        
+        best_signal = None
+        best_value = 0.0
+        
+        for book, data in book_data.items():
+            if len(data) < 5:
+                continue
+            
+            # Calculate spread/vig change
+            first_price = data[0][1]
+            last_price = data[-1][1]
+            price_change = abs(last_price - first_price)
+            pct_change = price_change / first_price if first_price != 0 else 0
+            
+            # Compression = price moving toward fair value (sharp)
+            # Expansion = price moving away (uncertainty/public)
+            if pct_change > 0.02:  # >2% change
+                direction = "compression" if last_price < first_price else "expansion"
+                value = min(0.12, 0.04 + pct_change * 2)
+                
+                if value > 0.05:
+                    return SignalResult(
+                        name=self.name,
+                        value=value,
+                        metadata={
+                            "type": "SPREAD_COMPRESSION",
+                            "book": book,
+                            "market": market,
+                            "direction": direction,
+                            "pct_change": pct_change,
+                            "confidence": min(pct_change * 20, 1.0),
+                        }
+                    )
+        
+        return None
+
+
+# ============================================================
+# 4. KYLE'S LAMBDA (Size-Weighted Price Impact)
+# ============================================================
+
+class KyleLambdaSignal(Signal):
+    """Kyle's Lambda: size-weighted price impact measure.
+    
+    Lambda = price impact per unit of order flow. High lambda = illiquid
+    = sharp money moving market. Low lambda = liquid = public flow.
+    """
+    name = "kyle_lambda"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "moneylines", "player_props", "player_props_sgp"]
+    weight = 0.12
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("event_id")
+        market = game.get("market") or game.get("market_key")
+        side = game.get("side") or game.get("outcome") or game.get("name")
+        
+        if not event_id or not market or not side or not db:
+            return None
+        
+        # Query recent price/size data
+        rows = db.execute("""
+            SELECT book, price, size, ts FROM odds_snapshots
+            WHERE event_id = ? AND market = ? AND outcome = ? AND size IS NOT NULL
+            ORDER BY ts ASC
+        """, (game.get("event_id"), market, side)).fetchall()
+        
+        if len(rows) < 10:
+            return None
+        
+        # Kyle's Lambda = Cov(price_change, order_flow) / Var(order_flow)
+        # Simplified: use price change per unit size
+        from collections import defaultdict
+        book_data = defaultdict(list)
+        
+        for row in rows:
+            book = row["book"]
+            price = row["price"]
+            size = row["size"] or 1
+            book_data[book].append((price, size))
+        
+        best_signal = None
+        best_value = 0.0
+        
+        for book, data in book_data.items():
+            if len(data) < 5:
+                continue
+            
+            prices = [d[0] for d in data]
+            sizes = [d[1] for d in data]
+            
+            # Price changes
+            price_changes = [prices[i] - prices[i-1] for i in range(1, len(prices))]
+            size_changes = [sizes[i] for i in range(1, len(sizes))]
+            
+            if len(price_changes) < 3:
+                continue
+            
+            # Simple lambda estimate: mean price change per unit size
+            lambda_est = sum(abs(pc) for pc in price_changes) / sum(sizes[1:]) if sum(sizes[1:]) > 0 else 0
+            
+            if lambda_est > 0.1:  # High lambda = sharp money
+                value = min(0.15, 0.05 + lambda_est * 50)
+                
+                if value > 0.05:
+                    return SignalResult(
+                        name=self.name,
+                        value=value,
+                        metadata={
+                            "type": "KYLE_LAMBDA",
+                            "book": book,
+                            "market": game.get("market"),
+                            "outcome": game.get("side"),
+                            "lambda": lambda_est,
+                            "confidence": min(lambda_est * 20, 1.0),
+                        }
+                    )
+        
+        return None
+
+
+# ============================================================
+# 5. LATENCY ARBITRAGE (Cross-Book Latency Gaps)
+# ============================================================
+
+class LatencyArbitrageSignal(Signal):
+    """Detects latency arbitrage: cross-book latency gaps.
+    
+    One book updates before others = latency advantage = sharp info.
+    """
+    name = "latency_arbitrage"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "moneylines", "player_props", "player_props_sgp"]
+    weight = 0.10
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("event_id")
+        market = game.get("market") or game.get("market_key")
+        side = game.get("side") or game.get("outcome") or game.get("name")
+        
+        if not event_id or not market or not side or not db:
+            return None
+        
+        # Query recent price updates with timestamps
+        import time
+        now = time.time()
+        sixty_seconds_ago = now - 60
+        
+        rows = db.execute("""
+            SELECT book, price, point, ts FROM odds_snapshots
+            WHERE event_id = ? AND market = ? AND outcome = ? AND ts > ?
+            ORDER BY ts ASC
+        """, (game.get("event_id"), market, side, sixty_seconds_ago)).fetchall()
+        
+        if len(rows) < 6:
+            return None
+        
+        # Group by book, find first-mover
+        from collections import defaultdict
+        book_first_ts = {}
+        
+        for row in rows:
+            book = row["book"]
+            if book not in book_first_ts:
+                book_first_ts[book] = row["ts"]
+        
+        if len(book_first_ts) < 3:
+            return None
+        
+        # Find first mover (earliest timestamp)
+        sorted_books = sorted(book_first_ts.items(), key=lambda x: x[1])
+        first_book = sorted_books[0][0]
+        first_ts = sorted_books[0][1]
+        second_ts = sorted_books[1][1] if len(sorted_books) > 1 else first_ts
+        
+        latency_gap = second_ts - first_ts
+        
+        if latency_gap > 1.0:  # >1 second gap = latency arbitrage
+            sharpness = {"Pinnacle": 1.0, "Circa": 0.95, "Bookmaker": 0.9}.get(first_book, 0.3)
+            value = min(0.15, 0.05 + sharpness * (latency_gap / 10))
+            
+            return SignalResult(
+                name=self.name,
+                value=value,
+                metadata={
+                    "type": "LATENCY_ARBITRAGE",
+                    "first_book": first_book,
+                    "latency_gap_sec": latency_gap,
+                    "sharpness": sharpness,
+                    "confidence": min(latency_gap / 10, 1.0),
+                }
+            )
+        
+        return None
+
+
 def register_builtin_signals():
     SIGNAL_REGISTRY.register(NFLWeatherSignal())
     
@@ -2022,6 +2431,11 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(RLMDetectorSignal())
     SIGNAL_REGISTRY.register(OddsOutlierSignal())
     SIGNAL_REGISTRY.register(BookmakerBehaviorSignal())
+    SIGNAL_REGISTRY.register(AdverseSelectionSignal())
+    SIGNAL_REGISTRY.register(QuoteStuffingSignal())
+    SIGNAL_REGISTRY.register(SpreadCompressionSignal())
+    SIGNAL_REGISTRY.register(KyleLambdaSignal())
+    SIGNAL_REGISTRY.register(LatencyArbitrageSignal())
 
     # Prop Distribution Artifact signals
     SIGNAL_REGISTRY.register(PropCorrelationSignal())
