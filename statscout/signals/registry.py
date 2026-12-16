@@ -1522,20 +1522,20 @@ class WeatherMicroSignal(Signal):
     def category(self) -> str:
         return "context"
     
-    # Stadium factors keyed by home team (since venue not in side_game)
+    # Stadium factors keyed by ESPN displayName (full team name from game["home_team"])
     STADIUM_FACTORS = {
-        "GB": {"wind_mult": 1.4, "cold_mult": 1.3, "snow_mult": 1.2},      # Lambeau Field
-        "KC": {"wind_mult": 1.2, "crowd_noise_factor": 1.15},               # Arrowhead Stadium
-        "BUF": {"wind_mult": 1.35, "cold_mult": 1.25, "snow_mult": 1.3},    # Highmark Stadium
-        "DEN": {"altitude": 5280, "kick_dist_boost": 8, "pass_yards_boost": 0.03},  # Empower Field
-        "COL": {"altitude": 5200, "hr_mult": 1.35, "run_mult": 1.15, "carry": 1.25},  # Coors Field
-        "ARI": {"retractable": True, "humidity_mult": 0.8},                 # Chase Field
-        "SD": {"hr_mult": 0.85, "marine_layer": True},                      # Petco Park
-        "SF": {"wind_mult": 1.2, "cold_mult": 1.1, "hr_suppression": 0.8},  # Oracle Park
-        "BOS": {"wall_factor": 1.1, "wind_swirl": True},                    # Fenway Park
-        "CHC": {"wind_mult": 1.5, "day_game_hr_boost": 1.2},                # Wrigley Field
-        "NYY": {"short_porch_rf": True, "hr_mult_rhb": 1.3},                # Yankee Stadium
-        "LAD": {"pitcher_park": True, "hr_mult": 0.85},                     # Dodger Stadium
+        "Green Bay Packers": {"wind_mult": 1.4, "cold_mult": 1.3, "snow_mult": 1.2},      # Lambeau Field
+        "Kansas City Chiefs": {"wind_mult": 1.2, "crowd_noise_factor": 1.15},               # Arrowhead Stadium
+        "Buffalo Bills": {"wind_mult": 1.35, "cold_mult": 1.25, "snow_mult": 1.3},    # Highmark Stadium
+        "Denver Broncos": {"altitude": 5280, "kick_dist_boost": 8, "pass_yards_boost": 0.03},  # Empower Field
+        "Colorado Rockies": {"altitude": 5200, "hr_mult": 1.35, "run_mult": 1.15, "carry": 1.25},  # Coors Field
+        "Arizona Diamondbacks": {"retractable": True, "humidity_mult": 0.8},                 # Chase Field
+        "San Diego Padres": {"hr_mult": 0.85, "marine_layer": True},                      # Petco Park
+        "San Francisco Giants": {"wind_mult": 1.2, "cold_mult": 1.1, "hr_suppression": 0.8},  # Oracle Park
+        "Boston Red Sox": {"wall_factor": 1.1, "wind_swirl": True},                    # Fenway Park
+        "Chicago Cubs": {"wind_mult": 1.5, "day_game_hr_boost": 1.2},                # Wrigley Field
+        "New York Yankees": {"short_porch_rf": True, "hr_mult_rhb": 1.3},                # Yankee Stadium
+        "Los Angeles Dodgers": {"pitcher_park": True, "hr_mult": 0.85},                     # Dodger Stadium
     }
     
     WEATHER_IMPACTS = {
