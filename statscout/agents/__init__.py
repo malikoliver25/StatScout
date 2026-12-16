@@ -58,6 +58,9 @@ from .quantum_portfolio import QuantumPortfolioAgent, create_quantum_portfolio_a
 from .feature_store import FeatureStoreAgent, create_feature_store
 from .ml_pipeline import MLPipelineAgent, create_ml_pipeline
 from .explainability import ExplainabilityAgent, create_explainability_dashboard
+
+# Ensure integration signals are registered
+import statscout.signals.integration_signals
 from .orchestrator import AgentOrchestrator, OrchestratorConfig, create_orchestrator, main as run_orchestrator
 from .broker_adapter import (
     BrokerAdapter, PinnacleAdapter, BetfairAdapter, ProphetXAdapter,

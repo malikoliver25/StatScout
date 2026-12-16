@@ -124,10 +124,10 @@ class VPINSignal(Signal):
         return None
 
 
-class AdverseSelectionSignal(Signal):
-    """Adverse selection detection signal."""
+class AdverseSelectionMicrostructureSignal(Signal):
+    """Adverse selection detection signal for market microstructure agent."""
     
-    name = "adverse_selection"
+    name = "adverse_selection_microstructure"
     sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba",
               "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
     markets = ["spreads", "totals", "moneylines", "player_props"]
@@ -492,7 +492,7 @@ def register_integration_signals():
         CLVDecayAlertSignal(),
         PropCLVDecaySignal(),
         VPINSignal(),
-        AdverseSelectionSignal(),
+        AdverseSelectionMicrostructureSignal(),
         ToxicitySpikeSignal(),
         WinProbShiftSignal(),
         MicroArbitrageSignal(),

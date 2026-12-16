@@ -17,7 +17,6 @@ from .market_maker import MarketMakerAgent, create_market_maker
 from .line_watcher import LineWatcherAgent, create_line_watcher
 from .backtester import BacktesterAgent, create_backtester
 from .sgp_builder import SGPBuilderAgent, create_sgp_builder
-from .live_betting import LiveBettingAgent, create_live_betting_agent as create_live_betting
 from .news_sentiment import NewsSentimentAgent, create_news_sentiment_agent
 from .prop_correlation import PropCorrelationEngineAgent, create_prop_correlation_engine
 from .regime_detection import RegimeDetectionAgent, create_regime_detection
@@ -218,7 +217,6 @@ class AgentOrchestrator:
             "line_watcher": self._create_line_watcher,
             "backtester": self._create_backtester,
             "sgp_builder": self._create_sgp_builder,
-            "live_betting": self._create_live_betting,
             "prop_correlation": self._create_prop_correlation,
             "regime_detection": self._create_regime_detection,
             "sharp_money": self._create_sharp_money,
@@ -298,7 +296,6 @@ class AgentOrchestrator:
             "alternative_data": self._create_alternative_data,
             "microstructure": self._create_microstructure,
             "live_betting": self._create_live_betting,
-            "news_sentiment": self._create_news_sentiment,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -1118,24 +1115,6 @@ class AgentOrchestrator:
             })
         )
         return await create_live_betting_agent(config, self.event_bus)
-    
-    async def _create_news_sentiment(self):
-        from .news_sentiment import create_news_sentiment_agent
-        config = AgentConfig(
-            name="NewsSentimentAgent",
-            interval_seconds=60,
-            config=self.config.agent_configs.get("news_sentiment", {
-                "sources": [],
-                "twitter_poll_interval": 60,
-                "rss_poll_interval": 300,
-                "injury_report_poll_interval": 600,
-                "min_confidence_threshold": 0.5,
-                "min_reliability_for_alert": 0.7,
-                "attribution_window_minutes": 30,
-                "min_line_move_bps": 50.0
-            })
-        )
-        return await create_news_sentiment_agent(config, self.event_bus)
     
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent
