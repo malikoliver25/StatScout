@@ -2380,6 +2380,270 @@ class LatencyArbitrageSignal(Signal):
         return None
 
 
+# ============================================================
+# 6. PLAYER PROP MICRO-EFFICIENCY ENGINE
+# ============================================================
+
+class UsageRateVsLineSignal(Signal):
+    """Usage rate vs line efficiency: high usage players have softer lines.
+    
+    High usage players (NBA/NFL) often have lines that don't fully account
+    for their outsized role in the offense, creating softer lines.
+    """
+    name = "usage_rate_vs_line"
+    sports = ["basketball_nba", "basketball_ncaab", "americanfootball_nfl", 
+              "americanfootball_ncaaf"]
+    markets = ["player_props", "player_props_sgp"]
+    weight = 0.10
+    
+    @property
+    def category(self) -> str:
+        return "matchup"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        player_id = game.get("prop_player")
+        market = game.get("market") or game.get("market_key")
+        
+        if not player_id or not market or not db:
+            return None
+        
+        # Query player's usage rate from tracking data
+        row = db.execute("""
+            SELECT json_extract(metrics_json, '$.usage_rate') as usage_rate
+            FROM player_tracking_profiles
+            WHERE player_id = ?
+        """, (player_id,)).fetchone()
+        
+        if not row or row["usage_rate"] is None:
+            return None
+        
+        usage_rate = row["usage_rate"]
+        
+        # High usage = >30% NBA, >25% NFL
+        threshold = 0.30 if "basketball" in (game.get("sport", "") or "") else 0.25
+        
+        if usage_rate > threshold:
+            # High usage players often have softer lines
+            value = min(0.10, 0.02 + (usage_rate - threshold) * 2)
+            
+            return SignalResult(
+                name=self.name,
+                value=value,
+                metadata={
+                    "type": "USAGE_RATE_VS_LINE",
+                    "player_id": player_id,
+                    "usage_rate": usage_rate,
+                    "threshold": threshold,
+                    "confidence": min((usage_rate - threshold) * 5, 1.0),
+                }
+            )
+        
+        return None
+
+
+class FormVsLineMovementSignal(Signal):
+    """Recent form vs line movement correlation.
+    
+    Players with strong recent form (last 3-5 games) often see lines
+    that don't fully adjust, creating value.
+    """
+    name = "form_vs_line_movement"
+    sports = ["basketball_nba", "basketball_ncaab", "americanfootball_nfl", 
+              "americanfootball_ncaaf", "icehockey_nhl", "baseball_mlb"]
+    markets = ["player_props", "player_props_sgp"]
+    weight = 0.10
+    
+    @property
+    def category(self) -> str:
+        return "matchup"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        player_id = game.get("prop_player")
+        market = game.get("market") or game.get("market_key")
+        
+        if not player_id or not market or not db:
+            return None
+        
+        # Query recent form (last 5 games) from tracking data
+        rows = db.execute("""
+            SELECT json_extract(metrics_json, '$.recent_form_5g') as form
+            FROM player_tracking_profiles
+            WHERE player_id = ?
+        """, (player_id,)).fetchone()
+        
+        if not row or row["form"] is None:
+            return None
+        
+        form = row["form"]  # Expected: recency-weighted average
+        
+        # Get line movement for this player's prop
+        line_moves = game.get("line_moves", [])
+        player_moves = [m for m in line_moves if m.get("player") == player_id]
+        
+        if not player_moves:
+            return None
+        
+        # Check if line moved against form (value)
+        # If form is positive but line didn't move up, or vice versa
+        form_trend = 1 if form > 0 else -1
+        line_trend = 1 if player_moves[-1].get("new_line", 0) > player_moves[0].get("old_line", 0) else -1
+        
+        if form_trend != line_trend:
+            # Line didn't fully adjust to form
+            value = 0.08
+            return SignalResult(
+                name=self.name,
+                value=value,
+                metadata={
+                    "type": "FORM_VS_LINE_MOVEMENT",
+                    "player_id": player_id,
+                    "form": form,
+                    "form_trend": form_trend,
+                    "line_trend": line_trend,
+                    "confidence": 0.7,
+                }
+            )
+        
+        return None
+
+
+class DefenseMicroMatchupSignal(Signal):
+    """Per-game defense vs position micro-matchup.
+    
+    Granular defense vs position data (not just season average)
+    for the specific opponent this game.
+    """
+    name = "defense_micro_matchup"
+    sports = ["americanfootball_nfl", "basketball_nba", "baseball_mlb"]
+    markets = ["player_props", "player_props_sgp"]
+    weight = 0.12
+    
+    @property
+    def category(self) -> str:
+        return "matchup"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        player_id = game.get("prop_player")
+        opponent = game.get("opponent")
+        position = game.get("position")
+        
+        if not player_id or not opponent or not position or not db:
+            return None
+        
+        # Query defense vs position for this specific opponent
+        row = db.execute("""
+            SELECT json_extract(metrics_json, '$.def_vs_pos_epa_allowed') as def_vs_pos
+            FROM player_tracking_profiles
+            WHERE team = ? AND position = ?
+        """, (opponent, position)).fetchone()
+        
+        if not row or row["def_vs_pos"] is None:
+            return None
+        
+        def_vs_pos = row["def_vs_pos"]
+        
+        # High EPA allowed = soft defense = value on offensive props
+        if def_vs_pos > 0.1:  # Positive EPA allowed = soft
+            value = min(0.12, 0.03 + def_vs_pos * 0.5)
+            
+            return SignalResult(
+                name=self.name,
+                value=value,
+                metadata={
+                    "type": "DEFENSE_MICRO_MATCHUP",
+                    "opponent": opponent,
+                    "position": position,
+                    "def_vs_pos_epa": def_vs_pos,
+                    "confidence": 0.75,
+                }
+            )
+        
+        return None
+
+
+class WeatherPlayerInteractionSignal(Signal):
+    """Weather × player interaction: weather affects players differently by team scheme.
+    
+    Wind affects pass-heavy teams' QBs more than run-heavy teams.
+    Cold affects dome teams more than outdoor teams.
+    """
+    name = "weather_player_interaction"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf"]
+    markets = ["player_props", "player_props_sgp"]
+    weight = 0.10
+    
+    @property
+    def category(self) -> str:
+        return "context"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        player_id = game.get("prop_player")
+        market = game.get("market") or game.get("market_key")
+        weather = game.get("weather")
+        
+        if not player_id or not market or not weather or not db:
+            return None
+        
+        # Get player's team and position
+        row = db.execute("""
+            SELECT team, position FROM player_tracking_profiles
+            WHERE player_id = ?
+        """, (player_id,)).fetchone()
+        
+        if not row:
+            return None
+        
+        team = row["team"]
+        position = row["position"]
+        
+        wind_mph = weather.get("wind_mph", 0)
+        temp = weather.get("temp", 70)
+        precip = weather.get("precip", 0)
+        
+        if wind_mph < 10 and temp > 40 and precip == 0:
+            return None  # No significant weather
+        
+        # Determine team scheme (pass-heavy vs run-heavy)
+        scheme_row = db.execute("""
+            SELECT json_extract(metrics_json, '$.pass_rate') as pass_rate
+            FROM player_tracking_profiles
+            WHERE team = ? AND position = 'QB'
+        """, (team,)).fetchone()
+        
+        pass_rate = scheme_row["pass_rate"] if scheme_row else 0.5
+        is_pass_heavy = pass_rate > 0.55
+        
+        value = 0.0
+        metadata = {"type": "WEATHER_PLAYER_INTERACTION"}
+        
+        # Wind affects pass-heavy QBs more
+        if "pass" in market.lower() and position == "QB":
+            if is_pass_heavy and wind_mph > 15:
+                value = min(0.10, 0.02 + wind_mph * 0.003)
+                metadata["reason"] = "wind_affects_pass_heavy_qb"
+        
+        # Cold affects dome teams more
+        if temp < 32 and precip > 0:
+            dome_row = db.execute("""
+                SELECT json_extract(metrics_json, '$.is_dome') as is_dome
+                FROM player_tracking_profiles
+                WHERE team = ?
+            """, (team,)).fetchone()
+            
+            if dome_row and dome_row["is_dome"]:
+                value = max(value, 0.06)
+                metadata["reason"] = "cold_affects_dome_team"
+        
+        if value > 0.03:
+            return SignalResult(
+                name=self.name,
+                value=value,
+                metadata=metadata
+            )
+        
+        return None
+
+
 def register_builtin_signals():
     SIGNAL_REGISTRY.register(NFLWeatherSignal())
     
@@ -2436,6 +2700,10 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(SpreadCompressionSignal())
     SIGNAL_REGISTRY.register(KyleLambdaSignal())
     SIGNAL_REGISTRY.register(LatencyArbitrageSignal())
+    SIGNAL_REGISTRY.register(UsageRateVsLineSignal())
+    SIGNAL_REGISTRY.register(FormVsLineMovementSignal())
+    SIGNAL_REGISTRY.register(DefenseMicroMatchupSignal())
+    SIGNAL_REGISTRY.register(WeatherPlayerInteractionSignal())
 
     # Prop Distribution Artifact signals
     SIGNAL_REGISTRY.register(PropCorrelationSignal())
