@@ -186,9 +186,13 @@ class SignalAttributionAgent(BaseAgent):
         """)
         
         self._db.execute("""
-            CREATE INDEX IF NOT EXISTS idx_ablation_signal ON signal_ablation_results(signal_name);
-            CREATE INDEX IF NOT EXISTS idx_attribution_signal ON signal_attributions(signal_name);
-            CREATE INDEX IF NOT EXISTS idx_correlation_signals ON signal_correlations(signal_a, signal_b);
+            CREATE INDEX IF NOT EXISTS idx_ablation_signal ON signal_ablation_results(signal_name)
+        """)
+        self._db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_attribution_signal ON signal_attributions(signal_name)
+        """)
+        self._db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_correlation_signals ON signal_correlations(signal_a, signal_b)
         """)
         self._db.commit()
         
@@ -196,8 +200,8 @@ class SignalAttributionAgent(BaseAgent):
         """Load historical bet data for attribution."""
         self._db = dbmod.connect()
         rows = self._db.execute("""
-            SELECT event_id, sport, market, side, model_prob, implied_prob, edge,
-                   ev_per_unit, kelly_frac, stake, units, result, pnl,
+            SELECT event_id, sport, market, side_role, model_prob, implied_prob, edge,
+                   ev_per_unit, kelly_frac, stake, units, result,
                    model_version, category_scores, sport, clv_delta,
                    commence_time, win_prob, live
             FROM picks
@@ -221,7 +225,7 @@ class SignalAttributionAgent(BaseAgent):
                 "event_id": row["event_id"],
                 "sport": row["sport"],
                 "market": row["market"],
-                "side": row["side"],
+                "side": row["side_role"],
                 "model_prob": row["model_prob"],
                 "implied_prob": row["implied_prob"],
                 "edge": row["edge"],
@@ -230,11 +234,10 @@ class SignalAttributionAgent(BaseAgent):
                 "stake": row["stake"],
                 "units": row["units"],
                 "result": row["result"],
-                "pnl": row["pnl"],
-                "model_version": row["model_version"],
+                "pnl": row["units"] if row["result"] == "win" else (-row["units"] if row["result"] == "loss" else 0),
                 "category_scores": cat_scores,
-                "sport": row["sport"],
                 "clv_delta": row["clv_delta"],
+                "model_version": row["model_version"],
                 "commence_time": row["commence_time"],
                 "win_prob": row["win_prob"],
                 "live": row["live"],
@@ -252,6 +255,7 @@ class SignalAttributionAgent(BaseAgent):
             await self._run_ablation_studies()
             await self._compute_signal_correlations()
             await self._optimize_signal_weights()
+            await self._compute_and_publish_kelly_multipliers()
     # ============================================================
     # Core Attribution Methods
     # ============================================================
@@ -599,7 +603,68 @@ class SignalAttributionAgent(BaseAgent):
         
         # Save to database
         await self._save_weights()
+    
+    async def _compute_and_publish_kelly_multipliers(self) -> None:
+        """Compute Kelly multipliers from CLV capture rates per category and publish for KellySizingAgent."""
+        if not self._bet_history:
+            return
         
+        # Compute CLV capture rates per category (matchup, context, roster_news, market_clv)
+        categories = ["matchup", "context", "roster_news", "market_clv"]
+        category_clv = {cat: [] for cat in categories}
+        
+        for bet in self._bet_history:
+            clv_delta = bet.get("clv_delta")
+            if clv_delta is None:
+                continue
+            
+            cat_scores = bet.get("category_scores", {})
+            for cat in categories:
+                if cat in cat_scores and cat_scores[cat] > 0:
+                    category_clv[cat].append(clv_delta)
+        
+        multipliers = {}
+        for cat in categories:
+            clv_values = category_clv[cat]
+            if len(clv_values) < 20:  # Minimum samples for reliable estimate
+                multipliers[cat] = 1.0
+                continue
+            
+            avg_clv = statistics.mean(clv_values)
+            capture_rate = sum(1 for v in clv_values if v > 0) / len(clv_values)
+            
+            # Adjust multiplier based on CLV capture performance
+            if avg_clv > 0.005 and capture_rate > 0.55:
+                # Positive CLV: boost weight up to 1.25x
+                multiplier = 1.0 + min(0.25, avg_clv * 10)
+            elif avg_clv < -0.005 or capture_rate < 0.45:
+                # Negative CLV: reduce weight down to 0.75x
+                multiplier = 1.0 - min(0.25, abs(avg_clv) * 10)
+            else:
+                multiplier = 1.0
+            
+            # Clamp to reasonable bounds
+            multiplier = max(0.75, min(1.25, multiplier))
+            multipliers[cat] = multiplier
+        
+        # Publish multipliers for KellySizingAgent
+        if multipliers:
+            await self.event_bus.publish("kelly.category_multipliers", {
+                "multipliers": multipliers,
+                "source": "signal_attribution_clv",
+                "timestamp": datetime.utcnow().isoformat()
+            })
+            
+            # Also publish individual category updates for granular consumption
+            for cat, mult in multipliers.items():
+                if mult != 1.0:
+                    await self.event_bus.publish("kelly.category_multiplier_updated", {
+                        "category": cat,
+                        "multiplier": mult,
+                        "source": "signal_attribution_clv",
+                        "timestamp": datetime.utcnow().isoformat()
+                    })
+    
     # ============================================================
     # Database Operations
     # ============================================================

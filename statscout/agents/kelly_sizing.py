@@ -58,7 +58,30 @@ class KellySizingAgent(BaseAgent):
         self.event_bus.subscribe("portfolio.state", self._on_portfolio_state)
         self.event_bus.subscribe("regime.change", self._on_regime_change)
         self.event_bus.subscribe("kelly.signal_multiplier", self._on_signal_multiplier)
+        self.event_bus.subscribe("kelly.category_multipliers", self._on_category_multipliers)
+        self.event_bus.subscribe("kelly.category_multiplier_updated", self._on_category_multiplier_updated)
         print("[KellySizing] Agent started")
+    
+    async def _on_category_multipliers(self, event: Event) -> None:
+        """Handle batch category multipliers update."""
+        data = event.data
+        multipliers = data.get("multipliers", {})
+        source = data.get("source")
+        
+        for category, multiplier in multipliers.items():
+            self._signal_multipliers[category] = multiplier
+            print(f"[KellySizing] Updated category {category} multiplier to {multiplier:.3f} (source: {source})")
+    
+    async def _on_category_multiplier_updated(self, event: Event) -> None:
+        """Handle single category multiplier update."""
+        data = event.data
+        category = data.get("category")
+        multiplier = data.get("multiplier")
+        source = data.get("source")
+        
+        if category and multiplier:
+            self._signal_multipliers[category] = multiplier
+            print(f"[KellySizing] Updated category {category} multiplier to {multiplier:.3f} (source: {source})")
     
     async def _on_signal_multiplier(self, event: Event) -> None:
         """Handle CLV-based Kelly weight multiplier update."""
