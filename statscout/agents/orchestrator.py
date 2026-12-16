@@ -37,6 +37,7 @@ from .injury_impact import InjuryImpactAgent, create_injury_impact_agent
 from .signal_attribution import SignalAttributionAgent, create_signal_attribution_agent
 from .feature_computation import FeatureComputationAgent, create_feature_computation_agent
 from .clv_attribution import CLVAttributionAgent, create_clv_attribution_agent
+from .alternative_data import AlternativeDataAgent, create_alternative_data_agent
 from ..notify import send_agent_alert
 from ..notification_hub import NotificationHub, NotificationTemplate, ChannelType, send_notification
 
@@ -76,6 +77,7 @@ class OrchestratorConfig:
         "signal_attribution",
         "feature_computation",
         "clv_attribution",
+        "alternative_data",
         # Research-Backed Big Wins (Tier 5)
         "rl_live_wagering",
         "dynamic_wager_placement",
@@ -290,6 +292,7 @@ class AgentOrchestrator:
             "signal_attribution": self._create_signal_attribution,
             "feature_computation": self._create_feature_computation,
             "clv_attribution": self._create_clv_attribution,
+            "alternative_data": self._create_alternative_data,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -1061,6 +1064,20 @@ class AgentOrchestrator:
             })
         )
         return await create_clv_attribution_agent(config, self.event_bus)
+    
+    async def _create_alternative_data(self):
+        from .alternative_data import create_alternative_data_agent
+        config = AgentConfig(
+            name="AlternativeDataAgent",
+            interval_seconds=300,  # 5 minutes
+            config=self.config.agent_configs.get("alternative_data", {
+                "weather_update_minutes": 60,
+                "injury_nlp_minutes": 30,
+                "news_sentiment_minutes": 15,
+                "social_sentiment_minutes": 5,
+            })
+        )
+        return await create_alternative_data_agent(config, self.event_bus)
     
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent

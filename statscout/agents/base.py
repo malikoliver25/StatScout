@@ -104,6 +104,7 @@ class BaseAgent(ABC):
         )
         self._task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
+        self._shutdown_event = self._stop_event  # Alias for compatibility
         self._semaphore = asyncio.Semaphore(config.max_concurrent_tasks)
     
     @property
