@@ -686,13 +686,14 @@ class ModelDriftAgent(BaseAgent):
 # Convenience
 # ============================================================
 
-async def create_model_drift_agent(config: Dict[str, Any] = None, event_bus: EventBus = None) -> ModelDriftAgent:
+async def create_model_drift_agent(config: AgentConfig = None, event_bus: EventBus = None) -> ModelDriftAgent:
     """Create and start model drift agent."""
-    agent_config = AgentConfig(
-        name="model_drift",
-        interval_seconds=21600,  # 6 hours
-        config=config or {}
-    )
-    agent = ModelDriftAgent(agent_config, event_bus)
+    if config is None:
+        config = AgentConfig(
+            name="model_drift",
+            interval_seconds=21600,  # 6 hours
+            config={}
+        )
+    agent = ModelDriftAgent(config, event_bus)
     await agent.start()
     return agent

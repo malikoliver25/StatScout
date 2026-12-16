@@ -35,6 +35,7 @@ from .void_rules import VoidRulesAgent, create_void_rules_agent, LateSwapAgent, 
 from .schedule_agent import ScheduleAgent, create_schedule_agent
 from .injury_impact import InjuryImpactAgent, create_injury_impact_agent
 from .signal_attribution import SignalAttributionAgent, create_signal_attribution_agent
+from .feature_computation import FeatureComputationAgent, create_feature_computation_agent
 from ..notify import send_agent_alert
 from ..notification_hub import NotificationHub, NotificationTemplate, ChannelType, send_notification
 
@@ -72,6 +73,7 @@ class OrchestratorConfig:
         "schedule",
         "injury_impact",
         "signal_attribution",
+        "feature_computation",
         # Research-Backed Big Wins (Tier 5)
         "rl_live_wagering",
         "dynamic_wager_placement",
@@ -212,6 +214,7 @@ class AgentOrchestrator:
             "prop_correlation": self._create_prop_correlation,
             "regime_detection": self._create_regime_detection,
             "sharp_money": self._create_sharp_money,
+            "kelly_sizing": self._create_kelly_sizing,
             "feature_store": self._create_feature_store,
             "ml_pipeline": self._create_ml_pipeline,
             "explainability": self._create_explainability,
@@ -282,6 +285,7 @@ class AgentOrchestrator:
             "schedule": self._create_schedule,
             "injury_impact": self._create_injury_impact,
             "signal_attribution": self._create_signal_attribution,
+            "feature_computation": self._create_feature_computation,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -1026,6 +1030,18 @@ class AgentOrchestrator:
         )
         return await create_signal_attribution_agent(config, self.event_bus)
     
+    async def _create_feature_computation(self):
+        from .feature_computation import create_feature_computation_agent
+        config = AgentConfig(
+            name="FeatureComputationAgent",
+            interval_seconds=3600,  # Check hourly
+            config=self.config.agent_configs.get("feature_computation", {
+                "max_concurrent_computations": 3,
+                "stale_threshold_days": 7
+            })
+        )
+        return await create_feature_computation_agent(config, self.event_bus)
+    
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent
         config = AgentConfig(
@@ -1375,6 +1391,17 @@ class AgentOrchestrator:
         self.event_bus.subscribe("signal_attribution.get_weights", self._on_signal_attribution_weights)
         self.event_bus.subscribe("signal_attribution.get_correlations", self._on_signal_attribution_correlations)
         
+        # Feature Computation
+        self.event_bus.subscribe("game.final", self._on_game_final)
+        self.event_bus.subscribe("weekly.refresh", self._on_weekly_refresh)
+        self.event_bus.subscribe("seasonal.refresh", self._on_seasonal_refresh)
+        self.event_bus.subscribe("feature.compute_request", self._on_feature_compute_request)
+        self.event_bus.subscribe("feature.computation_complete", self._on_feature_computation_complete)
+        
+        # Feature Freshness Alerting
+        self.event_bus.subscribe("feature.freshness.alert", self._on_feature_freshness_alert)
+        self.event_bus.subscribe("feature.freshness.status", self._on_feature_freshness_status)
+        
     # ============================================================
     # Event Handlers (wire agents together)
     # ============================================================
@@ -1484,8 +1511,8 @@ class AgentOrchestrator:
         
     async def _on_schedule_update(self, event: Event) -> None:
         """Schedule update (postponed, rescheduled) → forward to both agents."""
-        await self.event_bus.publish("void_rules.schedule_update", event.data)
-        await self.event_bus.publish("late_swap.schedule_update", event.data)
+        await self.event_bus.publish("schedule_update", event.data)
+        await self.event_bus.publish("schedule_update", event.data)
         
     async def _on_void_check_needed(self, event: Event) -> None:
         """Void check needed → forward to VoidRulesAgent."""
@@ -1581,6 +1608,92 @@ class AgentOrchestrator:
         """Get signal weights."""
         await self.event_bus.publish("signal_attribution.weights_result", {})
         
+    async def _on_signal_attribution_correlations(self, event: Event) -> None:
+        """Get signal correlations."""
+        await self.event_bus.publish("signal_attribution.correlations_result", {})
+        
+    
+    # ============================================================
+    # Feature Computation Handlers
+    # ============================================================
+    
+    async def _on_game_final(self, event: Event) -> None:
+        """Game final → trigger post-game feature computation."""
+        # FeatureComputationAgent subscribes to this
+        pass
+    
+    async def _on_weekly_refresh(self, event: Event) -> None:
+        """Weekly refresh → trigger weekly feature computation."""
+        pass
+    
+    async def _on_seasonal_refresh(self, event: Event) -> None:
+        """Seasonal refresh → trigger seasonal feature computation."""
+        pass
+    
+    async def _on_feature_compute_request(self, event: Event) -> None:
+        """Manual feature computation request."""
+        pass
+    
+    async def _on_feature_computation_complete(self, event: Event) -> None:
+        """Feature computation complete → notify relevant agents."""
+        # Could trigger signal recomputation, etc.
+        pass
+    
+    # ============================================================
+    # Feature Freshness Alert Handlers
+    # ============================================================
+    
+    async def _on_feature_freshness_alert(self, event: Event) -> None:
+        """Feature freshness alert → send notification to operators."""
+        data = event.data
+        stale_count = data.get("stale_count", 0)
+        stale_features = data.get("stale_features", [])
+        
+        if stale_count > 0:
+            # Send alert via notification hub
+            await self.event_bus.publish("notification.send", {
+                "channel": "telegram",
+                "subject": f"⚠️ Feature Freshness Alert: {stale_count} Stale Features",
+                "body": f"Detected {stale_count} stale/expired features requiring attention.",
+                "priority": "high",
+                "metadata": {
+                    "alert_type": "feature_freshness",
+                    "stale_count": stale_count,
+                    "features": stale_features[:10]  # Limit to first 10
+                }
+            })
+            
+            # Could also trigger recomputation for critical features
+            for feature in stale_features:
+                if feature.get("severity") in ["expired", "critical"]:
+                    await self.event_bus.publish("feature.compute_request", {
+                        "entity_id": feature.get("entity_id"),
+                        "entity_type": feature.get("entity_type"),
+                        "sport": feature.get("sport"),
+                        "schedule": "post_game",
+                        "reason": "freshness_alert"
+                    })
+    
+    async def _on_feature_freshness_status(self, event: Event) -> None:
+        """Feature freshness status → log metrics."""
+        data = event.data
+        fresh = data.get("fresh_count", 0)
+        stale = data.get("stale_count", 0)
+        expiring = data.get("expiring_soon_count", 0)
+        total = data.get("total_cached", 0)
+        
+        # Log freshness metrics
+        print(f"[FeatureStore] Freshness: {fresh} fresh, {expiring} expiring soon, {stale} stale (total: {total})")
+        
+        # Could publish to metrics system
+        await self.event_bus.publish("metrics.feature_freshness", {
+            "fresh_count": fresh,
+            "stale_count": stale,
+            "expiring_soon_count": expiring,
+            "total_cached": total,
+            "freshness_pct": fresh / max(1, total) * 100
+        })
+    
     
     _pending_parlays: List[Dict] = []
     

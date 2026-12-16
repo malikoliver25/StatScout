@@ -82,6 +82,46 @@ class FeatureStoreConfig:
     # Computation
     enable_async_computation: bool = True
     max_concurrent_computations: int = 5
+    
+    # Freshness Alerting
+    alert_thresholds: Dict[str, Dict[str, float]] = field(default_factory=lambda: {
+        "americanfootball_nfl": {
+            "player": 6.0,    # hours before alert
+            "team": 12.0,
+            "game": 2.0,
+            "market": 1.0
+        },
+        "basketball_nba": {
+            "player": 4.0,
+            "team": 8.0,
+            "game": 2.0,
+            "market": 1.0
+        },
+        "baseball_mlb": {
+            "player": 8.0,
+            "team": 16.0,
+            "game": 4.0,
+            "market": 2.0
+        },
+        "icehockey_nhl": {
+            "player": 6.0,
+            "team": 12.0,
+            "game": 2.0,
+            "market": 1.0
+        },
+        "soccer": {
+            "player": 12.0,
+            "team": 24.0,
+            "game": 4.0,
+            "market": 2.0
+        },
+        "default": {
+            "player": 6.0,
+            "team": 12.0,
+            "game": 2.0,
+            "market": 1.0
+        }
+    })
 
 
 class FeatureStoreAgent(BaseAgent):
@@ -148,30 +188,55 @@ class FeatureStoreAgent(BaseAgent):
         await self._check_freshness()
     
     async def _check_freshness(self) -> None:
-        """Check feature freshness and alert on stale features."""
+        """Check feature freshness and alert on stale features using sport-specific thresholds."""
         stale_features = []
         now = datetime.utcnow()
         
+        # Get thresholds for each sport
+        thresholds = self.fs_config.alert_thresholds
+        
         for cache_key, fs in self._memory_cache.items():
-            if fs.expires_at and now > fs.expires_at:
+            if not fs.expires_at:
+                continue
+                
+            hours_until_expiry = (fs.expires_at - now).total_seconds() / 3600
+            age_hours = (now - fs.computed_at).total_seconds() / 3600
+            
+            # Get sport from metadata or features
+            sport = fs.features.get("sport", "default")
+            entity_type = fs.entity_type
+            
+            # Get threshold for this sport/entity_type
+            sport_thresholds = thresholds.get(sport, thresholds.get("default", {}))
+            threshold_hours = sport_thresholds.get(entity_type, sport_thresholds.get("player", 6.0))
+            
+            if hours_until_expiry <= 0:
+                # Already expired
                 stale_features.append({
                     "cache_key": cache_key,
                     "entity_id": fs.entity_id,
                     "entity_type": fs.entity_type,
+                    "sport": sport,
                     "expired_at": fs.expires_at.isoformat(),
-                    "age_hours": (now - fs.expires_at).total_seconds() / 3600
+                    "age_hours": age_hours,
+                    "hours_overdue": -hours_until_expiry,
+                    "severity": "expired",
+                    "threshold_hours": threshold_hours
                 })
-            elif fs.expires_at:
-                hours_until_expiry = (fs.expires_at - now).total_seconds() / 3600
-                if hours_until_expiry < 1.0:  # Less than 1 hour until expiry
-                    stale_features.append({
-                        "cache_key": cache_key,
-                        "entity_id": fs.entity_id,
-                        "entity_type": fs.entity_type,
-                        "expires_at": fs.expires_at.isoformat(),
-                        "hours_until_expiry": hours_until_expiry,
-                        "warning": "expiring_soon"
-                    })
+            elif hours_until_expiry < threshold_hours:
+                # Within threshold - expiring soon
+                stale_features.append({
+                    "cache_key": cache_key,
+                    "entity_id": fs.entity_id,
+                    "entity_type": fs.entity_type,
+                    "sport": sport,
+                    "expires_at": fs.expires_at.isoformat(),
+                    "age_hours": age_hours,
+                    "hours_until_expiry": hours_until_expiry,
+                    "threshold_hours": threshold_hours,
+                    "severity": "warning" if hours_until_expiry > threshold_hours / 2 else "critical",
+                    "warning": "expiring_soon"
+                })
         
         # Also check persistent storage for features not in memory
         if self.fs_config.backend == StorageBackend.LOCAL:
@@ -181,17 +246,32 @@ class FeatureStoreAgent(BaseAgent):
                         data = json.load(f)
                     if data.get("expires_at"):
                         expires_at = datetime.fromisoformat(data["expires_at"])
+                        sport = data.get("features", {}).get("sport", "default")
+                        entity_type = data.get("entity_type", "player")
+                        sport_thresholds = thresholds.get(sport, thresholds.get("default", {}))
+                        threshold_hours = sport_thresholds.get(entity_type, sport_thresholds.get("player", 6.0))
+                        
                         if expires_at < now:
                             stale_features.append({
                                 "cache_key": file_path.stem,
+                                "sport": sport,
+                                "entity_type": entity_type,
                                 "expired_at": expires_at.isoformat(),
-                                "age_hours": (now - expires_at).total_seconds() / 3600
+                                "age_hours": (now - expires_at).total_seconds() / 3600,
+                                "hours_overdue": (now - expires_at).total_seconds() / 3600,
+                                "severity": "expired",
+                                "threshold_hours": threshold_hours
                             })
-                        elif (expires_at - now).total_seconds() / 3600 < 1.0:
+                        elif (expires_at - now).total_seconds() / 3600 < threshold_hours:
+                            hours_until = (expires_at - now).total_seconds() / 3600
                             stale_features.append({
                                 "cache_key": file_path.stem,
+                                "sport": sport,
+                                "entity_type": entity_type,
                                 "expires_at": expires_at.isoformat(),
-                                "hours_until_expiry": (expires_at - now).total_seconds() / 3600,
+                                "hours_until_expiry": hours_until,
+                                "threshold_hours": threshold_hours,
+                                "severity": "warning" if hours_until > threshold_hours / 2 else "critical",
                                 "warning": "expiring_soon"
                             })
                 except Exception:

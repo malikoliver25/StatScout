@@ -636,6 +636,15 @@ class RegimeDetectionAgent(BaseAgent):
     def get_regime_history(self) -> List[tuple]:
         """Get regime history."""
         return self._regime_history
+    
+    async def _on_stop(self) -> None:
+        """Stop the agent."""
+        print("[RegimeDetectionAgent] Stopped")
+        
+    async def _run_once(self) -> None:
+        """Periodic regime detection check."""
+        if self._db:
+            await self._detect_regime()
 
 
 async def create_regime_detection_agent(config: AgentConfig = None, event_bus: EventBus = None) -> RegimeDetectionAgent:

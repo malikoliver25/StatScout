@@ -94,15 +94,15 @@ class OnlineCalibrationAgent(BaseAgent):
     def __init__(self, config: AgentConfig, event_bus: EventBus):
         super().__init__(config, event_bus)
         
-        self.db_path = config.params.get("db_path", "statscout_calibration.db")
+        self.db_path = config.config.get("db_path", "statscout_calibration.db")
         self._init_db()
         
         # Config
-        self.window_size = config.params.get("window_size", 1000)  # sliding window
-        self.min_samples_per_bin = config.params.get("min_samples_per_bin", 20)
-        self.calibration_method = config.params.get("calibration_method", "isotonic")
-        self.n_bins = config.params.get("n_bins", 10)
-        self.auto_select = config.params.get("auto_select", True)
+        self.window_size = config.config.get("window_size", 1000)  # sliding window
+        self.min_samples_per_bin = config.config.get("min_samples_per_bin", 20)
+        self.calibration_method = config.config.get("calibration_method", "isotonic")
+        self.n_bins = config.config.get("n_bins", 10)
+        self.auto_select = config.config.get("auto_select", True)
         
         # State
         self.calibrators: Dict[str, Any] = {}  # key = f"{model}:{sport}:{market}:{regime}"
@@ -579,6 +579,12 @@ class OnlineCalibrationAgent(BaseAgent):
 # Factory Function
 # ============================================================
 
-def create_online_calibration_agent(config: AgentConfig, event_bus: EventBus) -> OnlineCalibrationAgent:
-    """Factory function for OnlineCalibrationAgent."""
-    return OnlineCalibrationAgent(config, event_bus)
+async def create_online_calibration_agent(config: AgentConfig = None, event_bus: EventBus = None) -> OnlineCalibrationAgent:
+    """Create and start OnlineCalibrationAgent."""
+    agent = OnlineCalibrationAgent(config or AgentConfig(
+        name="OnlineCalibrationAgent",
+        interval_seconds=3600,  # Run hourly
+        config={}
+    ), event_bus)
+    await agent.start()
+    return agent

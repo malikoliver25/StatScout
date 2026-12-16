@@ -96,17 +96,17 @@ class RiskParityCVaRAgent(BaseAgent):
     def __init__(self, config: AgentConfig, event_bus: EventBus):
         super().__init__(config, event_bus)
         
-        self.db_path = config.params.get("db_path", "statscout_risk.db")
+        self.db_path = config.config.get("db_path", "statscout_risk.db")
         self._init_db()
         
         # Config
-        self.risk_aversion = config.params.get("risk_aversion", 1.0)
-        self.cvar_alpha = config.params.get("cvar_alpha", 0.05)  # 95% CVaR
-        self.max_weight = config.params.get("max_weight", 0.20)
-        self.min_weight = config.params.get("min_weight", 0.0)
-        self.transaction_cost = config.params.get("transaction_cost", 0.001)
-        self.rebalance_threshold = config.params.get("rebalance_threshold", 0.05)
-        self.lookback_window = config.params.get("lookback_window", 252)  # trading days
+        self.risk_aversion = config.config.get("risk_aversion", 1.0)
+        self.cvar_alpha = config.config.get("cvar_alpha", 0.05)  # 95% CVaR
+        self.max_weight = config.config.get("max_weight", 0.20)
+        self.min_weight = config.config.get("min_weight", 0.0)
+        self.transaction_cost = config.config.get("transaction_cost", 0.001)
+        self.rebalance_threshold = config.config.get("rebalance_threshold", 0.05)
+        self.lookback_window = config.config.get("lookback_window", 252)  # trading days
         
         # State
         self.current_weights: Dict[str, float] = {}
@@ -600,6 +600,12 @@ class RiskParityCVaRAgent(BaseAgent):
 # Factory Function
 # ============================================================
 
-def create_risk_parity_cvar_agent(config: AgentConfig, event_bus: EventBus) -> RiskParityCVaRAgent:
-    """Factory function for RiskParityCVaRAgent."""
-    return RiskParityCVaRAgent(config, event_bus)
+async def create_risk_parity_cvar_agent(config: AgentConfig = None, event_bus: EventBus = None) -> RiskParityCVaRAgent:
+    """Create and start RiskParityCVaRAgent."""
+    agent = RiskParityCVaRAgent(config or AgentConfig(
+        name="RiskParityCVaRAgent",
+        interval_seconds=3600,  # Run hourly
+        config={}
+    ), event_bus)
+    await agent.start()
+    return agent

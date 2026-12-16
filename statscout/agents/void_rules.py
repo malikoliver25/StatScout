@@ -255,6 +255,66 @@ class VoidRulesAgent(BaseAgent):
             "status": status,
             "void_conditions": [status]
         })
+    
+    async def _on_stop(self) -> None:
+        """Stop the agent."""
+        print("[VoidRulesAgent] Stopped")
+        
+    async def _run_once(self) -> None:
+        """Periodic refresh of void rules."""
+        await self._load_void_rules()
+    
+    async def _on_void_check_needed(self, event: Event) -> None:
+        """Handle void check requests from other agents."""
+        data = event.data
+        event_id = data.get("event_id")
+        sport = data.get("sport")
+        status = data.get("status")
+        void_conditions = data.get("void_conditions", [])
+        
+        if not event_id or not sport:
+            return
+            
+        # Apply void rules and emit results
+        # This would query picks/prop_picks and apply void rules
+        # For now, emit result
+        await self._emit_event("void_check_result", {
+            "event_id": event_id,
+            "sport": sport,
+            "status": status,
+            "void_conditions": void_conditions,
+            "void_type": "void"  # would be determined by rules
+        })
+    
+    async def _on_schedule_update(self, event: Event) -> None:
+        """Handle schedule changes (postponed, rescheduled)."""
+        data = event.data
+        event_id = data.get("event_id")
+        sport = data.get("sport")
+        home_team = data.get("home_team")
+        away_team = data.get("away_team")
+        commence_time = data.get("commence_time")
+        status = data.get("status")
+        
+        if not event_id or not sport:
+            return
+            
+        if event_id not in self._game_status:
+            self._game_status[event_id] = GameStatus(
+                event_id=event_id,
+                sport=sport,
+                home_team=home_team or "",
+                away_team=away_team or "",
+                commence_time=datetime.fromisoformat(commence_time) if commence_time else datetime.utcnow(),
+                status=status or "scheduled",
+                last_update=datetime.utcnow()
+            )
+        else:
+            gs = self._game_status[event_id]
+            gs.status = status
+            gs.last_update = datetime.utcnow()
+            if commence_time:
+                gs.commence_time = datetime.fromisoformat(commence_time)
 
 
 class LateSwapAgent(BaseAgent):
@@ -436,6 +496,14 @@ class LateSwapAgent(BaseAgent):
         if event_id in self._game_status:
             # Could compare with opening line here
             pass
+    
+    async def _on_stop(self) -> None:
+        """Stop the agent."""
+        print("[LateSwapAgent] Stopped")
+        
+    async def _run_once(self) -> None:
+        """Periodic check for late swaps."""
+        pass
 
 
 async def create_void_rules_agent(config: AgentConfig = None, event_bus: EventBus = None) -> VoidRulesAgent:
