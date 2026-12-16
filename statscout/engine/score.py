@@ -80,13 +80,35 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     base = game.get("matchup", 0.5)
     _pre_stack = base  # snapshot BEFORE any additive adjustment — the clamp below applies to the delta only
 
+    # Initialize signal accumulators (outside try so they always exist)
+    signal_matchup = 0.0
+    signal_context = 0.0
+    signal_roster_news = 0.0
+    signal_market_clv = 0.0
+
     # Integrate signal registry signals
     try:
         from statscout.signals.registry import SIGNAL_REGISTRY
         signal_results = SIGNAL_REGISTRY.compute_all(game, ctx, db)
+        
         for signal_name, result in signal_results.items():
-            # Apply signal value to base score
-            base += getattr(result, "value", result.get("value", 0) if isinstance(result, dict) else 0)
+            signal_obj = SIGNAL_REGISTRY.get(signal_name)
+            if signal_obj:
+                cat = getattr(signal_obj, "category", "matchup")
+                val = getattr(result, "value", result.get("value", 0) if isinstance(result, dict) else 0)
+                if cat == "matchup":
+                    signal_matchup += val
+                elif cat == "context":
+                    signal_context += val
+                elif cat == "roster_news":
+                    signal_roster_news += val
+                elif cat == "market_clv":
+                    signal_market_clv += val
+                else:
+                    signal_matchup += val  # default
+        
+        # Apply to base (matchup category)
+        base += signal_matchup
     except Exception:
         pass  # signals are optional
 
@@ -1237,6 +1259,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     ctx_score = game.get("context", 0.5)
     if not trend_gate_ok(ctx.get("trend_checks") or [True] * 8):
         ctx_score = min(ctx_score, 0.5)  # unverified trend contributes nothing
+    
+    # Apply context signals
+    ctx_score += signal_context
 
     # rest penalty: back-to-back / short rest for this side's team
     rest_days = game.get("rest_days")
@@ -1257,6 +1282,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # 2026-12-09 (advisory fix): mirror of the above — we're on <=1 day rest, opp on 3+.
         elif rest_days <= 1 and opp_rest >= 3:
             ctx_score -= 0.025  # halved 2026-12-10
+    
     # 2026-12-03: venue-specific streak (desperation angle). Pick id 7 lost on TOR's 0-7-1
     # home skid — a team that has lost N straight AT THIS VENUE is playing for its home crowd
     # and covers more often. team_history[side_team] carries per-venue streaks when available.
@@ -1718,7 +1744,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     own_pen = 0.35 * (1 - math.exp(-own_w / 3.0))      # sub-linear: distinguishes 5 vs 9 weighted injuries
     opp_bonus = 0.25 * (1 - math.exp(-opp_w / 3.0))    # opponent absences help us
     adj = own_pen - opp_bonus + 0.05 * (own_news - opp_news) + _coach_delta  # s = 0.5 - adj, so own out lowers score, opp out raises it
-    s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
+    # Apply roster_news signals
+    roster_news_score = 0.5 - adj + signal_roster_news
+    s["roster_news"] = max(0.0, min(1.0, roster_news_score))
     # NHL goalie matchup: our starter's season SV% vs opponent's. >0.010 diff = ~25-40c ML edge.
     role = game.get("side_role", "")
     g_own = game.get("goalie_home_team") if role == "home" else game.get("goalie_away_team")
@@ -1824,7 +1852,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
 
     # category 4 market: line movement / RLM / measured lag (gap fix 1 + 4)
     market_clv = _market_clv_score(game, ctx, db)
-    s["market_clv"] = market_clv
+    s["market_clv"] = market_clv + signal_market_clv
     return s
 
 
