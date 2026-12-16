@@ -111,7 +111,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     
     # Regime-aware feature selection
     from statscout.engine.adaptive_weights import _detect_regime, get_active_features
-    regime = _detect_regime(game)
+    # Pass commence_time from event (ev) since it's on the candidate, not game dict
+    _regime_game = {**game, "commence_time": game.get("commence_time") or game.get("_ev_commence_time")}
+    regime = _detect_regime(_regime_game)
     active_features = get_active_features(regime)
     
     s = {c: 0.5 for c in CATEGORIES}  # neutral default
@@ -204,18 +206,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     
     # Apply to base (matchup category)
     base += signal_matchup
-    # Apply context signals
-    ctx_score_base = game.get("context", 0.5) + signal_context
-    # Apply roster_news signals
-    roster_news_base = 0.5 + signal_roster_news
-    # Apply market_clv signals
-    market_clv_base = signal_market_clv
-    
-    # Store regime-adjusted signals for downstream
-    game["_signal_matchup"] = signal_matchup
-    game["_signal_context"] = signal_context
-    game["_signal_roster_news"] = signal_roster_news
-    game["_signal_market_clv"] = signal_market_clv
 
     _hard = False  # 2026-12-04: set True by the prop own-injury hard-zero; bypasses the stack clamp
     pstats, stat_key, pt, side, pmin, avg = {}, "", None, "", None, None  # defined for real inside the prop branch; neutral defaults for game picks — pmin/avg are read on ALL paths (~227, ~248, ~256) so they must be defaulted here, not only inside `if prop_player`
@@ -1361,13 +1351,13 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     s["matchup"] = max(0.0, min(1.0, base))
 
     # category 2 context: rest/travel/weather/venue + trend gate
-    ctx_score = ctx_score_base
+    ctx_score = game.get("context", 0.5)
     if not trend_gate_ok(ctx.get("trend_checks") or [True] * 8):
         ctx_score = min(ctx_score, 0.5)  # unverified trend contributes nothing
     
-    # Apply context signals already included in ctx_score_base
-    # signal_context already applied in ctx_score_base
-
+    # Apply context signals AFTER trend gate
+    ctx_score += signal_context
+    
     # rest penalty: back-to-back / short rest for this side's team
     rest_days = game.get("rest_days")
     if rest_days is not None and rest_days in REST_PENALTY:
@@ -1380,13 +1370,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             ctx_score += 0.05
         elif diff <= -2 and rest_days == 0:
             ctx_score -= 0.05
-        # 2026-12-09 (swarm3 #3): positive side of the rest map — 3+ days vs <=1 is a measured
-        # edge (vertizesports 2026, 12 seasons: 1-day rest wins 51.1% vs B2B 44.2%).
         elif rest_days >= 3 and opp_rest <= 1:
-            ctx_score += 0.025  # halved 2026-12-10 with REST_PENALTY
-        # 2026-12-09 (advisory fix): mirror of the above — we're on <=1 day rest, opp on 3+.
+            ctx_score += 0.025
         elif rest_days <= 1 and opp_rest >= 3:
-            ctx_score -= 0.025  # halved 2026-12-10
+            ctx_score -= 0.025
     
     # 2026-12-03: venue-specific streak (desperation angle). Pick id 7 lost on TOR's 0-7-1
     # home skid — a team that has lost N straight AT THIS VENUE is playing for its home crowd
@@ -1397,9 +1384,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         _vkey = "home" if game.get("side_role") == "home" else "road"
         _vs = (_vstreak.get(_vkey) or _vstreak.get("streak") or 0) if isinstance(_vstreak, dict) else _vstreak
         if isinstance(_vs, int) and _vs <= -4:
-            ctx_score += 0.08  # 4+ straight losses at this venue -> desperation bump for our side
+            ctx_score += 0.08
         elif isinstance(_vs, int) and _vs >= 4:
-            ctx_score -= 0.05  # hot at this venue but market already prices it
+            ctx_score -= 0.05
     # schedule density: 3 games in 4 days (or 4 in 5) = fatigue, esp. NBA/NHL
     # 2026-12-11: added 4-in-5 / 5-in-7 thresholds for NBA/NCAAB (Stüttgen 2025, BetBetter 2026)
     density = game.get("density")
@@ -2698,6 +2685,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["venue_city"] = game.get("venue_city") or ev.get("game", {}).get("venue_city") or ""
             side_game["game_spread"] = game.get("game_spread") or ev.get("game", {}).get("game_spread")
             side_game["game_total"] = game.get("game_total") or ev.get("game", {}).get("game_total")
+            side_game["commence_time"] = ev.get("commence_time") or game.get("commence_time")
             side_game["home_team"] = ev.get("home_team") or game.get("home_team") or ""
             side_game["away_team"] = ev.get("away_team") or game.get("away_team") or ""
             side_game["umpire_impact"] = game.get("umpire_impact") or ev.get("game", {}).get("umpire_impact")
