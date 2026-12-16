@@ -1431,6 +1431,10 @@ class AgentOrchestrator:
         self.event_bus.subscribe("model.retrain_triggered", self._on_model_retrain_triggered)
         self.event_bus.subscribe("model.retrain_needed", self._on_model_retrain_needed)
         
+        # Model Rollback
+        self.event_bus.subscribe("model.rollback", self._on_model_rollback)
+        self.event_bus.subscribe("model.rollback_response", self._on_model_rollback_response)
+        
     # ============================================================
     # Event Handlers (wire agents together)
     # ============================================================
@@ -1790,6 +1794,35 @@ class AgentOrchestrator:
         reason = data.get("reason")
         print(f"[Orchestrator] Explicit retrain needed: {model_name} - {reason}")
         await self.event_bus.publish("model.retrain_needed", data)
+    
+    # ============================================================
+    # Model Rollback Handlers
+    # ============================================================
+    
+    async def _on_model_rollback(self, event: Event) -> None:
+        """Model rollback requested → forward to ModelSelector."""
+        data = event.data
+        model_name = data.get("model_name")
+        print(f"[Orchestrator] Model rollback requested: {model_name}")
+        await self.event_bus.publish("model.rollback", data)
+        
+    async def _on_model_rollback_response(self, event: Event) -> None:
+        """Model rollback completed → log result."""
+        data = event.data
+        model_name = data.get("model_name")
+        success = data.get("success", False)
+        print(f"[Orchestrator] Model rollback response: {model_name} - {'success' if success else 'failed'}")
+        if not success:
+            await self.event_bus.publish("notification.send", {
+                "channel": "telegram",
+                "subject": f"⚠️ Model Rollback Failed: {model_name}",
+                "body": f"Model rollback for {model_name} failed. Manual intervention required.",
+                "priority": "high",
+                "metadata": {
+                    "alert_type": "model_rollback_failed",
+                    "model_name": model_name
+                }
+            })
     
     
     _pending_parlays: List[Dict] = []
