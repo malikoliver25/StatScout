@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS credit_log (
     sport TEXT NOT NULL,
     market TEXT NOT NULL,
     credits REAL NOT NULL,
-    day TEXT  -- UTC calendar day of ts; written at insert so daily_credits* can index-scan instead of date(ts) full scans
+    day TEXT
 );
 CREATE TABLE IF NOT EXISTS picks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -397,7 +397,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     market TEXT NOT NULL,
     event_id TEXT NOT NULL,
     event_label TEXT,
-    alert_type TEXT NOT NULL,   -- line_move | price_move | disagreement | opening_vs_close | watchlist_hit
+    alert_type TEXT NOT NULL,
     side TEXT NOT NULL,
     point REAL,
     price REAL,

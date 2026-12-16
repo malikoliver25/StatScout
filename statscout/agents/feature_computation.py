@@ -336,7 +336,7 @@ class FeatureComputationAgent(BaseAgent):
             if "target_share" in features and "air_yards_share" in features:
                 # Get the values we just computed
                 profile = self._db.execute(
-                    "SELECT metrics_json FROM player_tracking_profiles WHERE entity_id = ?",
+                    "SELECT metrics_json FROM player_tracking_profiles WHERE player_id = ?",
                     (entity_id,)
                 ).fetchone()
                 if profile and profile["metrics_json"]:
