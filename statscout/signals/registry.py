@@ -1800,87 +1800,91 @@ class OddsOutlierSignal(Signal):
     }
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        line_moves = game.get("line_moves", ctx.get("line_moves", []))
+        """Compute odds outlier signal by querying odds_snapshots directly."""
+        # Get event_id and market info
+        event_id = game.get("event_id")
+        market = game.get("market") or game.get("market_key")
+        side = game.get("side") or game.get("outcome") or game.get("name")
         
-        if len(line_moves) < 3:
+        if not event_id or not market or not side:
             return None
         
-        # Group by market/outcome
-        from collections import defaultdict
-        market_groups = defaultdict(list)
-        for move in line_moves:
-            key = (move.get("market", ""), move.get("outcome", ""))
-            market_groups[key].append(move)
+        if not db:
+            return None
+        
+        # Query current prices from odds_snapshots for this event/market/outcome
+        rows = db.execute("""
+            SELECT book, price, point FROM odds_snapshots
+            WHERE event_id = ? AND market = ? AND outcome = ?
+            ORDER BY ts DESC
+        """, (event_id, market, side)).fetchall()
+        
+        if len(rows) < 3:
+            return None
+        
+        # Get latest price per book
+        prices = {}
+        for row in rows:
+            book = row["book"]
+            if book not in prices:
+                prices[book] = row["price"]
+        
+        if len(prices) < 3:
+            return None
+        
+        # Calculate median and MAD
+        import statistics
+        all_prices = list(prices.values())
+        median_price = statistics.median(all_prices)
+        
+        # MAD
+        deviations = [abs(p - median_price) for p in all_prices]
+        mad = statistics.median(deviations) if deviations else 0
+        
+        # If MAD is 0, fall back to std deviation
+        if mad == 0:
+            std_dev = statistics.stdev(all_prices) if len(all_prices) > 1 else 0
+            if std_dev == 0:
+                return None
+            scale = std_dev
+        else:
+            scale = mad
         
         best_signal = None
         best_value = 0.0
         
-        for (market, outcome), moves in market_groups.items():
-            if len(moves) < 3:
-                continue
+        for book, price in prices.items():
+            deviation = abs(price - median_price)
+            z_score = deviation / scale if scale > 0 else 0
             
-            # Get prices from each book
-            prices = {}
-            for move in moves:
-                book = move.get("book", "")
-                new_line = move.get("new_line")
-                if new_line is not None:
-                    prices[book] = new_line
-            
-            if len(prices) < 3:
-                continue
-            
-            # Calculate median and MAD for each book vs others
-            import statistics
-            all_prices = list(prices.values())
-            median_price = statistics.median(all_prices)
-            
-            # MAD
-            deviations = [abs(p - median_price) for p in all_prices]
-            mad = statistics.median(deviations) if deviations else 0
-            
-            # If MAD is 0 (most prices identical), fall back to std deviation
-            if mad == 0:
-                std_dev = statistics.stdev(all_prices) if len(all_prices) > 1 else 0
-                if std_dev == 0:
-                    continue
-                scale = std_dev
-            else:
-                scale = mad
-            
-            # Check each book for outlier
-            for book, price in prices.items():
-                deviation = abs(price - median_price)
-                z_score = deviation / scale if scale > 0 else 0
+            # Threshold: 2.0 MADs/std devs (practical outlier detection)
+            if z_score >= 2.0:
+                sharpness = self.BOOK_SHARPNESS.get(book, 0.3)
+                direction = "high" if price > median_price else "low"
                 
-                # Threshold: 2.0 MADs/std devs (practical outlier detection)
-                if z_score >= 2.0:
-                    sharpness = self.BOOK_SHARPNESS.get(book, 0.3)
-                    direction = "high" if price > median_price else "low"
-                    
-                    # Value weighted by sharpness and z-score
-                    value = min(0.15, 0.05 + sharpness * (z_score / 10.0))
-                    
-                    if value > best_value:
-                        best_value = value
-                        best_signal = SignalResult(
-                            name=self.name,
-                            value=value,
-                            metadata={
-                                "type": "ODDS_OUTLIER",
-                                "book": book,
-                                "market": market,
-                                "outcome": outcome,
-                                "price": price,
-                                "median": median_price,
-                                "mad": mad,
-                                "std_dev": statistics.stdev(all_prices) if len(all_prices) > 1 else 0,
-                                "z_score": z_score,
-                                "sharpness": sharpness,
-                                "direction": direction,
-                                "confidence": min(sharpness * (z_score / 5.0), 1.0),
-                            }
-                        )
+                # Value weighted by sharpness and z-score
+                value = min(0.15, 0.05 + sharpness * (z_score / 10.0))
+                
+                if value > best_value:
+                    best_value = value
+                    best_signal = SignalResult(
+                        name=self.name,
+                        value=value,
+                        metadata={
+                            "type": "ODDS_OUTLIER",
+                            "book": book,
+                            "market": market,
+                            "outcome": side,
+                            "price": price,
+                            "median": median_price,
+                            "mad": mad,
+                            "std_dev": statistics.stdev(list(prices.values())) if len(prices) > 1 else 0,
+                            "z_score": z_score,
+                            "sharpness": sharpness,
+                            "direction": direction,
+                            "confidence": min(sharpness * (z_score / 5.0), 1.0),
+                        }
+                    )
         
         return best_signal
 

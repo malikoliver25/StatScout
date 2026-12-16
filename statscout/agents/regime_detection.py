@@ -190,12 +190,12 @@ class RegimeHMM:
                 self.emission_sq_sums[i][j] += prob * x * x
                 self.emission_counts[i][j] += prob
             
-            # Update emission parameters
-            if self.emission_counts[i][j] > 1:
-                mean = self.emission_sums[i][j] / self.emission_counts[i][j]
-                var = (self.emission_sq_sums[i][j] / self.emission_counts[i][j]) - mean * mean
-                self.emission_means[i][j] = mean
-                self.emission_stds[i][j] = max(math.sqrt(max(var, 1e-4)), 0.01)
+                # Update emission parameters
+                if self.emission_counts[i][j] > 1:
+                    mean = self.emission_sums[i][j] / self.emission_counts[i][j]
+                    var = (self.emission_sq_sums[i][j] / self.emission_counts[i][j]) - mean * mean
+                    self.emission_means[i][j] = mean
+                    self.emission_stds[i][j] = max(math.sqrt(max(var, 1e-4)), 0.01)
         
         # If true state known, use it for hard assignment
         if true_state is not None:
@@ -337,15 +337,22 @@ class RegimeDetectionAgent(BaseAgent):
             self._regime_history.append((datetime.now(), new_regime, confidence))
             
             # Broadcast regime change
+            hmm_regime = ""
+            hmm_conf = 0.0
+            if hasattr(self, '_hmm') and self._hmm:
+                hmm_regime, hmm_conf = self._hmm.get_current_regime([[indicators.get('clv_vol', 1.5), indicators.get('win_rate_7d', 0.5), indicators.get('cross_sport_correlation', 0.4), indicators.get('vix_equivalent', 20), indicators.get('momentum', 0.0)]])
+            
             await self.event_bus.publish("regime.change", {
                 "regime": new_regime,
                 "previous_regime": old_regime,
                 "confidence": confidence,
                 "indicators": indicators,
+                "hmm_regime": hmm_regime,
+                "hmm_confidence": hmm_conf,
                 "timestamp": datetime.now().isoformat()
             })
             
-            print(f"[RegimeDetection] Regime changed: {old_regime} -> {new_regime} (conf={confidence:.1%})")
+            print(f"[RegimeDetection] Regime changed: {old_regime} -> {new_regime} (conf={confidence:.1%}, hmm={hmm_regime}:{hmm_conf:.2f})")
             
             # Also publish regime-specific parameter adjustments
             await self._publish_regime_adjustments(new_regime)

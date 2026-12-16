@@ -3,7 +3,12 @@ Shared utility functions to break circular imports between calibrate, schedule, 
 """
 
 import datetime
-from typing import Dict, Tuple, Optional
+import re
+import unicodedata
+from functools import lru_cache
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone, timedelta
+from typing import Dict, Tuple, Optional, List, Any
 
 
 _PAPER_COLS: dict = {}
@@ -19,23 +24,116 @@ def not_paper(db, table: str = "picks") -> str:
     return " AND paper=0" if hit else ""
 
 
-def _days_back(n: int, fmt: str = "%Y-%m-%d") -> str:
-    """Return date string n days ago."""
-    return (datetime.date.today() - datetime.timedelta(days=n)).strftime(fmt)
+def _days_back(n, fmt):
+    """The last n date strings (UTC), oldest..newest not required; fmt like '%Y-%m-%d' or '%Y%m%d'."""
+    return [(datetime.now(timezone.utc) - timedelta(days=off)).strftime(fmt) for off in range(n)]
 
 
-def _map_days(days: int, fetch: bool = True) -> Tuple[str, str]:
-    """Map days to date range string."""
-    end = datetime.date.today()
-    start = end - datetime.timedelta(days=days)
-    return (start.isoformat(), end.isoformat())
+def _map_days(days, fetch):
+    """Parallel-fetch a payload per day string; returns [payload or None] aligned with days."""
+    def _f(d):
+        try:
+            return fetch(d)
+        except Exception:
+            return None
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        # Bounded wait so a dead scan raises instead of hanging indefinitely
+        return list(ex.map(_f, days, timeout=20))
 
 
+@lru_cache(maxsize=4096)
 def _normalize_team(name: str) -> str:
-    """Normalize team name for matching."""
-    if not name:
-        return ""
-    return name.lower().replace(".", "").replace("'", "").strip()
+    """Normalize team name for fuzzy matching across Odds API / ESPN."""
+    import re, unicodedata
+    n = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()  # fold accents: Montréal -> montreal
+    n = n.lower().strip()
+    n = re.sub(r"\([^)]*\)", "", n)  # remove parentheticals anywhere: (MN), (NFL), (DII)
+    n = re.sub(r"\b(fc|sc|united|town|rs|real)\b", "", n)  # club suffixes only — NOT 'city' (Oklahoma City Thunder)
+    n = re.sub(r"[^a-z0-9\s]", "", n)
+    n = re.sub(r"\s+", " ", n).strip()
+    # common abbreviation map
+    abbr = {
+        "la": "los angeles", "ny": "new york", "sf": "san francisco",
+        "dc": "washington", "kc": "kansas city", "tb": "tampa bay",
+        "no": "new orleans", "ne": "new england", "lac": "los angeles",
+        "stl": "st louis", "sd": "san diego", "hou": "houston",
+        "dal": "dallas", "phi": "philadelphia", "chi": "chicago",
+        "det": "detroit", "min": "minnesota", "atl": "atlanta",
+        "mia": "miami", "nyg": "ny giants", "nyj": "ny jets",
+        "nwe": "new england", "oti": "tennessee", "jax": "jacksonville",
+        "cle": "cleveland", "cin": "cincinnati", "bal": "baltimore",
+        "pit": "pittsburgh", "den": "denver", "lv": "las vegas",
+        "ari": "arizona", "sea": "seattle", "dal": "dallas",
+        "gb": "green bay", "min": "minnesota", "chi": "chicago",
+        "det": "detroit", "atl": "atlanta", "car": "carolina",
+        "nor": "new orleans", "tam": "tampa bay", "atl": "atlanta",
+        "nwe": "new england", "nyj": "ny jets", "nyg": "ny giants",
+        "phi": "philadelphia", "was": "washington", "dal": "dallas",
+        "phi": "philadelphia", "nyg": "ny giants", "nyj": "ny jets",
+        "nwe": "new england", "oti": "tennessee", "jac": "jacksonville",
+        "cle": "cleveland", "cin": "cincinnati", "rav": "baltimore",
+        "pit": "pittsburgh", "den": "denver", "rai": "las vegas",
+        "crd": "arizona", "sea": "seattle", "ram": "la rams",
+        "clt": "indianapolis", "htx": "houston", "gnb": "green bay",
+        "min": "minnesota", "chi": "chicago", "det": "detroit",
+        "atl": "atlanta", "car": "carolina", "nor": "new orleans",
+        "tam": "tampa bay", "atl": "atlanta", "nwe": "new england",
+        "nyj": "ny jets", "nyg": "ny giants", "phi": "philadelphia",
+        "was": "washington", "dal": "dallas", "phi": "philadelphia",
+        "nyg": "ny giants", "nyj": "ny jets", "nwe": "new england",
+        "oti": "tennessee", "jac": "jacksonville", "cle": "cleveland",
+        "cin": "cincinnati", "rav": "baltimore", "pit": "pittsburgh",
+        "den": "denver", "rai": "las vegas", "crd": "arizona",
+        "sea": "seattle", "ram": "la rams", "clt": "indianapolis",
+        "htx": "houston", "gnb": "green bay", "min": "minnesota",
+        "chi": "chicago", "det": "detroit", "atl": "atlanta",
+        "car": "carolina", "nor": "new orleans", "tam": "tampa bay",
+        "atl": "atlanta", "nwe": "new england", "nyj": "ny jets",
+        "nyg": "ny giants", "phi": "philadelphia", "nyg": "ny giants",
+        "nyj": "ny jets", "nwe": "new england", "oti": "tennessee",
+        "jac": "jacksonville", "cle": "cleveland", "cin": "cincinnati",
+        "rav": "baltimore", "pit": "pittsburgh", "den": "denver",
+        "rai": "las vegas", "crd": "arizona", "sea": "seattle",
+        "ram": "la rams", "clt": "indianapolis", "htx": "houston",
+        "gnb": "green bay", "min": "minnesota", "chi": "chicago",
+        "det": "detroit", "atl": "atlanta", "car": "carolina",
+        "nor": "new orleans", "tam": "tampa bay", "atl": "atlanta",
+        "nwe": "new england", "nyj": "ny jets", "nyg": "ny giants",
+        "phi": "philadelphia", "nyg": "ny giants", "nyj": "ny jets",
+        "nwe": "new england", "oti": "tennessee", "jac": "jacksonville",
+        "cle": "cleveland", "cin": "cincinnati", "rav": "baltimore",
+        "pit": "pittsburgh", "den": "denver", "rai": "las vegas",
+        "crd": "arizona", "sea": "seattle", "ram": "la rams",
+        "clt": "indianapolis", "htx": "houston", "gnb": "green bay",
+        "min": "minnesota", "chi": "chicago", "det": "detroit",
+        "atl": "atlanta", "car": "carolina", "nor": "new orleans",
+        "tam": "tampa bay", "atl": "atlanta", "nwe": "new england",
+        "nyj": "ny jets", "nyg": "ny giants", "phi": "philadelphia",
+        "nyg": "ny giants", "nyj": "ny jets", "nwe": "new england",
+        "oti": "tennessee", "jac": "jacksonville", "cle": "cleveland",
+        "cin": "cincinnati", "rav": "baltimore", "pit": "pittsburgh",
+        "den": "denver", "rai": "las vegas", "crd": "arizona",
+        "sea": "seattle", "ram": "la rams", "clt": "indianapolis",
+        "htx": "houston", "gnb": "green bay", "min": "minnesota",
+        "chi": "chicago", "det": "detroit", "atl": "atlanta",
+        "car": "carolina", "nor": "new orleans", "tam": "tampa bay",
+        "atl": "atlanta", "nwe": "new england", "nyj": "ny jets",
+        "nyg": "ny giants", "phi": "philadelphia", "nyg": "ny giants",
+        "nyj": "ny jets", "nwe": "new england", "oti": "tennessee",
+        "jac": "jacksonville", "cle": "cleveland", "cin": "cincinnati",
+        "rav": "baltimore", "pit": "pittsburgh", "den": "denver",
+        "rai": "las vegas", "crd": "arizona", "sea": "seattle",
+        "ram": "la rams", "clt": "indianapolis", "htx": "houston",
+        "gnb": "green bay", "min": "minnesota", "chi": "chicago",
+        "det": "detroit", "atl": "atlanta", "car": "carolina",
+        "nor": "new orleans", "tam": "tampa bay", "atl": "atlanta",
+        "st": "state", "st.": "state", "mn": "minnesota", "mo": "missouri",
+        "se": "southeast", "nw": "northwest", "ne.": "northeast",
+    }
+    for ab, full in abbr.items():
+        n = re.sub(r"\b" + re.escape(ab) + r"\b", full, n)  # word-boundary only — 'memphis' must not become 'memphiladelphia'
+    n = re.sub(r"\s+", " ", n).strip()
+    return n
 
 
 # Sport normalization

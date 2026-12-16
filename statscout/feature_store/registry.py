@@ -212,7 +212,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nfl", "qb", "epa", "efficiency"],
             source_tables=["player_tracking_profiles"],
-            transformation_sql="SELECT player_id, epa_per_play FROM player_tracking_profiles WHERE sport='americanfootball_nfl' AND position='QB'",
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.epa_per_play') as epa_per_play FROM player_tracking_profiles WHERE sport='americanfootball_nfl' AND position='QB'",
         ),
         FeatureDefinition(
             name="nfl_qb_cpoe",
@@ -221,6 +221,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nfl", "qb", "cpoe", "passing"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.cpoe') as cpoe FROM player_tracking_profiles WHERE sport='americanfootball_nfl' AND position='QB'",
         ),
         FeatureDefinition(
             name="nfl_rb_yards_after_contact",
@@ -229,6 +230,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nfl", "rb", "yac", "rushing"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.yards_after_contact') as yards_after_contact FROM player_tracking_profiles WHERE sport='americanfootball_nfl' AND position='RB'",
         ),
         FeatureDefinition(
             name="nfl_wr_separation",
@@ -237,6 +239,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nfl", "wr", "separation", "receiving"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.separation') as separation FROM player_tracking_profiles WHERE sport='americanfootball_nfl' AND position='WR'",
         ),
         FeatureDefinition(
             name="nfl_wr_yac_per_reception",
@@ -245,6 +248,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nfl", "wr", "yac", "receiving"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.yac_per_reception') as yac_per_reception FROM player_tracking_profiles WHERE sport='americanfootball_nfl' AND position='WR'",
         ),
         FeatureDefinition(
             name="nfl_def_vs_pos_epa_allowed",
@@ -253,6 +257,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nfl", "defense", "epa_allowed", "matchup"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.epa_allowed') as epa_allowed FROM player_tracking_profiles WHERE sport='americanfootball_nfl' AND position IN ('QB','RB','WR','TE')",
         ),
         FeatureDefinition(
             name="nfl_team_pace",
@@ -261,6 +266,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nfl", "team", "pace", "tempo"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.pace') as pace FROM player_tracking_profiles WHERE sport='americanfootball_nfl'",
         ),
         
         # NBA Features
@@ -271,6 +277,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nba", "usage", "role"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.usage_rate') as usage_rate FROM player_tracking_profiles WHERE sport='basketball_nba'",
         ),
         FeatureDefinition(
             name="nba_player_efg_pct",
@@ -279,6 +286,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nba", "shooting", "efficiency"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.efg_pct') as efg_pct FROM player_tracking_profiles WHERE sport='basketball_nba'",
         ),
         FeatureDefinition(
             name="nba_player_ts_pct",
@@ -287,6 +295,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nba", "shooting", "efficiency"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.ts_pct') as ts_pct FROM player_tracking_profiles WHERE sport='basketball_nba'",
         ),
         FeatureDefinition(
             name="nba_player_pace",
@@ -295,6 +304,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nba", "team", "pace", "tempo"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.pace') as pace FROM player_tracking_profiles WHERE sport='basketball_nba'",
         ),
         FeatureDefinition(
             name="nba_def_vs_pos_rating",
@@ -303,6 +313,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nba", "defense", "matchup"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.def_vs_pos_rating') as def_vs_pos_rating FROM player_tracking_profiles WHERE sport='basketball_nba'",
         ),
         FeatureDefinition(
             name="nba_player_recent_form_3g",
@@ -311,6 +322,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nba", "form", "recency"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.recent_form_3g') as recent_form_3g FROM player_tracking_profiles WHERE sport='basketball_nba'",
         ),
         FeatureDefinition(
             name="nba_player_recent_form_5g",
@@ -319,6 +331,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nba", "form", "recency"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.recent_form_5g') as recent_form_5g FROM player_tracking_profiles WHERE sport='basketball_nba'",
         ),
         
         # MLB Features
@@ -329,6 +342,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["mlb", "pitcher", "xera", "projection"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.xera') as xera FROM player_tracking_profiles WHERE sport='baseball_mlb' AND position='P'",
         ),
         FeatureDefinition(
             name="mlb_pitcher_k_rate",
@@ -337,6 +351,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["mlb", "pitcher", "strikeout"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.k_rate') as k_rate FROM player_tracking_profiles WHERE sport='baseball_mlb' AND position='P'",
         ),
         FeatureDefinition(
             name="mlb_pitcher_bb_rate",
@@ -345,6 +360,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["mlb", "pitcher", "control"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.bb_rate') as bb_rate FROM player_tracking_profiles WHERE sport='baseball_mlb' AND position='P'",
         ),
         FeatureDefinition(
             name="mlb_batter_woba",
@@ -353,6 +369,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["mlb", "batter", "woba", "offense"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.woba') as woba FROM player_tracking_profiles WHERE sport='baseball_mlb' AND position!='P'",
         ),
         FeatureDefinition(
             name="mlb_batter_xwoba",
@@ -361,6 +378,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["mlb", "batter", "xwoba", "quality_of_contact"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.xwoba') as xwoba FROM player_tracking_profiles WHERE sport='baseball_mlb' AND position!='P'",
         ),
         FeatureDefinition(
             name="mlb_batter_barrel_rate",
@@ -369,6 +387,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["mlb", "batter", "power", "hard_hit"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.barrel_rate') as barrel_rate FROM player_tracking_profiles WHERE sport='baseball_mlb' AND position!='P'",
         ),
         FeatureDefinition(
             name="mlb_team_bullpen_fatigue",
@@ -377,6 +396,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["mlb", "bullpen", "fatigue", "team"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.bullpen_innings_3d') as bullpen_innings_3d FROM player_tracking_profiles WHERE sport='baseball_mlb'",
         ),
         
         # NHL Features
@@ -387,6 +407,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nhl", "possession", "corsi", "5v5"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.corsi_for_pct') as corsi_for_pct FROM player_tracking_profiles WHERE sport='icehockey_nhl'",
         ),
         FeatureDefinition(
             name="nhl_player_expected_goals",
@@ -395,6 +416,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nhl", "xg", "offense"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.expected_goals') as expected_goals FROM player_tracking_profiles WHERE sport='icehockey_nhl'",
         ),
         FeatureDefinition(
             name="nhl_goalie_goals_saved_above_expected",
@@ -403,6 +425,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nhl", "goalie", "gsax", "performance"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.goals_saved_above_expected') as goals_saved_above_expected FROM player_tracking_profiles WHERE sport='icehockey_nhl' AND position='G'",
         ),
         FeatureDefinition(
             name="nhl_player_shot_rate",
@@ -411,6 +434,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["nhl", "shots", "volume"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.shots_per_60') as shots_per_60 FROM player_tracking_profiles WHERE sport='icehockey_nhl'",
         ),
         
         # Soccer Features
@@ -421,6 +445,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["soccer", "xg", "offense"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.xg_per_90') as xg_per_90 FROM player_tracking_profiles WHERE sport='soccer'",
         ),
         FeatureDefinition(
             name="soccer_player_xa_per_90",
@@ -429,6 +454,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["soccer", "xa", "creativity"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.xa_per_90') as xa_per_90 FROM player_tracking_profiles WHERE sport='soccer'",
         ),
         FeatureDefinition(
             name="soccer_player_progressive_passes",
@@ -437,6 +463,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["soccer", "passing", "progression"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.progressive_passes') as progressive_passes FROM player_tracking_profiles WHERE sport='soccer'",
         ),
         FeatureDefinition(
             name="soccer_team_xg_for_per_game",
@@ -445,6 +472,7 @@ def register_core_features():
             owner="player_tracking",
             tags=["soccer", "team", "xg"],
             source_tables=["player_tracking_profiles"],
+            transformation_sql="SELECT player_id, json_extract(metrics_json, '$.team_xg_for_per_game') as team_xg_for_per_game FROM player_tracking_profiles WHERE sport='soccer'",
         ),
         
         # Universal Features (cross-sport)
