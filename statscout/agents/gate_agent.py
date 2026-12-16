@@ -642,13 +642,74 @@ class GateAgent(BaseAgent):
         return kept, dropped
     
     def _gate_clv_leak(self, candidates: List[Dict], params: Dict) -> tuple:
-        """CLV leak - drop markets where we consistently lose vs close."""
-        # Would query clv_mod.rolling_clv
+        """CLV leak - drop markets/teams where we consistently lose vs close.
+        
+        Uses per_team_clv and rolling_clv to identify leaking markets.
+        Unit-aware: requires n >= min_n (default 5).
+        """
+        from ..engine import clv as clv_mod
+        
+        min_n = params.get("min_n", 5)
+        max_avg_delta = params.get("max_avg_delta", 0.0)  # negative = we lose CLV
+        min_clv_pct = params.get("min_clv_pct", 0.5)  # below 50% = leaking
+        
+        # Get per-team CLV
+        team_clv = clv_mod.per_team_clv(self._db, min_n=min_n)
+        
+        # Get rolling CLV by market family
+        rolling = clv_mod.rolling_clv(self._db, ledger="picks")
+        
+        # Identify leaking markets
+        leaking_markets = set()
+        for fam, data in rolling.items():
+            if data.get("n", 0) >= min_n:
+                avg_delta = data.get("avg_delta", 0)
+                clv_pct = data.get("clv_pct", 0.5)
+                if avg_delta < max_avg_delta or clv_pct < min_clv_pct:
+                    leaking_markets.add(fam)
+        
+        # Identify leaking teams
+        leaking_teams = set()
+        for team, data in team_clv.items():
+            if data.get("avg_delta", 0) < max_avg_delta or data.get("clv_pct", 0.5) < min_clv_pct:
+                leaking_teams.add(team)
+        
         kept = []
         dropped = []
         for c in candidates:
-            kept.append(c)  # Simplified
+            market = c.get("market", "")
+            outcome = c.get("outcome") or c.get("side") or ""
+            family = self._market_family(market)
+            
+            # Check if this candidate's market or team is leaking
+            leak = False
+            if family in leaking_markets:
+                leak = True
+                reason = f"CLV leak: market {family} (avg_delta={rolling.get(family, {}).get('avg_delta', 0):.2f})"
+            elif outcome in leaking_teams:
+                leak = True
+                reason = f"CLV leak: team {outcome} (avg_delta={team_clv.get(outcome, {}).get('avg_delta', 0):.2f})"
+            
+            if leak:
+                dropped.append({"candidate": c, "reason": reason})
+            else:
+                kept.append(c)
+        
         return kept, dropped
+    
+    def _market_family(self, market: str) -> str:
+        """Map market to family for CLV leak detection."""
+        if market in ("h2h", "moneyline"):
+            return "h2h"
+        elif market in ("spreads", "alternate_spreads"):
+            return "spreads"
+        elif market in ("totals", "alternate_totals", "team_totals"):
+            return "totals"
+        elif market.startswith("prop_") or market.startswith("player_"):
+            return "props"
+        elif market in ("parlay", "sgp", "same_game_parlay"):
+            return "parlay"
+        return market
     
     def _gate_public_fade(self, candidates: List[Dict], params: Dict) -> tuple:
         """Public fade - drop when >=80% public on our side."""

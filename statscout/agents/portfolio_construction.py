@@ -30,6 +30,7 @@ class PortfolioPosition:
     correlation_group: str     # for same-game correlation
     bet_category: str          # pick, prop, parlay, sgp
     priority: int = 1          # higher = more priority
+    sport: str = ""            # sport for correlation lookups
 
 
 @dataclass
@@ -200,6 +201,7 @@ class PortfolioConstructionAgent(BaseAgent):
                 correlation_group=corr_group,
                 bet_category=self._classify_bet_type(pick),
                 priority=self._get_priority(pick),
+                sport=pick.get("sport", ""),  # sport for correlation lookups
             ))
         
         return positions
@@ -231,24 +233,73 @@ class PortfolioConstructionAgent(BaseAgent):
         return 1
     
     def _apply_correlation_adjustments(self, positions: List[PortfolioPosition]) -> List[PortfolioPosition]:
-        """Apply same-game correlation adjustments."""
+        """Apply correlation adjustments using PropCorrelationSignal."""
+        from statscout.signals.registry import SIGNAL_REGISTRY
+        
+        prop_signal = SIGNAL_REGISTRY.get("prop_correlation")
+        
         # Group by correlation group
         groups = {}
         for pos in positions:
             groups.setdefault(pos.correlation_group, []).append(pos)
         
-        # For same-game groups, reduce stakes proportionally
+        # For each group with multiple positions, apply correlation adjustment
         for group_key, group_positions in groups.items():
-            if len(group_positions) > 1 and "sgp_" in group_key:
-                # SGP: already correlated, stakes from KellySizing already adjusted
-                pass
-            elif len(group_positions) > 1:
-                # Multiple bets on same game: reduce proportionally
+            if len(group_positions) <= 1:
+                continue
+            
+            # Get sport from position
+            sport = group_positions[0].sport or self._infer_sport(group_positions)
+            
+            # Extract markets
+            markets = [pos.market for pos in group_positions]
+            
+            if prop_signal:
+                correlations = prop_signal.get_all_correlations(sport, markets)
+            else:
+                correlations = {}
+            
+            if correlations:
+                avg_corr = sum(correlations.values()) / len(correlations)
+                n = len(group_positions)
+                
+                if avg_corr > 0:
+                    # Positive correlation: reduce stakes
+                    corr_adj = max(0.25, 1.0 - 0.5 * avg_corr * (n - 1) / n)
+                elif avg_corr < 0:
+                    # Negative correlation: diversification benefit (cap at 1.0)
+                    corr_adj = min(1.0, 1.0 + 0.2 * abs(avg_corr))
+                else:
+                    corr_adj = 1.0
+                
+                for pos in group_positions:
+                    pos.kelly_stake *= corr_adj
+            else:
+                # Fallback to naive sqrt reduction
                 reduction = 1.0 / math.sqrt(len(group_positions))
                 for pos in group_positions:
                     pos.kelly_stake *= reduction
         
         return positions
+    
+    def _infer_sport(self, positions: List[PortfolioPosition]) -> str:
+        """Infer sport from market names or bet types."""
+        market = positions[0].market
+        if market in ("h2h", "moneyline", "spreads", "totals"):
+            if "americanfootball" in str(positions[0].event_id) or "nfl" in str(positions[0].event_id).lower():
+                return "americanfootball_nfl"
+            elif "basketball" in str(positions[0].event_id).lower() or "nba" in str(positions[0].event_id).lower():
+                return "basketball_nba"
+            elif "baseball" in str(positions[0].event_id).lower() or "mlb" in str(positions[0].event_id).lower():
+                return "baseball_mlb"
+            elif "icehockey" in str(positions[0].event_id).lower() or "nhl" in str(positions[0].event_id).lower():
+                return "icehockey_nhl"
+        elif market.startswith("player_"):
+            # Check bet_category
+            cat = positions[0].bet_category
+            if cat == "prop":
+                return "americanfootball_nfl"  # default, will be overridden by better inference
+        return "americanfootball_nfl"  # default
     
     def _apply_regime_constraints(self, positions: List[PortfolioPosition]) -> List[PortfolioPosition]:
         """Apply regime-specific constraints."""

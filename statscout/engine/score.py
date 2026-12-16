@@ -148,9 +148,6 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                     signal_market_clv += val
                 else:
                     signal_matchup += val  # default
-        
-        # Apply to base (matchup category)
-        base += signal_matchup
     except Exception:
         pass  # signals are optional
 
