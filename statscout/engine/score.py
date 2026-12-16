@@ -2733,11 +2733,12 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 if _money_pct is not None:
                     side_game["handle_pct"] = float(_money_pct) * 100
             
-            # line_change: open_price vs best_price
-            _open = side.get("_open_price")
+            # line_change: open_price vs best_price (use opening snapshot since _open_price not on side)
             _best = side.get("best_price") or side.get("price")
-            if _open is not None and _best is not None:
-                side_game["line_change"] = float(_best) - float(_open)
+            if _best is not None:
+                _open_snap = dbmod.open_line_snapshot(db, ev.get("id", ""), side.get("market", ""), side.get("name", ""))
+                if _open_snap and _open_snap.get("price") is not None:
+                    side_game["line_change"] = float(_best) - float(_open_snap["price"])
             side_game["lineup_net_opp"] = game.get("lineup_net_opp")
             side_game["player_stats"] = game.get("player_stats") or {}
             side_game["player_last5"] = game.get("player_last5") or {}
