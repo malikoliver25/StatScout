@@ -41,12 +41,13 @@ class SpecialistVote:
 @dataclass
 class GateDecision:
     candidate_id: str
-    votes: List[SpecialistVote]
-    yes_count: int
-    no_count: int
-    abstain_count: int
-    passed_selection: bool  # ≥3 YES votes
-    final_decision: bool  # passed_selection AND no hard gate blocks
+    candidate: Dict[str, Any] = field(default_factory=dict)  # Full candidate dict with category_scores, model_prob, entry_price, etc.
+    votes: List[SpecialistVote] = field(default_factory=list)
+    yes_count: int = 0
+    no_count: int = 0
+    abstain_count: int = 0
+    passed_selection: bool = False  # ≥3 YES votes
+    final_decision: bool = False  # passed_selection AND no hard gate blocks
     hard_gate_blocks: List[str] = field(default_factory=list)
     composite_adjustments: Dict[str, float] = field(default_factory=dict)
     timestamp: float = field(default_factory=time.time)
@@ -616,6 +617,7 @@ class GateCouncil(BaseAgent):
         
         return GateDecision(
             candidate_id=candidate_id,
+            candidate=candidate,
             votes=votes,
             yes_count=yes_count,
             no_count=no_count,
@@ -630,6 +632,7 @@ class GateCouncil(BaseAgent):
     def _decision_to_dict(self, decision: GateDecision) -> Dict[str, Any]:
         return {
             "candidate_id": decision.candidate_id,
+            "candidate": decision.candidate,
             "yes_votes": decision.yes_count,
             "no_votes": decision.no_count,
             "abstain_votes": decision.abstain_count,
