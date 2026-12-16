@@ -421,13 +421,23 @@ class CLVAttributionAgent(BaseAgent):
         """Emit alert via event bus."""
         if not self.event_bus:
             return
-        await self.event_bus.publish("agent.alert", {
-            "agent": "clv_attribution",
-            "type": alert_type,
-            "severity": "warning",
-            "data": data,
-            "timestamp": datetime.utcnow().isoformat()
-        })
+        # For decay alerts, publish to specific topic that orchestrator subscribes to
+        if alert_type == "clv_decay_excessive":
+            await self.event_bus.publish("clv.decay_alert", {
+                "agent": "clv_attribution",
+                "type": alert_type,
+                "severity": "warning",
+                "data": data,
+                "timestamp": datetime.utcnow().isoformat()
+            })
+        else:
+            await self.event_bus.publish("agent.alert", {
+                "agent": "clv_attribution",
+                "type": alert_type,
+                "severity": "warning",
+                "data": data,
+                "timestamp": datetime.utcnow().isoformat()
+            })
 
 
 async def create_clv_attribution_agent(

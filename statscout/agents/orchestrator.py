@@ -1422,17 +1422,14 @@ class AgentOrchestrator:
         self.event_bus.subscribe("feature.freshness.status", self._on_feature_freshness_status)
         
         # CLV Attribution
-        self.event_bus.subscribe("kelly.category_multipliers", self._on_kelly_category_multipliers)
-        self.event_bus.subscribe("kelly.category_multiplier_updated", self._on_kelly_category_multiplier_updated)
         self.event_bus.subscribe("clv.attribution_complete", self._on_clv_attribution_complete)
         self.event_bus.subscribe("clv.decay_alert", self._on_clv_decay_alert)
         
-        # Auto-Retrain Triggers
+        # Auto-Retrain Triggers (response/ack only - direct producer->consumer for triggers)
         self.event_bus.subscribe("model.retrain_triggered", self._on_model_retrain_triggered)
         self.event_bus.subscribe("model.retrain_needed", self._on_model_retrain_needed)
         
-        # Model Rollback
-        self.event_bus.subscribe("model.rollback", self._on_model_rollback)
+        # Model Rollback (response/ack only - direct producer->consumer for rollback requests)
         self.event_bus.subscribe("model.rollback_response", self._on_model_rollback_response)
         
     # ============================================================
@@ -1726,104 +1723,6 @@ class AgentOrchestrator:
             "total_cached": total,
             "freshness_pct": fresh / max(1, total) * 100
         })
-    
-    # ============================================================
-    # CLV Attribution Handlers
-    # ============================================================
-    
-    async def _on_kelly_category_multipliers(self, event: Event) -> None:
-        """CLV Attribution published category multipliers → forward to KellySizingAgent."""
-        await self.event_bus.publish("kelly.category_multipliers", event.data)
-        
-    async def _on_kelly_category_multiplier_updated(self, event: Event) -> None:
-        """Single category multiplier update → forward to KellySizingAgent."""
-        await self.event_bus.publish("kelly.category_multiplier_updated", event.data)
-        
-    async def _on_clv_attribution_complete(self, event: Event) -> None:
-        """CLV attribution analysis complete → log metrics."""
-        data = event.data
-        signal_metrics = data.get("signal_metrics", {})
-        category_summaries = data.get("category_summaries", {})
-        
-        print(f"[CLVAttribution] Analysis complete: {len(signal_metrics)} signals, {len(category_summaries)} categories")
-        
-        # Publish metrics for monitoring
-        await self.event_bus.publish("metrics.clv_attribution", {
-            "signal_count": len(signal_metrics),
-            "category_count": len(category_summaries),
-            "timestamp": datetime.utcnow().isoformat()
-        })
-        
-    async def _on_clv_decay_alert(self, event: Event) -> None:
-        """CLV decay alert → notify operators."""
-        data = event.data
-        category = data.get("category")
-        decay = data.get("decay_bps_per_hour")
-        threshold = data.get("threshold")
-        
-        print(f"[CLVAttribution] DECAY ALERT: {category} decaying at {decay:.1f} bps/hr (threshold: {threshold:.1f})")
-        
-        # Send notification
-        await self.event_bus.publish("notification.send", {
-            "channel": "telegram",
-            "subject": f"⚠️ CLV Decay Alert: {category}",
-            "body": f"Signal category {category} decaying at {decay:.1f} bps/hr (threshold: {threshold:.1f} bps/hr)",
-            "priority": "high",
-            "metadata": {
-                "alert_type": "clv_decay",
-                "category": category,
-                "decay_bps_per_hour": decay,
-                "threshold": threshold
-            }
-        })
-    
-    # ============================================================
-    # Auto-Retrain Handlers
-    # ============================================================
-    
-    async def _on_model_retrain_triggered(self, event: Event) -> None:
-        """Auto-retrain triggered by drift detection → forward to MLPipelineAgent."""
-        data = event.data
-        print(f"[Orchestrator] Auto-retrain triggered: {data.get('trigger')} - {data.get('drift_type')} in {data.get('feature_name')}")
-        await self.event_bus.publish("model.retrain_triggered", data)
-        
-    async def _on_model_retrain_needed(self, event: Event) -> None:
-        """Explicit retrain request for specific model → forward to MLPipelineAgent."""
-        data = event.data
-        model_name = data.get("model_name")
-        reason = data.get("reason")
-        print(f"[Orchestrator] Explicit retrain needed: {model_name} - {reason}")
-        await self.event_bus.publish("model.retrain_needed", data)
-    
-    # ============================================================
-    # Model Rollback Handlers
-    # ============================================================
-    
-    async def _on_model_rollback(self, event: Event) -> None:
-        """Model rollback requested → forward to ModelSelector."""
-        data = event.data
-        model_name = data.get("model_name")
-        print(f"[Orchestrator] Model rollback requested: {model_name}")
-        await self.event_bus.publish("model.rollback", data)
-        
-    async def _on_model_rollback_response(self, event: Event) -> None:
-        """Model rollback completed → log result."""
-        data = event.data
-        model_name = data.get("model_name")
-        success = data.get("success", False)
-        print(f"[Orchestrator] Model rollback response: {model_name} - {'success' if success else 'failed'}")
-        if not success:
-            await self.event_bus.publish("notification.send", {
-                "channel": "telegram",
-                "subject": f"⚠️ Model Rollback Failed: {model_name}",
-                "body": f"Model rollback for {model_name} failed. Manual intervention required.",
-                "priority": "high",
-                "metadata": {
-                    "alert_type": "model_rollback_failed",
-                    "model_name": model_name
-                }
-            })
-    
     
     _pending_parlays: List[Dict] = []
     
