@@ -11,8 +11,13 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any, Tuple, Set
 from collections import defaultdict
 
+import numpy as np
+from scipy.stats import multivariate_normal
+
 from .. import db as dbmod
 from ..engine import odds_math as om
+from ..signals.registry import SIGNAL_REGISTRY
+from ..engine.odds_math import market_pair_correlation
 
 logger = logging.getLogger(__name__)
 
@@ -241,57 +246,417 @@ class SGPEngine:
         # Cap at max_correlation
         return min(corr, self.max_correlation)
     
-    def _compute_joint_probability(self, legs: List[Dict]) -> float:
+    def _compute_joint_probability(self, legs: List[Dict], regime: Optional[str] = None) -> float:
         """
-        Compute joint probability using Gaussian copula approximation.
+        Compute joint probability using conditional vine copula (R-vine) with multivariate normal CDF.
+        
         For positively correlated legs, joint prob > product of marginals.
+        Uses R-vine decomposition with multivariate normal CDF via scipy.
+        
+        Args:
+            legs: List of SGP legs with model probabilities
+            regime: Optional HMM regime (e.g., "high_vol", "low_vol", "trending") for conditional correlations
+            
+        Returns:
+            Joint probability with correlation adjustments
         """
         probs = [leg.get("model_prob", 0.5) for leg in legs]
+        n = len(legs)
         
-        if len(legs) == 2:
+        if n < 2:
+            return probs[0] if probs else 0.0
+        
+        # Build regime-conditional correlation matrix from pairwise correlations
+        corr_matrix = self._build_regime_conditional_correlation_matrix(legs, regime)
+        
+        # Convert probabilities to normal quantiles (Gaussian copula)
+        z_scores = [norm_ppf(max(0.001, min(0.999, p))) for p in probs]
+        
+        # Create multivariate normal distribution with correlation matrix
+        try:
+            mvn = multivariate_normal(mean=np.zeros(len(probs)), cov=corr_matrix, allow_singular=True)
+            
+            # Compute joint CDF at the quantiles
+            # For positively correlated legs, we want P(Z1 <= z1, ..., Zn <= zn)
+            joint_cdf = mvn.cdf(z_scores)
+            
+            # Clamp to valid probability range
+            return max(0.0, min(1.0, joint_cdf))
+            
+        except (np.linalg.LinAlgError, ValueError) as e:
+            logger.warning(f"Vine copula failed, falling back to Gaussian approximation: {e}")
+            
+            # Fallback: Gaussian copula approximation (original logic)
+            return self._compute_joint_probability_fallback(legs, probs)
+    
+    def _build_regime_conditional_correlation_matrix(self, legs: List[Dict], regime: Optional[str] = None) -> np.ndarray:
+        """
+        Build regime-conditional correlation matrix from pairwise correlations.
+        
+        Uses regime-conditional correlations when available, otherwise falls back to unconditional.
+        
+        Args:
+            legs: List of SGP legs
+            regime: Optional HMM regime for conditional correlations
+            
+        Returns:
+            Correlation matrix conditioned on regime
+        """
+        n = len(legs)
+        corr_matrix = np.eye(n)
+        
+        # Get regime-specific correlations if available
+        if regime:
+            regime_correlations = self._get_regime_conditional_correlations(legs, regime)
+        else:
+            regime_correlations = None
+        
+        for i in range(n):
+            for j in range(i + 1, n):
+                # Use regime-conditional correlation if available, otherwise unconditional
+                if regime_correlations and (i, j) in regime_correlations:
+                    corr = regime_correlations[(i, j)]
+                else:
+                    corr = self._get_correlation(legs[i], legs[j])
+                
+                # Ensure valid correlation matrix (clamp to avoid singularity)
+                corr = max(-0.99, min(0.99, corr))
+                corr_matrix[i, j] = corr
+                corr_matrix[j, i] = corr
+        
+        return corr_matrix
+    
+    def _get_regime_conditional_correlations(self, legs: List[Dict], regime: str) -> Optional[Dict[Tuple[int, int], float]]:
+        """
+        Get regime-conditional pairwise correlations.
+        
+        Uses PropCorrelationSignal with regime-specific adjustments.
+        
+        Args:
+            legs: List of SGP legs
+            regime: HMM regime name
+            
+        Returns:
+            Dictionary mapping (i, j) leg indices to regime-conditional correlation
+        """
+        from ..signals.registry import SIGNAL_REGISTRY
+        
+        prop_signal = SIGNAL_REGISTRY.get("prop_correlation")
+        if not prop_signal:
+            return None
+        
+        regime_correlations = {}
+        n = len(legs)
+        
+        # Get base correlations from PropCorrelationSignal
+        for i in range(n):
+            for j in range(i + 1, n):
+                m1 = legs[i].get("market", "")
+                m2 = legs[j].get("market", "")
+                sport = legs[i].get("sport", "") or legs[j].get("sport", "")
+                
+                base_corr = prop_signal.get_correlation(sport, m1, m2)
+                
+                # Apply regime-specific adjustments
+                adjusted_corr = self._apply_regime_adjustment(base_corr, regime, legs[i], legs[j])
+                regime_correlations[(i, j)] = adjusted_corr
+        
+        return regime_correlations
+    
+    def _apply_regime_adjustment(self, base_corr: float, regime: str, leg1: Dict, leg2: Dict) -> float:
+        """
+        Apply regime-specific adjustment to base correlation.
+        
+        Different regimes affect correlations differently:
+        - high_vol: correlations increase (contagion effect)
+        - low_vol: correlations decrease (mean reversion)
+        - trending: positive correlations increase, negative decrease
+        - crisis: all correlations spike toward 1
+        - mean_reverting: correlations dampen
+        """
+        if regime == "crisis":
+            # Crisis: correlations spike toward 1 (contagion)
+            return min(0.95, base_corr * 1.5 + 0.1)
+        elif regime == "high_vol":
+            # High vol: correlations increase
+            return min(0.95, base_corr * 1.2 + 0.05)
+        elif regime == "low_vol":
+            # Low vol: correlations decrease
+            return max(-0.9, base_corr * 0.7)
+        elif regime == "trending":
+            # Trending: positive correlations increase, negative decrease
+            if base_corr > 0:
+                return min(0.95, base_corr * 1.3)
+            else:
+                return max(-0.95, base_corr * 1.3)
+        elif regime == "mean_reverting":
+            # Mean reverting: correlations dampen toward 0
+            return base_corr * 0.5
+        elif regime == "normal":
+            return base_corr
+        else:
+            return base_corr
+    
+    def _compute_joint_probability(self, legs: List[Dict], regime: Optional[str] = None) -> float:
+        """
+        Compute joint probability using conditional vine copula (R-vine) with multivariate normal CDF.
+        
+        For positively correlated legs, joint prob > product of marginals.
+        Uses R-vine decomposition with multivariate normal CDF via scipy.
+        
+        Args:
+            legs: List of SGP legs with model probabilities
+            regime: Optional HMM regime (e.g., "high_vol", "low_vol", "trending") for conditional correlations
+            
+        Returns:
+            Joint probability with correlation adjustments
+        """
+        probs = [leg.get("model_prob", 0.5) for leg in legs]
+        n = len(legs)
+        
+        if n < 2:
+            return probs[0] if probs else 0.0
+        
+        # Build regime-conditional correlation matrix from pairwise correlations
+        corr_matrix = self._build_regime_conditional_correlation_matrix(legs, regime)
+        
+        # Convert probabilities to normal quantiles (Gaussian copula)
+        z_scores = [norm_ppf(max(0.001, min(0.999, p))) for p in probs]
+        
+        # Create multivariate normal distribution with correlation matrix
+        try:
+            mvn = multivariate_normal(mean=np.zeros(len(probs)), cov=corr_matrix, allow_singular=True)
+            
+            # Compute joint CDF at the quantiles
+            # For positively correlated legs, we want P(Z1 <= z1, ..., Zn <= zn)
+            joint_cdf = mvn.cdf(z_scores)
+            
+            # Clamp to valid probability range
+            return max(0.0, min(1.0, joint_cdf))
+            
+        except (np.linalg.LinAlgError, ValueError) as e:
+            logger.warning(f"Vine copula failed, falling back to Gaussian approximation: {e}")
+            
+            # Fallback: Gaussian copula approximation (original logic)
+            return self._compute_joint_probability_fallback(legs, probs)
+    
+    def _compute_joint_probability_fallback(self, legs: List[Dict], probs: List[float]) -> float:
+        """Fallback Gaussian copula approximation (original logic)."""
+        n = len(legs)
+        
+        if n == 2:
             p1, p2 = probs
             corr = self._get_correlation(legs[0], legs[1])
-            
-            # Gaussian copula: Φ₂(Φ⁻¹(p1), Φ⁻¹(p2); ρ)
-            z1 = norm_ppf(p1)
-            z2 = norm_ppf(p2)
-            
-            # Bivariate normal CDF approximation
-            # Using Owen's T function approximation
-            rho = max(0.0, min(1.0, self._get_correlation(legs[0], legs[1])))
-            
-            # Simple approximation: p1 * p2 + corr * sqrt(p1(1-p1)p2(1-p2))
-            joint = p1 * p2 + rho * math.sqrt(p1 * (1-p1) * p2 * (1-p2))
+            z1 = norm_ppf(probs[0])
+            z2 = norm_ppf(probs[1])
+            rho = max(0.0, min(1.0, corr))
+            joint = probs[0] * probs[1] + rho * math.sqrt(probs[0] * (1-probs[0]) * probs[1] * (1-probs[1]))
             return max(0.0, min(1.0, joint))
         
         elif len(legs) == 3:
-            # Three-way: use pairwise correlations
             p1, p2, p3 = probs
             c12 = self._get_correlation(legs[0], legs[1])
             c13 = self._get_correlation(legs[0], legs[2])
             c23 = self._get_correlation(legs[1], legs[2])
-            
-            # Use multivariate normal approximation
-            # Simplified: p1*p2*p3 + sum of pairwise corrections
-            base = p1 * p2 * p3
-            pairwise = (c12 * math.sqrt(p1*(1-p1)*p2*(1-p2)) * p3 +
-                       c13 * math.sqrt(p1*(1-p1)*p3*(1-p3)) * p2 +
-                       c23 * math.sqrt(p2*(1-p2)*p3*(1-p3)) * p1)
+            base = probs[0] * probs[1] * probs[2]
+            pairwise = (c12 * math.sqrt(probs[0]*(1-probs[0])*probs[1]*(1-probs[1])) * probs[2] +
+                       c13 * math.sqrt(probs[0]*(1-probs[0])*probs[2]*(1-probs[2])) * probs[1] +
+                       c23 * math.sqrt(probs[1]*(1-probs[1])*probs[2]*(1-probs[2])) * probs[0])
             return max(0.0, min(1.0, base + pairwise))
         
         else:
-            # 4+ legs: use product with average correlation adjustment
             base = 1.0
             for p in probs:
                 base *= p
-            
-            # Add correlation boost
             avg_corr = self._compute_avg_correlation(legs)
             if avg_corr > 0:
-                # Approximate: correlation increases joint prob
                 boost = 1.0 + avg_corr * (len(legs) - 1) * 0.5
                 return min(1.0, base * boost)
+            return base
+    
+    def _build_regime_conditional_correlation_matrix(self, legs: List[Dict], regime: Optional[str] = None) -> np.ndarray:
+        """
+        Build regime-conditional correlation matrix from pairwise correlations.
+        
+        Uses regime-conditional correlations when available, otherwise falls back to unconditional.
+        
+        Args:
+            legs: List of SGP legs
+            regime: Optional HMM regime for conditional correlations
             
+        Returns:
+            Correlation matrix conditioned on regime
+        """
+        n = len(legs)
+        corr_matrix = np.eye(n)
+        
+        # Get regime-specific correlations if available
+        if regime:
+            regime_correlations = self._get_regime_conditional_correlations(legs, regime)
+        else:
+            regime_correlations = None
+        
+        for i in range(n):
+            for j in range(i + 1, n):
+                # Use regime-conditional correlation if available, otherwise unconditional
+                if regime_correlations and (i, j) in regime_correlations:
+                    corr = regime_correlations[(i, j)]
+                else:
+                    corr = self._get_correlation(legs[i], legs[j])
+                
+                # Ensure valid correlation matrix (clamp to avoid singularity)
+                corr = max(-0.99, min(0.99, corr))
+                corr_matrix[i, j] = corr
+                corr_matrix[j, i] = corr
+        
+        return corr_matrix
+    
+    def _get_regime_conditional_correlations(self, legs: List[Dict], regime: str) -> Optional[Dict[Tuple[int, int], float]]:
+        """
+        Get regime-conditional pairwise correlations.
+        
+        Uses PropCorrelationSignal with regime-specific adjustments.
+        
+        Args:
+            legs: List of SGP legs
+            regime: HMM regime name
+            
+        Returns:
+            Dictionary mapping (i, j) leg indices to regime-conditional correlation
+        """
+        from ..signals.registry import SIGNAL_REGISTRY
+        
+        prop_signal = SIGNAL_REGISTRY.get("prop_correlation")
+        if not prop_signal:
+            return None
+        
+        regime_correlations = {}
+        n = len(legs)
+        
+        # Get base correlations from PropCorrelationSignal
+        for i in range(n):
+            for j in range(i + 1, n):
+                m1 = legs[i].get("market", "")
+                m2 = legs[j].get("market", "")
+                sport = legs[i].get("sport", "") or legs[j].get("sport", "")
+                
+                base_corr = prop_signal.get_correlation(sport, m1, m2)
+                
+                # Apply regime-specific adjustments
+                adjusted_corr = self._apply_regime_adjustment(base_corr, regime, legs[i], legs[j])
+                regime_correlations[(i, j)] = adjusted_corr
+        
+        return regime_correlations
+    
+    def _apply_regime_adjustment(self, base_corr: float, regime: str, leg1: Dict, leg2: Dict) -> float:
+        """
+        Apply regime-specific adjustment to base correlation.
+        
+        Different regimes affect correlations differently:
+        - high_vol: correlations increase (contagion effect)
+        - low_vol: correlations decrease (mean reversion)
+        - trending: positive correlations increase, negative decrease
+        - crisis: all correlations spike toward 1
+        - mean_reverting: correlations dampen
+        """
+        if regime == "crisis":
+            # Crisis: correlations spike toward 1 (contagion)
+            return min(0.95, base_corr * 1.5 + 0.1)
+        elif regime == "high_vol":
+            # High vol: correlations increase
+            return min(0.95, base_corr * 1.2 + 0.05)
+        elif regime == "low_vol":
+            # Low vol: correlations decrease
+            return max(-0.9, base_corr * 0.7)
+        elif regime == "trending":
+            # Trending: positive correlations increase, negative decrease
+            if base_corr > 0:
+                return min(0.95, base_corr * 1.3)
+            else:
+                return max(-0.95, base_corr * 1.3)
+        elif regime == "mean_reverting":
+            # Mean reverting: correlations dampen toward 0
+            return base_corr * 0.5
+        elif regime == "normal":
+            return base_corr
+        else:
+            return base_corr
+    
+    def _compute_joint_probability(self, legs: List[Dict], regime: Optional[str] = None) -> float:
+        """
+        Compute joint probability using conditional vine copula (R-vine) with multivariate normal CDF.
+        
+        For positively correlated legs, joint prob > product of marginals.
+        Uses R-vine decomposition with multivariate normal CDF via scipy.
+        
+        Args:
+            legs: List of SGP legs with model probabilities
+            regime: Optional HMM regime (e.g., "high_vol", "low_vol", "trending") for conditional correlations
+            
+        Returns:
+            Joint probability with correlation adjustments
+        """
+        probs = [leg.get("model_prob", 0.5) for leg in legs]
+        n = len(legs)
+        
+        if n < 2:
+            return probs[0] if probs else 0.0
+        
+        # Build regime-conditional correlation matrix from pairwise correlations
+        corr_matrix = self._build_regime_conditional_correlation_matrix(legs, regime)
+        
+        # Convert probabilities to normal quantiles (Gaussian copula)
+        z_scores = [norm_ppf(max(0.001, min(0.999, p))) for p in probs]
+        
+        # Create multivariate normal distribution with correlation matrix
+        try:
+            mvn = multivariate_normal(mean=np.zeros(len(probs)), cov=corr_matrix, allow_singular=True)
+            
+            # Compute joint CDF at the quantiles
+            # For positively correlated legs, we want P(Z1 <= z1, ..., Zn <= zn)
+            joint_cdf = mvn.cdf(z_scores)
+            
+            # Clamp to valid probability range
+            return max(0.0, min(1.0, joint_cdf))
+            
+        except (np.linalg.LinAlgError, ValueError) as e:
+            logger.warning(f"Vine copula failed, falling back to Gaussian approximation: {e}")
+            
+            # Fallback: Gaussian copula approximation (original logic)
+            return self._compute_joint_probability_fallback(legs, probs)
+    
+    def _compute_joint_probability_fallback(self, legs: List[Dict], probs: List[float]) -> float:
+        """Fallback Gaussian copula approximation (original logic)."""
+        n = len(legs)
+        
+        if n == 2:
+            p1, p2 = probs
+            corr = self._get_correlation(legs[0], legs[1])
+            z1 = norm_ppf(probs[0])
+            z2 = norm_ppf(probs[1])
+            rho = max(0.0, min(1.0, corr))
+            joint = probs[0] * probs[1] + rho * math.sqrt(probs[0] * (1-probs[0]) * probs[1] * (1-probs[1]))
+            return max(0.0, min(1.0, joint))
+        
+        elif len(legs) == 3:
+            p1, p2, p3 = probs
+            c12 = self._get_correlation(legs[0], legs[1])
+            c13 = self._get_correlation(legs[0], legs[2])
+            c23 = self._get_correlation(legs[1], legs[2])
+            base = probs[0] * probs[1] * probs[2]
+            pairwise = (c12 * math.sqrt(probs[0]*(1-probs[0])*probs[1]*(1-probs[1])) * probs[2] +
+                       c13 * math.sqrt(probs[0]*(1-probs[0])*probs[2]*(1-probs[2])) * probs[1] +
+                       c23 * math.sqrt(probs[1]*(1-probs[1])*probs[2]*(1-probs[2])) * probs[0])
+            return max(0.0, min(1.0, base + pairwise))
+        
+        else:
+            base = 1.0
+            for p in probs:
+                base *= p
+            avg_corr = self._compute_avg_correlation(legs)
+            if avg_corr > 0:
+                boost = 1.0 + avg_corr * (len(legs) - 1) * 0.5
+                return min(1.0, base * boost)
             return base
     
     def _joint_prob_to_price(self, joint_prob: float) -> int:

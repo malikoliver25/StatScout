@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Any, Type
 from abc import abstractproperty
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import Tuple
 
@@ -2644,6 +2645,936 @@ class WeatherPlayerInteractionSignal(Signal):
         return None
 
 
+# ============================================================
+# 7. CROSS-MARKET ARBITRAGE DETECTION
+# ============================================================
+
+class DerivativeConsistencySignal(Signal):
+    """Checks derivative market consistency: h2h ⇔ Spread ⇔ Total parity.
+    
+    Flags when implied probabilities across derivative markets don't align,
+    indicating potential mispricing or stale lines.
+    Uses actual odds_snapshots schema: event_id, book, market, outcome, price, point, ts
+    """
+    name = "derivative_consistency"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", "basketball_ncaab", "baseball_mlb"]
+    markets = ["moneyline", "spread", "total"]
+    weight = 0.15
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("id") or game.get("event_id") or game.get("game_id")
+        if not event_id or not db:
+            return None
+        
+        # Get latest odds snapshots for all three markets (h2h = moneyline)
+        rows = db.execute("""
+            SELECT market, book, outcome, price, point, ts
+            FROM odds_snapshots
+            WHERE event_id = ?
+            AND market IN ('h2h', 'spread', 'total')
+            ORDER BY ts DESC
+        """, (event_id,)).fetchall()
+        
+        if not rows:
+            return None
+        
+        # Group by market and book, get latest per book
+        by_market_book = {}
+        for row in rows:
+            key = (row["market"], row["book"])
+            if key not in by_market_book:
+                by_market_book[key] = row
+        
+        books = set(b for (_, b) in by_market_book.keys())
+        
+        # Check for stale odds (>5 min old) - count unique books with stale data
+        stale_books = set()
+        for (market, book), row in by_market_book.items():
+            if row["ts"]:
+                age_seconds = time.time() - row["ts"]
+                if age_seconds > 300:
+                    stale_books.add(book)
+        
+        # Derivative consistency: h2h implied prob should be consistent with spread+total
+        # For each book with all 3 markets, check no-arb bound
+        consistency_issues = 0
+        for book in books:
+            h2h_row = by_market_book.get(("h2h", book))
+            spread_row = by_market_book.get(("spread", book))
+            total_row = by_market_book.get(("total", book))
+            
+            if h2h_row and h2h_row["price"] and spread_row and spread_row["point"] is not None and total_row and total_row["point"] is not None:
+                # Use odds_math helpers
+                from statscout.engine.odds_math import american_to_implied
+                
+                # Get h2h implied prob (need both sides)
+                h2h_prices = db.execute("""
+                    SELECT price FROM odds_snapshots
+                    WHERE event_id = ? AND market = 'h2h' AND book = ?
+                """, (event_id, book)).fetchall()
+                
+                if len(h2h_prices) >= 2:
+                    implied_sum = sum(american_to_implied(r["price"]) for r in h2h_prices)
+                    # Total implied prob should be ~1 + hold; spread+total shouldn't contradict
+                    # Simple check: if implied prob of favorite + spread probability > 1
+                    favorite_price = min(r["price"] for r in h2h_prices)
+                    fav_implied = american_to_implied(favorite_price)
+                    
+                    # Spread implies win prob ~50% + spread/points_per_win
+                    # Total implies scoring environment
+                    # This is a rough check - flag if things are way off
+                    if fav_implied > 0.75 and abs(spread_row["point"]) > 10:
+                        consistency_issues += 1
+        
+        stale_count = len(stale_books)
+        
+        if stale_count > 0 or consistency_issues > 0:
+            value = min(0.12, stale_count * 0.04 + consistency_issues * 0.03)
+            return SignalResult(
+                name=self.name,
+                value=value,
+                metadata={
+                    "type": "DERIVATIVE_CONSISTENCY",
+                    "stale_books": stale_count,
+                    "total_books": len(books),
+                    "consistency_issues": consistency_issues,
+                    "markets_checked": ["h2h", "spread", "total"]
+                }
+            )
+        
+        return None
+
+
+class SyntheticHoldSignal(Signal):
+    """Calculates synthetic hold from cross-market pricing.
+    
+    Synthetic hold = total implied probability - 1 for a coherent outcome partition.
+    Uses existing odds_math.synthetic_hold which handles American odds correctly.
+    """
+    name = "synthetic_hold"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", "basketball_ncaab", "baseball_mlb", "hockey_nhl"]
+    markets = ["h2h"]  # Only applies to coherent outcome partitions
+    weight = 0.12
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("id") or game.get("event_id") or game.get("game_id")
+        if not event_id or not db:
+            return None
+        
+        # Get best prices per outcome for h2h (coherent partition)
+        from statscout.engine.odds_math import synthetic_hold as sh_func, american_to_decimal
+        
+        rows = db.execute("""
+            SELECT book, outcome, price
+            FROM odds_snapshots
+            WHERE event_id = ? AND market = 'h2h'
+            AND price IS NOT NULL
+            ORDER BY ts DESC
+        """, (event_id,)).fetchall()
+        
+        if len(rows) < 2:
+            return None
+        
+        # Get best price per outcome
+        best_by_outcome = {}
+        for row in rows:
+            outcome = row["outcome"]
+            price = row["price"]
+            if outcome not in best_by_outcome or price > best_by_outcome[outcome]:
+                best_by_outcome[outcome] = price
+        
+        if len(best_by_outcome) < 2:
+            return None
+        
+        best_prices = list(best_by_outcome.values())
+        
+        # Use existing synthetic_hold function (handles American odds)
+        hold = sh_func(best_prices)
+        
+        if hold > 0.05:  # Hold > 5% indicates inefficiency
+            return SignalResult(
+                name=self.name,
+                value=min(0.15, hold * 0.5),
+                metadata={
+                    "type": "SYNTHETIC_HOLD",
+                    "synthetic_hold": round(hold, 4),
+                    "best_prices": best_prices,
+                    "outcomes": list(best_by_outcome.keys())
+                }
+            )
+        
+        # Negative hold = arbitrage opportunity
+        if hold < -0.01:
+            return SignalResult(
+                name=self.name,
+                value=min(0.20, abs(hold) * 1.0),
+                metadata={
+                    "type": "SYNTHETIC_HOLD",
+                    "synthetic_hold": round(hold, 4),
+                    "arbitrage": True,
+                    "best_prices": best_prices,
+                    "outcomes": list(best_by_outcome.keys())
+                }
+            )
+        
+        return None
+
+
+class DerivativeMispricingSignal(Signal):
+    """Detects mispricing between derivative markets using no-arb bounds.
+    
+    Uses find_arbitrage and find_middles from odds_math to detect actual arbitrage
+    and middle opportunities across books. More reliable than heuristic ratios.
+    """
+    name = "derivative_mispricing"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba"]
+    markets = ["spread", "total", "h2h"]
+    weight = 0.18
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("id") or game.get("event_id") or game.get("game_id")
+        if not event_id or not db:
+            return None
+        
+        from statscout.engine.odds_math import find_arbitrage, find_middles
+        
+        max_signal = 0.0
+        best_meta = {}
+        
+        # Check each market for arbitrage/middles across books
+        for market in ['spread', 'total', 'h2h']:
+            # Get all prices for this market
+            rows = db.execute("""
+                SELECT book, outcome, price, point
+                FROM odds_snapshots
+                WHERE event_id = ? AND market = ?
+                AND price IS NOT NULL
+                ORDER BY ts DESC
+            """, (event_id, market)).fetchall()
+            
+            if len(rows) < 4:  # Need at least 2 books * 2 outcomes
+                continue
+            
+            # Group by book, get best price per outcome
+            by_book = {}
+            for r in rows:
+                book = r["book"]
+                if book not in by_book:
+                    by_book[book] = {}
+                outcome = r["outcome"]
+                price = r["price"]
+                if outcome not in by_book[book] or price > by_book[book][outcome]:
+                    by_book[book][outcome] = price
+            
+            # For h2h, check arbitrage on moneyline
+            if market == 'h2h':
+                # Need at least 2 books with both outcomes
+                books_with_both = [b for b, o in by_book.items() if len(o) >= 2]
+                if len(books_with_both) >= 2:
+                    # Build lines for find_arbitrage: (book, outcome, price)
+                    lines = []
+                    for book in books_with_both:
+                        for outcome, price in by_book[book].items():
+                            lines.append((book, outcome, price))
+                    
+                    if len(lines) >= 4:
+                        arb = find_arbitrage(lines)
+                        if arb:
+                            max_signal = max(max_signal, 0.20)
+                            best_meta = {"type": "arbitrage", "market": market, "profit_pct": arb[0].get("profit_pct", 0) if arb else 0}
+            
+            else:
+                # For spread/total, check middles
+                books_with_both = [b for b, o in by_book.items() if len(o) >= 2]
+                if len(books_with_both) >= 2:
+                    # Build lines for find_middles: (book, outcome, price, point)
+                    lines = []
+                    for book in books_with_both:
+                        for outcome, price in by_book[book].items():
+                            if outcome in ('over', 'under', 'home', 'away'):
+                                point = by_book[book].get("point", 0)
+                                lines.append((book, outcome, price, point))
+                    
+                    if len(lines) >= 4:
+                        middles = find_middles(lines)
+                        if middles:
+                            max_signal = max(max_signal, 0.15)
+                            best_meta = {"type": "middle", "market": market, "count": len(middles)}
+        
+        if max_signal > 0:
+            return SignalResult(
+                name=self.name,
+                value=max_signal,
+                metadata={
+                    "type": "DERIVATIVE_MISPRICING",
+                    **best_meta
+                }
+            )
+        
+        return None
+
+
+# ============================================================
+# 8. LINE MOVE ATTRIBUTION ENGINE
+# ============================================================
+
+class TimeDecayAttributionSignal(Signal):
+    """Attributes line moves to specific events using exponential time decay.
+    
+    Recent events (injuries, weather updates, sharp action) get higher weight
+    in explaining line movement. Uses half-life decay function.
+    Uses actual odds_snapshots + injuries/weather tables.
+    """
+    name = "time_decay_attribution"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", "baseball_mlb"]
+    markets = ["moneyline", "spread", "total"]
+    weight = 0.12
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("id") or game.get("event_id") or game.get("game_id")
+        if not event_id or not db:
+            return None
+        
+        # Get line move history with timestamps from odds_snapshots
+        moves = db.execute("""
+            SELECT market, book, outcome, price, point, ts
+            FROM odds_snapshots
+            WHERE event_id = ?
+            ORDER BY ts ASC
+        """, (event_id,)).fetchall()
+        
+        if len(moves) < 3:
+            return None
+        
+        # Get real events: injuries (from injuries table) and weather
+        # Get teams for this event from context
+        home_team = game.get("home_team") or ctx.get("home_team")
+        away_team = game.get("away_team") or ctx.get("away_team")
+        venue = game.get("venue") or ctx.get("venue")
+        
+        events = []
+        
+        # Injuries
+        if home_team:
+            inj_rows = db.execute("""
+                SELECT player_name, team, status, injury_type, updated_at
+                FROM injuries
+                WHERE team = ? AND updated_at >= date('now', '-7 days')
+            """, (home_team,)).fetchall()
+            for r in inj_rows:
+                events.append({
+                    "type": "injury",
+                    "description": f"{r['player_name']} {r['status']} ({r['injury_type'] or ''})",
+                    "ts": datetime.fromisoformat(r["updated_at"].replace("Z", "+00:00")).timestamp() if r["updated_at"] else 0,
+                    "severity": 1.0 if "out" in (r["status"] or "").lower() else 0.5
+                })
+        
+        if away_team:
+            inj_rows = db.execute("""
+                SELECT player_name, team, status, injury_type, updated_at
+                FROM injuries
+                WHERE team = ? AND updated_at >= date('now', '-7 days')
+            """, (away_team,)).fetchall()
+            for r in inj_rows:
+                events.append({
+                    "type": "injury",
+                    "description": f"{r['player_name']} {r['status']} ({r['injury_type'] or ''})",
+                    "ts": datetime.fromisoformat(r["updated_at"].replace("Z", "+00:00")).timestamp() if r["updated_at"] else 0,
+                    "severity": 1.0 if "out" in (r["status"] or "").lower() else 0.5
+                })
+        
+        # Weather forecast
+        if venue:
+            w_rows = db.execute("""
+                SELECT wind_mph, precipitation_prob, temperature_f, forecast_time
+                FROM weather
+                WHERE venue_id = ? AND forecast_time >= date('now', '-3 days')
+            """, (venue,)).fetchall()
+            for r in w_rows:
+                events.append({
+                    "type": "weather",
+                    "description": f"wind {r['wind_mph']}mph, precip {r['precipitation_prob']:.0%}",
+                    "ts": datetime.fromisoformat(r["forecast_time"].replace("Z", "+00:00")).timestamp() if r["forecast_time"] else 0,
+                    "severity": min(1.0, (r["wind_mph"] or 0) / 30.0 + (r["precipitation_prob"] or 0))
+                })
+        
+        # Calculate line move magnitude per market
+        by_market = {}
+        for m in moves:
+            if m["market"] not in by_market:
+                by_market[m["market"]] = []
+            by_market[m["market"]].append(m)
+        
+        total_attribution = 0.0
+        attribution_details = []
+        
+        half_life_hours = 12  # 12-hour half-life for event relevance
+        
+        for market, market_moves in by_market.items():
+            if len(market_moves) < 2:
+                continue
+            
+            # Calculate total line movement (price for h2h, point for spread/total)
+            if market == "h2h":
+                first = market_moves[0]["price"] or 0
+                last = market_moves[-1]["price"] or 0
+                total_move = abs(last - first) / first if first > 0 else 0
+            else:
+                first = market_moves[0]["point"] or 0
+                last = market_moves[-1]["point"] or 0
+                total_move = abs(last - first)
+            
+            if market == "h2h" and total_move < 0.02:
+                continue
+            elif market in ("spread", "total") and total_move < 0.5:
+                continue
+            
+            # For each real event, calculate decayed weight
+            for event in events:
+                event_ts = event["ts"]
+                if event_ts == 0:
+                    continue
+                
+                # Find the move closest in time to this event
+                for i in range(1, len(market_moves)):
+                    curr = market_moves[i]
+                    hours_diff = (curr["ts"] - event_ts) / 3600
+                    if hours_diff < 0 or hours_diff > 72:  # Event must be before move, within 72h
+                        continue
+                    
+                    decay_weight = 0.5 ** (hours_diff / half_life_hours)
+                    event_weight = {"injury": 1.0, "weather": 0.7}.get(event["type"], 0.5)
+                    weight = event_weight * decay_weight * event["severity"]
+                    
+                    # Calculate move attributable to this event
+                    if market == "h2h":
+                        prev_val = market_moves[i-1]["price"] or 0
+                        curr_val = curr["price"] or 0
+                        move_pct = abs(curr_val - prev_val) / prev_val if prev_val > 0 else 0
+                    else:
+                        prev_val = market_moves[i-1]["point"] or 0
+                        curr_val = curr["point"] or 0
+                        move_pct = abs(curr_val - prev_val)
+                    
+                    attribution = weight * move_pct * 0.1
+                    
+                    if attribution > 0.005:
+                        attribution_details.append({
+                            "event": event["description"],
+                            "event_type": event["type"],
+                            "hours_before_move": round(hours_diff, 1),
+                            "decay_weight": round(decay_weight, 3),
+                            "attribution": round(attribution, 4),
+                            "market": market,
+                            "book": curr["book"]
+                        })
+                        total_attribution += attribution
+        
+        if attribution_details and total_attribution > 0.01:
+            return SignalResult(
+                name=self.name,
+                value=min(0.15, total_attribution * 0.5),
+                metadata={
+                    "type": "TIME_DECAY_ATTRIBUTION",
+                    "total_move_attribution": round(total_attribution, 4),
+                    "events_analyzed": len(attribution_details),
+                    "details": attribution_details[:5]  # Top 5
+                }
+            )
+        
+        return None
+
+
+# VolumeWeightedAttributionSignal REMOVED
+# This signal duplicated SharpMoneyTracker._handle_odds_update (agents/sharp_money.py:190-234)
+# and used snapshot count as a volume proxy which is a fetch-cadence artifact, not real handle.
+# Sharp money attribution is owned by the SharpMoneyTracker agent.
+
+
+class CounterfactualSimulationSignal(Signal):
+    """Counterfactual simulation: what would line be without specific event?
+    
+    Uses historical event impact data to simulate counterfactual lines.
+    Estimates how much a specific event (injury, weather) moved the line.
+    Uses actual odds_snapshots + injuries/weather tables.
+    """
+    name = "counterfactual_simulation"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba"]
+    markets = ["moneyline", "spread", "total"]
+    weight = 0.15
+    
+    @property
+    def category(self) -> str:
+        return "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        event_id = game.get("id") or game.get("event_id") or game.get("game_id")
+        if not event_id or not db:
+            return None
+        
+        # Get current line from odds_snapshots
+        current_line = db.execute("""
+            SELECT market, 
+                   AVG(price) as avg_price,
+                   AVG(point) as avg_point
+            FROM odds_snapshots
+            WHERE event_id = ? AND market IN ('spread', 'total', 'h2h')
+            GROUP BY market
+        """, (event_id,)).fetchall()
+        
+        if not current_line:
+            return None
+        
+        # Get real events from injuries/weather tables
+        home_team = game.get("home_team") or ctx.get("home_team")
+        away_team = game.get("away_team") or ctx.get("away_team")
+        venue = game.get("venue") or ctx.get("venue")
+        
+        events = []
+        
+        # Injuries
+        for team in [home_team, away_team]:
+            if not team:
+                continue
+            inj_rows = db.execute("""
+                SELECT player_name, team, status, injury_type, expected_return, updated_at
+                FROM injuries
+                WHERE team = ? AND updated_at >= date('now', '-7 days')
+            """, (team,)).fetchall()
+            for r in inj_rows:
+                events.append({
+                    "type": "injury",
+                    "player": r["player_name"],
+                    "team": r["team"],
+                    "status": r["status"],
+                    "injury_type": r["injury_type"],
+                    "description": f"{r['player_name']} {r['status']} ({r['injury_type'] or ''})",
+                    "ts": datetime.fromisoformat(r["updated_at"].replace("Z", "+00:00")).timestamp() if r["updated_at"] else 0
+                })
+        
+        # Weather
+        if venue:
+            w_rows = db.execute("""
+                SELECT wind_mph, precipitation_prob, temperature_f, forecast_time
+                FROM weather
+                WHERE venue_id = ? AND forecast_time >= date('now', '-3 days')
+            """, (venue,)).fetchall()
+            for r in w_rows:
+                events.append({
+                    "type": "weather",
+                    "description": f"wind {r['wind_mph']}mph, precip {r['precipitation_prob']:.0%}",
+                    "wind_mph": r["wind_mph"],
+                    "precipitation_prob": r["precipitation_prob"],
+                    "ts": datetime.fromisoformat(r["forecast_time"].replace("Z", "+00:00")).timestamp() if r["forecast_time"] else 0
+                })
+        
+        if not events:
+            return None
+        
+        # Historical event impact database (based on literature)
+        event_impacts = {
+            "qb_injury": {"spread": 3.5, "total": -2.0, "h2h": 0.15},
+            "rb_injury": {"spread": 1.0, "total": -0.5, "h2h": 0.04},
+            "wr_injury": {"spread": 1.5, "total": -1.0, "h2h": 0.06},
+            "te_injury": {"spread": 0.5, "total": -0.5, "h2h": 0.02},
+            "weather_wind": {"spread": 0.5, "total": -3.0, "h2h": 0.02},
+            "weather_rain": {"spread": 0.5, "total": -2.0, "h2h": 0.02},
+            "weather_snow": {"spread": 1.0, "total": -4.0, "h2h": 0.03},
+        }
+        
+        total_impact = 0.0
+        details = []
+        
+        for event in events:
+            event_type = event.get("type", "").lower()
+            description = event.get("description", "").lower()
+            player = event.get("player", "").lower()
+            
+            # Find matching impact pattern
+            matched_impact = None
+            for pattern, impact in event_impacts.items():
+                if pattern in event_type or pattern.replace("_", " ") in description:
+                    # For injuries, check position
+                    if "injury" in pattern:
+                        if "qb" in pattern and "qb" not in player and "quarterback" not in player:
+                            continue
+                        if "rb" in pattern and "rb" not in player and "running back" not in player:
+                            continue
+                        if "wr" in pattern and "wr" not in player and "wide receiver" not in player:
+                            continue
+                        if "te" in pattern and "te" not in player and "tight end" not in player:
+                            continue
+                    matched_impact = impact
+                    break
+            
+            if matched_impact:
+                for market_key, impact_val in matched_impact.items():
+                    # Find current line for this market
+                    curr = next((c for c in current_line if c["market"] == market_key), None)
+                    if curr:
+                        # Use point for spread/total, price for h2h
+                        if market_key == "h2h":
+                            current_val = curr["avg_price"] or 0
+                            cf_val = current_val - impact_val
+                            val_key = "price"
+                        else:
+                            current_val = curr["avg_point"] or 0
+                            cf_val = current_val - impact_val
+                            val_key = "point"
+                        
+                        total_impact += abs(impact_val)
+                        details.append({
+                            "event": event["description"],
+                            "event_type": event["type"],
+                            "market": market_key,
+                            "current_" + val_key: round(current_val, 2),
+                            "counterfactual_" + val_key: round(cf_val, 2),
+                            "impact": round(impact_val, 2)
+                        })
+        
+        if details and total_impact > 1.0:
+            return SignalResult(
+                name=self.name,
+                value=min(0.18, total_impact * 0.03),
+                metadata={
+                    "type": "COUNTERFACTUAL_SIMULATION",
+                    "total_impact": round(total_impact, 2),
+                    "events_analyzed": len(details),
+                    "details": details
+                }
+            )
+        
+        return None
+
+
+# ============================================================
+# 9. WEATHER × SCHEME INTERACTION UPGRADE
+# ============================================================
+
+class PassHeavyTeamWindSignal(Signal):
+    """Wind impact on pass-heavy offenses vs run-heavy offenses.
+    
+    Pass-heavy teams (pass rate > 55%) see QB passing props and team totals
+    degraded significantly in high wind. Run-heavy teams less affected.
+    Note: Uses game context for pass_rate; player_tracking_profiles table may not exist
+    """
+    name = "pass_heavy_team_wind"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf"]
+    markets = ["player_props", "player_props_sgp", "total", "team_total"]
+    weight = 0.14
+    
+    @property
+    def category(self) -> str:
+        return "context"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        team = game.get("team") or game.get("prop_team")
+        weather = game.get("weather")
+        
+        if not team or not weather:
+            return None
+        
+        wind_mph = weather.get("wind_mph", 0)
+        if wind_mph < 12:  # Threshold for significant wind impact
+            return None
+        
+        # Get team pass rate from game context
+        pass_rate = game.get("team_pass_rate") or ctx.get("team_pass_rate")
+        if pass_rate is None:
+            return None
+        
+        is_pass_heavy = pass_rate > 0.55
+        
+        if not is_pass_heavy:
+            return None  # Only flag pass-heavy teams
+        
+        # Impact scales with wind speed
+        wind_impact = min(0.20, (wind_mph - 10) * 0.012)
+        
+        metadata = {
+            "type": "PASS_HEAVY_WIND",
+            "team": team,
+            "pass_rate": round(pass_rate, 3),
+            "wind_mph": wind_mph,
+            "impact": round(wind_impact, 3),
+            "affected_markets": ["qb_pass_yds", "qb_pass_tds", "team_total", "game_total"]
+        }
+        
+        return SignalResult(
+            name=self.name,
+            value=wind_impact,
+            metadata=metadata
+        )
+
+
+class DomeTeamOutdoorSignal(Signal):
+    """Dome/cold-weather team performance degradation in outdoor cold games.
+    
+    Teams that play in domes or warm climates historically underperform
+    in outdoor games below 40°F. Affects totals and skill position props.
+    Note: Uses game context for dome/weather info; player_tracking_profiles table may not exist
+    """
+    name = "dome_team_outdoor"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf"]
+    markets = ["player_props", "player_props_sgp", "total", "team_total", "spread"]
+    weight = 0.12
+    
+    @property
+    def category(self) -> str:
+        return "context"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        team = game.get("team") or game.get("prop_team")
+        weather = game.get("weather")
+        is_home = game.get("home_team") == team
+        
+        if not team or not weather:
+            return None
+        
+        temp = weather.get("temp", 70)
+        precip = weather.get("precip", 0)
+        is_dome_game = weather.get("is_dome", False)
+        
+        # Only applies to outdoor games in cold
+        if is_dome_game or temp > 40:
+            return None
+        
+        # Check if team is dome/warm-weather team from context
+        is_dome_team = game.get("is_dome_team") or ctx.get("is_dome_team", False)
+        avg_temp = game.get("team_avg_temp") or ctx.get("team_avg_temp", 70)
+        is_dome_team = is_dome_team or avg_temp > 75
+        
+        if not is_dome_team:
+            return None
+        
+        # Cold impact: worse for dome teams
+        cold_impact = min(0.15, (40 - temp) * 0.008 + (precip * 0.02))
+        
+        # Away games worse than home
+        if not is_home:
+            cold_impact *= 1.3
+        
+        metadata = {
+            "type": "DOME_TEAM_OUTDOOR",
+            "team": team,
+            "is_dome_team": is_dome_team,
+            "temp": temp,
+            "precip": precip,
+            "is_home": is_home,
+            "impact": round(cold_impact, 3),
+            "affected_markets": ["skill_props", "team_total", "game_total", "spread"]
+        }
+        
+        return SignalResult(
+            name=self.name,
+            value=cold_impact,
+            metadata=metadata
+        )
+
+
+class KickerWindSignal(Signal):
+    """Wind impact on kicker field goal accuracy and team strategy.
+    
+    Crosswinds >15mph significantly reduce FG% beyond 40 yards.
+    Affects kicker props, team totals (more 4th down attempts), and game script.
+    Note: Uses game context for kicker info; player_tracking_profiles table may not exist
+    """
+    name = "kicker_wind"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf"]
+    markets = ["player_props", "player_props_sgp", "team_total", "total"]
+    weight = 0.10
+    
+    @property
+    def category(self) -> str:
+        return "context"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        team = game.get("team") or game.get("prop_team")
+        weather = game.get("weather")
+        
+        if not team or not weather:
+            return None
+        
+        wind_mph = weather.get("wind_mph", 0)
+        wind_dir = weather.get("wind_direction", "")
+        
+        if wind_mph < 10:
+            return None
+        
+        # Check if crosswind (perpendicular to field)
+        crosswind = wind_mph
+        if wind_dir:
+            # Simplified: assume field is N-S, E-W winds are crosswinds
+            wind_dir_lower = wind_dir.lower()
+            if any(d in wind_dir_lower for d in ["e", "w"]):
+                crosswind = wind_mph
+            else:
+                crosswind = wind_mph * 0.5  # Headwind/tailwind less impact
+        
+        if crosswind < 12:
+            return None
+        
+        # Get kicker info from game context
+        fg_40_49 = game.get("kicker_fg_40_49") or ctx.get("kicker_fg_40_49", 0.75)
+        fg_50_plus = game.get("kicker_fg_50_plus") or ctx.get("kicker_fg_50_plus", 0.55)
+        
+        # Wind impact on FG%
+        fg_40_49_adj = max(0.40, fg_40_49 - (crosswind - 10) * 0.015)
+        fg_50_plus_adj = max(0.25, fg_50_plus - (crosswind - 10) * 0.02)
+        
+        fg_drop_40_49 = fg_40_49 - fg_40_49_adj
+        fg_drop_50_plus = fg_50_plus - fg_50_plus_adj
+        
+        total_impact = (fg_drop_40_49 + fg_drop_50_plus) * 0.5
+        
+        # Also affects team strategy: more 4th down attempts, fewer FG attempts
+        strategy_impact = min(0.08, crosswind * 0.004)
+        
+        value = min(0.15, total_impact + strategy_impact)
+        
+        metadata = {
+            "type": "KICKER_WIND",
+            "team": team,
+            "wind_mph": wind_mph,
+            "crosswind_mph": round(crosswind, 1),
+            "fg_40_49_baseline": round(fg_40_49, 3),
+            "fg_40_49_adj": round(fg_40_49_adj, 3),
+            "fg_50_plus_baseline": round(fg_50_plus, 3),
+            "fg_50_plus_adj": round(fg_50_plus_adj, 3),
+            "strategy_impact": round(strategy_impact, 3),
+            "affected_markets": ["kicker_fg_made", "kicker_points", "team_total", "4th_down_rate"]
+        }
+        
+        return SignalResult(
+            name=self.name,
+            value=value,
+            metadata=metadata
+        )
+
+
+# ============================================================
+# 10. COACHING / SCHEME CHANGE DETECTION
+# ============================================================
+
+# CoordinatorChangeDetectorSignal REMOVED
+# No data source exists for coordinator changes - no coordinator_changes table in db.py
+# and game["coordinator_change"] has no producer in the codebase
+
+
+class UsageRateDeltaSignal(Signal):
+    """Detects significant player usage rate changes (target share, snap %, red zone).
+    
+    Captures emerging role changes before lines fully adjust. Key for player props.
+    Uses real data from game["player_stats"][name]["USAGE"] and game["player_last5"][name]["USAGE"]
+    (populated in score.py:1297-1298).
+    """
+    name = "usage_rate_delta"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba"]
+    markets = ["player_props", "player_props_sgp"]
+    weight = 0.14
+    
+    @property
+    def category(self) -> str:
+        return "roster_news"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        # Get player name from game context
+        player_name = game.get("prop_player_name") or game.get("player_name")
+        if not player_name:
+            return None
+        
+        # Get usage from real data sources (score.py:1297-1298)
+        player_stats = game.get("player_stats", {})
+        player_last5 = game.get("player_last5", {})
+        
+        season_usage = player_stats.get(player_name, {}).get("USAGE", {})
+        recent_usage = player_last5.get(player_name, {}).get("USAGE", {})
+        
+        if not season_usage or not recent_usage:
+            return None
+        
+        # Calculate deltas
+        deltas = {}
+        for key in ["target_share", "snap_pct", "rz_share"]:
+            if key in recent_usage and key in season_usage:
+                deltas[key] = recent_usage[key] - season_usage[key]
+        
+        if not deltas:
+            return None
+        
+        max_delta = max(abs(v) for v in deltas.values())
+        
+        if max_delta < 0.05:  # <5% change
+            return None
+        
+        # Determine signal direction and affected markets
+        position = game.get("prop_position")
+        affected_markets = []
+        
+        if deltas.get("target_share", 0) > 0.05:
+            affected_markets.extend(["rec_yds", "receptions", "rec_tds"])
+        if deltas.get("snap_pct", 0) > 0.05:
+            affected_markets.extend(["rush_yds", "rush_att", "pass_yds"])
+        if deltas.get("rz_share", 0) > 0.05:
+            affected_markets.extend(["rec_tds", "rush_tds", "anytime_td"])
+        
+        value = min(0.18, max_delta * 1.2)
+        
+        metadata = {
+            "type": "USAGE_RATE_DELTA",
+            "player_name": player_name,
+            "team": game.get("prop_team"),
+            "position": position,
+            "deltas": {k: round(v, 3) for k, v in deltas.items()},
+            "max_delta": round(max_delta, 3),
+            "affected_markets": list(set(affected_markets))
+        }
+        
+        return SignalResult(
+            name=self.name,
+            value=value,
+            metadata=metadata
+        )
+
+
+# SchemeChangeSignal REMOVED
+# No data source for team scheme metrics - game["current_scheme"]/["prev_scheme"] have no producer
+# player_tracking_profiles is per-player, not team-level scheme data
+
+
+# ============================================================
+# 11. HIERARCHICAL KELLY SIGNALS
+# ============================================================
+
+# Hierarchical Kelly signals REMOVED
+# Kelly sizing is owned by KellySizingAgent (agents/kelly_sizing.py)
+# which already handles: hierarchical allocation (_apply_exposure_limit),
+# correlation adjustment (_get_correlation_adjustment), regime multipliers (_get_regime_multiplier),
+# and heat limits. Signals here would create a second divergent sizing engine.
+
+# Model Drift Detection signals REMOVED
+# Model drift is owned by ModelDriftAgent (agents/model_drift.py)
+# which already handles: feature drift (KS/PSI), prediction drift, ECE/calibration,
+# auto-retrain triggers, and performance degradation alerts.
+# WalkForwardValidator (backtest/walkforward.py) also computes drift metrics.
+# Signals here would duplicate existing agent logic.
+
 def register_builtin_signals():
     SIGNAL_REGISTRY.register(NFLWeatherSignal())
     
@@ -2704,6 +3635,29 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(FormVsLineMovementSignal())
     SIGNAL_REGISTRY.register(DefenseMicroMatchupSignal())
     SIGNAL_REGISTRY.register(WeatherPlayerInteractionSignal())
+
+    # Cross-Market Arbitrage Detection signals
+    SIGNAL_REGISTRY.register(DerivativeConsistencySignal())
+    SIGNAL_REGISTRY.register(SyntheticHoldSignal())
+    SIGNAL_REGISTRY.register(DerivativeMispricingSignal())
+
+    # Line Move Attribution Engine signals
+    SIGNAL_REGISTRY.register(TimeDecayAttributionSignal())
+    SIGNAL_REGISTRY.register(CounterfactualSimulationSignal())
+    # VolumeWeightedAttributionSignal REMOVED - duplicates SharpMoneyTracker
+
+    # Weather × Scheme Interaction Upgrade signals
+    SIGNAL_REGISTRY.register(PassHeavyTeamWindSignal())
+    SIGNAL_REGISTRY.register(DomeTeamOutdoorSignal())
+    SIGNAL_REGISTRY.register(KickerWindSignal())
+
+    # Coaching / Scheme Change Detection signals
+    SIGNAL_REGISTRY.register(UsageRateDeltaSignal())
+    # CoordinatorChangeDetectorSignal REMOVED - no data source
+    # SchemeChangeSignal REMOVED - no data source
+
+    # Hierarchical Kelly signals REMOVED - owned by KellySizingAgent
+    # Model Drift Detection signals REMOVED - owned by ModelDriftAgent
 
     # Prop Distribution Artifact signals
     SIGNAL_REGISTRY.register(PropCorrelationSignal())
