@@ -200,6 +200,8 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
     cost = 1 * len(markets)  # 1 credit per market key per region; the old hardcoded 3 assumed exactly h2h,spreads,totals
     if _over_budget(db, cost, budget):
         raise BudgetExceeded(f"budget: {dbmod.daily_credits(db)}+{cost} > {budget}")  # full-slates-only policy: never serve cached lines
+    if isinstance(bookmakers, (list, tuple)):
+        bookmakers = ",".join(bookmakers)
     params = {"bookmakers": bookmakers, "markets": ",".join(markets)}
     if date_from:
         params["dateFormat"] = "iso"
@@ -241,6 +243,8 @@ def event_odds(db, sport, event_id, bookmakers, markets, budget=15, credits=1):
     HARD pre-flight: returns None (skip, no call) when the daily budget can't cover it."""
     if _over_budget(db, credits, budget):
         return None
+    if isinstance(bookmakers, (list, tuple)):
+        bookmakers = ",".join(bookmakers)
     _mkts = list(markets)
     _calls = 1  # the initial batched call counts as 1 credit even on 422-fallback path
     try:
