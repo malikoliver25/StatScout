@@ -151,10 +151,6 @@ class OnlineCalibrationAgent(BaseAgent):
         """Clean shutdown."""
         pass
     
-    async def _run_once(self) -> None:
-        """Periodic maintenance - recalibrate all models."""
-        await self._recalibrate_all()
-    
     def _init_db(self) -> None:
         """Initialize database."""
         with sqlite3.connect(self.db_path) as conn:

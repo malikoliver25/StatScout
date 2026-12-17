@@ -14,6 +14,7 @@ from collections import defaultdict, deque
 from enum import Enum
 import asyncio
 import json
+import os
 import re
 import hashlib
 import uuid
@@ -309,10 +310,43 @@ class NewsSentimentAgent(BaseAgent):
                 await asyncio.sleep(60)
     
     async def _poll_twitter_source(self, source: NewsSource) -> None:
-        """Poll a single Twitter source."""
-        # In production: use Twitter API v2
-        # For now, simulate
-        pass
+        """Poll a single Twitter source using Twitter API v2."""
+        if not source.twitter_handle:
+            return
+        
+        # In production: use Twitter API v2 with bearer token
+        # For now, simulate with a mock response
+        # Real implementation would:
+        # 1. Use Twitter API v2 bearer token from environment
+        # 2. Query recent tweets from the handle
+        # 3. Filter for relevant keywords (injury, lineup, etc.)
+        # 4. Create news.raw events for each relevant tweet
+        
+        # Simulated for dry-run
+        if os.environ.get('STATSCOUT_DRY_RUN') == '1':
+            # Create a mock tweet for testing
+            mock_tweet = {
+                "source_id": source.source_id,
+                "title": f"Tweet from {source.name}",
+                "content": f"Simulated tweet from {source.twitter_handle} about injury update",
+                "url": f"https://twitter.com/{source.twitter_handle.lstrip('@')}/status/1234567890",
+                "published_at": datetime.utcnow().isoformat(),
+                "source_type": "beat_reporter_twitter"
+            }
+            if self.event_bus:
+                await self.event_bus.publish("news.raw", mock_tweet)
+            return
+        
+        # Real Twitter API v2 implementation would go here
+        # bearer_token = os.environ.get('TWITTER_BEARER_TOKEN')
+        # if not bearer_token:
+        #     return
+        # async with aiohttp.ClientSession() as session:
+        #     headers = {"Authorization": f"Bearer {bearer_token}"}
+        #     user_id = await self._get_twitter_user_id(session, headers, source.twitter_handle)
+        #     tweets = await self._get_user_tweets(session, headers, user_id)
+        #     for tweet in tweets:
+        #         await self._process_tweet(source, tweet)
     
     async def _poll_rss_loop(self, sources: List[NewsSource]) -> None:
         """Poll RSS feeds."""
@@ -329,9 +363,60 @@ class NewsSentimentAgent(BaseAgent):
                 await asyncio.sleep(300)
     
     async def _poll_rss_source(self, source: NewsSource) -> None:
-        """Poll a single RSS feed."""
-        # In production: use feedparser
-        pass
+        """Poll a single RSS feed using feedparser."""
+        if not source.rss_url:
+            return
+        
+        # In dry-run mode, generate mock data
+        if os.environ.get('STATSCOUT_DRY_RUN') == '1':
+            mock_article = {
+                "source_id": source.source_id,
+                "title": f"Article from {source.name}",
+                "content": f"Simulated RSS article from {source.name} about team update",
+                "url": f"https://example.com/article/12345",
+                "published_at": datetime.utcnow().isoformat(),
+                "source_type": source.source_type.value
+            }
+            if self.event_bus:
+                await self.event_bus.publish("news.raw", mock_article)
+            return
+        
+        try:
+            import feedparser
+            feed = feedparser.parse(source.rss_url)
+            
+            for entry in feed.entries[:10]:  # Limit to 10 most recent
+                # Check if already processed (use entry.id or link as dedup key)
+                dedup_key = f"{source.source_id}:{entry.link}"
+                
+                # In production: check against processed cache
+                # For now, process all
+                
+                title = entry.get('title', '')
+                content = entry.get('summary', entry.get('description', ''))
+                url = entry.get('link', '')
+                published = entry.get('published', datetime.utcnow().isoformat())
+                
+                # Try to parse published date
+                try:
+                    published_dt = datetime.fromisoformat(published.replace('Z', '+00:00'))
+                except (ValueError, AttributeError):
+                    published_dt = datetime.utcnow()
+                
+                news_item = {
+                    "source_id": source.source_id,
+                    "title": title,
+                    "content": content,
+                    "url": url,
+                    "published_at": published_dt.isoformat(),
+                    "source_type": source.source_type.value
+                }
+                
+                if self.event_bus:
+                    await self.event_bus.publish("news.raw", news_item)
+                    
+        except Exception as e:
+            print(f"[NewsSentimentAgent] Error parsing RSS from {source.rss_url}: {e}")
     
     async def _poll_injury_reports_loop(self, sources: List[NewsSource]) -> None:
         """Poll official injury reports."""

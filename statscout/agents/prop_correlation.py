@@ -107,6 +107,7 @@ class PropCorrelationEngineAgent(BaseAgent):
         self._db = None
         self._correlation_cache: Dict[str, PropCorrelation] = {}
         self._correlation_groups: Dict[str, CorrelatedPropGroup] = {}
+        self._current_regime = "normal"
     
     async def _on_start(self) -> None:
         """Initialize correlation engine."""
@@ -116,12 +117,21 @@ class PropCorrelationEngineAgent(BaseAgent):
         if self.event_bus:
             self.event_bus.subscribe("picks.generated", self._on_picks_generated)
             self.event_bus.subscribe("sgp.build_requested", self._on_sgp_build_requested)
+            self.event_bus.subscribe("regime.change", self._on_regime_change)
         
         send_agent_alert(
             self.config.name, "started",
             "Prop Correlation Engine started",
             priority=2
         )
+    
+    async def _on_regime_change(self, event: Event) -> None:
+        """Handle regime change event."""
+        data = event.data
+        # Support both HMM regime and legacy regime
+        old_regime = self._current_regime
+        self._current_regime = data.get("hmm_regime") or data.get("regime", "normal")
+        print(f"[PropCorrelationEngine] Regime changed: {old_regime} -> {self._current_regime} (event: {data})")
     
     async def _on_stop(self) -> None:
         send_agent_alert(

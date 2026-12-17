@@ -301,6 +301,9 @@ class RegimeDetectionAgent(BaseAgent):
         
     async def _on_start(self) -> None:
         """Initialize regime detection."""
+        self._db = dbmod.connect()
+        dbmod.migrate(self._db)
+        
         self.event_bus.subscribe("gates.result", self._on_gates_result)
         self.event_bus.subscribe("odds.updated", self._on_odds_updated)
         self.event_bus.subscribe("portfolio.state", self._on_portfolio_state)
@@ -321,10 +324,14 @@ class RegimeDetectionAgent(BaseAgent):
     async def _detect_regime(self) -> None:
         """Run regime detection using all available indicators."""
         if not self._db:
+            print("[RegimeDetection] No database, skipping")
             return
         
+        print("[RegimeDetection] Running _detect_regime")
         indicators = await self._compute_indicators()
+        print(f"[RegimeDetection] Indicators: {indicators}")
         new_regime, confidence = self._classify_regime(indicators)
+        print(f"[RegimeDetection] Classified: {new_regime} (conf={confidence})")
         
         if new_regime != self._current_regime.regime or abs(confidence - self._current_regime.confidence) > 0.15:
             old_regime = self._current_regime.regime

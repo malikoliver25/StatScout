@@ -769,6 +769,54 @@ def migrate(db):
         CREATE INDEX IF NOT EXISTS idx_pipeline_comparison_run ON pipeline_comparison(run_id);
     """)
     db.commit()
+    
+    # News sources table for NewsSentimentAgent
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS news_sources (
+            source_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            source_type TEXT NOT NULL,
+            team TEXT,
+            sport TEXT,
+            twitter_handle TEXT,
+            rss_url TEXT,
+            reliability_score REAL DEFAULT 0.7,
+            latency_ms INTEGER DEFAULT 0,
+            enabled INTEGER DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        
+        CREATE INDEX IF NOT EXISTS idx_news_sources_team ON news_sources(team);
+        CREATE INDEX IF NOT EXISTS idx_news_sources_type ON news_sources(source_type);
+    """)
+    db.commit()
+    
+    # Seed default news sources
+    default_sources = [
+        ("nfl_beat_reporter_1", "NFL Beat Reporter 1", "beat_reporter_twitter", "Kansas City Chiefs", "americanfootball_nfl", "@ChiefsReporter", "", 0.85, 1000, 1),
+        ("nfl_beat_reporter_2", "NFL Beat Reporter 2", "beat_reporter_twitter", "Buffalo Bills", "americanfootball_nfl", "@BillsReporter", "", 0.85, 1000, 1),
+        ("nfl_beat_reporter_3", "NFL Beat Reporter 3", "beat_reporter_twitter", "San Francisco 49ers", "americanfootball_nfl", "@49ersReporter", "", 0.85, 1000, 1),
+        ("nba_beat_reporter_1", "NBA Beat Reporter 1", "beat_reporter_twitter", "Los Angeles Lakers", "basketball_nba", "@LakersReporter", "", 0.85, 1000, 1),
+        ("nba_beat_reporter_2", "NBA Beat Reporter 2", "beat_reporter_twitter", "Boston Celtics", "basketball_nba", "@CelticsReporter", "", 0.85, 1000, 1),
+        ("mlb_beat_reporter_1", "MLB Beat Reporter 1", "beat_reporter_twitter", "New York Yankees", "baseball_mlb", "@YankeesReporter", "", 0.85, 1000, 1),
+        ("nhl_beat_reporter_1", "NHL Beat Reporter 1", "beat_reporter_twitter", "Toronto Maple Leafs", "icehockey_nhl", "@LeafsReporter", "", 0.85, 1000, 1),
+        ("espn_nfl", "ESPN NFL", "national_outlet", "", "americanfootball_nfl", "@ESPNNFL", "https://www.espn.com/nfl/rss", 0.8, 500, 1),
+        ("espn_nba", "ESPN NBA", "national_outlet", "", "basketball_nba", "@ESPNNBA", "https://www.espn.com/nba/rss", 0.8, 500, 1),
+        ("espn_mlb", "ESPN MLB", "national_outlet", "", "baseball_mlb", "@ESPNMLB", "https://www.espn.com/mlb/rss", 0.8, 500, 1),
+        ("local_kc_star", "Kansas City Star", "local_paper", "Kansas City Chiefs", "americanfootball_nfl", "@KCStar", "https://www.kansascity.com/rss", 0.75, 1000, 1),
+        ("local_buffalo_news", "Buffalo News", "local_paper", "Buffalo Bills", "americanfootball_nfl", "@BuffaloNews", "https://buffalonews.com/rss", 0.75, 1000, 1),
+    ]
+    
+    for src in default_sources:
+        try:
+            db.execute("""
+                INSERT OR IGNORE INTO news_sources 
+                (source_id, name, source_type, team, sport, twitter_handle, rss_url, reliability_score, latency_ms, enabled)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, src)
+        except Exception:
+            pass
+    db.commit()
 
 
 

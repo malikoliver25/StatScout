@@ -16,6 +16,7 @@ from enum import Enum
 import asyncio
 import json
 import math
+import os
 import statistics
 import uuid
 
@@ -268,16 +269,34 @@ class LiveBettingAgent(BaseAgent):
         retries = 0
         while retries < self.lb_config.ws_max_retries:
             try:
-                # In production: use websockets library
-                # async with websockets.connect(ws_url) as ws:
-                #     self._ws_connections[book] = ws
-                #     async for message in ws:
-                #         await self._process_ws_message(book, message)
+                # Use websockets library for real connections
+                import websockets
                 
-                # Simulated for dry run
-                print(f"[LiveBettingAgent] WebSocket connected to {book}")
-                await asyncio.sleep(3600)  # Keep alive
+                # In dry-run mode, skip actual connection
+                if os.environ.get('STATSCOUT_DRY_RUN') == '1':
+                    print(f"[LiveBettingAgent] Dry-run: skipping WebSocket connection to {book} ({ws_url})")
+                    await asyncio.sleep(3600)
+                    return
                 
+                async with websockets.connect(
+                    ws_url,
+                    ping_interval=self.lb_config.ws_heartbeat_interval,
+                    ping_timeout=10,
+                    close_timeout=5
+                ) as ws:
+                    self._ws_connections[book] = ws
+                    print(f"[LiveBettingAgent] WebSocket connected to {book}")
+                    
+                    async for message in ws:
+                        await self._process_ws_message(book, message)
+                        
+            except websockets.exceptions.ConnectionClosed as e:
+                retries += 1
+                print(f"[LiveBettingAgent] WebSocket closed for {book}: {e}")
+                if retries < self.lb_config.ws_max_retries:
+                    await asyncio.sleep(self.lb_config.ws_reconnect_delay * retries)
+                else:
+                    print(f"[LiveBettingAgent] Max retries reached for {book}")
             except Exception as e:
                 retries += 1
                 print(f"[LiveBettingAgent] WebSocket error for {book}: {e}")
