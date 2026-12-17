@@ -1,0 +1,77 @@
+import asyncio
+from types import SimpleNamespace
+
+from statscout.agents.event_bus import EventBus
+from statscout.scheduled_cycle import run_scheduled_cycle
+
+
+def test_scheduled_cycle_scores_and_generates_picks(capsys):
+    bus = EventBus()
+
+    async def on_budget(event):
+        await bus.publish("budget.computed", {
+            "request_id": event.data["request_id"],
+            "state": {
+                "run_cap": 100,
+                "slate_budget": 50,
+                "active_leagues_today": ["basketball_nba"],
+            },
+        })
+
+    async def on_features(event):
+        await bus.publish("features.pre_game_response", {
+            "request_id": event.data["request_id"],
+            "results": {
+                "odds": {
+                    "basketball_nba": [{
+                        "id": "event-1",
+                        "home_team": "Home",
+                        "away_team": "Away",
+                        "commence_time": "2026-12-18T00:00:00Z",
+                        "bookmakers": [{
+                            "key": "fanduel",
+                            "markets": [{
+                                "key": "h2h",
+                                "outcomes": [{"name": "Home", "price": -110}],
+                            }],
+                        }],
+                    }],
+                },
+                "odds_errors": {},
+            },
+        })
+
+    async def on_score(event):
+        await bus.publish("score.game.response", {
+            "request_id": event.data["request_id"],
+            "model_prob": 0.6,
+            "category_scores": {"market": 1.0},
+        })
+
+    async def on_picks(event):
+        assert len(event.data["candidates"]) == 1
+        await bus.publish("picks.generated", {
+            "request_id": event.data["request_id"],
+            "picks": [{"id": "pick-1"}],
+        })
+
+    bus.subscribe("budget.compute", on_budget)
+    bus.subscribe("features.pre_game_request", on_features)
+    bus.subscribe("score.game.request", on_score)
+    bus.subscribe("picks.generate_request", on_picks)
+
+    async def flush_pending_picks():
+        return None
+
+    orchestrator = SimpleNamespace(
+        config=SimpleNamespace(agent_configs={}),
+        event_bus=bus,
+        _flush_pending_picks=flush_pending_picks,
+    )
+
+    asyncio.run(run_scheduled_cycle(orchestrator))
+
+    output = capsys.readouterr().out
+    assert "Built 1 raw candidates" in output
+    assert "Scored 1 candidates" in output
+    assert "Generated 1 picks" in output

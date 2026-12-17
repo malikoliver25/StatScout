@@ -205,11 +205,11 @@ async def run_scheduled_cycle(orchestrator) -> None:
                     score_request_id = str(uuid.uuid4())
                     score_future = asyncio.Future()
 
-                    async def on_score_response(event):
-                        if event.data.get("request_id") == score_request_id:
-                            score_future.set_result(event.data)
+                    async def on_score_response(event, request_id=score_request_id, future=score_future):
+                        if event.data.get("request_id") == request_id and not future.done():
+                            future.set_result(event.data)
 
-                    orchestrator.event_bus.subscribe("score.game.response", on_score_response)
+                    unsubscribe = orchestrator.event_bus.subscribe("score.game.response", on_score_response)
 
                     game_ctx = {
                         "sport": raw["sport"],
@@ -226,43 +226,46 @@ async def run_scheduled_cycle(orchestrator) -> None:
                         "game_context": raw["game_context"],
                     }
 
-                    await orchestrator.event_bus.publish("score.game.request", {
-                        "request_id": score_request_id,
-                        "game": game_ctx,
-                        "ctx": raw["game_context"],
-                    })
-
                     try:
-                        score_response = await asyncio.wait_for(score_future, timeout=10.0)
-                        model_prob = score_response.get("model_prob", 0.5)
-                        category_scores = score_response.get("category_scores", {})
-                        implied_prob = om.implied_prob(price)
-                        edge = model_prob - implied_prob
+                        await orchestrator.event_bus.publish("score.game.request", {
+                            "request_id": score_request_id,
+                            "game": game_ctx,
+                            "ctx": raw["game_context"],
+                        })
 
-                        if edge > 0.01 and 0.45 <= model_prob <= 0.95:
-                            scored_candidates.append({
-                                "event_id": raw["event_id"],
-                                "sport": raw["sport"],
-                                "home_team": raw.get("home_team", ""),
-                                "away_team": raw.get("away_team", ""),
-                                "commence_time": raw.get("commence_time", ""),
-                                "market": market_key,
-                                "side": outcome,
-                                "outcome": outcome,
-                                "model_prob": model_prob,
-                                "implied_prob": implied_prob,
-                                "edge": edge,
-                                "price": price,
-                                "point": point,
-                                "best_price": price,
-                                "bookmaker": quote.get("bookmaker", ""),
-                                "category_scores": category_scores,
-                                "game_context": raw["game_context"],
-                            })
-                        else:
-                            print(f"[Orchestrator] Filtered: {raw['sport']} {market_key} {outcome} edge={edge:.3f} prob={model_prob:.2f}")
-                    except asyncio.TimeoutError:
-                        print(f"[Orchestrator] Score timeout for {raw['sport']} {market_key} {outcome}")
+                        try:
+                            score_response = await asyncio.wait_for(score_future, timeout=10.0)
+                            model_prob = score_response.get("model_prob", 0.5)
+                            category_scores = score_response.get("category_scores", {})
+                            implied_prob = om.american_to_implied(price)
+                            edge = model_prob - implied_prob
+
+                            if edge > 0.01 and 0.45 <= model_prob <= 0.95:
+                                scored_candidates.append({
+                                    "event_id": raw["event_id"],
+                                    "sport": raw["sport"],
+                                    "home_team": raw.get("home_team", ""),
+                                    "away_team": raw.get("away_team", ""),
+                                    "commence_time": raw.get("commence_time", ""),
+                                    "market": market_key,
+                                    "side": outcome,
+                                    "outcome": outcome,
+                                    "model_prob": model_prob,
+                                    "implied_prob": implied_prob,
+                                    "edge": edge,
+                                    "price": price,
+                                    "point": point,
+                                    "best_price": price,
+                                    "bookmaker": quote.get("bookmaker", ""),
+                                    "category_scores": category_scores,
+                                    "game_context": raw["game_context"],
+                                })
+                            else:
+                                print(f"[Orchestrator] Filtered: {raw['sport']} {market_key} {outcome} edge={edge:.3f} prob={model_prob:.2f}")
+                        except asyncio.TimeoutError:
+                            print(f"[Orchestrator] Score timeout for {raw['sport']} {market_key} {outcome}")
+                    finally:
+                        unsubscribe()
             except Exception as e:
                 print(f"[Orchestrator] Error scoring market {market_key}: {e}")
     
