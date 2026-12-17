@@ -7,14 +7,7 @@ import datetime
 import os
 import uuid
 
-# Import the odds_math module
-import sys
-import os
-
-# Add the statscout package to path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from statscout.engine import odds_math as om
+from .engine import odds_math as om
 
 
 async def run_scheduled_cycle(orchestrator) -> None:
