@@ -74,8 +74,8 @@ class BudgetPacingAgent(BaseAgent):
         dry_run = event.data.get("dry_run") or os.getenv("STATSCOUT_DRY_RUN") == "1"
         
         # Load leagues config
-        from .. import config as cfg_mod
-        cfg = cfg_mod.load_config()
+        from ..config_models import load_config
+        cfg = load_config()
         
         await self._compute_run_budget(cfg, budget_per_run, pace_override, dry_run)
         
@@ -191,7 +191,7 @@ class BudgetPacingAgent(BaseAgent):
         self._state.run_cap = run_cap
         
         # Active leagues today
-        from .scheduler import _active_leagues_today
+        from ..scheduler import _active_leagues_today
         active = _active_leagues_today(cfg.get("leagues", {}).get("rotation", {}))
         self._state.active_leagues_today = active
         
