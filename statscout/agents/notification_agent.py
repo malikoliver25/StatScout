@@ -110,7 +110,7 @@ class NotificationAgent(BaseAgent):
         if not picks:
             return
         
-        total_stake = sum(p.get("stake", 0) for p in picks)
+        total_stake = sum((p.get("stake") or 0) for p in picks)
         sports = {}
         for p in picks:
             s = p.get("sport", "").replace("_", " ").upper()

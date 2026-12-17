@@ -4,9 +4,12 @@ Complete pipeline: Budget -> Features -> SignalAttribution -> Picks -> Notificat
 """
 import asyncio
 import datetime
+import json
 import os
+import time
 import uuid
 
+from . import db as dbmod
 from .engine import odds_math as om
 
 
@@ -83,6 +86,26 @@ def _best_quotes(quotes):
         if current is None or price > current["price"]:
             best[name] = quote
     return best
+
+
+def _persist_picks(db, picks):
+    saved = 0
+    for pick in picks:
+        record = dict(pick)
+        record["ts"] = pick.get("ts") or time.time()
+        record["entry_price"] = pick.get("entry_price") or pick.get("best_price")
+        record["entry_point"] = pick.get("entry_point", pick.get("point"))
+        record["outcome"] = pick.get("outcome") or pick.get("side") or ""
+        record["book"] = pick.get("book") or pick.get("bookmaker") or ""
+        record["stake"] = pick.get("stake") or 0
+        record["units"] = pick.get("units") or 0
+        record["category_scores"] = json.dumps(pick.get("category_scores") or {})
+        try:
+            dbmod.log_pick(db, record)
+            saved += 1
+        except Exception as e:
+            print(f"[Orchestrator] Pick persist skipped: {e}")
+    print(f"[Orchestrator] Persisted {saved}/{len(picks)} picks")
 
 
 async def run_scheduled_cycle(orchestrator) -> None:
@@ -302,6 +325,17 @@ async def run_scheduled_cycle(orchestrator) -> None:
     else:
         picks = []
     
+    if picks:
+        db = getattr(orchestrator, "_db", None)
+        owns_db = db is None
+        if owns_db:
+            db = dbmod.connect()
+        try:
+            _persist_picks(db, picks)
+        finally:
+            if owns_db:
+                db.close()
+
     # Step 6: NotificationAgent will automatically send picks via picks.generated subscription
     # Flush pending picks for daily summary
     await orchestrator._flush_pending_picks()

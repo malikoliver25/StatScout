@@ -5,7 +5,7 @@ from statscout.agents.event_bus import EventBus
 from statscout.scheduled_cycle import run_scheduled_cycle
 
 
-def test_scheduled_cycle_scores_and_generates_picks(capsys):
+def test_scheduled_cycle_scores_and_generates_picks(capsys, temp_db):
     bus = EventBus()
 
     async def on_budget(event):
@@ -52,7 +52,18 @@ def test_scheduled_cycle_scores_and_generates_picks(capsys):
         assert len(event.data["candidates"]) == 1
         await bus.publish("picks.generated", {
             "request_id": event.data["request_id"],
-            "picks": [{"id": "pick-1"}],
+            "picks": [{
+                "event_id": "event-1",
+                "sport": "basketball_nba",
+                "market": "h2h",
+                "side": "Home",
+                "best_price": -110,
+                "model_prob": 0.6,
+                "implied_prob": 0.5238,
+                "edge": 0.0762,
+                "stake": None,
+                "category_scores": {"market": 1.0},
+            }],
         })
 
     bus.subscribe("budget.compute", on_budget)
@@ -66,6 +77,7 @@ def test_scheduled_cycle_scores_and_generates_picks(capsys):
     orchestrator = SimpleNamespace(
         config=SimpleNamespace(agent_configs={}),
         event_bus=bus,
+        _db=temp_db,
         _flush_pending_picks=flush_pending_picks,
     )
 
@@ -75,3 +87,5 @@ def test_scheduled_cycle_scores_and_generates_picks(capsys):
     assert "Built 1 raw candidates" in output
     assert "Scored 1 candidates" in output
     assert "Generated 1 picks" in output
+    assert "Persisted 1/1 picks" in output
+    assert temp_db.execute("SELECT COUNT(*) FROM picks").fetchone()[0] == 1

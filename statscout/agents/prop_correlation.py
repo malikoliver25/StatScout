@@ -503,6 +503,8 @@ class PropCorrelationEngineAgent(BaseAgent):
         from ..domain.models import Pick, Market, MarketType, BetType
         
         market_data = data.get("market", {})
+        if isinstance(market_data, str):
+            market_data = {"key": market_data}
         market = Market(
             key=market_data.get("key", ""),
             type=MarketType(market_data.get("type", "spreads")),
