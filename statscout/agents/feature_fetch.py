@@ -45,7 +45,7 @@ class FeatureFetcher:
         for sport in sports:
             try:
                 # Check budget via BudgetPacingAgent
-                data = await odds_api.events(self._db, sport, bookmakers, markets, budget=budget)
+                data = odds_api.events(self._db, sport, bookmakers, markets, budget=budget)
                 results.append(FetchResult(
                     sport=sport,
                     source="odds_api",

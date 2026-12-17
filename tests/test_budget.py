@@ -101,6 +101,22 @@ def test_events_encodes_bookmakers_as_csv():
         assert captured["bookmakers"] == "fanduel,draftkings"
 
 
+def test_feature_fetch_does_not_await_sync_odds_events():
+    import asyncio
+    from statscout.agents import feature_fetch
+    orig_events = feature_fetch.odds_api.events
+    feature_fetch.odds_api.events = lambda *a, **k: [{"id": "e1"}]
+    try:
+        results = asyncio.run(
+            feature_fetch.FeatureFetcher(None).fetch_pre_game_odds(["americanfootball_nfl"], budget=18)
+        )
+    finally:
+        feature_fetch.odds_api.events = orig_events
+    assert len(results) == 1
+    assert results[0].success is True
+    assert results[0].data == [{"id": "e1"}]
+
+
 if __name__ == "__main__":
     test_monthly_vs_daily_credits()
     test_monthly_cap_raises_before_api_call()
@@ -108,4 +124,5 @@ if __name__ == "__main__":
     test_event_odds_and_pinnacle_return_none_over_cap()
     test_under_cap_allows_call_structurally()
     test_events_encodes_bookmakers_as_csv()
+    test_feature_fetch_does_not_await_sync_odds_events()
     print("budget: all self-checks passed")
