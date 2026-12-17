@@ -144,3 +144,60 @@ def get_matched_espn_event(sport: str, odds_event_id: str) -> Optional[Dict]:
     # Trigger matching if not done
     match_espn_event(sport, odds_event_id)
     return _MATCH_ESPN_EV.get(_k)
+
+
+def get_schedule(sport: str, days_ahead: int = 14) -> List[Dict]:
+    """Fetch upcoming game schedule for a sport using free sources.
+    Returns list of games with event_id, home_team, away_team, commence_time.
+    """
+    import json
+    import datetime
+    import urllib.request
+    import urllib.parse
+    from ..secrets import odds_api_keys
+    from ..fetch import odds as _odds
+    
+    try:
+        keys = odds_api_keys() or [_odds.ODDS_API_KEY]
+        now = datetime.datetime.now(datetime.timezone.utc)
+        end_date = now + datetime.timedelta(days=days_ahead)
+        
+        for key in keys:
+            try:
+                url = f"{_odds.BASE}/sports/{sport}/events?" + urllib.parse.urlencode({
+                    "apiKey": key,
+                    "regions": "us",
+                    "dateFormat": "iso"
+                })
+                with urllib.request.urlopen(
+                    urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"}), timeout=15
+                ) as r:
+                    sched = json.loads(r.read().decode())
+                
+                games = []
+                for e in sched:
+                    ct = e.get("commence_time")
+                    if not ct:
+                        continue
+                    ct_dt = datetime.datetime.fromisoformat(ct.replace("Z", "+00:00"))
+                    if ct_dt < datetime.datetime.now(datetime.timezone.utc):
+                        continue
+                    if ct_dt > end_date:
+                        continue
+                    
+                    games.append({
+                        "id": e.get("id"),
+                        "home_team": e.get("home_team", ""),
+                        "away_team": e.get("away_team", ""),
+                        "commence_time": ct,
+                        "sport": sport,
+                    })
+                
+                return games
+            except Exception:
+                continue
+        
+        return []
+    except Exception as e:
+        print(f"[schedule] get_schedule error for {sport}: {e}")
+        return []

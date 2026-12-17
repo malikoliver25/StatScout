@@ -1,4 +1,4 @@
-"""Free context fetchers: NOAA weather, Google News RSS, nflverse weekly, CFBD."""
+"""Free context fetchers: NOAA weather, Google News RSS, Bluesky, Open-Meteo."""
 import json
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -294,3 +294,87 @@ def open_meteo_hourly(lat, lon, hours=48):
     except Exception:
         pass
     return out
+
+
+def get_context(sport: str) -> Dict:
+    """Fetch context data for a sport (rest, travel, altitude, weather).
+    Aggregates free sources: NOAA weather, RSS headlines, Bluesky signals.
+    Returns dict with keys: weather, headlines, signals, rest_days, travel, altitude.
+    """
+    import json
+    import datetime
+    import urllib.request
+    import urllib.parse
+    from ..secrets import odds_api_keys
+    from ..fetch import odds as _odds
+    
+    try:
+        # Get schedule to know venues and game times
+        from ..fetch.schedule import get_schedule
+        schedule = get_schedule(sport, days_ahead=7)
+        
+        if not schedule:
+            return {
+                "weather": {},
+                "headlines": [],
+                "signals": [],
+                "rest_days": {},
+                "travel": {},
+                "altitude": {},
+                "venue_conditions": {},
+            }
+        
+        # Get venues and weather for each game
+        weather_data = {}
+        for game in schedule[:20]:  # Limit to 20 games
+            event_id = game.get("id")
+            if not event_id:
+                continue
+            
+            # Try to get venue info from ESPN scoreboard
+            try:
+                from . import espn as _espn
+                espn_event = _espn.scoreboard(sport)
+                if espn_event:
+                    for ev in espn_event.get("events", []):
+                        if event_id in ev.get("id", ""):
+                            comp = (ev.get("competitions") or [{}])[0]
+                            venue = comp.get("venue", {})
+                            if venue:
+                                lat = venue.get("address", {}).get("latitude")
+                                lon = venue.get("address", {}).get("longitude")
+                                if lat and lon:
+                                    # Get NOAA weather
+                                    from .context import noaa_forecast
+                                    weather_data[event_id] = noaa_forecast(float(lat), float(lon))
+            except Exception:
+                pass
+        
+        # Get RSS headlines
+        from .context import league_rss_headlines
+        headlines = league_rss_headlines(sport, limit=20)
+        
+        # Get Bluesky signals
+        from .context import bluesky_signals
+        signals = bluesky_signals(sport, limit=20)
+        
+        return {
+            "weather": weather_data,
+            "headlines": headlines,
+            "signals": signals,
+            "rest_days": {},  # Would need historical schedule
+            "travel": {},
+            "altitude": {},
+            "venue_conditions": {},
+        }
+    except Exception as e:
+        print(f"[context] get_context error for {sport}: {e}")
+        return {
+            "weather": {},
+            "headlines": [],
+            "signals": [],
+            "rest_days": {},
+            "travel": {},
+            "altitude": {},
+            "venue_conditions": {},
+        }
