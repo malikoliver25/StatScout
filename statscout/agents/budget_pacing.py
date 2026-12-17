@@ -218,6 +218,17 @@ class BudgetPacingAgent(BaseAgent):
         # Store for fetchers
         self._state.run_cap = run_cap
         
+        # DRY_RUN OVERRIDE: force all budgets to 0
+        if dry_run:
+            self._state.per_run_allowance = 0
+            self._state.run_cap = 0.0
+            self._state.slate_budget = 0.0
+            self._state.watchlist_reserve = 0
+            self._state.run_share = 0
+            self._state.day_remainder = 0
+            self._state.day_pace = 0
+            print(f"[BudgetPacing] DRY_RUN mode: all budgets forced to 0")
+        
         print(f"[BudgetPacing] Run cap: {run_cap}, Slate budget: {slate_budget}, "
               f"Watchlist reserve: {wl_reserve}, Active leagues: {active}")
     

@@ -182,10 +182,15 @@ async def fetch_all_pre_game_features(db, config: Dict, sports: List[str],
     # Run fetches in parallel where possible
     results = {}
     
-    # 1. Pre-game odds (uses budget)
-    odds_results = await fetcher.fetch_pre_game_odds(sports, budget=budget)
-    results["odds"] = {r.sport: r.data for r in odds_results if r.success}
-    results["odds_errors"] = {r.sport: r.error for r in odds_results if not r.success}
+    # 1. Pre-game odds (uses budget) - skip if budget is 0 (dry_run mode)
+    if budget > 0:
+        odds_results = await fetcher.fetch_pre_game_odds(sports, budget=budget)
+        results["odds"] = {r.sport: r.data for r in odds_results if r.success}
+        results["odds_errors"] = {r.sport: r.error for r in odds_results if not r.success}
+    else:
+        print(f"[FeatureFetcher] Skipping odds API fetch (budget={budget}, dry_run mode)")
+        results["odds"] = {}
+        results["odds_errors"] = {}
     
     # 2. Player stats (all sports)
     player_stats = {}
