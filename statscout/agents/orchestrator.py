@@ -2077,9 +2077,9 @@ class AgentOrchestrator:
         Run the full pick generation cycle (called 3x/day).
         Complete pipeline: Budget -> Features -> SignalAttribution -> Picks -> Notification
         """
-        from .scheduled_cycle import run_scheduled_cycle
+        from ..scheduled_cycle import run_scheduled_cycle
         await run_scheduled_cycle(self)
-
+    
     async def _on_explain_pick(self, event: Event) -> None:
         """Explain pick request → Explainability."""
         pass
