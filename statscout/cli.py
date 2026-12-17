@@ -6,7 +6,7 @@ import time
 import asyncio
 import os
 
-from .utils import load_config
+from .config_models import load_config
 # run() moved to statscout.agents.cli (unified orchestrator)
 from . import db as dbmod
 from .engine import clv as clv_mod
