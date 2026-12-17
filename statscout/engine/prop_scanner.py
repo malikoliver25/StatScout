@@ -15,7 +15,6 @@ from collections import defaultdict
 from .. import db as dbmod
 from ..fetch import odds as odds_api
 from ..fetch import async_client as async_fetch
-from ..engine import score as score_mod
 from ..engine import odds_math as om
 from ..engine import calibrate
 from ..models.registry import get_model_registry

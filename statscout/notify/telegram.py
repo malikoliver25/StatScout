@@ -49,7 +49,7 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
                     print(f"telegram: status {r.status} (attempt {attempt+1})")
             except urllib.error.HTTPError as e:
                 body = e.read().decode()[:200]
-                from ..main import _redact as _red
+                from ..utils import redact as _red
                 print(f"telegram: HTTP {e.code} {_red(body)} (attempt {attempt+1})")
                 if e.code == 429:
                     try:
@@ -60,7 +60,7 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
                 else:
                     break  # non-429 4xx won't fix themselves
             except Exception as e:
-                from ..main import _redact as _red
+                from ..utils import redact as _red
                 print(f"telegram: error {type(e).__name__} {_red(str(e))} (attempt {attempt+1})")
             if attempt < 2:
                 _t.sleep(1.1)  # stay under Telegram ~1 msg/s per-chat rate limit
@@ -259,7 +259,7 @@ def _api(method: str, **params):
             return _json.loads(r.read().decode())
     except Exception as e:
         # urllib HTTPError embeds the full URL (with bot token) — never log it raw
-        from ..main import _redact as _red
+        from ..utils import redact as _red
         print(f"telegram api {method}: {type(e).__name__} {_red(str(e))}")
         return None
 

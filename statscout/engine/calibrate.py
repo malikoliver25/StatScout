@@ -1677,7 +1677,7 @@ def grade_prop_picks(db) -> dict:
             # the player from the "Player Over/Under" side string
             if not espn_eid or not player:
                 try:
-                    from ..main import match_espn_event as _mev
+                    from ..utils import match_espn_event as _mev
                     if not espn_eid:
                         espn_eid = _mev(r["sport"], r["event_id"])[0] or ""
                 except Exception:

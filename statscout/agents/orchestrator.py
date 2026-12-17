@@ -19,6 +19,9 @@ from .backtester import BacktesterAgent, create_backtester
 from .sgp_builder import SGPBuilderAgent, create_sgp_builder
 from .news_sentiment import NewsSentimentAgent, create_news_sentiment_agent
 from .budget_pacing import BudgetPacingAgent, create_budget_pacing_agent
+from .picks_agent import PicksAgent, create_picks_agent
+from .notification_agent import NotificationAgent, create_notification_agent
+from .retention_agent import RetentionAgent, create_retention_agent
 from .prop_correlation import PropCorrelationEngineAgent, create_prop_correlation_engine
 from .regime_detection import RegimeDetectionAgent, create_regime_detection
 from .sharp_money import SharpMoneyTrackerAgent, create_sharp_money_tracker
@@ -298,6 +301,9 @@ class AgentOrchestrator:
             "microstructure": self._create_microstructure,
             "live_betting": self._create_live_betting,
             "budget_pacing": self._create_budget_pacing,
+            "picks_agent": self._create_picks_agent,
+            "notification_agent": self._create_notification_agent,
+            "retention_agent": self._create_retention_agent,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -1135,6 +1141,44 @@ class AgentOrchestrator:
         )
         return await create_budget_pacing_agent(config, self.event_bus)
     
+    async def _create_picks_agent(self):
+        from .picks_agent import create_picks_agent
+        config = AgentConfig(
+            name="PicksAgent",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("picks_agent", {
+                "max_picks": 15,
+                "rank_by": "win_prob",
+                "min_model_prob": 0.55,
+                "min_model_prob_totals": 0.62,
+                "min_model_prob_spreads": 0.55,
+                "max_model_prob": 0.90,
+                "max_model_prob_spreads": 0.90,
+                "min_edge_to_pick": 0.05,
+                "max_pick_price": None,
+                "min_pick_price": None,
+            })
+        )
+        return await create_picks_agent(config, self.event_bus)
+    
+    async def _create_notification_agent(self):
+        from .notification_agent import create_notification_agent
+        config = AgentConfig(
+            name="NotificationAgent",
+            interval_seconds=0,  # Event-driven
+            config=self.config.agent_configs.get("notification_agent", {})
+        )
+        return await create_notification_agent(config, self.event_bus)
+    
+    async def _create_retention_agent(self):
+        from .retention_agent import create_retention_agent
+        config = AgentConfig(
+            name="RetentionAgent",
+            interval_seconds=86400,  # Daily
+            config=self.config.agent_configs.get("retention_agent", {})
+        )
+        return await create_retention_agent(config, self.event_bus)
+    
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent
         config = AgentConfig(
@@ -1562,7 +1606,22 @@ class AgentOrchestrator:
         })
     
     async def _on_picks_generated(self, event: Event) -> None:
-        """Scout generated picks → send to Portfolio Manager for sizing."""
+        """Scout generated picks → log to shadow ledger → send to Portfolio Manager for sizing."""
+        picks = event.data.get("picks", [])
+        run_id = event.data.get("run_id", "")
+        
+        # Log picks to shadow ledger for paper trading / backtesting
+        try:
+            from .shadow import get_shadow_ledger
+            shadow_ledger = get_shadow_ledger(self._db)
+            for pick in picks:
+                pick["run_id"] = run_id
+                pick["source"] = "agent"
+                shadow_ledger.log_pick(pick)
+            print(f"[Orchestrator] Logged {len(picks)} picks to shadow ledger (run_id: {run_id})")
+        except Exception as e:
+            print(f"[Orchestrator] Shadow ledger logging error: {e}")
+        
         # PortfolioManager subscribes to this
         pass
     

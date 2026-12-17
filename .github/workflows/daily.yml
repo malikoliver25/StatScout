@@ -38,7 +38,7 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest-v17
+          key: statscout-db-latest-v18
           restore-keys: |
       - uses: actions/setup-python@v5
         with:
@@ -46,7 +46,8 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -c "from statscout import db as dbmod; db=dbmod.connect(); dbmod.migrate(db); print('DB migrated')"
       - run: python -m pytest -v || true
-      - run: python -m statscout.main
+      # Main scheduled run - uses unified orchestrator in scheduled mode
+      - run: python -m statscout.agents.cli --mode scheduled
         env:
           STATSCOUT_BUDGET_PER_RUN: "260"
           STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}
@@ -59,18 +60,6 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - run: python -m statscout.cli ledger
-      - run: python -m statscout.main --auto-promote
-        env:
-          STATSCOUT_BUDGET_PER_RUN: "260"
-          STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}
-          STATSCOUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
-          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
-          ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
-          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
-          BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - run: python -c "from statscout import db as dbmod; db=dbmod.connect(); rows=db.execute('SELECT ts, sport, event_label, market, outcome, entry_price, entry_point, result, units, clv_delta FROM picks ORDER BY ts DESC LIMIT 60').fetchall(); [print(dict(r)) for r in rows]; print('SUMMARY', dict(db.execute(\"SELECT COUNT(*) total, SUM(result='win') w, SUM(result='loss') l, SUM(result='push') p, SUM(result IS NULL) ungraded, COALESCE(SUM(units),0) units FROM picks\").fetchone()))"
       - name: Durable DB backup (VACUUM INTO, committed as artifact)
         run: |
@@ -137,15 +126,15 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest-v17
+          key: statscout-db-latest-v18
           restore-keys: |
-            statscout-db-latest-v17
+            statscout-db-latest-v18
       - uses: actions/setup-python@v5
         with:
           python-version: "3.15"
       - run: pip install -r requirements.txt
       - run: python -m statscout.cli backtest --days 30
-      - run: python -m statscout.main --auto-promote
+      - run: python -m statscout.agents.cli --mode scheduled
         env:
           STATSCOUT_BUDGET_PER_RUN: "260"
           STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}
@@ -212,9 +201,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest-v17
+          key: statscout-db-latest-v18
           restore-keys: |
-            statscout-db-latest-v17
+            statscout-db-latest-v18
       - uses: actions/setup-python@v5
         with:
           python-version: "3.15"
@@ -240,9 +229,9 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest-v17
+          key: statscout-db-latest-v18
           restore-keys: |
-            statscout-db-latest-v17
+            statscout-db-latest-v18
       - uses: actions/setup-python@v5
         with:
           python-version: "3.15"
@@ -263,7 +252,7 @@ jobs:
               ("nba_lineup_net", lambda: la.nba_lineup_net_rating(year + 1)),
               ("nfl_team_epa", lambda: la.nfl_team_epa(year)),
               ("statcast_pitcher_xwoba", lambda: la.statcast_xwoba(year, "pitcher")),
-              ("statcast_batter_xwoba", lambda: la.statcast_xwoba(year, "batter")),
+              ("statcast_batter_xwoba", lambda: la.savant_batter_quality(year)),
               ("torvik_four_factors", lambda: la.torvik_four_factors(year)),
               ("moneypuck_lines", lambda: la.moneypuck_lines(year)),
               ("savant_batter_quality", lambda: la.savant_batter_quality(year)),

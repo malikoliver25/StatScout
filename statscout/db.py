@@ -805,26 +805,58 @@ def migrate(db):
     
     # Seed default news sources
     default_sources = [
-        ("nfl_beat_reporter_1", "NFL Beat Reporter 1", "beat_reporter_twitter", "Kansas City Chiefs", "americanfootball_nfl", "@ChiefsReporter", "", "", "", 0.85, 1000, 1),
-        ("nfl_beat_reporter_2", "NFL Beat Reporter 2", "beat_reporter_twitter", "Buffalo Bills", "americanfootball_nfl", "@BillsReporter", "", "", "", 0.85, 1000, 1),
-        ("nfl_beat_reporter_3", "NFL Beat Reporter 3", "beat_reporter_twitter", "San Francisco 49ers", "americanfootball_nfl", "@49ersReporter", "", "", "", 0.85, 1000, 1),
-        ("nba_beat_reporter_1", "NBA Beat Reporter 1", "beat_reporter_twitter", "Los Angeles Lakers", "basketball_nba", "@LakersReporter", "", "", "", 0.85, 1000, 1),
-        ("nba_beat_reporter_2", "NBA Beat Reporter 2", "beat_reporter_twitter", "Boston Celtics", "basketball_nba", "@CelticsReporter", "", "", "", 0.85, 1000, 1),
-        ("mlb_beat_reporter_1", "MLB Beat Reporter 1", "beat_reporter_twitter", "New York Yankees", "baseball_mlb", "@YankeesReporter", "", "", "", 0.85, 1000, 1),
-        ("nhl_beat_reporter_1", "NHL Beat Reporter 1", "beat_reporter_twitter", "Toronto Maple Leafs", "icehockey_nhl", "@LeafsReporter", "", "", "", 0.85, 1000, 1),
+        # National outlets - RSS (free)
         ("espn_nfl", "ESPN NFL", "national_outlet", "", "americanfootball_nfl", "@ESPNNFL", "https://www.espn.com/nfl/rss", "", "", 0.8, 500, 1),
         ("espn_nba", "ESPN NBA", "national_outlet", "", "basketball_nba", "@ESPNNBA", "https://www.espn.com/nba/rss", "", "", 0.8, 500, 1),
         ("espn_mlb", "ESPN MLB", "national_outlet", "", "baseball_mlb", "@ESPNMLB", "https://www.espn.com/mlb/rss", "", "", 0.8, 500, 1),
+        ("espn_nhl", "ESPN NHL", "national_outlet", "", "icehockey_nhl", "@ESPNNHL", "https://www.espn.com/nhl/rss", "", "", 0.8, 500, 1),
+        ("espn_cfb", "ESPN College Football", "national_outlet", "", "americanfootball_ncaaf", "@ESPNCFB", "https://www.espn.com/college-football/rss", "", "", 0.8, 500, 1),
+        ("espn_cbb", "ESPN College Basketball", "national_outlet", "", "basketball_ncaab", "@ESPN_CBB", "https://www.espn.com/mens-college-basketball/rss", "", "", 0.8, 500, 1),
+        ("si_nfl", "Sports Illustrated NFL", "national_outlet", "", "americanfootball_nfl", "@SInow", "https://www.si.com/nfl/rss.xml", "", "", 0.75, 500, 1),
+        ("si_nba", "Sports Illustrated NBA", "national_outlet", "", "basketball_nba", "@SInow", "https://www.si.com/nba/rss.xml", "", "", 0.75, 500, 1),
+        ("the_athletic_nfl", "The Athletic NFL", "national_outlet", "", "americanfootball_nfl", "@TheAthletic", "https://theathletic.com/nfl/rss/", "", "", 0.8, 500, 1),
+        ("the_athletic_nba", "The Athletic NBA", "national_outlet", "", "basketball_nba", "@TheAthletic", "https://theathletic.com/nba/rss/", "", "", 0.8, 500, 1),
+        ("cbs_nfl", "CBS Sports NFL", "national_outlet", "", "americanfootball_nfl", "@CBSSports", "https://www.cbssports.com/rss/headlines/nfl/", "", "", 0.8, 500, 1),
+        ("cbs_nba", "CBS Sports NBA", "national_outlet", "", "basketball_nba", "@CBSSports", "https://www.cbssports.com/rss/headlines/nba/", "", "", 0.8, 500, 1),
+        ("fox_nfl", "Fox Sports NFL", "national_outlet", "", "americanfootball_nfl", "@FoxSports", "https://www.foxsports.com/nfl/rss.xml", "", "", 0.75, 500, 1),
+        ("nfl_com", "NFL.com", "national_outlet", "", "americanfootball_nfl", "@NFL", "https://www.nfl.com/rss.xml", "", "", 0.8, 500, 1),
+        ("nba_com", "NBA.com", "national_outlet", "", "basketball_nba", "@NBA", "https://www.nba.com/rss.xml", "", "", 0.8, 500, 1),
+        ("mlb_com", "MLB.com", "national_outlet", "", "baseball_mlb", "@MLB", "https://www.mlb.com/feeds/rss.xml", "", "", 0.8, 500, 1),
+        
+        # Local papers - RSS (free)
         ("local_kc_star", "Kansas City Star", "local_paper", "Kansas City Chiefs", "americanfootball_nfl", "@KCStar", "https://www.kansascity.com/rss", "", "", 0.75, 1000, 1),
         ("local_buffalo_news", "Buffalo News", "local_paper", "Buffalo Bills", "americanfootball_nfl", "@BuffaloNews", "https://buffalonews.com/rss", "", "", 0.75, 1000, 1),
-        # Bluesky sources (real handles)
+        ("local_la_times", "LA Times", "local_paper", "Los Angeles Lakers", "basketball_nba", "@latimes", "https://www.latimes.com/rss2.0.xml", "", "", 0.75, 1000, 1),
+        ("local_boston_globe", "Boston Globe", "local_paper", "Boston Celtics", "basketball_nba", "@BostonGlobe", "https://www.bostonglobe.com/rss/", "", "", 0.75, 1000, 1),
+        ("local_ny_post", "NY Post", "local_paper", "New York Knicks", "basketball_nba", "@nypost", "https://nypost.com/feed/", "", "", 0.7, 500, 1),
+        ("local_phil_inquirer", "Philly Inquirer", "local_paper", "Philadelphia 76ers", "basketball_nba", "@PhillyInquirer", "https://www.inquirer.com/arc/outboundfeeds/rss/", "", "", 0.75, 500, 1),
+        ("local_denver_post", "Denver Post", "local_paper", "Denver Broncos", "americanfootball_nfl", "@denverpost", "https://www.denverpost.com/feed/", "", "", 0.75, 500, 1),
+        ("local_dallas_news", "Dallas News", "local_paper", "Dallas Cowboys", "americanfootball_nfl", "@dallasnews", "https://www.dallasnews.com/feed/", "", "", 0.75, 500, 1),
+        ("local_houston_chron", "Houston Chronicle", "local_paper", "Houston Texans", "americanfootball_nfl", "@HoustonChron", "https://www.houstonchronicle.com/feed/", "", "", 0.75, 500, 1),
+        
+        # Bluesky sources (real handles - free, firehose + polling)
         ("nfl_bluesky_1", "Adam Schefter", "beat_reporter_bluesky", "Kansas City Chiefs", "americanfootball_nfl", "", "", "adamschefter.bsky.social", "", 0.9, 1000, 1),
         ("nfl_bluesky_2", "Ian Rapoport", "beat_reporter_bluesky", "Buffalo Bills", "americanfootball_nfl", "", "", "rapoport.bsky.social", "", 0.9, 1000, 1),
+        ("nfl_bluesky_3", "Tom Pelissero", "beat_reporter_bluesky", "San Francisco 49ers", "americanfootball_nfl", "", "", "pelissero.bsky.social", "", 0.9, 1000, 1),
+        ("nfl_bluesky_4", "Mike Garafolo", "beat_reporter_bluesky", "New York Giants", "americanfootball_nfl", "", "", "garafolo.bsky.social", "", 0.9, 1000, 1),
+        ("nfl_bluesky_5", "Dianna Russini", "beat_reporter_bluesky", "Philadelphia Eagles", "americanfootball_nfl", "", "", "diannarussini.bsky.social", "", 0.9, 1000, 1),
         ("nba_bluesky_1", "Shams Charania", "beat_reporter_bluesky", "Los Angeles Lakers", "basketball_nba", "", "", "shamscharania.bsky.social", "", 0.9, 1000, 1),
         ("nba_bluesky_2", "Adrian Wojnarowski", "beat_reporter_bluesky", "Boston Celtics", "basketball_nba", "", "", "wojnarowski.bsky.social", "", 0.9, 1000, 1),
+        ("nba_bluesky_3", "Chris Haynes", "beat_reporter_bluesky", "Brooklyn Nets", "basketball_nba", "", "", "chrishaynes.bsky.social", "", 0.85, 1000, 1),
+        ("nba_bluesky_4", "Jake Fischer", "beat_reporter_bluesky", "Phoenix Suns", "basketball_nba", "", "", "jakefischer.bsky.social", "", 0.85, 1000, 1),
         ("mlb_bluesky_1", "Jeff Passan", "beat_reporter_bluesky", "New York Yankees", "baseball_mlb", "", "", "jeffpassan.bsky.social", "", 0.9, 1000, 1),
+        ("mlb_bluesky_2", "Ken Rosenthal", "beat_reporter_bluesky", "Los Angeles Dodgers", "baseball_mlb", "", "", "kenrosenthal.bsky.social", "", 0.9, 1000, 1),
+        ("mlb_bluesky_3", "Jon Heyman", "beat_reporter_bluesky", "New York Mets", "baseball_mlb", "", "", "jonheyman.bsky.social", "", 0.85, 1000, 1),
+        ("nhl_bluesky_1", "Elliotte Friedman", "beat_reporter_bluesky", "Toronto Maple Leafs", "icehockey_nhl", "", "", "friedge.bsky.social", "", 0.9, 1000, 1),
+        ("nhl_bluesky_2", "Pierre LeBrun", "beat_reporter_bluesky", "Boston Bruins", "icehockey_nhl", "", "", "pierrelebrun.bsky.social", "", 0.85, 1000, 1),
         ("espn_bluesky_nfl", "ESPN NFL", "national_outlet", "", "americanfootball_nfl", "", "https://www.espn.com/nfl/rss", "espnnfl.bsky.social", "", 0.8, 500, 1),
         ("espn_bluesky_nba", "ESPN NBA", "national_outlet", "", "basketball_nba", "", "https://www.espn.com/nba/rss", "espnnba.bsky.social", "", 0.8, 500, 1),
+        ("espn_bluesky_mlb", "ESPN MLB", "national_outlet", "", "baseball_mlb", "", "https://www.espn.com/mlb/rss", "espnmlb.bsky.social", "", 0.8, 500, 1),
+        ("espn_bluesky_nhl", "ESPN NHL", "national_outlet", "", "icehockey_nhl", "", "https://www.espn.com/nhl/rss", "espnnhl.bsky.social", "", 0.8, 500, 1),
+        ("si_bluesky_nfl", "Sports Illustrated NFL", "national_outlet", "", "americanfootball_nfl", "", "https://www.si.com/nfl/rss.xml", "si_nfl.bsky.social", "", 0.75, 500, 1),
+        ("si_bluesky_nba", "Sports Illustrated NBA", "national_outlet", "", "basketball_nba", "", "https://www.si.com/nba/rss.xml", "si_nba.bsky.social", "", 0.75, 500, 1),
+        ("the_athletic_bluesky_nfl", "The Athletic NFL", "national_outlet", "", "americanfootball_nfl", "", "https://theathletic.com/nfl/rss/", "theathleticnfl.bsky.social", "", 0.8, 500, 1),
+        ("the_athletic_bluesky_nba", "The Athletic NBA", "national_outlet", "", "basketball_nba", "", "https://theathletic.com/nba/rss/", "theathleticnba.bsky.social", "", 0.8, 500, 1),
     ]
     
     for src in default_sources:

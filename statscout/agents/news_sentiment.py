@@ -27,7 +27,6 @@ from ..notify import send_agent_alert
 
 class NewsSourceType(str, Enum):
     """Types of news sources."""
-    BEAT_REPORTER_TWITTER = "beat_reporter_twitter"
     BEAT_REPORTER_RSS = "beat_reporter_rss"
     BEAT_REPORTER_BLUESKY = "beat_reporter_bluesky"
     LOCAL_PAPER = "local_paper"
@@ -72,7 +71,6 @@ class NewsSource:
     source_type: NewsSourceType
     team: str = ""  # Team they cover (empty = national)
     sport: str = ""
-    twitter_handle: str = ""
     rss_url: str = ""
     bluesky_handle: str = ""      # Bluesky handle (e.g., "reporter.bsky.social")
     bluesky_app_password: str = "" # Bluesky app password for AT Protocol auth
@@ -119,7 +117,6 @@ class NewsSentimentConfig:
     sources: List[Dict] = field(default_factory=list)
     
     # Polling intervals (seconds)
-    twitter_poll_interval: int = 60
     bluesky_poll_interval: int = 60
     rss_poll_interval: int = 300
     injury_report_poll_interval: int = 600
@@ -213,8 +210,12 @@ class NewsSentimentAgent(BaseAgent):
             self.event_bus.subscribe("odds.line_move", self._on_line_move)
             self.event_bus.subscribe("news.raw", self._on_raw_news)
         
-        # Start polling tasks
+        # Start polling tasks (fallback)
         await self._start_polling()
+        
+        # Start Bluesky firehose (real-time)
+        self._firehose_task = asyncio.create_task(self._start_bluesky_firehose())
+        self._polling_tasks['bluesky_firehose'] = self._firehose_task
         
         send_agent_alert(
             self.config.name, "started",
@@ -260,13 +261,16 @@ class NewsSentimentAgent(BaseAgent):
         if self._db:
             try:
                 rows = self._db.execute("""
-                    SELECT source_id, name, source_type, team, sport, twitter_handle,
+                    SELECT source_id, name, source_type, team, sport,
                            rss_url, bluesky_handle, bluesky_app_password, reliability_score, latency_ms, enabled
                     FROM news_sources
                     WHERE enabled = 1
                 """).fetchall()
                 for row in rows:
                     row_dict = dict(row)
+                    # Skip legacy Twitter sources (not free)
+                    if row_dict.get("source_type") == "beat_reporter_twitter":
+                        continue
                     # Convert source_type string to enum
                     if isinstance(row_dict.get("source_type"), str):
                         try:
@@ -283,14 +287,6 @@ class NewsSentimentAgent(BaseAgent):
     
     async def _start_polling(self) -> None:
         """Start polling tasks for each source type."""
-        # Twitter polling
-        twitter_sources = [s for s in self._sources.values() 
-                          if s.source_type == NewsSourceType.BEAT_REPORTER_TWITTER and s.enabled]
-        if twitter_sources:
-            self._polling_tasks['twitter'] = asyncio.create_task(
-                self._poll_twitter_loop(twitter_sources)
-            )
-        
         # Bluesky polling
         bluesky_sources = [s for s in self._sources.values() 
                           if s.source_type == NewsSourceType.BEAT_REPORTER_BLUESKY and s.enabled]
@@ -315,59 +311,6 @@ class NewsSentimentAgent(BaseAgent):
                 self._poll_injury_reports_loop(injury_sources)
             )
     
-    async def _poll_twitter_loop(self, sources: List[NewsSource]) -> None:
-        """Poll Twitter for beat reporters."""
-        while True:
-            try:
-                for source in sources:
-                    await self._poll_twitter_source(source)
-                
-                await asyncio.sleep(self.ns_config.twitter_poll_interval)
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                print(f"[NewsSentimentAgent] Twitter polling error: {e}")
-                await asyncio.sleep(60)
-    
-    async def _poll_twitter_source(self, source: NewsSource) -> None:
-        """Poll a single Twitter source using Twitter API v2."""
-        if not source.twitter_handle:
-            return
-        
-        # In production: use Twitter API v2 with bearer token
-        # For now, simulate with a mock response
-        # Real implementation would:
-        # 1. Use Twitter API v2 bearer token from environment
-        # 2. Query recent tweets from the handle
-        # 3. Filter for relevant keywords (injury, lineup, etc.)
-        # 4. Create news.raw events for each relevant tweet
-        
-        # Simulated for dry-run
-        if os.environ.get('STATSCOUT_DRY_RUN') == '1':
-            # Create a mock tweet for testing
-            mock_tweet = {
-                "source_id": source.source_id,
-                "title": f"Tweet from {source.name}",
-                "content": f"Simulated tweet from {source.twitter_handle} about injury update",
-                "url": f"https://twitter.com/{source.twitter_handle.lstrip('@')}/status/1234567890",
-                "published_at": datetime.utcnow().isoformat(),
-                "source_type": "beat_reporter_twitter"
-            }
-            if self.event_bus:
-                await self.event_bus.publish("news.raw", mock_tweet)
-            return
-        
-        # Real Twitter API v2 implementation would go here
-        # bearer_token = os.environ.get('TWITTER_BEARER_TOKEN')
-        # if not bearer_token:
-        #     return
-        # async with aiohttp.ClientSession() as session:
-        #     headers = {"Authorization": f"Bearer {bearer_token}"}
-        #     user_id = await self._get_twitter_user_id(session, headers, source.twitter_handle)
-        #     tweets = await self._get_user_tweets(session, headers, user_id)
-        #     for tweet in tweets:
-        #         await self._process_tweet(source, tweet)
-    
     async def _poll_bluesky_loop(self, sources: List[NewsSource]) -> None:
         """Poll Bluesky sources."""
         while True:
@@ -383,7 +326,7 @@ class NewsSentimentAgent(BaseAgent):
                 await asyncio.sleep(300)
     
     async def _poll_bluesky_source(self, source: NewsSource) -> None:
-        """Poll a single Bluesky source using AT Protocol."""
+        """Poll a single Bluesky source using AT Protocol (fallback for dry-run or if firehose unavailable)."""
         if not source.bluesky_handle:
             return
         
@@ -401,7 +344,7 @@ class NewsSentimentAgent(BaseAgent):
                 await self.event_bus.publish("news.raw", mock_post)
             return
         
-        # Real Bluesky AT Protocol implementation
+        # Real Bluesky AT Protocol polling (fallback)
         try:
             from atproto import Client
             
@@ -409,7 +352,6 @@ class NewsSentimentAgent(BaseAgent):
             if source.bluesky_app_password:
                 client.login(source.bluesky_handle, source.bluesky_app_password)
             else:
-                # Try environment variable
                 app_password = os.environ.get('BLUESKY_APP_PASSWORD')
                 if app_password:
                     client.login(source.bluesky_handle, app_password)
@@ -417,11 +359,9 @@ class NewsSentimentAgent(BaseAgent):
                     print(f"[NewsSentimentAgent] No Bluesky app password for {source.bluesky_handle}")
                     return
             
-            # Search for recent posts from this handle
             posts = client.search_posts(q=f"from:{source.bluesky_handle}", limit=10)
             
             for post in posts.posts:
-                # Extract text content
                 text = getattr(post.record, 'text', '')
                 if not text:
                     continue
@@ -442,6 +382,102 @@ class NewsSentimentAgent(BaseAgent):
             print(f"[NewsSentimentAgent] atproto not installed - skipping Bluesky for {source.bluesky_handle}")
         except Exception as e:
             print(f"[NewsSentimentAgent] Bluesky error for {source.bluesky_handle}: {e}")
+    
+    async def _start_bluesky_firehose(self) -> None:
+        """Start Bluesky firehose WebSocket for real-time events (replaces polling)."""
+        if os.environ.get('STATSCOUT_DRY_RUN') == '1':
+            print("[NewsSentimentAgent] Dry-run: skipping firehose connection")
+            return
+        
+        # Get all enabled Bluesky handles
+        bluesky_sources = [s for s in self._sources.values() 
+                          if s.source_type == NewsSourceType.BEAT_REPORTER_BLUESKY and s.enabled]
+        
+        if not bluesky_sources:
+            return
+        
+        handles = {s.bluesky_handle for s in bluesky_sources if s.bluesky_handle}
+        print(f"[NewsSentimentAgent] Starting Bluesky firehose for {len(handles)} handles")
+        
+        # Firehose WebSocket URL
+        firehose_url = "wss://bsky.network/xrpc/com.atproto.sync.subscribeRepos"
+        
+        reconnect_delay = 5
+        max_reconnect_delay = 60
+        
+        while True:
+            try:
+                import websockets
+                import json
+                import base64
+                
+                async with websockets.connect(firehose_url) as ws:
+                    print("[NewsSentimentAgent] Connected to Bluesky firehose")
+                    reconnect_delay = 5  # Reset on successful connection
+                    
+                    async for message in ws:
+                        try:
+                            data = json.loads(message)
+                            
+                            # Parse firehose message (CAR format)
+                            if data.get("op") != 1:  # 1 = commit
+                                continue
+                            
+                            # Extract repo (DID) and operations
+                            repo = data.get("repo")
+                            ops = data.get("ops", [])
+                            
+                            for op in ops:
+                                if op.get("action") != "create":
+                                    continue
+                                
+                                # Check if this is a post record
+                                path = op.get("path", "")
+                                if not path.startswith("app.bsky.feed.post/"):
+                                    continue
+                                
+                                record = op.get("record", {})
+                                if not record:
+                                    continue
+                                
+                                # Check if author is in our tracked handles
+                                # Note: repo is DID, we'd need a handle->DID mapping
+                                # For now, process all posts and filter by text content
+                                text = record.get("text", "")
+                                if not text:
+                                    continue
+                                
+                                # Check if any tracked handle is mentioned or if this is a reply to tracked handle
+                                # In production, maintain a DID->handle mapping
+                                # For now, publish all and let downstream filter
+                                
+                                news_item = {
+                                    "source_id": f"firehose_{repo}",
+                                    "title": "Bluesky Firehose",
+                                    "content": text,
+                                    "url": f"https://bsky.app/profile/{repo}/post/{path.split('/')[-1]}",
+                                    "published_at": record.get("createdAt", datetime.utcnow().isoformat()),
+                                    "source_type": "beat_reporter_bluesky",
+                                    "firehose": True
+                                }
+                                
+                                if self.event_bus:
+                                    await self.event_bus.publish("news.raw", news_item)
+                                    
+                        except json.JSONDecodeError:
+                            continue
+                        except Exception as e:
+                            print(f"[NewsSentimentAgent] Firehose message error: {e}")
+                            continue
+                            
+            except websockets.exceptions.ConnectionClosed:
+                print("[NewsSentimentAgent] Firehose connection closed, reconnecting...")
+            except Exception as e:
+                print(f"[NewsSentimentAgent] Firehose error: {e}")
+            
+            # Exponential backoff
+            await asyncio.sleep(reconnect_delay)
+            reconnect_delay = min(reconnect_delay * 2, max_reconnect_delay)
     
     async def _poll_rss_loop(self, sources: List[NewsSource]) -> None:
         """Poll RSS feeds."""

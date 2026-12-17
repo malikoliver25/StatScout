@@ -89,6 +89,9 @@ class UnifiedOrchestrator:
                     "clv_attribution",
                     "alternative_data",  # Weather, injuries (no Odds API)
                     "budget_pacing",      # Budget/pace management
+                    "picks_agent",        # Pick generation
+                    "notification_agent", # Notifications
+                    "retention_agent",    # Data retention cleanup
                 ]
             else:  # live mode
                 # In-play only - uses WebSocket feeds, NO Odds API

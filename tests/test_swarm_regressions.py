@@ -215,7 +215,7 @@ def test_day_level_remainder_dec1_four_slots():
 
 def test_public_fade_and_clv_leak_gates():
     # pins the PRODUCTION predicate (imported, not a replica)
-    from statscout.main import public_fade_ok
+    from statscout.utils import public_fade_ok
     fade = lambda c, m: not public_fade_ok(c, m)
     assert fade({"event_id": "e1", "_teams": "HOME vs AWAY", "side_team": "AWAY"}, {"e1": {"home": 0.10, "away": 0.90}})  # away 90% public -> fade
     assert fade({"event_id": "e1", "_teams": "HOME vs AWAY", "side_team": "HOME"}, {"e1": {"home": 0.90, "away": 0.10}})  # home 90% public -> fade
@@ -1204,7 +1204,7 @@ def test_run_no_time_alias_shadowed():
     """2026-12-04: `for _t in (...)` loops inside run() rebound the `import time as _t` alias to
     a dict, so the later `_t.monotonic()` deadline check raised AttributeError and killed every
     run. Pin: no loop/comprehension variable named _t may appear inside run()'s source."""
-    import statscout.main as m
+    import statscout.main as m  # DEPRECATED
     import inspect, re
     src = inspect.getsource(m.run)
     bad = re.findall(r"for _t in |for _t,|\b_t\s*=\s*\(", src)
@@ -2130,7 +2130,7 @@ def test_public_pct_rekey_keeps_markets_separate():
     assert ep["moneyline"]["home"] == 0.62, "total row flattened over moneyline"
     assert "market" not in ep
     # consumers select by market: a moneyline pick reads moneyline, a total reads total
-    from statscout.main import public_fade_ok
+    from statscout.utils import public_fade_ok
     pb = {"e1": ep}
     ml_pick = {"event_id": "e1", "market": "h2h", "market_key": "h2h", "side_team": "Home Team", "_teams": "Home Team vs Away Team"}
     tot_pick = {"event_id": "e1", "market": "totals", "market_key": "totals", "side_team": "Over", "_teams": "Home Team vs Away Team"}

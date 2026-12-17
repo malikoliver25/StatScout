@@ -17,6 +17,7 @@ from .base import BaseAgent, AgentConfig
 from .event_bus import EventBus, Event, get_event_bus
 from .. import db as dbmod
 from ..engine.odds_math import american_to_decimal
+from .feature_fetch import fetch_all_pre_game_features
 
 
 class ComputeSchedule(str, Enum):
@@ -98,6 +99,40 @@ class FeatureComputationAgent(BaseAgent):
             self.event_bus.subscribe("seasonal.refresh", self._on_seasonal_refresh)
             self.event_bus.subscribe("feature.compute_request", self._on_compute_request)
             self.event_bus.subscribe("player.updated", self._on_player_updated)
+            self.event_bus.subscribe("features.pre_game_request", self._on_pre_game_request)
+        
+        print(f"[FeatureComputationAgent] Started with {num_workers} workers")
+    
+    async def _on_pre_game_request(self, event: Event) -> None:
+        """Fetch all pre-game features for scheduled run (replaces main.py fetch logic)."""
+        data = event.data
+        request_id = data.get("request_id")
+        sports = data.get("sports", [])
+        budget = data.get("budget", 100)
+        
+        print(f"[FeatureComputationAgent] Fetching pre-game features for {sports} (budget={budget})")
+        
+        try:
+            # Use unified feature fetch module
+            results = await fetch_all_pre_game_features(
+                db=self._db,
+                config=self.config.config,
+                sports=sports,
+                budget=budget
+            )
+            
+            if self.event_bus:
+                await self.event_bus.publish("features.pre_game_response", {
+                    "request_id": request_id,
+                    "results": results,
+                })
+        except Exception as e:
+            print(f"[FeatureComputationAgent] Pre-game fetch error: {e}")
+            if self.event_bus:
+                await self.event_bus.publish("features.pre_game_response", {
+                    "request_id": request_id,
+                    "error": str(e),
+                })
         
         print(f"[FeatureComputationAgent] Started with {num_workers} workers")
         

@@ -1,0 +1,256 @@
+"""
+Unified Picks Agent - replaces main.py pick generation logic.
+Handles: candidate filtering, ranking, deduplication, key-number boost.
+"""
+import asyncio
+import uuid
+from typing import Dict, List, Optional, Any
+from dataclasses import dataclass
+
+from .base import BaseAgent, AgentConfig
+from .event_bus import EventBus, Event, get_event_bus
+from .. import db as dbmod
+from ..engine import picks as picks_mod
+from ..engine import odds_math as om
+from ..engine import clv as clv_mod
+from ..engine import calibrate
+
+
+@dataclass
+class PickCandidate:
+    """Candidate pick before final filtering."""
+    event_id: str
+    sport: str
+    market: str
+    side: str
+    outcome: str
+    model_prob: float
+    edge: float
+    best_price: int
+    point: Optional[float] = None
+    live: bool = False
+    category_scores: Dict[str, float] = None
+    model_name: str = ""
+
+
+class PicksAgent(BaseAgent):
+    """Generates final picks from scored candidates."""
+    
+    def __init__(self, config: AgentConfig, event_bus: EventBus = None):
+        super().__init__(config, event_bus)
+        self._db = None
+        self._config = config.config if hasattr(config, 'config') else {}
+    
+    async def _on_start(self) -> None:
+        """Initialize picks agent."""
+        self._db = dbmod.connect()
+        dbmod.migrate(self._db)
+        
+        if self.event_bus:
+            self.event_bus.subscribe("picks.generate_request", self._on_generate_request)
+            self.event_bus.subscribe("gates.result", self._on_gates_result)
+        
+        print("[PicksAgent] Started")
+    
+    async def _on_stop(self) -> None:
+        """Stop the agent."""
+        if self._db:
+            self._db.close()
+        print("[PicksAgent] Stopped")
+    
+    async def _run_once(self) -> None:
+        """Periodic check (event-driven, minimal)."""
+        pass
+    
+    async def _on_generate_request(self, event: Event) -> None:
+        """Generate picks from candidates (replaces main.py pick logic)."""
+        data = event.data
+        request_id = data.get("request_id")
+        candidates = data.get("candidates", [])
+        run_id = data.get("run_id", "")
+        
+        print(f"[PicksAgent] Generating picks from {len(candidates)} candidates")
+        
+        # Apply filtering, ranking, deduplication
+        final_picks = await self._generate_picks(candidates, run_id)
+        
+        if self.event_bus:
+            await self.event_bus.publish("picks.generated", {
+                "request_id": request_id,
+                "picks": final_picks,
+                "run_id": run_id,
+            })
+        
+        print(f"[PicksAgent] Generated {len(final_picks)} final picks")
+    
+    async def _on_gates_result(self, event: Event) -> None:
+        """Handle gate results (for async flow)."""
+        # This handles the async gate evaluation flow
+        pass
+    
+    async def _generate_picks(self, candidates: List[Dict], run_id: str) -> List[Dict]:
+        """Full pick generation pipeline (replaces main.py lines ~3400-3600)."""
+        
+        # 1. Gate evaluation via GateCouncil (already done upstream)
+        # Candidates should already be gate-filtered
+        
+        # 2. Apply market-specific filters
+        eligible = self._apply_market_filters(candidates)
+        
+        # 3. Rank candidates
+        ranked = self._rank_candidates(eligible)
+        
+        # 4. Deduplicate (one pick per event)
+        deduped = self._deduplicate_picks(ranked)
+        
+        # 5. Limit to max picks
+        max_picks = self._config.get("max_picks", 15)
+        final = deduped[:max_picks]
+        
+        # 6. Format for output
+        return [self._format_pick(c, run_id) for c in final]
+    
+    def _apply_market_filters(self, candidates: List[Dict]) -> List[Dict]:
+        """Apply market-specific probability floors/ceilings and price bands."""
+        cfg = self._config
+        
+        min_mp = cfg.get("min_model_prob", 0.55)
+        min_mp_totals = cfg.get("min_model_prob_totals", min_mp)
+        min_mp_spreads = cfg.get("min_model_prob_spreads", min_mp)
+        max_mp = cfg.get("max_model_prob", 0.90)
+        max_mp_spreads = cfg.get("max_model_prob_spreads", max_mp)
+        max_pick_price = cfg.get("max_pick_price")
+        min_pick_price = cfg.get("min_pick_price")
+        
+        # Dynamic edge function
+        min_edge = cfg.get("min_edge_to_pick", 0.05)
+        
+        # Market-specific price limits
+        max_price_by_market = cfg.get("max_pick_price_by_market", {})
+        min_price_by_market = cfg.get("min_pick_price_by_market", {})
+        default_max_price = cfg.get("max_pick_price")
+        default_min_price = cfg.get("min_pick_price")
+        
+        def max_price_for(c):
+            mkt = c.get("market", "")
+            return max_price_by_market.get(mkt, default_max_price)
+        
+        def min_price_for(c):
+            mkt = c.get("market", "")
+            return min_price_by_market.get(mkt, default_min_price)
+        
+        def min_mp_for(c):
+            mkt = c.get("market", "")
+            if "total" in mkt:
+                return min_mp_totals
+            elif "spread" in mkt:
+                return min_mp_spreads
+            else:
+                return min_mp
+        
+        def max_mp_for(c):
+            mkt = c.get("market", "")
+            if "spread" in mkt:
+                return max_mp_spreads
+            else:
+                return max_mp
+        
+        # Dynamic edge function
+        def get_dyn_min_edge(c):
+            # Could be extended for dynamic edge based on market/conditions
+            return min_edge
+        
+        eligible = []
+        for c in candidates:
+            # Basic filters
+            if c.get("edge", 0) < get_dyn_min_edge(c):
+                continue
+            if c.get("model_prob", 0) < min_mp_for(c):
+                continue
+            if c.get("model_prob", 1.0) > max_mp_for(c):
+                continue
+            if max_price_for(c) is not None:
+                price = c.get("best_price") or c.get("price", 0)
+                if price < max_price_for(c):
+                    continue
+            if min_price_for(c) is not None:
+                price = c.get("best_price") or c.get("price", 0)
+                if price > min_price_for(c):
+                    continue
+            eligible.append(c)
+        
+        return eligible
+    
+    def _rank_candidates(self, candidates: List[Dict]) -> List[Dict]:
+        """Rank candidates by model_prob (default) or edge."""
+        cfg = self._config
+        rank_by = cfg.get("rank_by", "win_prob")  # win_prob, edge, win_prob_edge
+        
+        def key_number_boost(c):
+            pt = c.get("point")
+            if pt is None:
+                return 0.0
+            keys = picks_mod.key_numbers_for(c.get("sport", ""))
+            if not keys:
+                return 0.0
+            return 0.02 if min(abs(abs(pt) - k) for k in keys) <= 0.5 else 0.0
+        
+        if rank_by == "edge":
+            return sorted(candidates, key=lambda c: (c["edge"] + key_number_boost(c), c["model_prob"]), reverse=True)
+        elif rank_by == "win_prob_edge":
+            return sorted(candidates, key=lambda c: (c["model_prob"] + key_number_boost(c), c["edge"]), reverse=True)
+        else:  # win_prob (default)
+            return sorted(candidates, key=lambda c: (c["model_prob"] + key_number_boost(c), c["edge"]), reverse=True)
+    
+    def _deduplicate_picks(self, candidates: List[Dict]) -> List[Dict]:
+        """Deduplicate to one pick per event."""
+        # First: one per event+side+market
+        best_by_key = {}
+        for c in candidates:
+            key = (c["event_id"], c.get("side") or c.get("outcome") or "", c.get("market", "h2h"))
+            cur = best_by_key.get(key)
+            if cur is None or c["model_prob"] > cur["model_prob"]:
+                best_by_key[key] = c
+        
+        # Second: one per event (keep higher prob side)
+        best_by_event = {}
+        for c in best_by_key.values():
+            cur = best_by_event.get(c["event_id"])
+            if cur is None or c["model_prob"] > cur["model_prob"]:
+                best_by_event[c["event_id"]] = c
+        
+        # Sort: live picks first, then by model_prob
+        return sorted(best_by_event.values(), 
+                     key=lambda c: (bool(c.get("live")), c["model_prob"]), 
+                     reverse=True)
+    
+    def _format_pick(self, candidate: Dict, run_id: str) -> Dict:
+        """Format candidate as final pick for output/storage."""
+        return {
+            "event_id": candidate["event_id"],
+            "sport": candidate["sport"],
+            "market": candidate["market"],
+            "side": candidate.get("side", candidate.get("outcome", "")),
+            "model_prob": candidate["model_prob"],
+            "edge": candidate["edge"],
+            "best_price": candidate["best_price"],
+            "point": candidate.get("point"),
+            "live": candidate.get("live", False),
+            "category_scores": candidate.get("category_scores"),
+            "model_name": candidate.get("model_name", ""),
+            "run_id": run_id,
+            "stake": candidate.get("stake"),  # Will be filled by KellySizingAgent
+        }
+
+
+async def create_picks_agent(config: AgentConfig = None, event_bus: EventBus = None) -> PicksAgent:
+    """Create and start PicksAgent."""
+    if config is None:
+        config = AgentConfig(
+            name="PicksAgent",
+            interval_seconds=0,  # Event-driven
+            config={}
+        )
+    agent = PicksAgent(config, event_bus)
+    await agent.start()
+    return agent
