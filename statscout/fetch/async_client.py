@@ -12,7 +12,13 @@ from typing import Dict, List, Optional, Any, Callable, Tuple
 from dataclasses import dataclass
 from urllib.parse import urljoin
 import ssl
-import certifi
+
+# Optional certifi import for SSL context
+try:
+    import certifi
+    CERTIFI_AVAILABLE = True
+except ImportError:
+    CERTIFI_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
 
@@ -100,8 +106,11 @@ class AsyncHTTPClient:
         if self._session is not None and not self._session.closed:
             return
         
-        # SSL context with certifi
-        ssl_context = ssl.create_default_context(cafile=certifi.where())
+        # SSL context - use certifi if available, otherwise system defaults
+        if CERTIFI_AVAILABLE:
+            ssl_context = ssl.create_default_context(cafile=certifi.where())
+        else:
+            ssl_context = ssl.create_default_context()
         
         self._connector = aiohttp.TCPConnector(
             limit=self.max_connections,
