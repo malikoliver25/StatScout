@@ -154,6 +154,14 @@ async def run_scheduled_cycle(orchestrator) -> None:
     raw_candidates = []
     try:
         odds_data = features_results.get("odds", {})
+        if isinstance(odds_data, dict):
+            odds_events = sum(len(v) for v in odds_data.values() if isinstance(v, (list, tuple)))
+            print(f"[Orchestrator] Odds data: {len(odds_data)} sports, {odds_events} events")
+        else:
+            print(f"[Orchestrator] Odds data type: {type(odds_data).__name__}")
+        odds_errors = features_results.get("odds_errors") or {}
+        if odds_errors:
+            print(f"[Orchestrator] Odds errors: {list(odds_errors.items())[:3]}")
         for sport, games in odds_data.items():
             if not isinstance(games, (list, tuple)):
                 if isinstance(games, dict):
