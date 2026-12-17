@@ -869,32 +869,33 @@ class AlternativeDataAgent(BaseAgent):
         pass
         
     async def _on_news_classified(self, event: Event) -> None:
-        """Handle classified news from news sentiment agent."""
+        """Handle classified news from news sentiment agent - store in news_articles table."""
         data = event.data
-        # Store in news_articles table for later retrieval
+        # Store in news_articles table using existing schema
         if self._db:
             try:
                 self._db.execute("""
                     INSERT OR IGNORE INTO news_articles 
-                    (item_id, source_id, title, category, entities_json, sentiment, 
-                     confidence, direction, magnitude_estimate, published_at, url)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (headline, summary, url, source, published_at, sport, 
+                     teams, players, sentiment, sentiment_score, relevance_score, entities)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    data.get("item_id"),
-                    data.get("source"),
-                    data.get("title"),
-                    data.get("category"),
-                    json.dumps(data.get("entities", {})),
-                    data.get("sentiment"),
-                    data.get("confidence"),
-                    data.get("direction"),
-                    data.get("magnitude_estimate"),
-                    data.get("published_at"),
-                    data.get("url")
+                    data.get("title", ""),
+                    data.get("content", ""),
+                    data.get("url", ""),
+                    data.get("source", ""),
+                    data.get("published_at", datetime.utcnow().isoformat()),
+                    data.get("sport", ""),
+                    json.dumps(data.get("teams", [])),
+                    json.dumps(data.get("players", [])),
+                    data.get("sentiment", ""),
+                    data.get("confidence", 0.0),
+                    data.get("relevance_score", 0.0),
+                    json.dumps(data.get("entities", {}))
                 ))
                 self._db.commit()
             except Exception as e:
-                print(f"[AlternativeDataAgent] Error storing news: {e}")
+                print(f"[AlternativeDataAgent] Error storing classified news: {e}")
         
     async def _on_news_alert(self, event: Event) -> None:
         """Handle high-impact news alerts."""
