@@ -18,17 +18,26 @@ from pathlib import Path
 import numpy as np
 
 # Optional imports with fallbacks
+# Optional imports with fallbacks
+GYM_AVAILABLE = False
+TORCH_AVAILABLE = False
+SB3_AVAILABLE = False
+gym = None
+spaces = None
+
 try:
-    import gymnasium as gym
-    from gymnasium import spaces
+    import gymnasium as _gym
+    from gymnasium import spaces as _spaces
+    gym = _gym
+    spaces = _spaces
     GYM_AVAILABLE = True
 except ImportError:
     try:
-        import gym
-        from gym import spaces
+        import gym as _gym
+        from gym import spaces as _spaces
         GYM_AVAILABLE = True
     except ImportError:
-        GYM_AVAILABLE = False
+        pass
 
 try:
     import torch
@@ -36,7 +45,7 @@ try:
     import torch.optim as optim
     TORCH_AVAILABLE = True
 except ImportError:
-    TORCH_AVAILABLE = False
+    pass
 
 try:
     import stable_baselines3 as sb3
@@ -45,7 +54,7 @@ try:
     from stable_baselines3.common.callbacks import BaseCallback
     SB3_AVAILABLE = True
 except ImportError:
-    SB3_AVAILABLE = False
+    pass
 
 from .. import db as dbmod
 from ..engine import calibrate
@@ -168,26 +177,36 @@ class SizingState:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
-class BettingEnvironment(gym.Env):
-    """
-    Gym environment for stake sizing RL.
-    State: portfolio features, market conditions
-    Action: Kelly fraction (0.01 - 0.25)
-    Reward: Log return - drawdown penalty - variance penalty
-    """
-    
-    def __init__(
-        self,
-        db,
-        config: RLConfig = None,
-        historical_data: List[Dict] = None,
-        train_mode: bool = True,
-    ):
-        super().__init__()
-        self.db = db
-        self.config = config or RLConfig()
-        self.historical_data = historical_data or []
-        self.train_mode = train_mode
+# Only define BettingEnvironment when gym is available
+if GYM_AVAILABLE:
+    class BettingEnvironment(gym.Env):
+        """
+        Gym environment for stake sizing RL.
+        State: portfolio features, market conditions
+        Action: Kelly fraction (0.01 - 0.25)
+        Reward: Log return - drawdown penalty - variance penalty
+        """
+        
+        def __init__(
+            self,
+            db,
+            config: RLConfig = None,
+            historical_data: List[Dict] = None,
+            train_mode: bool = True,
+        ):
+            super().__init__()
+            self.db = db
+            self.config = config or RLConfig()
+            self.historical_data = historical_data or []
+            self.train_mode = train_mode
+else:
+    # Placeholder when gym is not available
+    class BettingEnvironment:
+        def __init__(self, *args, **kwargs):
+            raise ImportError("gym/gymnasium not installed - RL sizing requires gymnasium")
+        
+        def __getattr__(self, name):
+            raise ImportError("gym/gymnasium not installed - RL sizing requires gymnasium")
         
         # Action space: Kelly fraction (continuous)
         if self.config.action_space_type == "continuous":
