@@ -2019,11 +2019,45 @@ def test_prop_tail_shrink_caps_overconfidence():
     assert out["matchup"] <= 0.82, f"overconfident prop base must be shrunk, got {out['matchup']}"
 
 def test_max_props_per_event_cap():
-    src = open("statscout/main.py").read()
-    assert "max_props_per_event" in src and "_seen_events" in src
+    src = open("statscout/agents/orchestrator.py").read()
+    assert "max_props_per_event" in src and "seen_events" in src
     import yaml
     cfg = yaml.safe_load(open("statscout/config.yaml"))
-    assert cfg.get("max_props_per_event") == 3  # 2026-12-09: 2->3, per-player cap still 1 and digest cap bounds total
+    assert cfg.get("max_props_per_event") == 2
+    assert cfg["props"]["max_props_per_event"] == 2
+
+
+def test_props_digest_caps_two_per_event():
+    import asyncio
+    from types import SimpleNamespace
+    from statscout.agents.orchestrator import AgentOrchestrator
+
+    capture = SimpleNamespace(
+        config=SimpleNamespace(agent_configs={"orchestrator": {"max_props_per_event": 2}}),
+        sent=[],
+    )
+
+    async def capture_digest(dtype, items):
+        capture.sent.append((dtype, items))
+
+    capture._send_telegram_digest = capture_digest
+    props = [
+        {"event_id": "e1", "side": "a", "model_prob": 0.9},
+        {"event_id": "e1", "side": "b", "model_prob": 0.8},
+        {"event_id": "e1", "side": "c", "model_prob": 0.7},
+        {"event_id": "e2", "side": "d", "model_prob": 0.6},
+    ]
+
+    asyncio.run(AgentOrchestrator._send_daily_summary(capture, [], props, []))
+    assert len(capture.sent) == 1
+    assert capture.sent[0][0] == "props"
+    assert [p["side"] for p in capture.sent[0][1]] == ["a", "b", "d"]
+
+
+def test_picks_max_picks_default():
+    import yaml
+    cfg = yaml.safe_load(open("statscout/config.yaml"))
+    assert cfg["picks"]["max_picks"] == 15
 
 def test_props_family_sql_parens():
     src = open("statscout/engine/calibrate.py").read()

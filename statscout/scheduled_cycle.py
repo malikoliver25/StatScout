@@ -10,6 +10,81 @@ import uuid
 from .engine import odds_math as om
 
 
+def _normalize_market_quotes(game):
+    markets = {}
+
+    for bookmaker in game.get("bookmakers", []) or []:
+        if not isinstance(bookmaker, dict):
+            continue
+        bookmaker_key = bookmaker.get("key", "")
+        for market in bookmaker.get("markets", []) or []:
+            if not isinstance(market, dict):
+                continue
+            market_key = market.get("key")
+            if not market_key:
+                continue
+            for outcome in market.get("outcomes", []) or []:
+                if not isinstance(outcome, dict):
+                    continue
+                name = outcome.get("name")
+                price = outcome.get("price")
+                if not name or price is None:
+                    continue
+                try:
+                    price = float(price)
+                except (TypeError, ValueError):
+                    continue
+                markets.setdefault(market_key, []).append({
+                    "name": name,
+                    "price": price,
+                    "point": outcome.get("point"),
+                    "bookmaker": bookmaker_key,
+                })
+
+    if markets:
+        return markets
+
+    raw_markets = game.get("markets", {})
+    if isinstance(raw_markets, dict):
+        for market_key, entries in raw_markets.items():
+            if not isinstance(entries, (list, tuple)):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                name = entry.get("name") or entry.get("outcome") or entry.get("side")
+                price = entry.get("price")
+                if price is None:
+                    price = entry.get("best_price")
+                if not name or price is None:
+                    continue
+                try:
+                    price = float(price)
+                except (TypeError, ValueError):
+                    continue
+                markets.setdefault(market_key, []).append({
+                    "name": name,
+                    "price": price,
+                    "point": entry.get("point"),
+                    "bookmaker": entry.get("bookmaker", ""),
+                })
+
+    return markets
+
+
+def _best_quotes(quotes):
+    best = {}
+    for quote in quotes:
+        name = quote.get("name")
+        price = quote.get("price")
+        if not name or price is None:
+            continue
+        current = best.get(name)
+        if current is None or price > current["price"]:
+            best[name] = quote
+    return best
+
+
 async def run_scheduled_cycle(orchestrator) -> None:
     """
     Run the full pick generation cycle (called 3x/day).
@@ -80,14 +155,21 @@ async def run_scheduled_cycle(orchestrator) -> None:
     try:
         odds_data = features_results.get("odds", {})
         for sport, games in odds_data.items():
+            if not isinstance(games, (list, tuple)):
+                if isinstance(games, dict):
+                    games = games.get("events", [])
+                else:
+                    games = []
             for game in games:
+                if not isinstance(game, dict) or not game.get("id"):
+                    continue
                 raw_candidates.append({
                     "event_id": game.get("id"),
                     "sport": sport,
                     "home_team": game.get("home_team", ""),
                     "away_team": game.get("away_team", ""),
                     "commence_time": game.get("commence_time", ""),
-                    "markets": game.get("markets", {}),
+                    "markets": _normalize_market_quotes(game),
                     "game_context": {
                         "odds": game,
                         "features": features_results.get("league_specific", {}).get(sport, {}),
@@ -105,27 +187,22 @@ async def run_scheduled_cycle(orchestrator) -> None:
     
     for raw in raw_candidates:
         markets = raw.get("markets", {})
-        for market_key, books in markets.items():
-            if not books:
+        for market_key, quotes in markets.items():
+            if not quotes:
                 continue
-            # Best price across books
-            best_book = max(books, key=lambda b: b["price"])
-            price = best_book["price"]
-            point = best_book.get("point", 0)
-            # Market side: we'll score both sides
-            for outcome, book_data in books.items():
-                try:
-                    # Score each side
+            try:
+                for outcome, quote in _best_quotes(quotes).items():
+                    price = quote["price"]
+                    point = quote.get("point")
                     score_request_id = str(uuid.uuid4())
                     score_future = asyncio.Future()
-                    
+
                     async def on_score_response(event):
                         if event.data.get("request_id") == score_request_id:
                             score_future.set_result(event.data)
-                    
+
                     orchestrator.event_bus.subscribe("score.game.response", on_score_response)
-                    
-                    # Build game context for scoring
+
                     game_ctx = {
                         "sport": raw["sport"],
                         "home_team": raw.get("home_team", ""),
@@ -137,25 +214,23 @@ async def run_scheduled_cycle(orchestrator) -> None:
                         "price": price,
                         "point": point,
                         "best_price": price,
+                        "bookmaker": quote.get("bookmaker", ""),
                         "game_context": raw["game_context"],
                     }
-                    
+
                     await orchestrator.event_bus.publish("score.game.request", {
                         "request_id": score_request_id,
                         "game": game_ctx,
                         "ctx": raw["game_context"],
                     })
-                    
+
                     try:
                         score_response = await asyncio.wait_for(score_future, timeout=10.0)
                         model_prob = score_response.get("model_prob", 0.5)
                         category_scores = score_response.get("category_scores", {})
-                        
-                        # Calculate edge: model_prob - implied_prob
                         implied_prob = om.implied_prob(price)
                         edge = model_prob - implied_prob
-                        
-                        # Only keep if positive edge and reasonable probability
+
                         if edge > 0.01 and 0.45 <= model_prob <= 0.95:
                             scored_candidates.append({
                                 "event_id": raw["event_id"],
@@ -167,11 +242,12 @@ async def run_scheduled_cycle(orchestrator) -> None:
                                 "side": outcome,
                                 "outcome": outcome,
                                 "model_prob": model_prob,
-                                "implied_prob": om.implied_prob(price),
+                                "implied_prob": implied_prob,
                                 "edge": edge,
                                 "price": price,
                                 "point": point,
                                 "best_price": price,
+                                "bookmaker": quote.get("bookmaker", ""),
                                 "category_scores": category_scores,
                                 "game_context": raw["game_context"],
                             })
@@ -179,10 +255,8 @@ async def run_scheduled_cycle(orchestrator) -> None:
                             print(f"[Orchestrator] Filtered: {raw['sport']} {market_key} {outcome} edge={edge:.3f} prob={model_prob:.2f}")
                     except asyncio.TimeoutError:
                         print(f"[Orchestrator] Score timeout for {raw['sport']} {market_key} {outcome}")
-                    except Exception as e:
-                        print(f"[Orchestrator] Error scoring outcome {outcome}: {e}")
-                except Exception as e:
-                    print(f"[Orchestrator] Error scoring market {market_key}: {e}")
+            except Exception as e:
+                print(f"[Orchestrator] Error scoring market {market_key}: {e}")
     
     print(f"[Orchestrator] Scored {len(scored_candidates)} candidates")
     

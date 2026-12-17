@@ -134,8 +134,6 @@ class FeatureComputationAgent(BaseAgent):
                     "error": str(e),
                 })
         
-        print(f"[FeatureComputationAgent] Started with {num_workers} workers")
-        
     async def _on_stop(self) -> None:
         """Stop computation workers."""
         for task in self._worker_tasks:
@@ -1040,6 +1038,4 @@ async def create_feature_computation_agent(
                 "stale_threshold_days": 7
             }
         )
-    agent = FeatureComputationAgent(config, event_bus)
-    await agent._on_start()
-    return agent
+    return FeatureComputationAgent(config, event_bus)

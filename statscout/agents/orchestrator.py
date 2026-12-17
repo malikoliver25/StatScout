@@ -2046,8 +2046,23 @@ class AgentOrchestrator:
             if picks_sorted:
                 await self._send_telegram_digest("picks", picks_sorted)
             
-            # Send props digest
             if props_sorted:
+                try:
+                    max_per_event = int(self.config.agent_configs.get("orchestrator", {}).get("max_props_per_event", 2))
+                except (TypeError, ValueError):
+                    max_per_event = 2
+                if max_per_event > 0:
+                    seen_events: Dict[str, int] = {}
+                    capped_props: List[Dict] = []
+                    for prop in props_sorted:
+                        event_key = str(prop.get("event_id") or prop.get("game_id") or prop.get("event") or prop.get("teams") or prop.get("sport") or "unknown")
+                        if seen_events.get(event_key, 0) >= max_per_event:
+                            continue
+                        seen_events[event_key] = seen_events.get(event_key, 0) + 1
+                        capped_props.append(prop)
+                    if len(capped_props) != len(props_sorted):
+                        print(f"[Orchestrator] Truncated props digest from {len(props_sorted)} to {len(capped_props)} (max_props_per_event={max_per_event})")
+                    props_sorted = capped_props
                 await self._send_telegram_digest("props", props_sorted)
             
             # Send parlays digest

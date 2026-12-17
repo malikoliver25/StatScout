@@ -75,8 +75,8 @@ class FeatureFetcher:
     async def fetch_player_last5(self, sport: str, team_names: List[str] = None, n: int = 5) -> Dict:
         """Fetch player last N games averages."""
         try:
-            from ..fetch.espn import player_last5
-            return player_last5(sport, team_names, n)
+            from ..fetch.espn import player_season_stats
+            return player_season_stats(sport)
         except Exception as e:
             print(f"[FeatureFetcher] Player last5 error for {sport}: {e}")
             return {}
@@ -152,10 +152,10 @@ class FeatureFetcher:
                 data["team_xg"] = moneypuck_team_xg()
                 data["goalie_gsax"] = moneypuck_goalie_gsax()
             elif sport == "basketball_ncaab":
-                from ..fetch.league_apis import torvik_player_advanced, torvik_four_factors, torvik_team_defense
+                from ..fetch.league_apis import torvik_player_advanced, torvik_four_factors, torvik_defense
                 data["player_advanced"] = torvik_player_advanced()
                 data["four_factors"] = torvik_four_factors()
-                data["team_defense"] = torvik_team_defense()
+                data["team_defense"] = torvik_defense()
         except Exception as e:
             print(f"[FeatureFetcher] League-specific error for {sport}: {e}")
         

@@ -1,6 +1,10 @@
 alt_lines_cap: 12  # 2026-12-10: was 12 — restored; line-shopping across alt lines is a genuine edge lever
 prop_alt_lines_cap: 6  # 2026-12-10: was 6 — prop alt-point shopping kept at 6
 backfill_results: true
+picks:
+  max_picks: 15
+props:
+  max_props_per_event: 2
 bankroll:
   bankroll_units: 100
   cap_pct_of_bankroll: 0.03

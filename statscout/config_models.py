@@ -204,8 +204,12 @@ class PropsConfig(ConfigModel):
         "basketball_wnba:player_steals", "basketball_wnba:player_blocks",
         "baseball_mlb:batter_runs", "baseball_mlb:batter_rbis", "baseball_mlb:pitcher_outs_recorded",
     ]
-    max_props_per_player: int = 1
-    max_props_per_event: int = 3
+    max_props_per_event: int = 2
+
+
+class PicksConfig(ConfigModel):
+    """Picks configuration."""
+    max_picks: int = 15
 
 
 class EdgeOverridesConfig(ConfigModel):
@@ -283,6 +287,7 @@ class StatscoutConfig(ConfigModel):
     leagues: LeaguesConfig = LeaguesConfig()
     live_odds: LiveOddsConfig = LiveOddsConfig()
     props: PropsConfig = PropsConfig()
+    picks: PicksConfig = PicksConfig()
     edge_overrides: EdgeOverridesConfig = EdgeOverridesConfig()
     parlay: ParlayConfig = ParlayConfig()
     circuit_breaker: CircuitBreakerConfig = CircuitBreakerConfig()

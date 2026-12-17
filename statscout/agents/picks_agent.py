@@ -91,23 +91,17 @@ class PicksAgent(BaseAgent):
     async def _generate_picks(self, candidates: List[Dict], run_id: str) -> List[Dict]:
         """Full pick generation pipeline (replaces main.py lines ~3400-3600)."""
         
-        # 1. Gate evaluation via GateCouncil (already done upstream)
-        # Candidates should already be gate-filtered
-        
-        # 2. Apply market-specific filters
         eligible = self._apply_market_filters(candidates)
         
-        # 3. Rank candidates
         ranked = self._rank_candidates(eligible)
         
-        # 4. Deduplicate (one pick per event)
         deduped = self._deduplicate_picks(ranked)
         
-        # 5. Limit to max picks
-        max_picks = self._config.get("max_picks", 15)
+        max_picks = int(self._config.get("max_picks", 15))
         final = deduped[:max_picks]
+        if len(deduped) > max_picks:
+            print(f"[PicksAgent] Truncated picks from {len(deduped)} to {max_picks} (max_picks)")
         
-        # 6. Format for output
         return [self._format_pick(c, run_id) for c in final]
     
     def _apply_market_filters(self, candidates: List[Dict]) -> List[Dict]:

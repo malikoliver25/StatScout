@@ -15,6 +15,7 @@ from typing import Optional
 
 from .orchestrator import AgentOrchestrator, OrchestratorConfig
 from .base import AgentConfig
+from ..config_models import load_config
 
 
 def parse_args() -> argparse.Namespace:
@@ -116,7 +117,11 @@ class UnifiedOrchestrator:
                 ]
         
         # Build agent configs from environment
-        agent_configs = {}
+        cfg = load_config(self.args.config)
+        agent_configs = {
+            "picks_agent": {"max_picks": cfg.picks.max_picks},
+            "orchestrator": {"max_props_per_event": cfg.props.max_props_per_event},
+        }
         
         # Budget/pace for scheduled mode
         if self.args.mode == "scheduled":
