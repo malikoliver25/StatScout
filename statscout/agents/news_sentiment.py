@@ -29,6 +29,7 @@ class NewsSourceType(str, Enum):
     """Types of news sources."""
     BEAT_REPORTER_TWITTER = "beat_reporter_twitter"
     BEAT_REPORTER_RSS = "beat_reporter_rss"
+    BEAT_REPORTER_BLUESKY = "beat_reporter_bluesky"
     LOCAL_PAPER = "local_paper"
     NATIONAL_OUTLET = "national_outlet"
     TEAM_OFFICIAL = "team_official"
@@ -73,6 +74,8 @@ class NewsSource:
     sport: str = ""
     twitter_handle: str = ""
     rss_url: str = ""
+    bluesky_handle: str = ""      # Bluesky handle (e.g., "reporter.bsky.social")
+    bluesky_app_password: str = "" # Bluesky app password for AT Protocol auth
     reliability_score: float = 0.7  # 0-1
     latency_ms: int = 0  # Typical latency
     enabled: bool = True
@@ -117,6 +120,7 @@ class NewsSentimentConfig:
     
     # Polling intervals (seconds)
     twitter_poll_interval: int = 60
+    bluesky_poll_interval: int = 60
     rss_poll_interval: int = 300
     injury_report_poll_interval: int = 600
     
@@ -257,12 +261,20 @@ class NewsSentimentAgent(BaseAgent):
             try:
                 rows = self._db.execute("""
                     SELECT source_id, name, source_type, team, sport, twitter_handle,
-                           rss_url, reliability_score, latency_ms, enabled
+                           rss_url, bluesky_handle, bluesky_app_password, reliability_score, latency_ms, enabled
                     FROM news_sources
                     WHERE enabled = 1
                 """).fetchall()
                 for row in rows:
-                    source = NewsSource(**dict(row))
+                    row_dict = dict(row)
+                    # Convert source_type string to enum
+                    if isinstance(row_dict.get("source_type"), str):
+                        try:
+                            row_dict["source_type"] = NewsSourceType(row_dict["source_type"])
+                        except ValueError:
+                            print(f"[NewsSentimentAgent] Unknown source_type: {row_dict['source_type']}")
+                            continue
+                    source = NewsSource(**row_dict)
                     self._sources[source.source_id] = source
                     if source.team:
                         self._source_by_team[source.team].append(source)
@@ -277,6 +289,14 @@ class NewsSentimentAgent(BaseAgent):
         if twitter_sources:
             self._polling_tasks['twitter'] = asyncio.create_task(
                 self._poll_twitter_loop(twitter_sources)
+            )
+        
+        # Bluesky polling
+        bluesky_sources = [s for s in self._sources.values() 
+                          if s.source_type == NewsSourceType.BEAT_REPORTER_BLUESKY and s.enabled]
+        if bluesky_sources:
+            self._polling_tasks['bluesky'] = asyncio.create_task(
+                self._poll_bluesky_loop(bluesky_sources)
             )
         
         # RSS polling
@@ -347,6 +367,81 @@ class NewsSentimentAgent(BaseAgent):
         #     tweets = await self._get_user_tweets(session, headers, user_id)
         #     for tweet in tweets:
         #         await self._process_tweet(source, tweet)
+    
+    async def _poll_bluesky_loop(self, sources: List[NewsSource]) -> None:
+        """Poll Bluesky sources."""
+        while True:
+            try:
+                for source in sources:
+                    await self._poll_bluesky_source(source)
+                
+                await asyncio.sleep(self.ns_config.bluesky_poll_interval)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"[NewsSentimentAgent] Bluesky polling error: {e}")
+                await asyncio.sleep(300)
+    
+    async def _poll_bluesky_source(self, source: NewsSource) -> None:
+        """Poll a single Bluesky source using AT Protocol."""
+        if not source.bluesky_handle:
+            return
+        
+        # In dry-run mode, generate mock data
+        if os.environ.get('STATSCOUT_DRY_RUN') == '1':
+            mock_post = {
+                "source_id": source.source_id,
+                "title": f"Bluesky post from {source.name}",
+                "content": f"Simulated Bluesky post from {source.bluesky_handle} about injury update",
+                "url": f"https://bsky.app/profile/{source.bluesky_handle}/post/1234567890",
+                "published_at": datetime.utcnow().isoformat(),
+                "source_type": source.source_type.value
+            }
+            if self.event_bus:
+                await self.event_bus.publish("news.raw", mock_post)
+            return
+        
+        # Real Bluesky AT Protocol implementation
+        try:
+            from atproto import Client
+            
+            client = Client()
+            if source.bluesky_app_password:
+                client.login(source.bluesky_handle, source.bluesky_app_password)
+            else:
+                # Try environment variable
+                app_password = os.environ.get('BLUESKY_APP_PASSWORD')
+                if app_password:
+                    client.login(source.bluesky_handle, app_password)
+                else:
+                    print(f"[NewsSentimentAgent] No Bluesky app password for {source.bluesky_handle}")
+                    return
+            
+            # Search for recent posts from this handle
+            posts = client.search_posts(q=f"from:{source.bluesky_handle}", limit=10)
+            
+            for post in posts.posts:
+                # Extract text content
+                text = getattr(post.record, 'text', '')
+                if not text:
+                    continue
+                
+                news_item = {
+                    "source_id": source.source_id,
+                    "title": f"Bluesky: {source.name}",
+                    "content": text,
+                    "url": f"https://bsky.app/profile/{source.bluesky_handle}/post/{post.uri.split('/')[-1]}",
+                    "published_at": getattr(post.record, 'created_at', datetime.utcnow().isoformat()),
+                    "source_type": source.source_type.value
+                }
+                
+                if self.event_bus:
+                    await self.event_bus.publish("news.raw", news_item)
+                    
+        except ImportError:
+            print(f"[NewsSentimentAgent] atproto not installed - skipping Bluesky for {source.bluesky_handle}")
+        except Exception as e:
+            print(f"[NewsSentimentAgent] Bluesky error for {source.bluesky_handle}: {e}")
     
     async def _poll_rss_loop(self, sources: List[NewsSource]) -> None:
         """Poll RSS feeds."""

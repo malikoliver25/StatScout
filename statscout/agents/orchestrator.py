@@ -18,6 +18,7 @@ from .line_watcher import LineWatcherAgent, create_line_watcher
 from .backtester import BacktesterAgent, create_backtester
 from .sgp_builder import SGPBuilderAgent, create_sgp_builder
 from .news_sentiment import NewsSentimentAgent, create_news_sentiment_agent
+from .budget_pacing import BudgetPacingAgent, create_budget_pacing_agent
 from .prop_correlation import PropCorrelationEngineAgent, create_prop_correlation_engine
 from .regime_detection import RegimeDetectionAgent, create_regime_detection
 from .sharp_money import SharpMoneyTrackerAgent, create_sharp_money_tracker
@@ -296,6 +297,7 @@ class AgentOrchestrator:
             "alternative_data": self._create_alternative_data,
             "microstructure": self._create_microstructure,
             "live_betting": self._create_live_betting,
+            "budget_pacing": self._create_budget_pacing,
         }
         
         for agent_name in self.config.enabled_agents:
@@ -1121,6 +1123,17 @@ class AgentOrchestrator:
             })
         )
         return await create_live_betting_agent(config, self.event_bus)
+    
+    async def _create_budget_pacing(self):
+        from .budget_pacing import create_budget_pacing_agent
+        config = AgentConfig(
+            name="BudgetPacingAgent",
+            interval_seconds=300,
+            config=self.config.agent_configs.get("budget_pacing", {
+                "budget": 260,
+            })
+        )
+        return await create_budget_pacing_agent(config, self.event_bus)
     
     async def _create_portfolio_construction(self):
         from .portfolio_construction import create_portfolio_construction_agent
@@ -2660,6 +2673,14 @@ class AgentOrchestrator:
             except asyncio.CancelledError:
                 pass
         
+        # Stop daily scheduler
+        if hasattr(self, '_daily_scheduler_task') and self._daily_scheduler_task:
+            self._daily_scheduler_task.cancel()
+            try:
+                await self._daily_scheduler_task
+            except asyncio.CancelledError:
+                pass
+        
         # Stop all agents
         for name, agent in self.agents.items():
             try:
@@ -2669,6 +2690,10 @@ class AgentOrchestrator:
                 print(f"Error stopping agent {name}: {e}")
         
         print("Orchestrator shutdown complete")
+    
+    async def stop(self, timeout: float = 30.0) -> None:
+        """Alias for shutdown for CLI compatibility."""
+        await self.shutdown()
     
     async def _health_monitor(self) -> None:
         """Monitor agent health."""
@@ -2712,43 +2737,32 @@ async def create_orchestrator(config: OrchestratorConfig = None) -> AgentOrchest
 
 
 async def main():
-    """Main entry point for running all agents."""
+    """Main entry point for running all agents (DEPRECATED - use statscout.agents.cli)."""
+    import warnings
+    warnings.warn("Use 'python -m statscout.agents.cli --mode live' instead", DeprecationWarning)
+    
     config = OrchestratorConfig(
         enabled_agents=[
-            "portfolio_manager",
-            "market_maker",
-            "line_watcher",
-            "backtester",
-            "sgp_builder",
-            "live_betting",
-            "prop_correlation",
-            "regime_detection",
-            "sharp_money",
             "feature_store",
-            "ml_pipeline",
-            "explainability",
-            "gate_council",
-            "layered_memory",
-            "live_evaluation",
-            "config_manager",
-            "meta_learning",
-            "causal_inference",
-            "counterfactual",
-            "typed_contracts",
-            "population_training",
-            "adversarial",
+            "feature_computation",
+            "signal_attribution",
+            "kelly_sizing",
+            "regime_detection",
+            "prop_correlation",
+            "model_drift",
             "online_calibration",
-            "online_pricing",
-            "conformal_prediction",
             "risk_parity_cvar",
-            "multimodal_fusion",
-            # "gate_agent",  # DISABLED - replaced by GateCouncil
+            "void_rules",
+            "late_swap",
+            "schedule",
+            "injury_impact",
+            "clv_attribution",
+            "alternative_data",
+            "microstructure",
+            "live_betting",
+            "news_sentiment",
         ],
-        agent_configs={
-            "portfolio_manager": {"risk_limits": {"max_drawdown_pct": 0.25}},
-            "line_watcher": {"line_watcher": {"poll_interval_seconds": 60}},
-            "backtester": {"backtester": {"default_n_trials": 50}},
-        }
+        agent_configs={}
     )
     
     orchestrator = AgentOrchestrator(config)

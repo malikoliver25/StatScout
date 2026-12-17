@@ -11,6 +11,7 @@ from .backtester import BacktesterAgent, create_backtester
 from .sgp_builder import SGPBuilderAgent, create_sgp_builder
 from .live_betting import LiveBettingAgent, create_live_betting_agent as create_live_betting
 from .news_sentiment import NewsSentimentAgent, create_news_sentiment_agent
+from .budget_pacing import BudgetPacingAgent, create_budget_pacing_agent
 from .prop_correlation import PropCorrelationEngineAgent, create_prop_correlation_engine
 from .regime_detection import RegimeDetectionAgent, create_regime_detection
 from .sharp_money import SharpMoneyTrackerAgent, create_sharp_money_tracker

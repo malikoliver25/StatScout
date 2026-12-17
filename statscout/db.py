@@ -780,6 +780,8 @@ def migrate(db):
             sport TEXT,
             twitter_handle TEXT,
             rss_url TEXT,
+            bluesky_handle TEXT,
+            bluesky_app_password TEXT,
             reliability_score REAL DEFAULT 0.7,
             latency_ms INTEGER DEFAULT 0,
             enabled INTEGER DEFAULT 1,
@@ -789,30 +791,48 @@ def migrate(db):
         CREATE INDEX IF NOT EXISTS idx_news_sources_team ON news_sources(team);
         CREATE INDEX IF NOT EXISTS idx_news_sources_type ON news_sources(source_type);
     """)
+    
+    # Migration: add bluesky columns if they don't exist
+    try:
+        db.execute("ALTER TABLE news_sources ADD COLUMN bluesky_handle TEXT")
+    except Exception:
+        pass
+    try:
+        db.execute("ALTER TABLE news_sources ADD COLUMN bluesky_app_password TEXT")
+    except Exception:
+        pass
     db.commit()
     
     # Seed default news sources
     default_sources = [
-        ("nfl_beat_reporter_1", "NFL Beat Reporter 1", "beat_reporter_twitter", "Kansas City Chiefs", "americanfootball_nfl", "@ChiefsReporter", "", 0.85, 1000, 1),
-        ("nfl_beat_reporter_2", "NFL Beat Reporter 2", "beat_reporter_twitter", "Buffalo Bills", "americanfootball_nfl", "@BillsReporter", "", 0.85, 1000, 1),
-        ("nfl_beat_reporter_3", "NFL Beat Reporter 3", "beat_reporter_twitter", "San Francisco 49ers", "americanfootball_nfl", "@49ersReporter", "", 0.85, 1000, 1),
-        ("nba_beat_reporter_1", "NBA Beat Reporter 1", "beat_reporter_twitter", "Los Angeles Lakers", "basketball_nba", "@LakersReporter", "", 0.85, 1000, 1),
-        ("nba_beat_reporter_2", "NBA Beat Reporter 2", "beat_reporter_twitter", "Boston Celtics", "basketball_nba", "@CelticsReporter", "", 0.85, 1000, 1),
-        ("mlb_beat_reporter_1", "MLB Beat Reporter 1", "beat_reporter_twitter", "New York Yankees", "baseball_mlb", "@YankeesReporter", "", 0.85, 1000, 1),
-        ("nhl_beat_reporter_1", "NHL Beat Reporter 1", "beat_reporter_twitter", "Toronto Maple Leafs", "icehockey_nhl", "@LeafsReporter", "", 0.85, 1000, 1),
-        ("espn_nfl", "ESPN NFL", "national_outlet", "", "americanfootball_nfl", "@ESPNNFL", "https://www.espn.com/nfl/rss", 0.8, 500, 1),
-        ("espn_nba", "ESPN NBA", "national_outlet", "", "basketball_nba", "@ESPNNBA", "https://www.espn.com/nba/rss", 0.8, 500, 1),
-        ("espn_mlb", "ESPN MLB", "national_outlet", "", "baseball_mlb", "@ESPNMLB", "https://www.espn.com/mlb/rss", 0.8, 500, 1),
-        ("local_kc_star", "Kansas City Star", "local_paper", "Kansas City Chiefs", "americanfootball_nfl", "@KCStar", "https://www.kansascity.com/rss", 0.75, 1000, 1),
-        ("local_buffalo_news", "Buffalo News", "local_paper", "Buffalo Bills", "americanfootball_nfl", "@BuffaloNews", "https://buffalonews.com/rss", 0.75, 1000, 1),
+        ("nfl_beat_reporter_1", "NFL Beat Reporter 1", "beat_reporter_twitter", "Kansas City Chiefs", "americanfootball_nfl", "@ChiefsReporter", "", "", "", 0.85, 1000, 1),
+        ("nfl_beat_reporter_2", "NFL Beat Reporter 2", "beat_reporter_twitter", "Buffalo Bills", "americanfootball_nfl", "@BillsReporter", "", "", "", 0.85, 1000, 1),
+        ("nfl_beat_reporter_3", "NFL Beat Reporter 3", "beat_reporter_twitter", "San Francisco 49ers", "americanfootball_nfl", "@49ersReporter", "", "", "", 0.85, 1000, 1),
+        ("nba_beat_reporter_1", "NBA Beat Reporter 1", "beat_reporter_twitter", "Los Angeles Lakers", "basketball_nba", "@LakersReporter", "", "", "", 0.85, 1000, 1),
+        ("nba_beat_reporter_2", "NBA Beat Reporter 2", "beat_reporter_twitter", "Boston Celtics", "basketball_nba", "@CelticsReporter", "", "", "", 0.85, 1000, 1),
+        ("mlb_beat_reporter_1", "MLB Beat Reporter 1", "beat_reporter_twitter", "New York Yankees", "baseball_mlb", "@YankeesReporter", "", "", "", 0.85, 1000, 1),
+        ("nhl_beat_reporter_1", "NHL Beat Reporter 1", "beat_reporter_twitter", "Toronto Maple Leafs", "icehockey_nhl", "@LeafsReporter", "", "", "", 0.85, 1000, 1),
+        ("espn_nfl", "ESPN NFL", "national_outlet", "", "americanfootball_nfl", "@ESPNNFL", "https://www.espn.com/nfl/rss", "", "", 0.8, 500, 1),
+        ("espn_nba", "ESPN NBA", "national_outlet", "", "basketball_nba", "@ESPNNBA", "https://www.espn.com/nba/rss", "", "", 0.8, 500, 1),
+        ("espn_mlb", "ESPN MLB", "national_outlet", "", "baseball_mlb", "@ESPNMLB", "https://www.espn.com/mlb/rss", "", "", 0.8, 500, 1),
+        ("local_kc_star", "Kansas City Star", "local_paper", "Kansas City Chiefs", "americanfootball_nfl", "@KCStar", "https://www.kansascity.com/rss", "", "", 0.75, 1000, 1),
+        ("local_buffalo_news", "Buffalo News", "local_paper", "Buffalo Bills", "americanfootball_nfl", "@BuffaloNews", "https://buffalonews.com/rss", "", "", 0.75, 1000, 1),
+        # Bluesky sources (real handles)
+        ("nfl_bluesky_1", "Adam Schefter", "beat_reporter_bluesky", "Kansas City Chiefs", "americanfootball_nfl", "", "", "adamschefter.bsky.social", "", 0.9, 1000, 1),
+        ("nfl_bluesky_2", "Ian Rapoport", "beat_reporter_bluesky", "Buffalo Bills", "americanfootball_nfl", "", "", "rapoport.bsky.social", "", 0.9, 1000, 1),
+        ("nba_bluesky_1", "Shams Charania", "beat_reporter_bluesky", "Los Angeles Lakers", "basketball_nba", "", "", "shamscharania.bsky.social", "", 0.9, 1000, 1),
+        ("nba_bluesky_2", "Adrian Wojnarowski", "beat_reporter_bluesky", "Boston Celtics", "basketball_nba", "", "", "wojnarowski.bsky.social", "", 0.9, 1000, 1),
+        ("mlb_bluesky_1", "Jeff Passan", "beat_reporter_bluesky", "New York Yankees", "baseball_mlb", "", "", "jeffpassan.bsky.social", "", 0.9, 1000, 1),
+        ("espn_bluesky_nfl", "ESPN NFL", "national_outlet", "", "americanfootball_nfl", "", "https://www.espn.com/nfl/rss", "espnnfl.bsky.social", "", 0.8, 500, 1),
+        ("espn_bluesky_nba", "ESPN NBA", "national_outlet", "", "basketball_nba", "", "https://www.espn.com/nba/rss", "espnnba.bsky.social", "", 0.8, 500, 1),
     ]
     
     for src in default_sources:
         try:
             db.execute("""
                 INSERT OR IGNORE INTO news_sources 
-                (source_id, name, source_type, team, sport, twitter_handle, rss_url, reliability_score, latency_ms, enabled)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (source_id, name, source_type, team, sport, twitter_handle, rss_url, bluesky_handle, bluesky_app_password, reliability_score, latency_ms, enabled)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, src)
         except Exception:
             pass

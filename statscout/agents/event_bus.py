@@ -77,12 +77,24 @@ class EventBus:
         )
     
     async def _safe_call(self, handler: Handler, event: Event) -> None:
-        """Safely call handler, catching exceptions."""
+        """Safely call handler, catching and logging exceptions."""
         try:
             await handler(event)
-        except Exception:
-            # Log but don't propagate - other handlers should still run
-            pass
+        except Exception as e:
+            # Log exception with event type for debugging
+            import traceback
+            print(f"[EventBus] ERROR in handler for {event.event_type}: {e}")
+            traceback.print_exc()
+            # Emit error event for monitoring
+            try:
+                await self.publish("event_bus.handler_error", {
+                    "event_type": event.event_type,
+                    "handler": str(handler),
+                    "error": str(e),
+                    "traceback": traceback.format_exc(),
+                })
+            except Exception:
+                pass
     
     def get_recent_events(self, event_type: str = None, limit: int = 100) -> List[Event]:
         """Get recent events from log."""

@@ -122,8 +122,106 @@ class SignalAttributionAgent(BaseAgent):
             self.event_bus.subscribe("signal_attribution.run_attribution", self._on_run_attribution)
             self.event_bus.subscribe("signal_attribution.get_weights", self._on_get_weights)
             self.event_bus.subscribe("signal_attribution.get_correlations", self._on_get_correlations)
+            self.event_bus.subscribe("score.game.request", self._on_score_game_request)
             
         print("[SignalAttributionAgent] Started")
+    
+    async def _on_score_game_request(self, event: Event) -> None:
+        """Score a game using the unified signal-based approach (replaces engine/score.py)."""
+        print(f"[SignalAttribution] Received score.game.request: {event.data}")
+        game = event.data.get("game", {})
+        ctx = event.data.get("ctx", {})
+        db = self._db
+        
+        # Compute category scores using signal registry (replaces engine/score.py category_scores)
+        scores = await self._compute_category_scores(game, ctx, db)
+        
+        # Publish result
+        if self.event_bus:
+            print(f"[SignalAttribution] Publishing score.game.response for {event.data.get('request_id')}")
+            await self.event_bus.publish("score.game.response", {
+                "request_id": event.data.get("request_id"),
+                "game_id": game.get("id"),
+                "category_scores": scores,
+                "model_prob": self._aggregate_to_model_prob(scores),
+            })
+        else:
+            print(f"[SignalAttribution] No event_bus!")
+    
+    async def _compute_category_scores(self, game: dict, ctx: dict, db) -> dict:
+        """Compute category scores from signals (replaces engine/score.py category_scores)."""
+        from statscout.signals.registry import SIGNAL_REGISTRY
+        from statscout.engine.adaptive_weights import _detect_regime, get_active_features
+        
+        # Categories
+        categories = ["matchup", "context", "roster_news", "market_clv"]
+        scores = {c: 0.5 for c in categories}  # neutral default
+        
+        # Regime detection
+        _regime_game = {**game, "commence_time": game.get("commence_time") or game.get("_ev_commence_time")}
+        regime = _detect_regime(_regime_game)
+        active_features = get_active_features(regime)
+        
+        # Signal accumulators per category
+        signal_sums = {c: 0.0 for c in categories}
+        
+        # Run all signals
+        try:
+            signal_results = SIGNAL_REGISTRY.compute_all(game, ctx, db)
+            for signal_name, result in signal_results.items():
+                signal_obj = SIGNAL_REGISTRY.get(signal_name)
+                if signal_obj and result:
+                    cat = getattr(signal_obj, "category", "matchup")
+                    val = getattr(result, "value", 0)
+                    if cat in signal_sums:
+                        signal_sums[cat] += val * getattr(signal_obj, "weight", 1.0)
+        except Exception as e:
+            print(f"[SignalAttribution] Signal computation error: {e}")
+        
+        # Apply regime-aware adjustments (from engine/score.py)
+        # Early season adjustments
+        if active_features.get("preseason_ratings") and not game.get("ratings"):
+            scores["matchup"] *= 0.7
+        if active_features.get("market_moves"):
+            scores["context"] *= 1.2
+            scores["market_clv"] *= 1.25
+        if active_features.get("team_form") and game.get("team_history"):
+            scores["matchup"] *= 1.1
+        if active_features.get("playoff_experience"):
+            scores["matchup"] *= 1.15
+            scores["context"] *= 1.1
+            scores["market_clv"] *= 0.8
+        if active_features.get("injury_reports"):
+            scores["roster_news"] *= 1.3
+        if active_features.get("load_management"):
+            scores["roster_news"] *= 1.2
+        if active_features.get("clutch_performance"):
+            scores["context"] *= 1.15
+            scores["matchup"] *= 1.1
+        if active_features.get("depth_chart_changes"):
+            scores["roster_news"] *= 1.2
+        if active_features.get("rest_management"):
+            scores["context"] *= 1.15
+        
+        # Apply signal sums to base scores
+        for cat in categories:
+            scores[cat] += signal_sums.get(cat, 0.0)
+            # Clamp to reasonable range
+            scores[cat] = max(0.1, min(0.9, scores[cat]))
+        
+        return scores
+    
+    def _aggregate_to_model_prob(self, category_scores: dict) -> float:
+        """Aggregate category scores to model probability."""
+        # Weights from engine/score.py (category weights)
+        weights = {
+            "matchup": 0.25,
+            "context": 0.25,
+            "roster_news": 0.20,
+            "market_clv": 0.30,
+        }
+        prob = sum(category_scores[cat] * weights[cat] for cat in weights)
+        return max(0.05, min(0.95, prob))
         
     async def _create_tables(self) -> None:
         """Create database tables for signal attribution."""

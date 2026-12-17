@@ -1,0 +1,32 @@
+[Unit]
+Description=StatScout Agent Orchestrator (always-on)
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/StatScout
+EnvironmentFile=/etc/statscout/env
+ExecStart=/usr/bin/docker run --rm \
+  --name statscout-orchestrator \
+  -e STATSCOUT_DRY_RUN=0 \
+  -v /home/ubuntu/StatScout/data:/app/data \
+  statscout:latest \
+  python -m statscout.agents.orchestrator
+Restart=always
+RestartSec=10
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+# Resource limits (adjust for Oracle ARM 4 OCPU / 24 GB)
+MemoryMax=8G
+CPUQuota=300%
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=statscout
+
+[Install]
+WantedBy=multi-user.target
