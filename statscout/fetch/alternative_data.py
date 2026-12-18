@@ -7,7 +7,6 @@ import json
 import re
 import urllib.request
 import urllib.parse
-import feedparser
 import html
 from typing import Dict, List, Optional, Any
 from datetime import datetime, timedelta
@@ -181,6 +180,7 @@ async def social_sentiment_reddit(sport: str) -> Dict:
 async def _fetch_rss_feed(url: str) -> List[Dict]:
     """Parse RSS feed for injury news."""
     try:
+        import feedparser
         req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
         with urllib.request.urlopen(req, timeout=15) as r:
             content = r.read().decode()
@@ -190,6 +190,9 @@ async def _fetch_rss_feed(url: str) -> List[Dict]:
                  "link": entry.get("link", ""),
                  "published": entry.get("published", "")} 
                 for entry in feed.entries]
+    except ImportError:
+        print("[RSS] feedparser not installed, skipping RSS fetch")
+        return []
     except Exception as e:
         print(f"[RSS] Error fetching {url}: {e}")
         return []
