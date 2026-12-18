@@ -536,6 +536,10 @@ circuit_breaker:
   consecutive_loss_limit: 5
   clv_negative_streak: 10
   calibration_drift_limit: 0.05
+  # CLV leak detection
+  clv_leak_min_n: 10
+  clv_leak_max_avg_clv: -0.02
+  clv_leak_alert_enabled: true
 league_volatility:
   americanfootball_nfl: 0.1
   americanfootball_ncaaf: 0.15

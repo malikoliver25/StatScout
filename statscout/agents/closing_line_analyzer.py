@@ -72,6 +72,7 @@ class ClosingLineAnalyzerAgent(BaseAgent):
             await self._calculate_recent_clv()
             await self._update_summaries()
             await self._persist_clv()
+            await self._check_and_alert_leaks()
         except Exception as e:
             self.logger.error(f"CLV calculation failed: {e}")
     
@@ -218,6 +219,18 @@ class ClosingLineAnalyzerAgent(BaseAgent):
                     clv_pp = 0.5 - fair_imp
                     clv_cents = (fair_imp - 0.5) * 100
         
+        # Also use consensus line for spreads/totals CLV
+        if fair_value and fair_value.get("consensus_line"):
+            consensus_line = fair_value["consensus_line"]
+            if market in ("spreads", "spread", "totals", "total") and bet_point is not None:
+                consensus_point = consensus_line.get("consensus_point")
+                if consensus_point is not None:
+                    # CLV based on line movement vs consensus
+                    clv_pp = (bet_point - consensus_point) * 0.1
+                    consensus_ml = consensus_line.get("consensus_moneyline")
+                    if consensus_ml is not None:
+                        clv_cents = self._price_to_cents(consensus_ml) - self._price_to_cents(bet_price)
+        
         return CLVRecord(
             pick_id=row["id"],
             event_id=event_id,
@@ -328,6 +341,28 @@ class ClosingLineAnalyzerAgent(BaseAgent):
             if summary.n_picks >= min_n and summary.avg_clv_pp <= max_avg_clv:
                 leaks[f"{summary.book}:{summary.sport}:{summary.market}"] = summary
         return leaks
+
+
+    async def _check_and_alert_leaks(self) -> None:
+        """Check for CLV leaks and emit alerts."""
+        try:
+            leaks = self.get_leaks(min_n=10, max_avg_clv=-0.02)
+            if leaks:
+                for key, summary in leaks.items():
+                    if self.event_bus:
+                        await self.event_bus.publish("clv.leak_detected", {
+                            "book": summary.book,
+                            "sport": summary.sport,
+                            "market": summary.market,
+                            "avg_clv_pp": summary.avg_clv_pp,
+                            "n_picks": summary.n_picks,
+                            "win_rate": summary.win_rate,
+                            "ts": time.time()
+                        })
+                    self.logger.warning(f"CLV leak detected: {summary.book}:{summary.sport}:{summary.market} "
+                                      f"avg_clv={summary.avg_clv_pp:.4f} n={summary.n_picks}")
+        except Exception as e:
+            self.logger.error(f"Leak check failed: {e}")
 
 
 async def create_closing_line_analyzer(config: AgentConfig = None, event_bus: EventBus = None) -> ClosingLineAnalyzerAgent:

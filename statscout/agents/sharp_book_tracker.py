@@ -326,13 +326,295 @@ def _calculate_sharp_consensus_fair_value(event_id: str, market: str, snaps: Lis
         for k in consensus_probs:
             consensus_probs[k] /= total
     
+    # Also compute consensus line for spreads/totals
+    consensus_line = None
+    if market in ("spreads", "spread", "totals", "total"):
+        # We have the point data, compute consensus
+        pass  # We'll compute it separately
+    
+    # Also compute consensus line for spreads/totals
+    consensus_line = None
+    if market in ("spreads", "spread", "totals", "total"):
+        consensus_line = _calculate_sharp_consensus_line(event_id, market, snaps)
+    
     return {
         "event_id": event_id,
         "market": market,
         "fair_probs": consensus_probs,  # {outcome: fair_probability}
+        "consensus_line": consensus_line,
         "sharp_books_used": list(common_books),
         "ts": time.time()
     }
+
+
+def _calculate_sharp_consensus_line(event_id: str, market: str, snaps: List[LineSnapshot]) -> Optional[Dict]:
+    """Calculate consensus line (spread/total) from sharp books.
+    
+    For spreads/totals: returns consensus point (line) and fair moneyline if available.
+    For moneylines: returns consensus American odds per outcome.
+    
+    Uses engine.odds_math for correct line aggregation.
+    """
+    # Filter to sharp books
+    sharp_snaps = [s for s in snaps if s.book in EXCHANGE_BOOKS]
+    if not sharp_snaps:
+        return None
+    
+    # Group snaps by outcome
+    by_outcome = {}
+    for snap in sharp_snaps:
+        by_outcome.setdefault(snap.outcome, []).append(snap)
+    
+    if len(by_outcome) != 2:
+        return None  # Only handle two-way markets
+    
+    outcome_a, outcome_b = list(by_outcome.keys())[0], list(by_outcome.keys())[1]
+    snaps_a = by_outcome[outcome_a]
+    snaps_b = by_outcome[outcome_b]
+    
+    # Build price/point maps by book
+    prices_a = {s.book: s.price for s in snaps_a}
+    prices_b = {s.book: s.price for s in snaps_b}
+    points_a = {s.book: s.point for s in snaps_a if s.point is not None}
+    points_b = {s.book: s.point for s in snaps_b if s.point is not None}
+    
+    # Find common books
+    common_books = set(prices_a.keys()) & set(prices_b.keys())
+    common_books = {b for b in common_books if prices_a[b] is not None and prices_b[b] is not None}
+    if len(common_books) < 2:
+        return None
+    
+    # Check if this is a spread/total market (has points)
+    has_points = bool(points_a or points_b)
+    
+    if has_points:
+        # Spread/total market: consensus on point (line)
+        # Weight points by book reliability
+        weights = {"pinnacle": 1.0, "circa": 0.9, "betonline": 0.8, "bookmaker": 0.7, "lowvig": 0.6}
+        
+        all_points = []
+        all_weights = []
+        for book in common_books:
+            pt_a = points_a.get(book)
+            pt_b = points_b.get(book)
+            if pt_a is not None and pt_b is not None:
+                # For spreads: points should be opposite (e.g., -3.5 / +3.5)
+                # For totals: both should have same point
+                if market in ("spreads", "spread"):
+                    # Average the absolute values, preserve sign convention
+                    avg_point = (abs(pt_a) + abs(pt_b)) / 2.0
+                    all_points.append(avg_point)
+                else:  # totals
+                    all_points.append(pt_a)  # Should be same for both
+                all_weights.append(weights.get(book, 0.5))
+        
+        if not all_points:
+            return None
+        
+        consensus_point = sum(p * w for p, w in zip(all_points, all_weights)) / sum(all_weights)
+        
+        # Also get consensus moneyline for the line
+        moneyline_probs = []
+        moneyline_weights = []
+        for book in common_books:
+            if book in prices_a and book in prices_b:
+                p_a = prices_a[book]
+                p_b = prices_b[book]
+                imp_a = om.american_to_implied(p_a)
+                imp_b = om.american_to_implied(p_b)
+                fair_a, fair_b = om.devig_two_way(imp_a, imp_b)
+                moneyline_probs.append(fair_a)
+                moneyline_weights.append(weights.get(book, 0.5))
+        
+        consensus_ml = None
+        if moneyline_probs:
+            weighted_sum = sum(p * w for p, w in zip(moneyline_probs, moneyline_weights))
+            total_weight = sum(moneyline_weights)
+            consensus_fair = weighted_sum / total_weight
+            # Convert back to American odds
+            if consensus_fair >= 0.5:
+                consensus_ml = round(-100 * consensus_fair / (1 - consensus_fair) / 5) * 5
+            else:
+                consensus_ml = round(100 * (1 - consensus_fair) / consensus_fair / 5) * 5
+        
+        return {
+            "event_id": event_id,
+            "market": market,
+            "consensus_point": consensus_point,
+            "consensus_moneyline": consensus_ml,
+            "sharp_books_used": list(common_books),
+            "ts": time.time()
+        }
+    else:
+        # Moneyline market: consensus odds per outcome
+        weights = {"pinnacle": 1.0, "circa": 0.9, "betonline": 0.8, "bookmaker": 0.7, "lowvig": 0.6}
+        
+        consensus_odds = {}
+        for outcome in (list(by_outcome.keys())[0], list(by_outcome.keys())[1]):
+            prices = {}
+            for snap in by_outcome[outcome]:
+                if snap.price is not None:
+                    prices[snap.book] = snap.price
+            
+            # Find common books with valid prices
+            common_for_outcome = {b for b in common_books if b in prices}
+            if not common_for_outcome:
+                continue
+            
+            # Weighted average of American odds
+            weighted_sum = 0.0
+            total_weight = 0.0
+            for book in common_for_outcome:
+                if book in prices:
+                    w = weights.get(book, 0.5)
+                    weighted_sum += prices[book] * w
+                    total_weight += w
+            
+            if total_weight > 0:
+                consensus_odds[outcome] = round(weighted_sum / total_weight / 5) * 5
+        
+        return {
+            "event_id": event_id,
+            "market": market,
+            "consensus_odds": consensus_odds,  # {outcome: consensus_american_odds}
+            "sharp_books_used": list(common_books),
+            "ts": time.time()
+        }
+
+
+def _calculate_sharp_consensus_line(event_id: str, market: str, snaps: List[LineSnapshot]) -> Optional[Dict]:
+    """Calculate consensus line (spread/total) from sharp books.
+    
+    For spreads/totals: returns consensus point (line) and fair moneyline if available.
+    For moneylines: returns consensus American odds per outcome.
+    
+    Uses engine.odds_math for correct line aggregation.
+    """
+    # Filter to sharp books
+    sharp_snaps = [s for s in snaps if s.book in EXCHANGE_BOOKS]
+    if not sharp_snaps:
+        return None
+    
+    # Group snaps by outcome
+    by_outcome = {}
+    for snap in sharp_snaps:
+        by_outcome.setdefault(snap.outcome, []).append(snap)
+    
+    if len(by_outcome) != 2:
+        return None  # Only handle two-way markets
+    
+    outcome_a, outcome_b = list(by_outcome.keys())[0], list(by_outcome.keys())[1]
+    snaps_a = by_outcome[outcome_a]
+    snaps_b = by_outcome[outcome_b]
+    
+    # Build price/point maps by book
+    prices_a = {s.book: s.price for s in snaps_a}
+    prices_b = {s.book: s.price for s in snaps_b}
+    points_a = {s.book: s.point for s in snaps_a if s.point is not None}
+    points_b = {s.book: s.point for s in snaps_b if s.point is not None}
+    
+    # Find common books
+    common_books = set(prices_a.keys()) & set(prices_b.keys())
+    common_books = {b for b in common_books if prices_a[b] is not None and prices_b[b] is not None}
+    if len(common_books) < 2:
+        return None
+    
+    # Check if this is a spread/total market (has points)
+    has_points = bool(points_a or points_b)
+    
+    if has_points:
+        # Spread/total market: consensus on point (line)
+        # Weight points by book reliability
+        weights = {"pinnacle": 1.0, "circa": 0.9, "betonline": 0.8, "bookmaker": 0.7, "lowvig": 0.6}
+        
+        all_points = []
+        all_weights = []
+        for book in common_books:
+            pt_a = points_a.get(book)
+            pt_b = points_b.get(book)
+            if pt_a is not None and pt_b is not None:
+                # For spreads: points should be opposite (e.g., -3.5 / +3.5)
+                # For totals: both should have same point
+                if market in ("spreads", "spread"):
+                    # Average the absolute values, preserve sign convention
+                    avg_point = (abs(pt_a) + abs(pt_b)) / 2.0
+                    all_points.append(avg_point)
+                else:  # totals
+                    all_points.append(pt_a)  # Should be same for both
+                all_weights.append(weights.get(book, 0.5))
+        
+        if not all_points:
+            return None
+        
+        consensus_point = sum(p * w for p, w in zip(all_points, all_weights)) / sum(all_weights)
+        
+        # Also get consensus moneyline for the line
+        moneyline_probs = []
+        moneyline_weights = []
+        for book in common_books:
+            if book in prices_a and book in prices_b:
+                p_a = prices_a[book]
+                p_b = prices_b[book]
+                imp_a = om.american_to_implied(p_a)
+                imp_b = om.american_to_implied(p_b)
+                fair_a, fair_b = om.devig_two_way(imp_a, imp_b)
+                moneyline_probs.append(fair_a)
+                moneyline_weights.append(weights.get(book, 0.5))
+        
+        consensus_ml = None
+        if moneyline_probs:
+            weighted_sum = sum(p * w for p, w in zip(moneyline_probs, moneyline_weights))
+            total_weight = sum(moneyline_weights)
+            consensus_fair = weighted_sum / total_weight
+            # Convert back to American odds
+            if consensus_fair >= 0.5:
+                consensus_ml = round(-100 * consensus_fair / (1 - consensus_fair) / 5) * 5
+            else:
+                consensus_ml = round(100 * (1 - consensus_fair) / consensus_fair / 5) * 5
+        
+        return {
+            "event_id": event_id,
+            "market": market,
+            "consensus_point": consensus_point,
+            "consensus_moneyline": consensus_ml,
+            "sharp_books_used": list(common_books),
+            "ts": time.time()
+        }
+    else:
+        # Moneyline market: consensus odds per outcome
+        weights = {"pinnacle": 1.0, "circa": 0.9, "betonline": 0.8, "bookmaker": 0.7, "lowvig": 0.6}
+        
+        consensus_odds = {}
+        for outcome in (list(by_outcome.keys())[0], list(by_outcome.keys())[1]):
+            prices = {}
+            for snap in by_outcome[outcome]:
+                if snap.price is not None:
+                    prices[snap.book] = snap.price
+            
+            # Find common books with valid prices
+            common_for_outcome = {b for b in common_books if b in prices}
+            if not common_for_outcome:
+                continue
+            
+            # Weighted average of American odds
+            weighted_sum = 0.0
+            total_weight = 0.0
+            for book in common_for_outcome:
+                if book in prices:
+                    w = weights.get(book, 0.5)
+                    weighted_sum += prices[book] * w
+                    total_weight += w
+            
+            if total_weight > 0:
+                consensus_odds[outcome] = round(weighted_sum / total_weight / 5) * 5
+        
+        return {
+            "event_id": event_id,
+            "market": market,
+            "consensus_odds": consensus_odds,  # {outcome: consensus_american_odds}
+            "sharp_books_used": list(common_books),
+            "ts": time.time()
+        }
 
     async def _emit_divergence(self, div: SharpDivergence) -> None:
         """Emit sharp divergence event."""

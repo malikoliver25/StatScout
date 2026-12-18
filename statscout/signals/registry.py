@@ -1037,6 +1037,92 @@ class LivePropSignal(Signal):
         return None
 
 
+class LiveMomentumSignal(Signal):
+    """Live momentum - team gaining/losing momentum in-game."""
+    
+    name = "live_momentum"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = ["live", "momentum"]
+    weight = 0.18
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        if game.get("live") and game.get("momentum"):
+            momentum = game.get("momentum", 0)
+            if abs(momentum) >= 0.15:
+                return SignalResult(
+                    name=self.name,
+                    value=0.06 * abs(momentum),
+                    metadata={"momentum": momentum, "reason": "live_momentum_shift"}
+                )
+        return None
+
+
+class LiveVolumeSignal(Signal):
+    """Live volume spike - unusual betting volume during live game."""
+    
+    name = "live_volume"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h"]
+    required_data = ["live", "volume_spike"]
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        if game.get("live") and game.get("volume_spike"):
+            spike = game.get("volume_spike", 0)
+            if spike >= 2.0:  # 2x normal volume
+                return SignalResult(
+                    name=self.name,
+                    value=0.05,
+                    metadata={"volume_spike": spike, "reason": "live_volume_anomaly"}
+                )
+        return None
+
+
+class LiveArbitrageSignal(Signal):
+    """Live arbitrage opportunity - cross-book price divergence during live."""
+    
+    name = "live_arbitrage"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h"]
+    required_data = ["live", "arbitrage"]
+    weight = 0.20
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        if game.get("live") and game.get("arbitrage"):
+            arb = game.get("arbitrage", {})
+            edge = arb.get("edge", 0)
+            if edge >= 0.02:  # 2% arb edge
+                return SignalResult(
+                    name=self.name,
+                    value=0.08,
+                    metadata={"edge": edge, "reason": "live_arbitrage_opportunity"}
+                )
+        return None
+
+
+class LiveHedgeSignal(Signal):
+    """Live hedge opportunity - optimal hedge point during live game."""
+    
+    name = "live_hedge"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h"]
+    required_data = ["live", "hedge"]
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        if game.get("live") and game.get("hedge"):
+            hedge = game.get("hedge", {})
+            edge = hedge.get("edge", 0)
+            if edge >= 0.015:  # 1.5% hedge edge
+                return SignalResult(
+                    name=self.name,
+                    value=0.04,
+                    metadata={"edge": edge, "reason": "live_hedge_opportunity"}
+                )
+        return None
+
+
 class SoccerPlayerPropSignal(Signal):
     """Soccer player props: shots, shots on target, fouls."""
     
@@ -5137,6 +5223,10 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(PropSideSignal())
     SIGNAL_REGISTRY.register(InjuryFlagsPropSignal())
     SIGNAL_REGISTRY.register(LivePropSignal())
+    SIGNAL_REGISTRY.register(LiveMomentumSignal())
+    SIGNAL_REGISTRY.register(LiveVolumeSignal())
+    SIGNAL_REGISTRY.register(LiveArbitrageSignal())
+    SIGNAL_REGISTRY.register(LiveHedgeSignal())
     SIGNAL_REGISTRY.register(SoccerPlayerPropSignal())
     SIGNAL_REGISTRY.register(CombatSportsPropSignal())
 

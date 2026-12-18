@@ -61,6 +61,14 @@ class PropScanConfig:
         "americanfootball_ncaaf": [3, 7, 10, 14, 17, 21, 24, 28, 31, 35],
         "basketball_nba": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
         "basketball_ncaab": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        "baseball_mlb": [1, 2, 3, 4, 5],  # Run line key numbers
+        "soccer_epl": [1, 2, 3],  # Goal key numbers
+        "soccer_spain_la_liga": [1, 2, 3],
+        "soccer_germany_bundesliga": [1, 2, 3],
+        "soccer_italy_serie_a": [1, 2, 3],
+        "soccer_france_ligue_one": [1, 2, 3],
+        "soccer_usa_mls": [1, 2, 3],
+        "soccer_uefa_champs_league": [1, 2, 3],
     })
     
     # Alternate lines to scan per sport (for middles/arbitrage)
@@ -80,6 +88,37 @@ class PropScanConfig:
         "basketball_ncaab": {
             "spread": [-1.5, -2.5, -3.5, -4.5, -5.5, -6.5, -7.5, -8.5, -9.5, -10.5, -11.5, -12.5],
             "total": [120.5, 122.5, 124.5, 126.5, 128.5, 130.5, 132.5, 134.5, 136.5, 138.5, 140.5, 142.5, 144.5, 146.5, 148.5, 150.5, 152.5, 154.5, 156.5, 158.5],
+        },
+        "baseball_mlb": {
+            "total": [4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5],
+        },
+        "soccer_epl": {
+            "spread": [-0.5, -1.5, -2.5],
+            "total": [1.5, 2.5, 3.5],
+        },
+        "soccer_spain_la_liga": {
+            "spread": [-0.5, -1.5, -2.5],
+            "total": [1.5, 2.5, 3.5],
+        },
+        "soccer_germany_bundesliga": {
+            "spread": [-0.5, -1.5, -2.5],
+            "total": [1.5, 2.5, 3.5],
+        },
+        "soccer_italy_serie_a": {
+            "spread": [-0.5, -1.5, -2.5],
+            "total": [1.5, 2.5, 3.5],
+        },
+        "soccer_france_ligue_one": {
+            "spread": [-0.5, -1.5, -2.5],
+            "total": [1.5, 2.5, 3.5],
+        },
+        "soccer_usa_mls": {
+            "spread": [-0.5, -1.5, -2.5],
+            "total": [1.5, 2.5, 3.5],
+        },
+        "soccer_uefa_champs_league": {
+            "spread": [-0.5, -1.5, -2.5],
+            "total": [1.5, 2.5, 3.5],
         },
     })
     

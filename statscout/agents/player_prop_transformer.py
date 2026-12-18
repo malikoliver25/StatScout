@@ -31,6 +31,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from statscout.agents.base import Agent, Event, EventBus
+from statscout.agents.ml_pipeline import PropEnsembleModel
+from statscout.agents.ml_pipeline import PropEnsembleModel
 
 
 # ============================================================
@@ -351,9 +353,26 @@ class PlayerPropTransformerAgent(Agent):
             "props_by_type": defaultdict(int),
             "edges_found": 0,
         }
+        
+        # Ensemble model for player props (optional enhancement)
+        self.ensemble = None
+        self.ensemble_fitted = False
     
     async def _on_start(self) -> None:
-        """Initialize agent - subscribe to events."""
+        """Initialize agent - subscribe to events and initialize ensemble."""
+        # Subscribe to events
+        self.event_bus.subscribe("props.prediction_request", self._on_prediction_request)
+        self.event_bus.subscribe("props.batch_request", self._on_batch_request)
+        self.event_bus.subscribe("regime.change", self._on_regime_change)
+        
+        # Initialize ensemble model if dependencies available
+        try:
+            self.ensemble = PropEnsembleModel()
+            self.ensemble_fitted = False
+            print("[PlayerPropTransformerAgent] PropEnsembleModel initialized")
+        except Exception as e:
+            print(f"[PlayerPropTransformerAgent] Ensemble not available: {e}")
+        
         # Subscribe to events
         self.event_bus.subscribe("props.prediction_request", self._on_prediction_request)
         self.event_bus.subscribe("props.batch_request", self._on_batch_request)

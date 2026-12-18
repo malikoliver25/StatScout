@@ -12,6 +12,7 @@ from .. import db as dbmod
 from ..fetch import odds as odds_api
 from ..fetch import espn, context, schedule as schedule_mod
 from ..fetch import league_apis, prop_history, free_sources
+from ..fetch import alternative_data  # Social sentiment, beat reporter NLP, weather
 from ..engine.calibrate import _normalize_team
 
 
@@ -279,6 +280,33 @@ class FeatureFetcher:
             print(f"[FeatureFetcher] Betting splits error for {sport}: {e}")
             return {}
 
+    async def fetch_social_sentiment(self, sport: str) -> Dict:
+        """Fetch social sentiment from Bluesky/Reddit for a sport."""
+        try:
+            from ..fetch.alternative_data import social_sentiment
+            return await social_sentiment(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] Social sentiment error for {sport}: {e}")
+            return {}
+
+    async def fetch_beat_reporter_nlp(self, sport: str) -> Dict:
+        """Fetch beat reporter NLP injury news for a sport."""
+        try:
+            from ..fetch.alternative_data import beat_reporter_nlp
+            return await beat_reporter_nlp(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] Beat reporter NLP error for {sport}: {e}")
+            return {}
+
+    async def fetch_weather_nowcast(self, sport: str) -> Dict:
+        """Fetch weather nowcast from NOAA for outdoor sports."""
+        try:
+            from ..fetch.alternative_data import weather_nowcast
+            return await weather_nowcast(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] Weather nowcast error for {sport}: {e}")
+            return {}
+
 
 async def fetch_live_context(db, event_ids: List[str]) -> Dict:
     """
@@ -461,5 +489,23 @@ async def fetch_all_pre_game_features(db, config: Dict, sports: List[str],
     for sport in sports:
         betting_splits[sport] = await fetcher.fetch_betting_splits(sport)
     results["betting_splits"] = betting_splits
+    
+    # 15. Social sentiment from Bluesky/Reddit
+    social_sentiment = {}
+    for sport in sports:
+        social_sentiment[sport] = await fetcher.fetch_social_sentiment(sport)
+    results["social_sentiment"] = social_sentiment
+    
+    # 16. Beat reporter NLP for injuries
+    beat_reporter = {}
+    for sport in sports:
+        beat_reporter[sport] = await fetcher.fetch_beat_reporter_nlp(sport)
+    results["beat_reporter"] = beat_reporter
+    
+    # 17. Weather nowcast from NOAA
+    weather_nowcast = {}
+    for sport in sports:
+        weather_nowcast[sport] = await fetcher.fetch_weather_nowcast(sport)
+    results["weather_nowcast"] = weather_nowcast
     
     return results

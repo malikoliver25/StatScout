@@ -679,6 +679,233 @@ class MLPipelineAgent(BaseAgent):
         }
 
 
+
+
+
+class PropEnsembleModel:
+    """Stacked ensemble for player props combining XGBoost, LightGBM, and Neural Net.
+    
+    Uses stacking with meta-learner for final prediction.
+    Includes conformal prediction intervals for uncertainty quantification.
+    """
+    
+    def __init__(self, config: Dict = None):
+        self.config = config or {}
+        self.base_models = {}
+        self.meta_learner = None
+        self.conformal_calibrator = None
+        self.calibration_scores = None
+        self.is_fitted = False
+        
+        # Default base model configs
+        self.base_configs = {
+            "xgboost": {
+                "n_estimators": 500,
+                "max_depth": 6,
+                "learning_rate": 0.05,
+                "subsample": 0.8,
+                "colsample_bytree": 0.8,
+            },
+            "lightgbm": {
+                "n_estimators": 500,
+                "max_depth": 6,
+                "learning_rate": 0.05,
+                "num_leaves": 64,
+                "subsample": 0.8,
+            },
+            "neural_net": {
+                "hidden_layers": [128, 64, 32],
+                "dropout": 0.2,
+                "learning_rate": 0.001,
+                "epochs": 100,
+                "batch_size": 64,
+            },
+        }
+    
+    def fit(self, X_train, y_train, X_val, y_val):
+        """Train base models and meta-learner, then calibrate conformal predictor."""
+        import numpy as np
+        from sklearn.model_selection import cross_val_predict
+        
+        # Train base models
+        self._train_base_models(X_train, y_train, X_val, y_val)
+        
+        # Generate meta-features (out-of-fold predictions)
+        meta_X_train = self._generate_meta_features(X_train, y_train)
+        meta_X_val = self._generate_meta_features(X_val, y_val)
+        
+        # Train meta-learner (simple logistic regression)
+        self._train_meta_learner(meta_X_train, y_val)
+        
+        # Calibrate conformal prediction intervals
+        self._calibrate_conformal(meta_X_val, y_val)
+        
+        self.is_fitted = True
+        return self
+    
+    def _train_base_models(self, X_train, y_train, X_val, y_val):
+        """Train XGBoost, LightGBM, and Neural Net base models."""
+        # XGBoost
+        try:
+            import xgboost as xgb
+            self.base_models["xgboost"] = xgb.XGBClassifier(**self.base_configs["xgboost"])
+            self.base_models["xgboost"].fit(X_train, y_train)
+        except ImportError:
+            pass
+        
+        # LightGBM
+        try:
+            import lightgbm as lgb
+            self.base_models["lightgbm"] = lgb.LGBMClassifier(**self.base_configs["lightgbm"])
+            self.base_models["lightgbm"].fit(X_train, y_train)
+        except ImportError:
+            pass
+        
+        # Neural Net
+        try:
+            import torch
+            import torch.nn as nn
+            import torch.optim as optim
+            from torch.utils.data import DataLoader, TensorDataset
+            
+            class SimpleNN(torch.nn.Module):
+                def __init__(self, input_dim, hidden_layers=[128, 64, 32], dropout=0.2):
+                    super().__init__()
+                    layers = []
+                    prev_dim = input_dim
+                    for h in hidden_layers:
+                        layers.append(torch.nn.Linear(prev_dim, h))
+                        layers.append(torch.nn.ReLU())
+                        layers.append(torch.nn.Dropout(dropout))
+                        prev_dim = h
+                    layers.append(torch.nn.Linear(prev_dim, 1))
+                    layers.append(torch.nn.Sigmoid())
+                    self.net = torch.nn.Sequential(*layers)
+                
+                def forward(self, x):
+                    return self.net(x)
+            
+            input_dim = X_train.shape[1]
+            self.base_models["neural_net"] = SimpleNN(
+                input_dim, 
+                hidden_layers=self.base_configs["neural_net"]["hidden_layers"],
+                dropout=self.base_configs["neural_net"]["dropout"]
+            )
+            
+            criterion = torch.nn.BCELoss()
+            optimizer = torch.optim.Adam(self.base_models["neural_net"].parameters(), 
+                                     lr=self.base_configs["neural_net"]["learning_rate"])
+            
+            train_dataset = TensorDataset(
+                torch.FloatTensor(X_train), 
+                torch.FloatTensor(y_train).unsqueeze(1)
+            )
+            train_loader = DataLoader(train_dataset, 
+                                    batch_size=self.base_configs["neural_net"]["batch_size"],
+                                    shuffle=True)
+            
+            self.base_models["neural_net"].train()
+            for epoch in range(self.base_configs["neural_net"]["epochs"]):
+                for batch_X, batch_y in DataLoader(train_dataset, batch_size=64, shuffle=True):
+                    optimizer.zero_grad()
+                    outputs = self.base_models["neural_net"](batch_X)
+                    loss = torch.nn.BCELoss()(outputs, batch_y)
+                    loss.backward()
+                    optimizer.step()
+        except ImportError:
+            pass
+    
+    def _generate_meta_features(self, X, y):
+        """Generate meta-features (base model predictions) for stacking."""
+        import numpy as np
+        
+        meta_features = []
+        for name, model in self.base_models.items():
+            if name == "neural_net":
+                try:
+                    import torch
+                    model.eval()
+                    with torch.no_grad():
+                        X_tensor = torch.FloatTensor(X)
+                        preds = model(torch.FloatTensor(X)).numpy().flatten()
+                except:
+                    preds = np.zeros(len(X))
+            else:
+                try:
+                    preds = model.predict_proba(X)[:, 1]
+                except:
+                    preds = np.zeros(len(X))
+            meta_features.append(preds)
+        
+        return np.column_stack(meta_features)
+    
+    def _train_meta_learner(self, meta_X, y):
+        """Train logistic regression meta-learner."""
+        from sklearn.linear_model import LogisticRegression
+        self.meta_learner = LogisticRegression(C=1.0, max_iter=1000)
+        self.meta_learner.fit(meta_X, y)
+    
+    def _calibrate_conformal(self, meta_X, y):
+        """Calibrate conformal prediction intervals using holdout data."""
+        import numpy as np
+        from scipy import stats
+        
+        if self.meta_learner is None:
+            return
+        
+        # Get meta-learner predictions on validation set
+        val_probs = self.meta_learner.predict_proba(meta_X)[:, 1]
+        
+        # Conformal scores: 1 - prob for positive class, prob for negative class
+        scores = np.where(y == 1, 1 - val_probs, val_probs)
+        
+        # Store calibration scores for conformal prediction
+        self.calibration_scores = np.sort(scores)
+        self.conformal_calibrator = lambda alpha: self.calibration_scores[int((1 - alpha) * len(self.calibration_scores))]
+    
+    def predict(self, X):
+        """Make predictions with base models and meta-learner."""
+        if not self.is_fitted:
+            raise ValueError("Model not fitted")
+        
+        import numpy as np
+        
+        meta_X = self._generate_meta_features(X, None)
+        probs = self.meta_learner.predict_proba(meta_X)[:, 1]
+        return probs
+    
+    def predict_with_intervals(self, X, alpha=0.1):
+        """Make predictions with conformal prediction intervals."""
+        import numpy as np
+        
+        if not self.is_fitted or self.calibration_scores is None:
+            probs = self.predict(X)
+            return probs, probs - 0.1, probs + 0.1  # Dummy intervals
+        
+        probs = self.predict(X)
+        q = self.conformal_calibrator(alpha)
+        
+        # Conformal prediction intervals
+        lower = np.clip(probs - q, 0, 1)
+        upper = np.clip(probs + q, 0, 1)
+        
+        return probs, lower, upper
+    
+    def get_feature_importance(self):
+        """Aggregate feature importance from base models."""
+        import numpy as np
+        
+        importance = {}
+        for name, model in self.base_models.items():
+            try:
+                if hasattr(model, 'feature_importances_'):
+                    imp = model.feature_importances_
+                    importance[name] = imp
+            except:
+                pass
+        return importance
+
+
 async def create_ml_pipeline(
     config: AgentConfig = None,
     event_bus: EventBus = None,
