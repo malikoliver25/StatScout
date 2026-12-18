@@ -618,37 +618,48 @@ def init_schema(db):
     """Create all tables if they don't exist. Safe to call on every connect."""
     # FIRST: add missing columns to existing tables BEFORE running SCHEMA
     # (SCHEMA contains partial index WHERE paper=0 which fails if column doesn't exist yet)
-    for sql in (
-        "ALTER TABLE picks ADD COLUMN paper INTEGER DEFAULT 0",
-        "ALTER TABLE picks ADD COLUMN live INTEGER DEFAULT 0",
-        "ALTER TABLE picks ADD COLUMN win_prob REAL",
-        "ALTER TABLE picks ADD COLUMN fallback_no_edge REAL",
-        "ALTER TABLE picks ADD COLUMN espn_event_id TEXT",
-        "ALTER TABLE picks ADD COLUMN result_graded_ts REAL",
-        "ALTER TABLE picks ADD COLUMN clv_excluded INTEGER DEFAULT 0",
-        "ALTER TABLE picks ADD COLUMN model_version TEXT",
-        "ALTER TABLE picks ADD COLUMN category_scores TEXT",
-        "ALTER TABLE picks ADD COLUMN sport TEXT",
-        "ALTER TABLE picks ADD COLUMN clv_delta REAL",
-        "ALTER TABLE picks ADD COLUMN result TEXT",
-        "ALTER TABLE prop_picks ADD COLUMN paper INTEGER DEFAULT 0",
-        "ALTER TABLE prop_picks ADD COLUMN min_at_pick REAL",
-        "ALTER TABLE prop_picks ADD COLUMN clv_excluded INTEGER DEFAULT 0",
-        "ALTER TABLE prop_picks ADD COLUMN stake REAL DEFAULT 0",
-        "ALTER TABLE prop_picks ADD COLUMN result TEXT",
-        "ALTER TABLE prop_picks ADD COLUMN espn_event_id TEXT",
-        "ALTER TABLE prop_picks ADD COLUMN player TEXT",
-        "ALTER TABLE odds_snapshots ADD COLUMN commence_time TEXT",
-        "ALTER TABLE odds_snapshots ADD COLUMN market TEXT",
-        "ALTER TABLE odds_snapshots ADD COLUMN outcome TEXT",
-        "ALTER TABLE odds_snapshots ADD COLUMN price REAL",
-        "ALTER TABLE odds_snapshots ADD COLUMN point REAL",
-        "ALTER TABLE odds_snapshots ADD COLUMN last_update TEXT",
-    ):
+    # Check if columns exist before adding to avoid errors on very old schemas
+    def _col_exists(table: str, col: str) -> bool:
         try:
-            db.execute(sql)
+            db.execute(f"SELECT {col} FROM {table} LIMIT 1")
+            return True
         except sqlite3.OperationalError:
-            pass
+            return False
+    
+    migrations = [
+        ("picks", "paper", "INTEGER DEFAULT 0"),
+        ("picks", "live", "INTEGER DEFAULT 0"),
+        ("picks", "win_prob", "REAL"),
+        ("picks", "fallback_no_edge", "REAL"),
+        ("picks", "espn_event_id", "TEXT"),
+        ("picks", "result_graded_ts", "REAL"),
+        ("picks", "clv_excluded", "INTEGER DEFAULT 0"),
+        ("picks", "model_version", "TEXT"),
+        ("picks", "category_scores", "TEXT"),
+        ("picks", "sport", "TEXT"),
+        ("picks", "clv_delta", "REAL"),
+        ("picks", "result", "TEXT"),
+        ("prop_picks", "paper", "INTEGER DEFAULT 0"),
+        ("prop_picks", "min_at_pick", "REAL"),
+        ("prop_picks", "clv_excluded", "INTEGER DEFAULT 0"),
+        ("prop_picks", "stake", "REAL DEFAULT 0"),
+        ("prop_picks", "result", "TEXT"),
+        ("prop_picks", "espn_event_id", "TEXT"),
+        ("prop_picks", "player", "TEXT"),
+        ("odds_snapshots", "commence_time", "TEXT"),
+        ("odds_snapshots", "market", "TEXT"),
+        ("odds_snapshots", "outcome", "TEXT"),
+        ("odds_snapshots", "price", "REAL"),
+        ("odds_snapshots", "point", "REAL"),
+        ("odds_snapshots", "last_update", "TEXT"),
+    ]
+    
+    for table, col, col_type in migrations:
+        if not _col_exists(table, col):
+            try:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}")
+            except sqlite3.OperationalError:
+                pass
     
     # Normalize any legacy schema string (some versions accidentally appended indexes).
     db.executescript(SCHEMA.replace("CREATE INDEX IF NOT EXISTS idx_credit_day ON credit_log(day);", ""))
