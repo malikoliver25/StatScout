@@ -66,16 +66,6 @@ async def weather_nowcast(sport: str) -> Dict:
     }
 
 
-async def social_sentiment(sport: str) -> Dict:
-    """Fetch social sentiment from Bluesky/Reddit for a sport.
-    
-    Returns:
-        Dict with sentiment scores per team/player
-    """
-    # Wrapper for backward compatibility
-    return await social_sentiment_detailed(sport)
-
-
 async def social_sentiment_detailed(sport: str) -> Dict:
     """Fetch detailed social sentiment from Bluesky/Reddit for a sport."""
     # In production: use Bluesky AT Protocol API, Reddit API (pushshift)
@@ -88,8 +78,8 @@ async def social_sentiment_detailed(sport: str) -> Dict:
     }
 
 
-async def beat_reporter_nlp(sport: str) -> Dict:
-    """Fetch beat reporter NLP injury news for a sport."""
+async def beat_reporter_nlp_detailed(sport: str) -> Dict:
+    """Fetch detailed beat reporter NLP injury news for a sport."""
     # In production: scrape beat reporter RSS/websites, NLP for injury keywords
     # For now, return empty dict - placeholder for free sources
     return {
@@ -99,8 +89,8 @@ async def beat_reporter_nlp(sport: str) -> Dict:
     }
 
 
-async def weather_nowcast(sport: str) -> Dict:
-    """Fetch weather nowcast from NOAA for outdoor sports."""
+async def weather_nowcast_detailed(sport: str) -> Dict:
+    """Fetch detailed weather nowcast from NOAA."""
     # In production: use NOAA API for weather
     outdoor_sports = ["americanfootball_nfl", "americanfootball_ncaaf", 
                       "baseball_mlb", "soccer_epl", "soccer_spain_la_liga",
@@ -116,8 +106,3 @@ async def weather_nowcast(sport: str) -> Dict:
         "venues": {},
         "source": "placeholder"
     }
-
-
-async def weather_nowcast_detailed(sport: str) -> Dict:
-    """Fetch detailed weather nowcast from NOAA."""
-    return await weather_nowcast(sport)
