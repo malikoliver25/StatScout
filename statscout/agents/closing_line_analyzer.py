@@ -53,6 +53,12 @@ class ClosingLineAnalyzerAgent(BaseAgent):
         self._clv_records: List[CLVRecord] = []
         self._summaries: Dict[str, BookCLVSummary] = {}
         self._running = False
+        
+        # Read leak detection thresholds from config
+        cl_config = config.config.get("closing_line_analyzer", {}) if config and config.config else {}
+        self._leak_min_n = cl_config.get("clv_leak_min_n", 10)
+        self._leak_max_avg_clv = cl_config.get("clv_leak_max_avg_clv", -0.02)
+        self._leak_alert_enabled = cl_config.get("clv_leak_alert_enabled", True)
     
     async def _on_start(self) -> None:
         self._running = True
@@ -345,8 +351,10 @@ class ClosingLineAnalyzerAgent(BaseAgent):
 
     async def _check_and_alert_leaks(self) -> None:
         """Check for CLV leaks and emit alerts."""
+        if not self._leak_alert_enabled:
+            return
         try:
-            leaks = self.get_leaks(min_n=10, max_avg_clv=-0.02)
+            leaks = self.get_leaks(min_n=self._leak_min_n, max_avg_clv=self._leak_max_avg_clv)
             if leaks:
                 for key, summary in leaks.items():
                     if self.event_bus:

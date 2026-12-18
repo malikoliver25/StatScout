@@ -369,6 +369,27 @@ class MLPipelineAgent(BaseAgent):
         # Save model
         await self._save_model(sport, market, model, result)
         
+        # Also train ensemble model for player props if applicable
+        if sport in ["basketball_nba", "americanfootball_nfl", "baseball_mlb"] and market.startswith("player_"):
+            try:
+                from statscout.agents.ml_pipeline import PropEnsembleModel
+                ensemble = PropEnsembleModel()
+                # Use the same training data
+                X_train, y_train, X_val, y_val, X_test, y_test = await self._load_training_data(
+                    sport, market, config
+                )
+                if len(X_train) >= 50:
+                    ensemble.fit(X_train, y_train, X_val, y_val)
+                    # Save ensemble model
+                    key = f"{sport}:{market}:ensemble"
+                    self._models[key] = {
+                        "model": ensemble,
+                        "result": result,
+                        "trained_at": datetime.utcnow(),
+                    }
+            except Exception as e:
+                print(f"[MLPipeline] Ensemble training failed for {sport}:{market}: {e}")
+        
         return result
     
     async def optimize_hyperparameters(

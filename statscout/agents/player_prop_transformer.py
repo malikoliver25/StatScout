@@ -434,8 +434,29 @@ class PlayerPropTransformerAgent(Agent):
             regime=data.get("regime", "normal"),
         )
         
-        # Predict
-        prediction = self.transformer.predict_prop(context)
+        # Predict using ensemble if available and fitted, otherwise fall back to transformer
+        if self.ensemble and self.ensemble_fitted:
+            try:
+                probs, lower, upper = self.ensemble.predict_with_intervals(
+                    np.array([self.transformer.encode_context(context)])
+                )
+                prediction = PropPrediction(
+                    prop_type=context.prop_type,
+                    line=context.line,
+                    predicted_value=float(probs[0]),
+                    over_probability=float(probs[0]),
+                    under_probability=1.0 - float(probs[0]),
+                    edge_over=float(probs[0]) - context.market_implied_prob,
+                    edge_under=(1.0 - float(probs[0])) - (1.0 - context.market_implied_prob),
+                    confidence=float(1.0 - (upper[0] - lower[0])),
+                    uncertainty=float(upper[0] - lower[0]),
+                    key_factors=["Ensemble prediction with conformal intervals"]
+                )
+            except Exception as e:
+                print(f"[PlayerPropTransformerAgent] Ensemble prediction failed, falling back: {e}")
+                prediction = self.transformer.predict_prop(context)
+        else:
+            prediction = self.transformer.predict_prop(context)
         
         # Update metrics
         self.metrics["predictions_made"] += 1

@@ -12,12 +12,12 @@ pydantic>=2.0
 jsonschema>=4.20.0
 certifi>=2024.0.0
 # Optional dependencies (install as needed):
-# torch --index-url https://download.pytorch.org/whl/cpu  # No Python 3.15 wheel on PyPI; install from pytorch.org if needed
-# gymnasium==1.4.0  # Requires torch
-# stable-baselines3==2.9.2  # Requires torch
-# xgboost==3.4.1
-# lightgbm==4.7.0
-# scikit-learn==1.10.0
+torch==2.7.0 --index-url https://download.pytorch.org/whl/cpu
+gymnasium==1.4.0  # Requires torch
+stable-baselines3==2.9.2  # Requires torch
+xgboost==2.1.4
+lightgbm==4.6.0
+scikit-learn==1.5.2
 # asyncpg==0.32.0
 # psycopg2==2.9.13
 # great-expectations==0.18.22
