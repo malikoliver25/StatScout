@@ -17,8 +17,9 @@ from .base import BaseAgent, AgentConfig, Event, EventBus
 # Sharp books that lead the market
 SHARP_BOOKS = ["pinnacle", "circa", "betonline", "bookmaker", "lowvig"]
 PUBLIC_BOOKS = ["fanduel", "draftkings", "betmgm", "betrivers", "espnbet", "hardrockbet", "prizepicks", "underdog"]
-# Exchange books for fair value (free APIs)
-EXCHANGE_BOOKS = ["prophetx", "novig", "kalshi"]
+# Exchange books for fair value - use actual sharp books that are fetched from Odds API
+# These are the sharp books that lead the market and have free Odds API access
+EXCHANGE_BOOKS = ["pinnacle", "circa", "betonline", "bookmaker", "lowvig"]
 
 # Minimum divergence to flag (15pp = 15 percentage points)
 SHARP_DIVERGENCE_THRESHOLD = 0.15
@@ -250,7 +251,7 @@ class SharpBookTrackerAgent(BaseAgent):
 
 def _calculate_exchange_fair_value(event_id: str, market: str, outcome: str, 
                                         snaps: List[LineSnapshot]) -> Optional[Dict]:
-    """Calculate fair value from exchange order books (ProphetX, Novig, Kalshi).
+    """Calculate fair value from sharp book consensus (Pinnacle, Circa, BetOnline, Bookmaker, LowVig).
     
     Uses market parameter to correctly handle spreads/totals vs moneylines.
     """
@@ -270,8 +271,8 @@ def _calculate_exchange_fair_value(event_id: str, market: str, outcome: str,
         line_val = snap.point if is_spread_total else snap.price
         if line_val is None:
             continue
-        # Weight by exchange reliability: ProphetX > Novig > Kalshi
-        weight = {"prophetx": 1.0, "novig": 0.8, "kalshi": 0.6}.get(snap.book, 0.5)
+        # Weight by sharp book reliability: Pinnacle > Circa > BetOnline > Bookmaker > LowVig
+        weight = {"pinnacle": 1.0, "circa": 0.9, "betonline": 0.8, "bookmaker": 0.7, "lowvig": 0.6}.get(snap.book, 0.5)
         lines.append(line_val)
         weights.append(weight)
     
