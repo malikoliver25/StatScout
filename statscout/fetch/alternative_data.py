@@ -128,50 +128,24 @@ def _get_sport_keywords(sport: str) -> List[str]:
 # Reddit Social Sentiment (Pushshift Archive - Free)
 # ============================================================
 async def social_sentiment_reddit(sport: str) -> Dict:
-    """Fetch social sentiment from Reddit using Pushshift archive."""
-    try:
-        subreddits = {
-            "basketball_nba": ["nba", "nbadiscussion", "nbacirclejerk"],
-            "americanfootball_nfl": ["nfl", "fantasyfootball", "nfldraft"],
-            "baseball_mlb": ["baseball", "fantasybaseball"],
-            "icehockey_nhl": ["hockey", "nhl"],
-            "soccer_epl": ["premierleague", "reddevils", "gunners", "liverpoolfc", "coys"],
-        }
-        subs = subreddits.get(sport, [])
-        if not subs:
-            return {"teams": {}, "players": {}, "overall": "neutral", "source": "reddit"}
-        
-        results = {"posts": [], "overall": "neutral", "source": "reddit"}
-        for sub in subs[:2]:  # Limit API calls
-            try:
-                url = f"https://api.pushshift.io/reddit/search/submission/?subreddit={sub}&size=25&sort=desc&sort_type=created_utc"
-                req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
-                with urllib.request.urlopen(req, timeout=10) as r:
-                    data = json.loads(r.read().decode())
-                    for post in data.get("data", []):
-                        title = post.get("title", "")
-                        selftext = post.get("selftext", "")
-                        text = f"{title} {selftext}"
-                        sentiment = _analyze_sentiment(text)
-                        results["posts"].append({
-                            "title": title[:200],
-                            "sentiment": sentiment,
-                            "subreddit": sub,
-                            "score": post.get("score", 0),
-                            "url": post.get("url", "")
-                        })
-            except Exception as e:
-                print(f"[Reddit] Error for r/{sub}: {e}")
-        
-        if results["posts"]:
-            avg_sent = sum(p["sentiment"] for p in results["posts"]) / len(results["posts"])
-            results["overall"] = "bullish" if avg_sent > 0.1 else "bearish" if avg_sent < -0.1 else "neutral"
-            results["score"] = round(avg_sent, 3)
-        
-        return results
-    except Exception as e:
-        print(f"[Reddit] Error: {e}")
-        return {"overall": "neutral", "source": "reddit"}
+    """Fetch social sentiment from Reddit.
+    
+    Note: Reddit's public API is heavily rate-limited and blocks most automated access.
+    Pushshift API was discontinued. This function returns placeholder data.
+    For production use, consider using Reddit's official OAuth API with proper credentials.
+    """
+    # Reddit's public API is blocked for most automated access
+    # Pushshift API was discontinued
+    # Return placeholder - in production would use official Reddit OAuth API
+    return {
+        "teams": {},
+        "players": {},
+        "overall": "neutral",
+        "source": "reddit",
+        "note": "Reddit API access requires OAuth credentials; using placeholder"
+    }
+
+
 
 
 # ============================================================
