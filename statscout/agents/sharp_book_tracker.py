@@ -249,62 +249,88 @@ class SharpBookTrackerAgent(BaseAgent):
                 )
         return None
 
-def _calculate_exchange_fair_value(event_id: str, market: str, outcome: str, 
-                                        snaps: List[LineSnapshot]) -> Optional[Dict]:
-    """Calculate fair value from sharp book consensus (Pinnacle, Circa, BetOnline, Bookmaker, LowVig).
+def _calculate_sharp_consensus_fair_value(event_id: str, market: str, snaps: List[LineSnapshot]) -> Optional[Dict]:
+    """Calculate consensus fair value from sharp book devigged probabilities.
     
-    Uses market parameter to correctly handle spreads/totals vs moneylines.
+    For each two-way market, computes devigged probability per sharp book,
+    then averages across books weighted by reliability. Returns consensus fair probability per outcome.
+    
+    Uses engine.odds_math devig helpers for correct two-way devig.
     """
-    exchange_snaps = []
-    for snap in snaps:
-        if snap.book in EXCHANGE_BOOKS:
-            exchange_snaps.append(snap)
-    
-    if not exchange_snaps:
+    # Filter to sharp books
+    sharp_snaps = [s for s in snaps if s.book in EXCHANGE_BOOKS]
+    if not sharp_snaps:
         return None
     
-    # For spreads/totals, use point (line value); for moneylines, use price (American odds)
-    is_spread_total = market in ("spreads", "spread", "totals", "total")
-    lines = []
-    weights = []
-    for snap in exchange_snaps:
-        line_val = snap.point if is_spread_total else snap.price
-        if line_val is None:
-            continue
-        # Weight by sharp book reliability: Pinnacle > Circa > BetOnline > Bookmaker > LowVig
-        weight = {"pinnacle": 1.0, "circa": 0.9, "betonline": 0.8, "bookmaker": 0.7, "lowvig": 0.6}.get(snap.book, 0.5)
-        lines.append(line_val)
-        weights.append(weight)
+    # Group snaps by outcome
+    by_outcome = {}
+    for snap in sharp_snaps:
+        by_outcome.setdefault(snap.outcome, []).append(snap)
     
-    if not lines:
+    if len(by_outcome) != 2:
+        return None  # Only handle two-way markets
+    
+    outcome_a, outcome_b = list(by_outcome.keys())[0], list(by_outcome.keys())[1]
+    snaps_a = by_outcome[outcome_a]
+    snaps_b = by_outcome[outcome_b]
+    
+    # Build price maps by book for each outcome
+    prices_a = {s.book: s.price for s in snaps_a}
+    prices_b = {s.book: s.price for s in snaps_b}
+    
+    # Find common books that have both outcomes with valid prices
+    common_books = set(prices_a.keys()) & set(prices_b.keys())
+    common_books = {b for b in common_books if prices_a[b] is not None and prices_b[b] is not None}
+    if len(common_books) < 2:
         return None
     
-    # Weighted mid-price
-    total_weight = sum(weights)
-    fair_mid = sum(l * w for l, w in zip(lines, weights)) / total_weight
+    # For each common book, devig the two-way market
+    book_fair_probs = {outcome_a: {}, outcome_b: {}}
+    for book in common_books:
+        p_a = prices_a[book]
+        p_b = prices_b[book]
+        
+        # Devig this book's two-way market
+        imp_a = om.american_to_implied(p_a)
+        imp_b = om.american_to_implied(p_b)
+        fair_a, fair_b = om.devig_two_way(imp_a, imp_b)
+        
+        book_fair_probs[outcome_a][book] = fair_a
+        book_fair_probs[outcome_b][book] = fair_b
     
-    # Calculate spread
-    spread = max(lines) - min(lines) if len(lines) > 1 else 0
-    spread_pct = spread / fair_mid if fair_mid else 0
-    
-    # Only return if spread is tight enough
-    if spread_pct > EXCHANGE_MAX_SPREAD_PCT:
+    if not book_fair_probs[outcome_a]:
         return None
     
-    # Convert to implied probability
-    if is_spread_total:
-        fair_imp = 0.5  # For spreads/totals, fair is ~50%
-    else:  # moneyline
-        fair_imp = om.breakeven_pct(fair_mid)
+    # Average fair probabilities across books (weighted by book reliability)
+    weights = {"pinnacle": 1.0, "circa": 0.9, "betonline": 0.8, "bookmaker": 0.7, "lowvig": 0.6}
+    
+    consensus_probs = {}
+    for outcome in (outcome_a, outcome_b):
+        probs = []
+        wts = []
+        for book, prob in book_fair_probs[outcome].items():
+            probs.append(prob)
+            wts.append(weights.get(book, 0.5))
+        
+        if not probs:
+            return None
+        
+        # Weighted average
+        weighted_sum = sum(p * w for p, w in zip(probs, wts))
+        total_weight = sum(wts)
+        consensus_probs[outcome] = weighted_sum / total_weight
+    
+    # Verify they sum to ~1, renormalize if needed
+    total = sum(consensus_probs.values())
+    if total > 0:
+        for k in consensus_probs:
+            consensus_probs[k] /= total
     
     return {
         "event_id": event_id,
         "market": market,
-        "outcome": outcome,
-        "fair_mid": fair_mid,
-        "fair_imp": fair_imp,
-        "spread_pct": spread_pct,
-        "exchanges_used": [s.book for s in exchange_snaps if s.book in EXCHANGE_BOOKS],
+        "fair_probs": consensus_probs,  # {outcome: fair_probability}
+        "sharp_books_used": list(common_books),
         "ts": time.time()
     }
 

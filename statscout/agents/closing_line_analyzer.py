@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Any, Tuple
 from .. import db as dbmod
 from ..engine import odds_math as om
 from .base import BaseAgent, AgentConfig, Event, EventBus
-from .sharp_book_tracker import _calculate_exchange_fair_value, EXCHANGE_BOOKS
+from .sharp_book_tracker import _calculate_sharp_consensus_fair_value, EXCHANGE_BOOKS
 
 
 @dataclass
@@ -174,8 +174,8 @@ class ClosingLineAnalyzerAgent(BaseAgent):
             
             if snaps:
                 from .sharp_book_tracker import LineSnapshot
-                fair_value = _calculate_exchange_fair_value(
-                    event_id, market, row.get("outcome", ""),
+                fair_value = _calculate_sharp_consensus_fair_value(
+                    event_id, market,
                     [LineSnapshot(s["book"], market, row.get("outcome", ""), s["price"], s["point"], 0) for s in snaps]
                 )
         except Exception:
@@ -202,19 +202,21 @@ class ClosingLineAnalyzerAgent(BaseAgent):
             clv_pp = bet_imp - close_imp
             clv_cents = self._price_to_cents(closing_price) - self._price_to_cents(bet_price)
         
-        # Use exchange fair value if available and better than single book closing
-        if fair_value and fair_value.get("fair_imp") is not None:
-            # Compare bet price to fair value instead of single book closing
-            if market in ("h2h", "moneyline"):
-                bet_imp = om.breakeven_pct(bet_price)
-                clv_pp = bet_imp - fair_value["fair_imp"]
-                clv_cents = fair_value["fair_imp"] * 100 - bet_imp * 100
-                closing_price = fair_value["fair_mid"]
-            elif market in ("spreads", "spread", "totals", "total"):
-                if bet_point is not None and fair_value.get("fair_mid") is not None:
-                    clv_pp = (bet_point - fair_value["fair_mid"]) * 0.1
-                    clv_cents = self._price_to_cents(fair_value["fair_mid"]) - self._price_to_cents(bet_price)
-                    closing_price = fair_value["fair_mid"]
+        # Use sharp consensus fair value if available
+        if fair_value and fair_value.get("fair_probs"):
+            # Get the fair probability for our outcome
+            outcome = row.get("outcome", "")
+            fair_imp = fair_value["fair_probs"].get(outcome)
+            if fair_imp is not None:
+                # Compare bet price to fair probability
+                if market in ("h2h", "moneyline"):
+                    bet_imp = om.breakeven_pct(bet_price)
+                    clv_pp = bet_imp - fair_imp
+                    clv_cents = (fair_imp - bet_imp) * 100
+                elif market in ("spreads", "spread", "totals", "total"):
+                    # For spreads/totals, fair is ~50% per side
+                    clv_pp = 0.5 - fair_imp
+                    clv_cents = (fair_imp - 0.5) * 100
         
         return CLVRecord(
             pick_id=row["id"],
