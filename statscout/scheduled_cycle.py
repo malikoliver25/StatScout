@@ -353,13 +353,12 @@ async def run_scheduled_cycle(orchestrator) -> None:
                         "features": features_results.get("league_specific", {}).get(sport, {}),
                         "player_stats": features_results.get("player_stats", {}).get(sport, {}),
                         "context": features_results.get("context", {}).get(sport, {}),
-                        # Fix keymap: action_public_betting returns "home vs away:market" but we need bare market keys
+                        # Use action_public_betting (via public_betting key) - remap keymap
                         "public_betting": _remap_public_betting_keys(
-                            features_results.get("betting_splits", {}).get(sport, {}),
+                            features_results.get("public_betting", {}).get(sport, {}),
                             game.get("home_team", ""),
                             game.get("away_team", "")
                         ),
-                        "betting_consensus": features_results.get("betting_consensus", {}).get(sport, {}),
                     },
                     "live": is_live  # Mark based on inPlay flag
                 })

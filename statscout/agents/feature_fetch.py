@@ -272,10 +272,10 @@ class FeatureFetcher:
             return {}
 
     async def fetch_betting_splits(self, sport: str) -> Dict:
-        """Fetch betting splits from free sources."""
+        """Fetch betting splits from free sources (Action Network public betting)."""
         try:
-            from ..fetch.free_sources import betting_splits
-            return betting_splits(sport)
+            from ..fetch.league_apis import action_public_betting
+            return action_public_betting(sport)
         except Exception as e:
             print(f"[FeatureFetcher] Betting splits error for {sport}: {e}")
             return {}

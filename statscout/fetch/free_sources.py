@@ -157,7 +157,7 @@ def pinnacle_line_history(sport: str, date: str):
 # ----------------------------------------------------------------------
 # Public Betting Consensus from multiple free sources
 # ----------------------------------------------------------------------
-def public_betting_consensus(sport: str, date: str):
+def public_betting_consensus(sport: str, date: str = None):
     """Aggregate consensus from multiple free sources (Action Network, Covers, etc.)."""
     # Already have action_public_betting; this aggregates
     from .league_apis import action_public_betting
