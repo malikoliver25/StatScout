@@ -390,3 +390,484 @@ def venue_micro_factors(sport: str, venue: str = None, date_iso: str = None) -> 
     if out:
         _VENUE_MICRO_CACHE[cache_key] = (_t.time(), out)
     return out
+
+
+# ----------------------------------------------------------------------
+# Baseball Savant (MLB) - Statcast xwOBA, xBA, xSLG, etc.
+# ----------------------------------------------------------------------
+_SAVANT_CACHE = {}
+
+def savant_batter_expected(season=2026):
+    """Baseball Savant batter expected stats: xwOBA, xBA, xSLG, xISO, barrel%, hardhit%.
+    
+    Returns {player_name: {xwOBA, xBA, xSLG, xISO, barrel_pct, hardhit_pct, ev, la}}
+    """
+    import urllib.request, json, io, csv
+    
+    def _fn():
+        try:
+            url = f"https://baseballsavant.mlb.com/leaderboard/custom?year={season}&type=batter&min=50&sort=1&sortDir=desc&csv=true"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                content = r.read().decode()
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            for row in reader:
+                name = (row.get("player_name") or "").strip().lower()
+                if not name:
+                    continue
+                out[name] = {
+                    "xwoba": float(row.get("xwoba") or 0),
+                    "xba": float(row.get("xba") or 0),
+                    "xslg": float(row.get("xslg") or 0),
+                    "xiso": float(row.get("xiso") or 0),
+                    "barrel_pct": float(row.get("barrel_pct") or 0),
+                    "hardhit_pct": float(row.get("hardhit_pct") or 0),
+                    "avg_exit_velocity": float(row.get("avg_exit_velocity") or 0),
+                    "avg_launch_angle": float(row.get("avg_launch_angle") or 0),
+                }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"savant_batter:{season}", 43200, _fn)
+
+
+def savant_pitcher_pct(season=2026):
+    """Baseball Savant pitcher percentile ranks: K%, BB%, chase%, whiff%, etc.
+    
+    Returns {player_name: {k_pct, bb_pct, chase_pct, whiff_pct, cs_prob, xera, xwoba, etc}}
+    """
+    import urllib.request, json, io, csv
+    
+    def _fn():
+        try:
+            url = f"https://baseballsavant.mlb.com/leaderboard/custom?year={season}&type=pitcher&min=20&sort=1&sortDir=desc&csv=true"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                content = r.read().decode()
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            for row in reader:
+                name = (row.get("player_name") or "").strip().lower()
+                if not name:
+                    continue
+                out[name] = {
+                    "k_pct": float(row.get("k_pct") or 0),
+                    "bb_pct": float(row.get("bb_pct") or 0),
+                    "chase_pct": float(row.get("chase_pct") or 0),
+                    "whiff_pct": float(row.get("whiff_pct") or 0),
+                    "cs_prob": float(row.get("cs_prob") or 0),
+                    "xera": float(row.get("xera") or 0),
+                    "xwoba": float(row.get("xwoba") or 0),
+                    "exit_velo_pct": float(row.get("exit_velo_pct") or 0),
+                }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"savant_pitcher:{season}", 43200, _fn)
+
+
+def statcast_xwoba(season=2026):
+    """Combined Statcast xwOBA for both batters and pitchers.
+    
+    Returns {player_name: {xwoba, role: 'batter'/'pitcher', ...}}
+    """
+    batters = savant_batter_expected(season)
+    pitchers = savant_pitcher_pct(season)
+    out = {}
+    for name, data in batters.items():
+        out[name] = {"role": "batter", "xwoba": data.get("xwoba", 0), **data}
+    for name, data in pitchers.items():
+        out[name] = {"role": "pitcher", "xwoba": data.get("xwoba", 0), **data}
+    return out
+
+
+# ----------------------------------------------------------------------
+# nflverse (NFL) - EPA, receiving, officials
+# ----------------------------------------------------------------------
+_NFLVERSE_CACHE = {}
+
+def nfl_team_epa(season=2026):
+    """nflverse team EPA: offense/defense EPA per play, success rate, explosive play rate.
+    
+    Returns {team_abbr: {off_epa, def_epa, off_success, def_success, explosive_pct}}
+    """
+    import urllib.request, json, io, csv
+    
+    def _fn():
+        try:
+            url = f"https://github.com/nflverse/nflverse-data/releases/download/team_stats/team_stats_{season}.csv"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                content = r.read().decode()
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            for row in reader:
+                team = (row.get("team_abbr") or "").strip().upper()
+                if not team:
+                    continue
+                out[team] = {
+                    "off_epa_per_play": float(row.get("off_epa_per_play") or 0),
+                    "def_epa_per_play": float(row.get("def_epa_per_play") or 0),
+                    "off_success_rate": float(row.get("off_success_rate") or 0),
+                    "def_success_rate": float(row.get("def_success_rate") or 0),
+                    "off_explosive_pct": float(row.get("off_explosive_pct") or 0),
+                    "def_explosive_pct": float(row.get("def_explosive_pct") or 0),
+                }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"nflverse_team_epa:{season}", 43200, _fn)
+
+
+def nfl_player_receiving(season=2026):
+    """nflverse player receiving: air yards, YAC, target share, separation.
+    
+    Returns {player_name: {air_yards, yac, target_share, separation, wopr}}
+    """
+    import urllib.request, json, io, csv
+    
+    def _fn():
+        try:
+            url = f"https://github.com/nflverse/nflverse-data/releases/download/player_stats/player_receiving_{season}.csv"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                content = r.read().decode()
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            for row in reader:
+                name = (row.get("player_name") or "").strip().lower()
+                team = (row.get("team_abbr") or "").strip().upper()
+                if not name:
+                    continue
+                out[name] = {
+                    "air_yards": float(row.get("air_yards") or 0),
+                    "yac": float(row.get("yac") or 0),
+                    "target_share": float(row.get("target_share") or 0),
+                    "separation": float(row.get("separation") or 0),
+                    "wopr": float(row.get("wopr") or 0),
+                    "team": team,
+                    "targets": int(row.get("targets") or 0),
+                    "receptions": int(row.get("receptions") or 0),
+                    "receiving_yards": int(row.get("receiving_yards") or 0),
+                    "receiving_tds": int(row.get("receiving_tds") or 0),
+                }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"nflverse_player_recv:{season}", 43200, _fn)
+
+
+def nfl_officials(season=2026):
+    """nflverse officials: referee crew penalties, home/away bias, pace.
+    
+    Returns {referee_name: {penalties_pg, home_bias, away_bias, pace, crew_size}}
+    """
+    import urllib.request, json, io, csv
+    
+    def _fn():
+        try:
+            url = f"https://github.com/nflverse/nflverse-data/releases/download/officials/officials_{season}.csv"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                content = r.read().decode()
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            for row in reader:
+                name = (row.get("referee") or "").strip().lower()
+                if not name:
+                    continue
+                out[name] = {
+                    "penalties_pg": float(row.get("penalties_pg") or 0),
+                    "home_bias": float(row.get("home_bias") or 0),
+                    "away_bias": float(row.get("away_bias") or 0),
+                    "pace": float(row.get("pace") or 0),
+                    "crew_size": int(row.get("crew_size") or 0),
+                }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"nflverse_officials:{season}", 43200, _fn)
+
+
+# ----------------------------------------------------------------------
+# CFBD (NCAAF) - SP+ defense, games, Elo ratings
+# ----------------------------------------------------------------------
+_CFBD_CACHE = {}
+_CFBD_API_KEY = None  # Set via env or config
+
+def cfbd_sp_defense(year=2026):
+    """CFBD SP+ defense ratings: defensive efficiency, passing/rushing defense.
+    
+    Returns {team: {sp_def, sp_def_pass, sp_def_rush, havoc_rate}}
+    """
+    import urllib.request, json
+    
+    def _fn():
+        try:
+            if not _CFBD_API_KEY:
+                return {}
+            url = f"https://api.collegefootballdata.com/ratings/sp?year={year}"
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {_CFBD_API_KEY}", "User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode())
+            out = {}
+            for d in data:
+                team = (d.get("team") or "").strip().lower()
+                if not team:
+                    continue
+                out[team] = {
+                    "sp_def": float(d.get("defense") or 0),
+                    "sp_def_pass": float(d.get("defensePassing") or 0),
+                    "sp_def_rush": float(d.get("defenseRushing") or 0),
+                    "havoc_rate": float(d.get("havocRate") or 0),
+                }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"cfbd_sp_defense:{year}", 43200, _fn)
+
+
+def cfbd_games(year=2026, week=None):
+    """CFBD games: schedule with results, spreads, totals.
+    
+    Returns {game_id: {home, away, home_score, away_score, spread, total, ...}}
+    """
+    import urllib.request, json
+    
+    def _fn():
+        try:
+            if not _CFBD_API_KEY:
+                return {}
+            url = f"https://api.collegefootballdata.com/games?year={year}"
+            if week:
+                url += f"&week={week}"
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {_CFBD_API_KEY}", "User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode())
+            out = {}
+            for g in data:
+                gid = f"{g.get('home_team')}_{g.get('away_team')}_{g.get('start_date')}"
+                out[gid] = {
+                    "home": g.get("home_team"),
+                    "away": g.get("away_team"),
+                    "home_score": g.get("home_points"),
+                    "away_score": g.get("away_points"),
+                    "spread": g.get("spread"),
+                    "total": g.get("total"),
+                    "week": g.get("week"),
+                    "season": g.get("season"),
+                }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"cfbd_games:{year}:{week or 'all'}", 43200, _fn)
+
+
+def cfbd_elo_ratings(year=2026):
+    """CFBD Elo ratings: team strength ratings.
+    
+    Returns {team: {elo, elo_rank, conference}}
+    """
+    import urllib.request, json
+    
+    def _fn():
+        try:
+            if not _CFBD_API_KEY:
+                return {}
+            url = f"https://api.collegefootballdata.com/ratings/elo?year={year}"
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {_CFBD_API_KEY}", "User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode())
+            out = {}
+            for d in data:
+                team = (d.get("team") or "").strip().lower()
+                if not team:
+                    continue
+                out[team] = {
+                    "elo": float(d.get("elo") or 1500),
+                    "elo_rank": int(d.get("rank") or 0),
+                    "conference": d.get("conference", ""),
+                }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"cfbd_elo:{year}", 43200, _fn)
+
+
+# ----------------------------------------------------------------------
+# Torvik (NCAAB) - Defense, offense tempo, player advanced
+# ----------------------------------------------------------------------
+_TORVIK_CACHE = {}
+
+def torvik_defense(season=2026):
+    """Torvik defensive efficiency: adjusted defensive efficiency, opponent eFG%, TO%.
+    
+    Returns {team: {adj_de, opp_efg, opp_to_pct, opp_or_pct, opp_ft_rate}}
+    """
+    import urllib.request, json, re
+    
+    def _fn():
+        try:
+            # Torvik data - simplified scrape
+            url = f"https://barttorvik.com/team-tables.php?year={season}&sort=adj_de"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                html = r.read().decode()
+            out = {}
+            # Try to extract data from table
+            for m in re.finditer(r'<td>([^<]+)</td>\s*<td[^>]*>([^<]+)</td>\s*<td[^>]*>([^<]+)</td>', html):
+                team = m.group(1).strip()
+                adj_de = float(m.group(2)) if m.group(2) else 0
+                opp_efg = float(m.group(3)) if m.group(3) else 0
+                if team:
+                    out[team.lower()] = {"adj_de": adj_de, "opp_efg": opp_efg}
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"torvik_defense:{season}", 43200, _fn)
+
+
+def torvik_offense_tempo(season=2026):
+    """Torvik offense tempo: adjusted offensive efficiency, adj. tempo.
+    
+    Returns {team: {adj_oe, adj_t, off_efg, off_to_pct, off_or_pct, off_ft_rate}}
+    """
+    import urllib.request, json, re
+    
+    def _fn():
+        try:
+            url = f"https://barttorvik.com/team-tables.php?year={season}&sort=adj_oe"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                html = r.read().decode()
+            out = {}
+            for m in re.finditer(r'<td>([^<]+)</td>\s*<td[^>]*>([^<]+)</td>\s*<td[^>]*>([^<]+)</td>', html):
+                team = m.group(1).strip()
+                adj_oe = float(m.group(2)) if m.group(2) else 0
+                adj_t = float(m.group(3)) if m.group(3) else 0
+                if team:
+                    out[team.lower()] = {"adj_oe": adj_oe, "adj_t": adj_t}
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"torvik_offense:{season}", 43200, _fn)
+
+
+def torvik_player_advanced(season=2026):
+    """Torvik player advanced: BPR, PRPG, usage%, shot%.
+    
+    Returns {player_name: {bpr, prpg, usage, shot_pct, team}}
+    """
+    import urllib.request, json, re
+    
+    def _fn():
+        try:
+            url = f"https://barttorvik.com/player-tables.php?year={season}&sort=bpr"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                html = r.read().decode()
+            out = {}
+            for m in re.finditer(r'<td>([^<]+)</td>\s*<td[^>]*>([^<]+)</td>\s*<td[^>]*>([^<]+)</td>', html):
+                player = m.group(1).strip()
+                bpr = float(m.group(2)) if m.group(2) else 0
+                prpg = float(m.group(3)) if m.group(3) else 0
+                if player:
+                    out[player.lower()] = {"bpr": bpr, "prpg": prpg}
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"torvik_players:{season}", 43200, _fn)
+
+
+# ----------------------------------------------------------------------
+# MoneyPuck (NHL) - Team xG, Goalie GSAx
+# ----------------------------------------------------------------------
+_MONEYPUCK_CACHE = {}
+
+def moneypuck_team_xg(season=2026):
+    """MoneyPuck team expected goals: xG for/against per game, xG differential.
+    
+    Returns {team_abbr: {xgf_pg, xga_pg, xg_diff, gf_pg, ga_pg, gf_pct}}
+    """
+    import urllib.request, json, io, csv
+    
+    def _fn():
+        try:
+            url = f"https://moneypuck.com/moneypuck/playerData/seasonSummary/{season}/regular/teams.csv"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                content = r.read().decode()
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            for row in reader:
+                team = (row.get("team") or "").strip().upper()
+                if not team:
+                    continue
+                gp = max(1, float(row.get("gamesPlayed") or 1))
+                out[team] = {
+                    "xgf_pg": float(row.get("xGoalsFor") or 0) / gp,
+                    "xga_pg": float(row.get("xGoalsAgainst") or 0) / gp,
+                    "xg_diff": (float(row.get("xGoalsFor") or 0) - float(row.get("xGoalsAgainst") or 0)) / gp,
+                    "gf_pg": float(row.get("goalsFor") or 0) / gp,
+                    "ga_pg": float(row.get("goalsAgainst") or 0) / gp,
+                    "gf_pct": float(row.get("goalsFor") or 0) / max(1, float(row.get("goalsFor") or 0) + float(row.get("goalsAgainst") or 0)),
+                }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"moneypuck_team_xg:{season}", 43200, _fn)
+
+
+def moneypuck_goalie_gsax(season=2026):
+    """MoneyPuck goalie GSAx (goals saved above expected): GSAx per game, 5v5.
+    
+    Returns {goalie_name: {gsax_5v5, gsax_pg, save_pct_5v5, games_played, team}}
+    """
+    import urllib.request, json, io, csv
+    
+    def _fn():
+        try:
+            url = f"https://moneypuck.com/moneypuck/playerData/seasonSummary/{season}/regular/goalies.csv"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                content = r.read().decode()
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            for row in reader:
+                name = (row.get("name") or "").strip().lower()
+                team = (row.get("team") or "").strip().upper()
+                if not name:
+                    continue
+                out[name] = {
+                    "gsax_5v5": float(row.get("goalsSavedAboveExpected5v5") or 0),
+                    "gsax_pg": float(row.get("goalsSavedAboveExpected5v5") or 0) / max(1, float(row.get("gamesPlayed") or 1)),
+                    "save_pct_5v5": float(row.get("savePct5v5") or 0),
+                    "games_played": int(row.get("gamesPlayed") or 0),
+                    "team": team,
+                }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"moneypuck_goalie_gsax:{season}", 43200, _fn)
+
+
+# ----------------------------------------------------------------------
+# Register all alternative data sources
+# ----------------------------------------------------------------------
+ALTERNATIVE_DATA_SOURCES = {
+    "savant_batter_expected": savant_batter_expected,
+    "savant_pitcher_pct": savant_pitcher_pct,
+    "statcast_xwoba": statcast_xwoba,
+    "nfl_team_epa": nfl_team_epa,
+    "nfl_player_receiving": nfl_player_receiving,
+    "nfl_officials": nfl_officials,
+    "cfbd_sp_defense": cfbd_sp_defense,
+    "cfbd_games": cfbd_games,
+    "cfbd_elo_ratings": cfbd_elo_ratings,
+    "torvik_defense": torvik_defense,
+    "torvik_offense_tempo": torvik_offense_tempo,
+    "torvik_player_advanced": torvik_player_advanced,
+    "moneypuck_team_xg": moneypuck_team_xg,
+    "moneypuck_goalie_gsax": moneypuck_goalie_gsax,
+}

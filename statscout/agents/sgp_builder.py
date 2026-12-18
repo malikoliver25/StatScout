@@ -509,49 +509,197 @@ class SGPBuilderAgent(BaseAgent):
         
         try:
             import numpy as np
+            from ..fetch.espn import player_gamelog
+            from .. import db as dbmod
             
-            # For each pick, get player's historical performance distribution
+            # Get sport from first pick
+            sport = picks[0].sport if picks else "basketball_nba"
+            
+            # Map sport to league key
+            league_map = {
+                "basketball_nba": "basketball_nba",
+                "americanfootball_nfl": "americanfootball_nfl",
+                "baseball_mlb": "baseball_mlb",
+            }
+            league_key = league_map.get(sport, sport)
+            
+            # Fetch player gamelog data
+            gamelog_data = player_gamelog(league_key, n=20)
+            
+            # For each pick, extract player's historical performance distribution
             player_dists = []
+            player_samples = {}  # Store actual samples for correlation
+            
             for pick in picks:
                 player = pick.metadata.get("player", "")
                 market = pick.market.key
-                team = pick.metadata.get("team", "")
+                line = pick.metadata.get("line", None)  # The over/under line
                 
                 if not player or not market:
                     # No player data, use confidence as mean with fixed variance
                     player_dists.append(("fixed", pick.confidence, 0.1))
                     continue
                 
-                # Try to get player gamelog from database
-                # In production, would fetch from DB
-                # For now, use confidence with market-appropriate variance
-                variance = self._get_market_variance(market)
-                player_dists.append(("normal", pick.confidence, variance))
+                # Normalize player name for lookup
+                player_key = player.lower().strip()
+                
+                # Try to find player in gamelog data
+                player_games = gamelog_data.get(player_key, [])
+                
+                # Also try with player_id if it's NFL (stored by ID)
+                if not player_games and sport == "americanfootball_nfl":
+                    # Try matching by ID if available
+                    player_id = pick.metadata.get("player_id", "")
+                    if player_id:
+                        player_games = gamelog_data.get(str(player_id), [])
+                
+                if not player_games:
+                    # No gamelog data, fall back to confidence with variance
+                    variance = self._get_market_variance(market)
+                    player_dists.append(("fixed", pick.confidence, variance))
+                    player_samples[player_key] = None
+                    continue
+                
+                # Extract relevant stat based on market
+                stat_values = self._extract_stat_from_gamelog(player_games, market)
+                
+                if not stat_values or len(stat_values) < 3:
+                    # Not enough data, use confidence
+                    variance = self._get_market_variance(market)
+                    player_dists.append(("fixed", pick.confidence, variance))
+                    player_samples[player_key] = None
+                    continue
+                
+                # Compute empirical distribution from gamelog
+                stat_array = np.array(stat_values)
+                mean_val = float(np.mean(stat_array))
+                std_val = float(np.std(stat_array))
+                
+                # If line is available, convert to probability
+                if line is not None:
+                    # Probability of going over the line
+                    if std_val > 0:
+                        from scipy import stats
+                        prob = 1 - stats.norm.cdf(line, loc=mean_val, scale=std_val)
+                        prob = np.clip(prob, 0.01, 0.99)
+                    else:
+                        prob = 1.0 if mean_val > line else 0.0
+                    
+                    # Store samples for correlated simulation
+                    player_samples[player_key] = stat_array
+                    player_dists.append(("empirical", prob, (mean_val, std_val), stat_array))
+                else:
+                    # No line, use confidence
+                    variance = self._get_market_variance(market)
+                    player_dists.append(("fixed", pick.confidence, variance))
+                    player_samples[player_key] = None
             
-            # Monte Carlo simulation
-            n_sims = 10000
+            # Monte Carlo simulation using empirical distributions
+            n_sims = min(n_sims, 5000)  # Cap for performance
             joint_success = 0
             
             for _ in range(n_sims):
                 all_success = True
-                for dist_type, mean, var in player_dists:
+                for dist_type, *params in player_dists:
                     if dist_type == "fixed":
-                        sample = mean
-                    else:
-                        sample = np.random.normal(mean, np.sqrt(var))
-                    # For binary outcomes (over/under), check if sample exceeds threshold
-                    # This is simplified - real implementation would use actual line
-                    if sample < 0.5:  # Simplified threshold
-                        all_success = False
-                        break
+                        mean_val, var = params
+                        prob = mean_val
+                        # Bernoulli trial
+                        if np.random.random() > prob:
+                            all_success = False
+                            break
+                    elif dist_type == "empirical":
+                        prob, (mean_val, std_val), samples = params
+                        # Use empirical samples with replacement
+                        if samples is not None and len(samples) > 0:
+                            # For over/under, check if sampled value exceeds line
+                            line = pick.metadata.get("line")
+                            if line is not None:
+                                sampled = np.random.choice(samples)
+                                if sampled <= line:  # Under
+                                    all_success = False
+                                    break
+                            else:
+                                # No line, use probability
+                                if np.random.random() > prob:
+                                    all_success = False
+                                    break
+                        else:
+                            # Fallback to probability
+                            if np.random.random() > prob:
+                                all_success = False
+                                break
                 
                 if all_success:
                     joint_success += 1
             
             return joint_success / n_sims
-        except Exception:
-            # Fallback to correlation matrix method
+        except Exception as e:
+            # Log and fallback to correlation matrix method
+            self.logger.warning(f"Monte Carlo simulation failed: {e}, falling back to correlation matrix")
             return None
+    
+    def _extract_stat_from_gamelog(self, games: List[Dict], market: str) -> List[float]:
+        """Extract relevant stat values from gamelog based on market type."""
+        market_lower = market.lower()
+        
+        # NBA stats
+        if "points" in market_lower or "pts" in market_lower:
+            return [g.get('pts', g.get('points', 0)) for g in games if g.get('pts', g.get('points')) is not None]
+        elif "rebound" in market_lower or "reb" in market_lower:
+            return [g.get('reb', g.get('rebounds', 0)) for g in games if g.get('reb', g.get('rebounds')) is not None]
+        elif "assist" in market_lower or "ast" in market_lower:
+            return [g.get('ast', g.get('assists', 0)) for g in games if g.get('ast', g.get('assists')) is not None]
+        elif "three" in market_lower or "fg3" in market_lower:
+            return [g.get('fg3m', g.get('three_pointers_made', 0)) for g in games if g.get('fg3m') is not None]
+        elif "steal" in market_lower or "stl" in market_lower:
+            return [g.get('stl', g.get('steals', 0)) for g in games if g.get('stl') is not None]
+        elif "block" in market_lower or "blk" in market_lower:
+            return [g.get('blk', g.get('blocks', 0)) for g in games if g.get('blk') is not None]
+        elif "turnover" in market_lower or "tov" in market_lower:
+            return [g.get('tov', g.get('turnovers', 0)) for g in games if g.get('tov') is not None]
+        elif "minute" in market_lower or "min" in market_lower:
+            return [g.get('min', g.get('minutes', 0)) for g in games if g.get('min') is not None]
+        
+        # NFL stats
+        elif "pass" in market_lower and "yd" in market_lower:
+            return [g.get('passing_yards', 0) for g in games if g.get('passing_yards') is not None]
+        elif "rush" in market_lower and "yd" in market_lower:
+            return [g.get('rushing_yards', 0) for g in games if g.get('rushing_yards') is not None]
+        elif "receiv" in market_lower and "yd" in market_lower:
+            return [g.get('receiving_yards', 0) for g in games if g.get('receiving_yards') is not None]
+        elif "reception" in market_lower or "rec" == market_lower:
+            return [g.get('receptions', 0) for g in games if g.get('receptions') is not None]
+        elif "pass" in market_lower and "td" in market_lower:
+            return [g.get('passing_tds', 0) for g in games if g.get('passing_tds') is not None]
+        elif "rush" in market_lower and "td" in market_lower:
+            return [g.get('rushing_tds', 0) for g in games if g.get('rushing_tds') is not None]
+        elif "receiv" in market_lower and "td" in market_lower:
+            return [g.get('receiving_tds', 0) for g in games if g.get('receiving_tds') is not None]
+        elif "target" in market_lower:
+            return [g.get('targets', 0) for g in games if g.get('targets') is not None]
+        elif "carry" in market_lower:
+            return [g.get('carries', 0) for g in games if g.get('carries') is not None]
+        elif "td" in market_lower:
+            return [g.get('tds', 0) for g in games if g.get('tds') is not None]
+        
+        # MLB stats (would need baseball savant integration)
+        elif "hit" in market_lower:
+            return [g.get('hits', 0) for g in games if g.get('hits') is not None]
+        elif "hr" in market_lower or "home_run" in market_lower:
+            return [g.get('home_runs', 0) for g in games if g.get('home_runs') is not None]
+        elif "rbi" in market_lower:
+            return [g.get('rbi', 0) for g in games if g.get('rbi') is not None]
+        elif "strikeout" in market_lower or "k" == market_lower:
+            return [g.get('strikeouts', 0) for g in games if g.get('strikeouts') is not None]
+        
+        # Default: try to find any numeric field
+        if games and isinstance(games[0], dict):
+            for key, val in games[0].items():
+                if isinstance(val, (int, float)):
+                    return [g.get(key, 0) for g in games if g.get(key) is not None]
+        
+        return []
     
     def _get_market_variance(self, market: str) -> float:
         """Get appropriate variance for a market type."""

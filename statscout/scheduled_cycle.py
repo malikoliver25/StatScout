@@ -82,20 +82,55 @@ def _remap_public_betting_keys(public_betting: dict, home_team: str, away_team: 
     
     action_public_betting returns keys like "Team A vs Team B:spread" 
     but the rest of the pipeline expects bare market keys like "spread", "total", "moneyline"
+    
+    Both team names and Action Network's team names are normalized using _normalize_team
+    for consistent matching.
     """
     if not public_betting:
         return {}
     
-    # Build the expected label
-    label = f"{home_team} vs {away_team}"
+    from statscout.engine.calibrate import _normalize_team
     
+    # Normalize team names for consistent matching
+    # Action Network uses full team names, we normalize both sides
+    home_norm = _normalize_team(home_team)
+    away_norm = _normalize_team(away_team)
+    label = f"{home_norm} vs {away_norm}"
+    
+    # Also need to normalize the keys in the public_betting dict
+    # Action Network uses full team names in their keys
     remapped = {}
     for key, value in public_betting.items():
-        if key.startswith(label + ":"):
-            market = key[len(label) + 1:]  # Remove "label:" prefix
-            remapped[market] = value
+        # Try to match the key against our normalized label
+        # Action Network format: "Team A vs Team B:market"
+        if ":" in key:
+            parts = key.split(":", 1)
+            if len(parts) == 2:
+                an_label, market = parts
+                # Split AN label on " vs " and normalize each half separately
+                if " vs " in an_label:
+                    an_parts = an_label.split(" vs ")
+                    if len(an_parts) == 2:
+                        an_home = _normalize_team(an_parts[0])
+                        an_away = _normalize_team(an_parts[1])
+                        an_label_norm = f"{an_home} vs {an_away}"
+                        if an_label_norm == label:
+                            remapped[market] = value
     
     return remapped
+
+# Market name mapping for score.py consumption
+# Odds API: h2h, spreads, totals
+# Action Network: moneyline, spread, total
+# We'll handle this mapping at the lookup site in scheduled_cycle.py:405-407
+MARKET_NAME_MAP = {
+    "h2h": "moneyline",
+    "spreads": "spread", 
+    "totals": "total",
+    "moneyline": "moneyline",
+    "spread": "spread",
+    "total": "total",
+}
 
 
 def _best_quotes(quotes):
@@ -359,6 +394,14 @@ async def run_scheduled_cycle(orchestrator) -> None:
                             game.get("home_team", ""),
                             game.get("away_team", "")
                         ),
+                        # Also provide public_betting_pct keyed by event_id for score.py
+                        "public_betting_pct": {
+                            game.get("id", ""): _remap_public_betting_keys(
+                                features_results.get("public_betting", {}).get(sport, {}),
+                                game.get("home_team", ""),
+                                game.get("away_team", "")
+                            )
+                        },
                     },
                     "live": is_live  # Mark based on inPlay flag
                 })
@@ -402,9 +445,9 @@ async def run_scheduled_cycle(orchestrator) -> None:
                         "bookmaker": quote.get("bookmaker", ""),
                         "game_context": raw["game_context"],
                         # Public betting data for signals
-                        "public_pct": (raw["game_context"].get("betting_consensus") or {}).get(market_key, {}).get("home", 0.5),
-                        "money_pct": (raw["game_context"].get("betting_consensus") or {}).get(market_key, {}).get("home_money", 0.5),
-                        "ticket_pct": (raw["game_context"].get("betting_consensus") or {}).get(market_key, {}).get("home", 0.5),
+                        "public_pct": (raw["game_context"].get("public_betting") or {}).get(market_key, {}).get("home", 0.5),
+                        "money_pct": (raw["game_context"].get("public_betting") or {}).get(market_key, {}).get("home_money", 0.5),
+                        "ticket_pct": (raw["game_context"].get("public_betting") or {}).get(market_key, {}).get("home", 0.5),
                     }
 
                     try:

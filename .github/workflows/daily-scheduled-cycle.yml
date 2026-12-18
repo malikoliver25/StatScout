@@ -1,0 +1,65 @@
+name: Daily Scheduled Cycle
+
+on:
+  schedule:
+    # Run every day at 6 AM UTC (pre-game prep)
+    - cron: '0 6 * * *'
+    # Run again at 12 PM UTC (live updates)
+    - cron: '0 12 * * *'
+    # Run at 6 PM UTC (pre-prime time)
+    - cron: '0 18 * * *'
+  workflow_dispatch:  # Allow manual trigger
+
+jobs:
+  scheduled-cycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+      
+      - name: Run daily scheduled cycle
+        run: |
+          cd statscout
+          python -c "
+import asyncio
+from statscout.main import run
+
+async def run_cycle():
+    # Load config
+    import yaml
+    with open('config.yaml', 'r') as f:
+        cfg = yaml.safe_load(f)
+    from statscout.config_models import StatscoutConfig
+    config = StatscoutConfig(**cfg)
+    
+    # Run the cycle
+    await run(config, notify=True, agent_pipeline=False, hybrid_enabled=True)
+
+asyncio.run(run_cycle())
+"
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          BSKY_ACCOUNTS: ${{ secrets.BSKY_ACCOUNTS }}
+          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+      - name: Upload logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daily-cycle-logs
+          path: statscout/logs/
+          retention-days: 3

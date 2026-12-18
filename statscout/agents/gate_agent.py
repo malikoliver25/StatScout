@@ -33,6 +33,8 @@ class GateType(str, Enum):
     FINAL_GAME = "final_game"
     CIRCUIT_BREAKER = "circuit_breaker"
     EXPOSURE_CAP = "exposure_cap"
+    WIND_TOTALS = "wind_totals"  # Skip NFL/NCAAF/MLB totals when wind >= 15mph outdoor
+    SOCCER_CONFIRMED_XI = "soccer_confirmed_xi"  # Skip soccer props when lineups not confirmed
 
 
 @dataclass
@@ -98,6 +100,8 @@ class GateAgent(BaseAgent):
             GateType.FINAL_GAME: self._gate_final_game,
             GateType.CIRCUIT_BREAKER: self._gate_circuit_breaker,
             GateType.EXPOSURE_CAP: self._gate_exposure_cap,
+            GateType.WIND_TOTALS: self._gate_wind_totals,
+            GateType.SOCCER_CONFIRMED_XI: self._gate_soccer_confirmed_xi,
         }
     
     async def _on_start(self) -> None:
@@ -189,6 +193,15 @@ class GateAgent(BaseAgent):
             GateConfig(GateType.CIRCUIT_BREAKER, self._cfg.get("circuit_breaker", {}).get("enabled", True),
                        self._cfg.get("circuit_breaker", {})),
             GateConfig(GateType.EXPOSURE_CAP, True, {}),
+            GateConfig(GateType.WIND_TOTALS, True, {
+                "wind_threshold_mph": 15,
+                "wind_skip_sports": [
+                    "americanfootball_nfl", 
+                    "americanfootball_ncaaf", 
+                    "baseball_mlb"
+                ]
+            }),
+            GateConfig(GateType.SOCCER_CONFIRMED_XI, True, {}),
         ]
         
         # Now apply research adjustments on top of base config
@@ -890,6 +903,76 @@ class GateAgent(BaseAgent):
             kept.append(c)
         
         dropped = [c for c in candidates if c not in kept]
+        return kept, dropped
+    
+    def _gate_wind_totals(self, candidates: List[Dict], params: Dict) -> tuple:
+        """Wind totals gate - skip NFL/NCAAF/MLB totals when wind >= 15mph outdoor.
+        
+        Research: Under hits ~54% at 10-19mph, market undershoots by -2.6 to -4pts.
+        NOAA/Open-Meteo already in context.py; nflverse wind/roof in league_apis.py.
+        0 extra credits; protects totals from phantom wind edge.
+        """
+        wind_threshold_mph = params.get("wind_threshold_mph", 15)
+        wind_skip_sports = params.get("wind_skip_sports", [
+            "americanfootball_nfl", 
+            "americanfootball_ncaaf", 
+            "baseball_mlb"
+        ])
+        
+        kept = []
+        dropped = []
+        for c in candidates:
+            sport = c.get("sport", "")
+            market = c.get("market", "")
+            venue_indoor = c.get("venue_indoor", False)
+            weather = c.get("weather") or {}
+            wind_mph = weather.get("wind_mph")
+            
+            # Check if this is a totals market in a wind-affected sport
+            is_totals = "total" in market.lower()
+            is_wind_sport = sport in wind_skip_sports
+            has_wind = wind_mph is not None and wind_mph >= wind_threshold_mph
+            is_outdoor = not venue_indoor
+            
+            if is_totals and is_wind_sport and has_wind and is_outdoor:
+                # Skip this totals bet - high wind outdoors
+                dropped.append({
+                    "candidate": c, 
+                    "reason": f"Wind totals gate: {sport} {market} wind={wind_mph}mph outdoor"
+                })
+            else:
+                kept.append(c)
+        
+        return kept, dropped
+    
+    def _gate_soccer_confirmed_xi(self, candidates: List[Dict], params: Dict) -> tuple:
+        """Soccer confirmed XI gate - skip soccer props when lineups not confirmed.
+        
+        Confirmed XI announced ~60-75min pre-kickoff; ~60% of odds move within 15min.
+        Gate: no props before confirmed lineups (skip props if lineups not confirmed).
+        """
+        kept = []
+        dropped = []
+        for c in candidates:
+            sport = c.get("sport", "")
+            market = c.get("market", "")
+            
+            # Only apply to soccer player props
+            if not sport.startswith("soccer") or not market.startswith("player_"):
+                kept.append(c)
+                continue
+            
+            # Check if lineups confirmed
+            lineup_confirmed = c.get("lineup_confirmed", False)
+            
+            if not lineup_confirmed:
+                dropped.append({
+                    "candidate": c,
+                    "reason": f"Soccer confirmed XI gate: lineups not confirmed for {sport} {market}"
+                })
+            else:
+                kept.append(c)
+        
         return kept, dropped
     
     def _gate_result_to_dict(self, result: GateResult) -> Dict:

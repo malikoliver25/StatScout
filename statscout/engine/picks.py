@@ -177,23 +177,32 @@ def key_number_alt_lines(cands: list[dict], alt_lines: list[dict], sport: str) -
 
 def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     """Best price among my_books = instant CLV (line shopping). Skips palpable-error outliers:
-    a price >2.5x the median magnitude across books is a fat-finger, not value — books void those."""
-    venues = {b: p for b, p in bookmakers.items() if b in my_books}
+    a price >2.5x the median magnitude across books is a fat-finger, not value — books void those.
+    Also filters stale lines (5+pp off my_books median in implied-prob space)."""
+    from statscout.engine import odds_math as om
+    
+    # Filter to my_books first
+    venues = {b: p for b, p in bookmakers.items() if b in my_books and p is not None}
+    
+    # Apply stale-line filter (5pp threshold in implied-prob space)
+    if len(venues) >= 3:
+        filtered, stale = om.filter_stale_lines(
+            venues, my_books, 
+            threshold_pp=om.STALE_LINE_THRESHOLD_PP,
+            min_survivors=2
+        )
+        if stale:
+            cand["stale_books"] = list(stale.keys())
+        venues = filtered
+    
+    # Palpable-error guard: price >2.5x median magnitude = fat-finger
     if venues:
         import statistics
         med = statistics.median(venues.values())
         safe = {b: p for b, p in venues.items() if med == 0 or abs(p) <= abs(med) * 2.5}
         if safe:
             venues = safe
-        # 2026-12-03: consensus-stale rejection in IMPLIED-PROB space (American odds aren't linear
-        # cents — -250 vs -200 is not "50c stale"). A book >2.5pp implied off the median is a stale
-        # line, not value. Guard: keep >=2 survivors so best_price can't get stripped to nothing.
-        if len(venues) >= 3:
-            med2 = statistics.median(venues.values())
-            med_be = om.breakeven_pct(med2)
-            stale = {b for b, p in venues.items() if abs(om.breakeven_pct(p) - med_be) > 0.025}
-            if stale and len(venues) - len(stale) >= 2:
-                venues = {b: p for b, p in venues.items() if b not in stale}
+    
     best = max(venues, key=lambda b: venues[b]) if venues else None  # American odds: higher number = better price for bettor (-110 > -150; +250 > +200)
     cand["venues"] = venues
     cand["best_venue"] = best

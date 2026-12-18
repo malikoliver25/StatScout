@@ -2128,7 +2128,15 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             # 2026-12-09 (swarm #3): gate on BOTH a raw count (>=3) and a sharpness-weighted sum
             # (>=4.0) so a Pinnacle-led move (x2.0) plus two followers qualifies, but three soft-book
             # moves (0.5 each = 1.5) do not.
-            if recent >= 3 and recent_w >= 4.0:
+            # 2026-12-18: TIGHTENED - require Pinnacle OR Circa in the move (sharp-led steam only)
+            sharp_books_in_move = any(
+                str(r["book"]).lower() in ("pinnacle", "circa") 
+                for r in rows 
+                if r["last_update"] and r["price"] is not None
+                and om.breakeven_pct(r["price"]) > open_be
+                and _dt11.datetime.fromisoformat(str(r["last_update"]).replace("Z", "+00:00")).timestamp() >= now - 1800
+            )
+            if recent >= 3 and recent_w >= 4.0 and sharp_books_in_move:
                 # 2026-12-09: late steam (final 3h before kickoff, post-inactives) is more
                 # informative than early-week moves the market has absorbed — weight by proximity.
                 _kickoff = game.get("commence_ts") or game.get("start_ts")
@@ -2197,7 +2205,15 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             # steam-AGAINST penalty: >=4 books moving away from our side within 30 min =
             # sharp money fading us (ledger ids 3/13/24: line moved 2-13pt against within
             # hours of pick, shipped unpenalized pre-fix).
-            if against >= 3:  # (was >=4)
+            # 2026-12-18: TIGHTENED - require Pinnacle OR Circa in the against move
+            sharp_against = any(
+                str(r["book"]).lower() in ("pinnacle", "circa") 
+                for r in rows 
+                if r["last_update"] and r["price"] is not None
+                and om.breakeven_pct(r["price"]) < open_be
+                and _dt11.datetime.fromisoformat(str(r["last_update"]).replace("Z", "+00:00")).timestamp() >= now - 1800
+            )
+            if against >= 3 and sharp_against:  # (was >=4)
                 score -= 0.10 * min(2.0, against_w / 3.0)  # sharpness-scaled: Pinnacle-led fade hits harder
             # 2026-12-11: news-timestamp x steam correlation — ~80% of the odds move after an
             # official injury report lands in the first 15 min (mysports.ai 2026, 1,460 status
@@ -2218,16 +2234,18 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
     # 2026-12-09 (swarm3 #4): game-line VELOCITY (pts/hr) on spreads/totals — prop velocity existed,
     # game lines didn't. >=1.0pt move in the last 60 min across the point snapshots = steam,
     # regardless of book count (betbetter.world 11.7M snapshots 2026).
+    # 2026-12-18: TIGHTENED - require sharp book involvement in the velocity move
     if db is not None and game.get("event_id") and not market.startswith("player_") and open_point is not None and latest_point is not None:
         try:
             import time as _t3, datetime as _dt11
             _rows = db.execute(
-                "SELECT point, last_update FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? AND point IS NOT NULL ORDER BY ts DESC LIMIT 40",
+                "SELECT book, point, last_update FROM odds_snapshots WHERE event_id=? AND market=? AND outcome=? AND point IS NOT NULL ORDER BY ts DESC LIMIT 40",
                 (game["event_id"], market, side_team),
             ).fetchall()
             if _rows:
                 _now = _t3.time()
                 _latest_pt = None; _first_recent = None
+                sharp_books_in_move = False
                 for _r in _rows:
                     _lu = _r["last_update"]
                     if not _lu or _r["point"] is None:
@@ -2241,12 +2259,14 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                     if _now - _lu_ts <= 3600:
                         if _first_recent is None:
                             _first_recent = float(_r["point"])
+                        if str(_r["book"]).lower() in ("pinnacle", "circa"):
+                            sharp_books_in_move = True
                 # 2026-12-09 (advisory fix): don't break on first in-window row — a single recent
                 # snapshot otherwise compares latest vs itself (_vel=0). Also resolve the spread sign
                 # through home/away instead of assuming team-label == dog.
                 if _first_recent is not None and _latest_pt is not None and _first_recent != _latest_pt:
                     _vel = _latest_pt - _first_recent
-                    if abs(_vel) >= 1.0:
+                    if abs(_vel) >= 1.0 and sharp_books_in_move:
                         _side_l = str(side_team or "").lower()
                         if "over" in _side_l or _side_l == "o":
                             _against = _vel < 0  # total dropping = steam on Under = against Over
@@ -2267,6 +2287,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
         except Exception:
             pass
     # prop steam on the POINT: >=4 books updated within 30 min AND the point moved against our side
+    # 2026-12-18: TIGHTENED - require Pinnacle OR Circa in the against move for prop steam
     if db is not None and game.get("event_id") and market.startswith("player_") and open_point is not None:
         try:
             import time as _t3, datetime as _dt11
@@ -2277,6 +2298,7 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             now = _t3.time()
             _ps = str(game.get("prop_side") or "").lower()
             against = 0
+            sharp_against = False
             for r in rows:
                 lu = r["last_update"]
                 if not lu or r["point"] is None:
@@ -2290,7 +2312,9 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                     # point moving DOWN hurts an Over, UP hurts an Under
                     if (_ps in ("over", "o") and _mv < 0) or (_ps in ("under", "u") and _mv > 0):
                         against += 1
-            if against >= 4:
+                        if str(r["book"]).lower() in ("pinnacle", "circa"):
+                            sharp_against = True
+            if against >= 4 and sharp_against:
                 score -= 0.06  # steam against our side on the prop point
             elif against == 0 and open_point is not None and latest_point is not None and float(latest_point) != float(open_point):
                 # point moved in our favor with no opposing steam — mild sharp agreement

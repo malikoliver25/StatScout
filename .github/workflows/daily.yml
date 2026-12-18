@@ -136,6 +136,9 @@ jobs:
           python-version: "3.15"
       - run: pip install -r requirements.txt
       - run: python -m statscout.cli backtest --days 30
+      - name: Run empirical market rho calculation
+        run: |
+          cd statscout && python3 scripts/weekly_empirical_rho.py
       - run: python -m statscout.agents.cli --mode scheduled
         env:
           STATSCOUT_BUDGET_PER_RUN: "260"

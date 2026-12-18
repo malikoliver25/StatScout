@@ -635,9 +635,35 @@ class AlternativeDataAgent(BaseAgent):
         pass
         
     async def _fetch_beat_reporter_injuries(self) -> None:
-        """Fetch injury reports from beat reporters."""
-        # Implementation would use RSS feeds, Twitter lists
-        pass
+        """Fetch injury reports from beat reporters via RSS feeds."""
+        # Injury-specific RSS feeds
+        injury_feeds = {
+            "basketball_nba": [
+                ("https://www.espn.com/nba/rss", "espn_nba"),
+                ("https://www.rotowire.com/rss/nba-injuries.xml", "rotowire_nba"),
+            ],
+            "americanfootball_nfl": [
+                ("https://www.espn.com/nfl/rss", "espn_nfl"),
+                ("https://www.rotowire.com/rss/nfl-injuries.xml", "rotowire_nfl"),
+            ],
+            "baseball_mlb": [
+                ("https://www.espn.com/mlb/rss", "espn_mlb"),
+                ("https://www.rotowire.com/rss/mlb-injuries.xml", "rotowire_mlb"),
+            ],
+        }
+        
+        for sport, feeds in injury_feeds.items():
+            for url, source_id in feeds:
+                entries = await self._fetch_rss_feed(url, source_id, sport)
+                for entry in entries:
+                    # Process injury text from RSS entries
+                    text = f"{entry.get('title', '')} {entry.get('summary', '')}"
+                    injuries = await self._process_injury_text(text, source_id)
+                    for injury in injuries:
+                        injury.sport = sport
+                        await self._store_injury(injury)
+                if entries:
+                    self._processing_stats["injuries_stored"] = self._processing_stats.get("injuries_stored", 0) + len(entries)
         
     async def _fetch_official_injuries(self) -> None:
         """Fetch official injury reports from league."""
@@ -711,21 +737,126 @@ class AlternativeDataAgent(BaseAgent):
             except Exception as e:
                 print(f"[AlternativeDataAgent] News source {source} error: {e}")
                 
+    async def _fetch_rss_feed(self, url: str, source: str, sport: str) -> List[Dict]:
+        """Fetch and parse RSS feed from a URL.
+        
+        Args:
+            url: RSS feed URL
+            source: Source identifier
+            sport: Sport identifier
+            
+        Returns:
+            List of parsed feed entries as dicts
+        """
+        try:
+            import feedparser
+        except ImportError:
+            self.logger.warning(f"feedparser not installed, skipping RSS fetch for {url}")
+            return []
+        
+        try:
+            feed = feedparser.parse(url)
+            entries = []
+            for entry in feed.entries[:50]:  # Limit to 50 most recent
+                entries.append({
+                    "title": entry.get("title", ""),
+                    "summary": entry.get("summary", entry.get("description", "")),
+                    "link": entry.get("link", ""),
+                    "published": entry.get("published", ""),
+                    "author": entry.get("author", ""),
+                    "source": source,
+                    "sport": sport,
+                })
+            return entries
+        except Exception as e:
+            self.logger.error(f"RSS fetch failed for {url}: {e}")
+            return []
+
     async def _fetch_beat_reporter_articles(self) -> None:
         """Fetch articles from beat reporters via RSS/feeds."""
-        pass
+        # Beat reporter RSS feeds per sport/team
+        # These are example feeds - in production would be configurable per team
+        beat_feeds = {
+            "basketball_nba": [
+                ("https://www.espn.com/nba/rss", "espn_nba"),
+                ("https://www.nba.com/rss.xml", "nba_official"),
+            ],
+            "americanfootball_nfl": [
+                ("https://www.espn.com/nfl/rss", "espn_nfl"),
+                ("https://www.nfl.com/rss.xml", "nfl_official"),
+            ],
+            "baseball_mlb": [
+                ("https://www.espn.com/mlb/rss", "espn_mlb"),
+                ("https://www.mlb.com/feeds/rss.xml", "mlb_official"),
+            ],
+            "icehockey_nhl": [
+                ("https://www.espn.com/nhl/rss", "espn_nhl"),
+                ("https://www.nhl.com/rss.xml", "nhl_official"),
+            ],
+        }
         
+        for sport, feeds in beat_feeds.items():
+            for url, source_id in feeds:
+                entries = await self._fetch_rss_feed(url, source_id, sport)
+                for entry in entries:
+                    # Store as news article
+                    await self._store_rss_entry(entry)
+
     async def _fetch_local_paper_articles(self) -> None:
         """Fetch articles from local papers."""
-        pass
+        # Local paper RSS feeds - would be team-specific in production
+        local_feeds = {
+            "basketball_nba": [
+                ("https://www.latimes.com/sports/rss2.0.xml", "latimes"),
+                ("https://www.bostonglobe.com/sports/rss", "bostonglobe"),
+                ("https://www.nypost.com/sports/rss.xml", "nypost"),
+            ],
+            "americanfootball_nfl": [
+                ("https://www.latimes.com/sports/rss2.0.xml", "latimes"),
+                ("https://www.bostonglobe.com/sports/rss", "bostonglobe"),
+            ],
+        }
         
+        for sport, feeds in local_feeds.items():
+            for url, source_id in feeds:
+                entries = await self._fetch_rss_feed(url, source_id, sport)
+                for entry in entries:
+                    await self._store_rss_entry(entry)
+
     async def _fetch_team_site_articles(self) -> None:
         """Fetch articles from team websites."""
-        pass
+        # Team site RSS - many teams have RSS feeds
+        # In production, would iterate through team feeds from config
+        team_feeds = {
+            "basketball_nba": [
+                ("https://www.nba.com/rss.xml", "nba_official"),
+            ],
+        }
         
+        for sport, feeds in team_feeds.items():
+            for url, source_id in feeds:
+                entries = await self._fetch_rss_feed(url, source_id, sport)
+                for entry in entries:
+                    await self._store_rss_entry(entry)
+
     async def _fetch_national_outlet_articles(self) -> None:
         """Fetch articles from national outlets."""
-        pass
+        national_feeds = {
+            "basketball_nba": [
+                ("https://www.espn.com/nba/rss", "espn_nba"),
+                ("https://theathletic.com/feed/nba", "athletic_nba"),
+            ],
+            "americanfootball_nfl": [
+                ("https://www.espn.com/nfl/rss", "espn_nfl"),
+                ("https://theathletic.com/feed/nfl", "athletic_nfl"),
+            ],
+        }
+        
+        for sport, feeds in national_feeds.items():
+            for url, source_id in feeds:
+                entries = await self._fetch_rss_feed(url, source_id, sport)
+                for entry in entries:
+                    await self._store_rss_entry(entry)
         
     def _analyze_sentiment(self, text: str) -> Tuple[SentimentPolarity, float]:
         """Analyze sentiment of text."""
@@ -782,6 +913,49 @@ class AlternativeDataAgent(BaseAgent):
                     
         return entities
         
+    async def _store_rss_entry(self, entry: Dict) -> None:
+        """Store RSS feed entry as news article."""
+        title = entry.get("title", "")
+        summary = entry.get("summary", "")
+        url = entry.get("link", "")
+        source = entry.get("source", "")
+        sport = entry.get("sport", "")
+        author = entry.get("author", "")
+        published_str = entry.get("published", "")
+        
+        # Parse published date
+        try:
+            from email.utils import parsedate_to_datetime
+            published_at = parsedate_to_datetime(published_str)
+        except Exception:
+            published_at = datetime.utcnow()
+        
+        # Analyze sentiment
+        sentiment, sentiment_score = self._analyze_sentiment(f"{title} {summary}")
+        
+        # Extract entities
+        entities = self._extract_entities(f"{title} {summary}")
+        
+        # Create NewsItem
+        news = NewsItem(
+            headline=title,
+            summary=summary,
+            url=url,
+            source=source,
+            published_at=published_at,
+            sport=sport,
+            teams=entities.get("teams", []),
+            players=entities.get("players", []),
+            coaches=entities.get("coaches", []),
+            venues=entities.get("venues", []),
+            sentiment=sentiment,
+            sentiment_score=sentiment_score,
+            relevance_score=0.5,  # Default, could be computed
+            entities=entities
+        )
+        
+        await self._store_news(news)
+
     async def _store_news(self, news: NewsItem) -> None:
         """Store news article in database."""
         self._db.execute("""
@@ -820,8 +994,96 @@ class AlternativeDataAgent(BaseAgent):
         pass
         
     async def _fetch_reddit_posts(self) -> None:
-        """Fetch Reddit posts from relevant subreddits."""
-        pass
+        """Fetch Reddit posts from relevant subreddits using JSON endpoints (no auth required)."""
+        # Reddit subreddits per sport
+        reddit_feeds = {
+            "basketball_nba": [
+                "https://www.reddit.com/r/nba.json?limit=50",
+                "https://www.reddit.com/r/nbabetting.json?limit=25",
+                "https://www.reddit.com/r/nba_dfs.json?limit=25",
+            ],
+            "americanfootball_nfl": [
+                "https://www.reddit.com/r/nfl.json?limit=50",
+                "https://www.reddit.com/r/nflbetting.json?limit=25",
+                "https://www.reddit.com/r/fantasyfootball.json?limit=25",
+            ],
+            "baseball_mlb": [
+                "https://www.reddit.com/r/baseball.json?limit=50",
+                "https://www.reddit.com/r/mlb.json?limit=25",
+            ],
+            "icehockey_nhl": [
+                "https://www.reddit.com/r/hockey.json?limit=50",
+                "https://www.reddit.com/r/nhl.json?limit=25",
+            ],
+            "soccer_epl": [
+                "https://www.reddit.com/r/premierleague.json?limit=50",
+                "https://www.reddit.com/r/soccerbetting.json?limit=25",
+            ],
+        }
+        
+        # Use aiohttp for async requests
+        try:
+            import aiohttp
+        except ImportError:
+            self.logger.warning("aiohttp not installed, skipping Reddit fetch")
+            return
+        
+        async with aiohttp.ClientSession(
+            headers={"User-Agent": "statscout/1.0 (+https://github.com/statscout)"}
+        ) as session:
+            for sport, urls in reddit_feeds.items():
+                for url in urls:
+                    try:
+                        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                            if resp.status != 200:
+                                continue
+                            data = await resp.json()
+                            
+                        posts = data.get("data", {}).get("children", [])
+                        for post_data in posts:
+                            post = post_data.get("data", {})
+                            if not post:
+                                continue
+                            
+                            # Filter for relevance - look for sports/team/player keywords
+                            title = post.get("title", "")
+                            selftext = post.get("selftext", "")
+                            full_text = f"{title} {selftext}"
+                            
+                            # Analyze sentiment
+                            sentiment, sentiment_score = self._analyze_sentiment(full_text)
+                            
+                            # Extract entities
+                            entities = self._extract_entities(full_text)
+                            
+                            # Create SocialPost
+                            social_post = SocialPost(
+                                platform="reddit",
+                                post_id=post.get("id", ""),
+                                author=post.get("author", ""),
+                                text=full_text[:5000],  # Limit text length
+                                url=f"https://reddit.com{post.get('permalink', '')}",
+                                posted_at=datetime.fromtimestamp(post.get("created_utc", 0)),
+                                sport=sport,
+                                teams=entities.get("teams", []),
+                                players=entities.get("players", []),
+                                sentiment=sentiment,
+                                sentiment_score=sentiment_score,
+                                engagement={
+                                    "score": post.get("score", 0),
+                                    "comments": post.get("num_comments", 0),
+                                    "upvote_ratio": post.get("upvote_ratio", 0.5),
+                                }
+                            )
+                            
+                            await self._store_social(social_post)
+                        
+                        if posts:
+                            self._processing_stats["social_stored"] = self._processing_stats.get("social_stored", 0) + len(posts)
+                            
+                    except Exception as e:
+                        self.logger.error(f"Reddit fetch failed for {url}: {e}")
+                        continue
         
     async def _store_social(self, post: SocialPost) -> None:
         """Store social post in database."""

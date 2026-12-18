@@ -641,8 +641,48 @@ class MLPipelineAgent(BaseAgent):
         market: str,
         features: List[Dict],
     ) -> List[Dict]:
-        """Make predictions with trained model."""
+        """Make predictions with trained model. Returns quantile predictions for uncertainty quantification."""
+        import numpy as np
+        
         key = f"{sport}:{market}"
+        ensemble_key = f"{sport}:{market}:ensemble"
+        
+        # Try ensemble first for player props
+        use_ensemble = (
+            sport in ["basketball_nba", "americanfootball_nfl", "baseball_mlb"] 
+            and market.startswith("player_")
+        )
+        
+        if use_ensemble and ensemble_key in self._models:
+            ensemble_data = self._models[ensemble_key]
+            ensemble = ensemble_data.get("model")
+            if ensemble and hasattr(ensemble, 'is_fitted') and ensemble.is_fitted:
+                # Convert features to numpy array
+                feature_names = sorted(features[0].keys()) if features else []
+                X = np.array([[f.get(name, 0) for name in feature_names] for f in features])
+                try:
+                    # Get quantile predictions (q10, q50, q90)
+                    quantiles = ensemble.predict_quantiles(X, quantiles=[0.1, 0.5, 0.9])
+                    q10 = quantiles.get(0.1, np.full(len(X), 0.5))
+                    q50 = quantiles.get(0.5, np.full(len(X), 0.5))
+                    q90 = quantiles.get(0.9, np.full(len(X), 0.5))
+                    
+                    return [
+                        {
+                            "prediction": int(q50[i] >= 0.5),
+                            "probability": float(q50[i]),
+                            "confidence": float(q50[i]),
+                            "lower_bound": float(q10[i]),
+                            "upper_bound": float(q90[i]),
+                            "quantiles": {"q10": float(q10[i]), "q50": float(q50[i]), "q90": float(q90[i])},
+                            "model_type": "ensemble"
+                        }
+                        for i in range(len(X))
+                    ]
+                except Exception as e:
+                    self.logger.warning(f"Ensemble prediction failed: {e}, falling back to single model")
+        
+        # Fall back to single model
         if key not in self._models:
             # Try to load from disk
             try:
@@ -657,12 +697,48 @@ class MLPipelineAgent(BaseAgent):
         if key not in self._models:
             return []
         
-        # In production: actual prediction
-        # For now, return mock predictions
-        return [
-            {"prediction": 1, "probability": 0.65, "confidence": 0.7}
-            for _ in features
-        ]
+        model_data = self._models[key]
+        model = model_data.get("model")
+        result = model_data.get("result")
+        
+        if model is None:
+            return []
+        
+        # Convert features to numpy array
+        feature_names = sorted(features[0].keys()) if features else []
+        X = np.array([[f.get(name, 0) for name in feature_names] for f in features])
+        
+        try:
+            if hasattr(model, 'predict_proba'):
+                probs = model.predict_proba(X)[:, 1]
+            elif hasattr(model, 'predict'):
+                probs = model.predict(X)
+            else:
+                probs = np.full(len(X), 0.5)
+            
+            # For single models without conformal intervals, create simple quantile approximations
+            q10 = np.clip(probs - 0.1, 0, 1)
+            q50 = probs
+            q90 = np.clip(probs + 0.1, 0, 1)
+            
+            return [
+                {
+                    "prediction": int(p >= 0.5),
+                    "probability": float(p),
+                    "confidence": float(p),
+                    "lower_bound": float(q10[i]),
+                    "upper_bound": float(q90[i]),
+                    "quantiles": {"q10": float(q10[i]), "q50": float(q50[i]), "q90": float(q90[i])},
+                    "model_type": result.model_type.value if result else "unknown"
+                }
+                for i, p in enumerate(probs)
+            ]
+        except Exception as e:
+            self.logger.error(f"Prediction failed: {e}")
+            return [
+                {"prediction": 0, "probability": 0.5, "confidence": 0.5, "lower_bound": 0.4, "upper_bound": 0.6, "model_type": "error"}
+                for _ in features
+            ]
     
     async def retrain_model(self, sport: str, market: str) -> ModelResult:
         """Retrain a model."""
@@ -911,6 +987,51 @@ class PropEnsembleModel:
         upper = np.clip(probs + q, 0, 1)
         
         return probs, lower, upper
+    
+    def predict_quantiles(self, X, quantiles=[0.1, 0.5, 0.9]):
+        """Make quantile predictions for uncertainty-aware forecasting.
+        
+        Returns dict with quantile predictions for each sample.
+        For classification, uses conformal intervals to approximate quantiles.
+        """
+        import numpy as np
+        
+        if not self.is_fitted:
+            probs = self.predict(X)
+            return {
+                q: probs for q in quantiles
+            }
+        
+        probs = self.predict(X)
+        
+        # For binary classification, quantiles of probability
+        # q=0.5 is median, q=0.1 is lower tail, q=0.9 is upper tail
+        # Using conformal scores to approximate quantile spread
+        results = {}
+        
+        if self.calibration_scores is not None and len(self.calibration_scores) > 10:
+            for q in quantiles:
+                # Get conformal threshold for this quantile
+                alpha = 1 - q
+                if alpha > 0:
+                    cq = self.conformal_calibrator(alpha)
+                    if q <= 0.5:
+                        results[q] = np.clip(probs - cq, 0, 1)
+                    else:
+                        results[q] = np.clip(probs + cq, 0, 1)
+                else:
+                    results[q] = probs
+        else:
+            # Fallback: symmetric intervals around prob
+            for q in quantiles:
+                if q == 0.5:
+                    results[q] = probs
+                elif q < 0.5:
+                    results[q] = np.clip(probs * (2 * q), 0, 1)
+                else:
+                    results[q] = np.clip(probs + (1 - probs) * (2 * (q - 0.5)), 0, 1)
+        
+        return results
     
     def get_feature_importance(self):
         """Aggregate feature importance from base models."""

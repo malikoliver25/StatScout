@@ -3318,6 +3318,140 @@ def nfl_today_inactives(date=None):
     return out
 
 
+# --- 2026-12-18: Soccer xPTS regression ---
+def xpts_regression(sport: str, season=None) -> Dict:
+    """Regress xPTS against actual points to improve prediction.
+    
+    Research: xPTS is noisy early season; regression to mean improves OOS performance.
+    Returns {team: {"xPTS_adjusted": float, "regression_factor": float, "games": int}}
+    
+    Uses football-data.co.uk CSVs (already fetched in fd_stats) for actual points.
+    """
+    try:
+        from . import football_data as fd
+        fd_data = fd.football_data_season_stats(sport)
+    except Exception:
+        return {}
+    
+    if not fd_data:
+        return {}
+    
+    # Get xPTS from Understat or FotMob
+    try:
+        if sport in ("soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga",
+                     "soccer_italy_serie_a", "soccer_france_ligue_one", "soccer_usa_mls"):
+            xpts_data = understat_league(sport, season) or {}
+        else:
+            xpts_data = fotmob_xg_table(sport) or {}
+    except Exception:
+        return {}
+    
+    if not xpts_data or xpts_data.get("_unavailable"):
+        return {}
+    
+    out = {}
+    
+    for team, xpts_info in xpts_data.items():
+        if not isinstance(xpts_info, dict):
+            continue
+        xpts = xpts_info.get("xPTS")
+        if xpts is None:
+            continue
+        
+        # Get actual points from football-data
+        fd_info = fd_data.get(team) or fd_data.get(team.lower())
+        if not fd_info:
+            continue
+        
+        actual_pts = fd_info.get("points")
+        games = fd_info.get("games") or xpts_info.get("games")
+        
+        if actual_pts is None or games is None or games < 5:
+            continue
+        
+        # Regression: blend xPTS with actual points
+        # Early season (games < 15): shrink xPTS toward actual
+        # Late season: trust xPTS more
+        if games < 15:
+            regression_factor = 0.3  # 30% weight on actual, 70% on xPTS
+        elif games < 25:
+            regression_factor = 0.5
+        else:
+            regression_factor = 0.7
+        
+        xpts_adjusted = (1 - regression_factor) * xpts + regression_factor * actual_pts
+        
+        out[team] = {
+            "xPTS_adjusted": round(xpts_adjusted, 3),
+            "regression_factor": regression_factor,
+            "games": games,
+            "raw_xPTS": xpts,
+            "actual_pts": actual_pts
+        }
+    
+    return out
 
 
+# --- 2026-12-18: FotMob confirmed lineups ---
+def fotmob_lineups(match_id: str) -> Optional[Dict]:
+    """Fetch confirmed lineups from FotMob matchDetails API.
+    
+    Returns {home: [players], away: [players], confirmed: bool} or None.
+    Confirmed XI announced ~60-75min pre-kickoff; ~60% of odds move within 15min.
+    """
+    try:
+        import urllib.request, json
+        url = f"https://www.fotmob.com/api/matchDetails?matchId={match_id}"
+        req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read().decode())
+        
+        lineup = data.get("lineup") or {}
+        home_players = lineup.get("home", {}).get("players", [])
+        away_players = lineup.get("away", {}).get("players", [])
+        
+        if not home_players and not away_players:
+            return None
+        
+        # Extract starting XI (position == "starting")
+        home_xi = [p.get("name") for p in home_players if p.get("position") == "starting"]
+        away_xi = [p.get("name") for p in away_players if p.get("position") == "starting"]
+        
+        confirmed = len(home_xi) >= 11 and len(away_xi) >= 11
+        
+        return {
+            "home": home_xi,
+            "away": away_xi,
+            "confirmed": confirmed,
+            "match_id": match_id
+        }
+    except Exception:
+        return None
 
+
+# --- 2026-12-18: Soccer referee card tendency ---
+def soccer_referee_card_tendency(referee_name: str, league: str) -> Optional[Dict]:
+    """Get referee card tendency for a specific referee in a league.
+    
+    Returns {yellows_pg, reds_pg, pens_pg, fouls_pg, home_yellow_bias, away_yellow_bias}
+    Uses cached soccer_referee_tendencies from soccer_referee.py
+    """
+    try:
+        from . import soccer_referee as sr
+        tendencies = sr.soccer_referee_tendencies()
+        return tendencies.get(referee_name.lower())
+    except Exception:
+        return None
+
+
+# --- 2026-12-18: Soccer fixture referee lookup ---
+def soccer_fixture_referee(match_id: str, db=None) -> Optional[str]:
+    """Look up appointed referee for a specific fixture via FotMob matchDetails.
+    
+    Returns referee name (lowercase) or None.
+    """
+    try:
+        from . import soccer_referee as sr
+        return sr.referee_for_fixture(match_id, db)
+    except Exception:
+        return None

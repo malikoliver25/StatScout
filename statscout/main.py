@@ -1512,6 +1512,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # cover cleanly (UCL). Free GitHub repo, no key; degrades to {} on failure.
                 if sport == "soccer_uefa_champs_league":
                     ctx["sb_open_xg"] = _la.statsbomb_open_xg(sport)
+                # 2026-12-18: xPTS regression - regress xPTS against actual points to improve prediction
+                try:
+                    ctx["xpts_regression"] = _la.xpts_regression(sport)
+                except Exception as e:
+                    import sys as _sys; print(f"WARN xpts_regression: {type(e).__name__}", file=_sys.stderr)
+                # 2026-12-18: Soccer referee card tendency (worldfootball.net + refstats.app)
+                try:
+                    ctx["referee_tendencies"] = _la.soccer_referee_tendencies()
+                except Exception as e:
+                    import sys as _sys; print(f"WARN referee_tendencies: {type(e).__name__}", file=_sys.stderr)
             elif sport in ("mma_mixed_martial_arts", "boxing_boxing"):
                 ctx["boxrec_ratings"] = _la.boxrec_ratings() if sport == "boxing_boxing" else {}
 
@@ -2110,7 +2120,51 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                                     ev.setdefault("game", {})["congestion_home"] = _ht_sig
                                 if _at_sig is not None:
                                     ev.setdefault("game", {})["congestion_away"] = _at_sig
+                            # 2026-12-18: Soccer referee card tendency - attach ref_card_rate per game
+                            _ref_tendencies = ctx.get("referee_tendencies") or {}
+                            for ev in events:
+                                if not ev.get("sport", "").startswith("soccer"):
+                                    continue
+                                ref_name = ev.get("game", {}).get("referee")
+                                if ref_name:
+                                    _tend = _ref_tendencies.get(ref_name.lower())
+                                    if _tend and _tend.get("cards_pg") is not None:
+                                        # Calculate ref_card_rate = referee cards/game vs league avg
+                                        # We need league average - compute from all referees
+                                        _all_cards = [t.get("cards_pg") for t in _ref_tendencies.values() if t.get("cards_pg") is not None]
+                                        if _all_cards:
+                                            _league_avg = sum(_all_cards) / len(_all_cards)
+                                            _ref_cards = _tend.get("cards_pg", 0)
+                                            if _league_avg > 0:
+                                                ev.setdefault("game", {})["ref_card_rate"] = round(_ref_cards / _league_avg, 3)
+                            # 2026-12-18: Soccer confirmed XI timing gate
+                            # Confirmed XI announced ~60-75min pre-kickoff; ~60% of odds move within 15min
+                            # Gate: no props before confirmed lineups (skip props if lineups not confirmed)
+                            _fix = ctx.get("fotmob_fixtures") or {}
+                            if _fix and isinstance(_fix, dict) and not _fix.get("_unavailable"):
+                                for ev in events:
+                                    if not ev.get("sport", "").startswith("soccer"):
+                                        continue
+                                    _ht, _at = ev.get("home_team", ""), ev.get("away_team", "")
+                                    _mid = next((mid for mid, fx in _fix.items()
+                                                 if isinstance(fx, dict) and
+                                                 {_normalize_team(fx.get("home") or ""), _normalize_team(fx.get("away") or "")} == {_normalize_team(_ht), _normalize_team(_at)}), None)
+                                    if _mid:
+                                        _lu = _la2.fotmob_match_lineups(_mid)
+                                        home_confirmed = False
+                                        away_confirmed = False
+                                        for team, players in _lu.items():
+                                            starters = [p for p in players if str(p.get("pos", "")).upper() in ("ST", "FW", "MF", "DF", "GK", "D", "M", "F") and p.get("position") == "starting"]
+                                            if len(starters) >= 11:
+                                                if _normalize_team(team) == _normalize_team(_ht):
+                                                    home_confirmed = True
+                                                elif _normalize_team(team) == _normalize_team(_at):
+                                                    away_confirmed = True
+                                        ev.setdefault("game", {})["lineup_confirmed"] = home_confirmed and away_confirmed
+                                        ev["game"]["lineup_confirmed_home"] = home_confirmed
+                                        ev["game"]["lineup_confirmed_away"] = away_confirmed
                     except Exception as e:
+                        import sys as _sys; print(f"WARN soccer GK psxg: {type(e).__name__}", file=_sys.stderr)
                         import sys as _sys; print(f"WARN soccer GK psxg: {type(e).__name__}", file=_sys.stderr)
             except Exception as e:
                 import sys as _sys; print(f"WARN swallowed at main.py:1224: {type(e).__name__}", file=_sys.stderr)
@@ -2501,6 +2555,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         ev["game"]["rating_scale"] = "nhl_gd_x10"
                 except Exception as e:
                     import sys as _sys; print(f"WARN swallowed at main.py:nhl_ratings: {type(e).__name__}", file=_sys.stderr)
+                
+                # 2026-12-18: NHL confirmed starting goalies (dailyfaceoff/rotowire/NHL API)
+                # Backup goalie ≈ +0.15 GA/60; line moves 3-5% on announcement — biggest NHL edge
+                try:
+                    from statscout.fetch import nhl_goalies as _ng
+                    goalies = _ng.get_nhl_starting_goalies_sync()
+                    if goalies:
+                        # Match by teams
+                        home_team = ev.get("home_team", "").upper()
+                        away_team = ev.get("away_team", "").upper()
+                        for gid, info in goalies.items():
+                            if info.get("home_team") == home_team and info.get("away_team") == away_team:
+                                ev.setdefault("game", {})["home_goalie"] = info.get("home_goalie")
+                                ev["game"]["away_goalie"] = info.get("away_goalie")
+                                ev["game"]["goalie_confirmed"] = info.get("confirmed", False)
+                                ev["game"]["goalie_source"] = info.get("source", "unknown")
+                                break
+                except Exception as e:
+                    import sys as _sys; print(f"WARN swallowed at main.py:nhl_goalies: {type(e).__name__}", file=_sys.stderr)
             if cfbd_elo and sport == "americanfootball_ncaaf":
                 # CFBD elo keyed by RAW slate team names (school resolved via alias map), so
                 # score.py's ratings logistic works with a trivial name map

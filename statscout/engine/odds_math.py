@@ -502,6 +502,8 @@ __all__ = [
     # new: sport-dependent steam baselines and directional priors
     "STEAM_BASELINE_MOVE_BPS", "STEAM_MULTIPLIER", "FAVORITE_DRIFT_BPS_PER_HOUR",
     "FAV_DRIFT_EARLY_HOURS", "FAV_DRIFT_LATE_HOURS",
+    # new: stale-line filter
+    "STALE_LINE_THRESHOLD_PP", "filter_stale_lines", "get_consensus_line",
 ]
 
 # ---------- sport-dependent steam/CLV baselines (betbetter.world 11.7M snapshots) ----------
@@ -924,3 +926,78 @@ def correlation_adjusted_edge(cands: list[dict]) -> list[dict]:
             c["corr_rho"] = rho_max
             c["corr_adj_edge"] = c.get("edge", 0.0) * (1.0 - rho_max)
     return cands
+
+
+# ---------- Stale-line outlier filter ----------
+# A book 5+¢ off the my_books median in implied-prob space = stale/error.
+# Exclude from CLV reference and best-price shopping.
+# Research: "Price does the work, limits are the safety valve" (198k matches)
+# 0 extra credits; protects market_clv from poisoned CLV.
+STALE_LINE_THRESHOLD_PP = 0.05  # 5 percentage points in implied probability
+
+def filter_stale_lines(
+    prices: dict[str, float],
+    my_books: list[str],
+    threshold_pp: float = STALE_LINE_THRESHOLD_PP,
+    min_survivors: int = 2
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Filter stale/error lines from a price dict.
+    
+    Args:
+        prices: {book: american_odds} for all books
+        my_books: list of trusted books to use for median
+        threshold_pp: max deviation in implied prob (default 5pp)
+        min_survivors: minimum books to keep (prevents stripping to nothing)
+    
+    Returns:
+        (filtered_prices, stale_books) where filtered_prices excludes stale books
+    """
+    import statistics
+    
+    # Filter to my_books with valid prices
+    my_prices = {b: p for b, p in prices.items() if b in my_books and p is not None}
+    if len(my_prices) < min_survivors:
+        return prices, {}
+    
+    # Compute median in implied-prob space (American odds aren't linear)
+    implied_probs = {b: american_to_implied(p) for b, p in my_prices.items()}
+    med_impl = statistics.median(implied_probs.values())
+    
+    # Find stale books
+    stale = {b for b, imp in implied_probs.items() if abs(imp - med_impl) > threshold_pp}
+    
+    # Keep if we have enough survivors
+    if stale and len(my_prices) - len(stale) >= min_survivors:
+        filtered = {b: p for b, p in prices.items() if b not in stale}
+        return filtered, {b: prices[b] for b in stale if b in prices}
+    
+    return prices, {}
+
+
+def get_consensus_line(
+    prices: dict[str, float],
+    my_books: list[str],
+    threshold_pp: float = STALE_LINE_THRESHOLD_PP,
+    min_survivors: int = 2
+) -> dict:
+    """Get consensus line from filtered prices.
+    
+    Returns:
+        dict with consensus_price, consensus_implied, books_used, stale_books
+    """
+    filtered, stale = filter_stale_lines(prices, my_books, threshold_pp, min_survivors)
+    my_filtered = {b: p for b, p in filtered.items() if b in my_books and p is not None}
+    
+    if not my_filtered:
+        return {"consensus_price": None, "consensus_implied": None, "books_used": [], "stale_books": list(stale.keys())}
+    
+    import statistics
+    consensus_price = statistics.median(my_filtered.values())
+    consensus_implied = american_to_implied(consensus_price)
+    
+    return {
+        "consensus_price": consensus_price,
+        "consensus_implied": consensus_implied,
+        "books_used": list(my_filtered.keys()),
+        "stale_books": list(stale.keys())
+    }

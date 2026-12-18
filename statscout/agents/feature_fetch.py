@@ -484,11 +484,11 @@ async def fetch_all_pre_game_features(db, config: Dict, sports: List[str],
         narrative_signals[sport] = await fetcher.fetch_narrative_signals(sport)
     results["narrative_signals"] = narrative_signals
     
-    # 14. Betting splits from free sources
-    betting_splits = {}
+    # 14. Public betting data (Action Network public betting percentages)
+    public_betting = {}
     for sport in sports:
-        betting_splits[sport] = await fetcher.fetch_betting_splits(sport)
-    results["betting_splits"] = betting_splits
+        public_betting[sport] = await fetcher.fetch_betting_splits(sport)
+    results["public_betting"] = public_betting
     
     # 15. Social sentiment from Bluesky/Reddit
     social_sentiment = {}
