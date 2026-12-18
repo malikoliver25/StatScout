@@ -2517,6 +2517,24 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
 
     # sharp-book consensus (gap fix 6): if our entry price is better than Pinnacle close, +CLV
     steam_lag = ctx.get("steam_lag_min") if ctx else None
+    # 5-min odds age gate: if odds are stale (>5 min), reject this side entirely
+    # main.py sets stale_odds_min to strings like "lag 15min" or "fallback" — coerce safely
+    odds_age_raw = ctx.get("stale_odds_min") or ctx.get("odds_age_min") if ctx else None
+    odds_age = None
+    if odds_age_raw is not None:
+        try:
+            # Try direct numeric conversion first
+            odds_age = float(odds_age_raw)
+        except (ValueError, TypeError):
+            # Try to extract number from strings like "lag 15min"
+            import re as _re
+            m = _re.search(r"(\d+(?:\.\d+)?)", str(odds_age_raw))
+            if m:
+                odds_age = float(m.group(1))
+            else:
+                odds_age = None  # "fallback" or unparseable -> treat as unknown
+    if odds_age is not None and odds_age > 5:
+        return None  # stale odds — do not score this side
     if steam_lag is not None:
         if steam_lag > 10:
             # stale line vs market: never a reward — the price is old, so any apparent edge is an
@@ -2552,6 +2570,12 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
                     score += _drift_bps_per_hr * _late_h / 10000.0  # small nudge
     except Exception:
         pass
+
+    # Favorite-Longshot Bias adjustment (from FavoriteLongshotBiasSignal)
+    # Longshots (low implied prob) overpriced, favorites underpriced
+    fl_bias = game.get("fl_bias_adjustment") if game else None
+    if fl_bias is not None:
+        score += fl_bias * 0.5  # scale the signal
 
     # sharp-book consensus (gap fix 6): if our entry price is better than Pinnacle close, +CLV
     if pinnacle_close_price is not None and latest_price is not None:
@@ -3181,6 +3205,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 _cats = scores if isinstance(scores, dict) else {}
                 if _cats and all(float(v) <= 0.5 for v in _cats.values()):
                     mp = 0.5
+
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),

@@ -499,6 +499,14 @@ else:
 
 
 # Factory function for unified orchestrator
-def create_risk_parity_cvar_agent(config: AgentConfig, event_bus: EventBus):
-    """Create RiskParityCVaRAgent."""
-    return RiskParityCVaRAgent(config, event_bus)
+async def create_risk_parity_cvar_agent(config: AgentConfig = None, event_bus: EventBus = None) -> RiskParityCVaRAgent:
+    """Create and start RiskParityCVaRAgent."""
+    if config is None:
+        config = AgentConfig(
+            name="RiskParityCVaR",
+            interval_seconds=300,
+            config={}
+        )
+    agent = RiskParityCVaRAgent(config, event_bus)
+    await agent.start()
+    return agent

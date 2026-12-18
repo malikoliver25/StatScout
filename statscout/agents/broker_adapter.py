@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import uuid
+from dataclasses import asdict
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -21,6 +22,15 @@ from statscout.core.protocols import (
     BrokerAdapter, Order, OrderResult, OrderStatus, Fill, Position
 )
 from statscout import db as dbmod
+
+
+def _serialize_dataclass(obj) -> dict:
+    """Serialize a dataclass to dict with datetime handling."""
+    d = asdict(obj)
+    for k, v in d.items():
+        if isinstance(v, datetime):
+            d[k] = v.isoformat()
+    return d
 
 
 # ============================================================
@@ -195,7 +205,7 @@ class BaseBrokerAdapter(BrokerAdapter, ABC):
         self._db.execute(
             """INSERT OR REPLACE INTO broker_orders 
                (id, broker, order_json, status) VALUES (?, ?, ?, ?)""",
-            (order.id, self.broker_name, json.dumps(order.__dict__), OrderStatus.PENDING.value)
+            (order.id, self.broker_name, json.dumps(_serialize_dataclass(order)), OrderStatus.PENDING.value)
         )
         self._db.commit()
     
@@ -224,9 +234,11 @@ class BaseBrokerAdapter(BrokerAdapter, ABC):
     
     def _store_fill(self, fill: Fill) -> None:
         """Store fill in database."""
+        # Convert datetime to ISO string for JSON serialization
+        fill_dict = _serialize_dataclass(fill)
         self._db.execute(
             "INSERT INTO broker_fills (id, order_id, fill_json) VALUES (?, ?, ?)",
-            (fill.id, fill.order_id, json.dumps(fill.__dict__))
+            (fill.id, fill.order_id, json.dumps(fill_dict))
         )
         self._db.commit()
     

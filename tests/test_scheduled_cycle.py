@@ -18,6 +18,13 @@ def test_scheduled_cycle_scores_and_generates_picks(capsys, temp_db):
             },
         })
 
+    async def on_live_odds(event):
+        # Mock live odds to return no live events
+        await bus.publish("live.odds_response", {
+            "request_id": event.data.get("request_id", ""),
+            "results": {},
+        })
+
     async def on_features(event):
         await bus.publish("features.pre_game_response", {
             "request_id": event.data["request_id"],
@@ -48,6 +55,15 @@ def test_scheduled_cycle_scores_and_generates_picks(capsys, temp_db):
             "category_scores": {"market": 1.0},
         })
 
+    async def on_gate(event):
+        await bus.publish("gates.single_result", {
+            "request_id": event.data["request_id"],
+            "decision": {
+                "candidate_id": "event-1_h2h_Home",
+                "final_decision": True,
+            },
+        })
+
     async def on_picks(event):
         assert len(event.data["candidates"]) == 1
         await bus.publish("picks.generated", {
@@ -69,13 +85,19 @@ def test_scheduled_cycle_scores_and_generates_picks(capsys, temp_db):
     bus.subscribe("budget.compute", on_budget)
     bus.subscribe("features.pre_game_request", on_features)
     bus.subscribe("score.game.request", on_score)
+    bus.subscribe("gates.evaluate_single", on_gate)
     bus.subscribe("picks.generate_request", on_picks)
+    bus.subscribe("live.odds_request", on_live_odds)
 
     async def flush_pending_picks():
         return None
 
     orchestrator = SimpleNamespace(
-        config=SimpleNamespace(agent_configs={}),
+        config=SimpleNamespace(agent_configs={
+            "risk_engine": {
+                "live_gates": {}  # Disable live gates
+            }
+        }),
         event_bus=bus,
         _db=temp_db,
         _flush_pending_picks=flush_pending_picks,

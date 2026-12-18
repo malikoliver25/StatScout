@@ -218,6 +218,32 @@ class ABTestingAgent(BaseAgent):
             )
             self._experiments[exp.id] = exp
     
+    async def _on_bet_result(self, event: Event) -> None:
+        """Handle bet result event for experiment tracking."""
+        data = event.data
+        experiment_id = data.get("experiment_id")
+        variant = data.get("variant")
+        result = data.get("result")  # win/loss/push
+        pnl = data.get("pnl", 0.0)
+        
+        if experiment_id and experiment_id in self._experiments:
+            exp = self._experiments[experiment_id]
+            if exp.status == ExperimentStatus.RUNNING:
+                self.record_metric(experiment_id, variant, "bet_result", 1.0 if result == "win" else 0.0)
+                self.record_metric(experiment_id, variant, "pnl", pnl)
+    
+    async def _on_gate_evaluated(self, event: Event) -> None:
+        """Handle gate evaluation event for experiment tracking."""
+        data = event.data
+        experiment_id = data.get("experiment_id")
+        variant = data.get("variant")
+        passed = data.get("passed", False)
+        
+        if experiment_id and experiment_id in self._experiments:
+            exp = self._experiments[experiment_id]
+            if exp.status == ExperimentStatus.RUNNING:
+                self.record_metric(experiment_id, variant, "gate_passed", 1.0 if passed else 0.0)
+    
     # ============================================================
     # Experiment Management
     # ============================================================

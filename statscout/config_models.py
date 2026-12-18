@@ -175,6 +175,17 @@ class LiveOddsConfig(ConfigModel):
     pinnacle_pregame_min: int = 10
     pinnacle_region: str = "eu"
     kalshi_consensus: bool = False
+    
+    # Live in-play odds for scheduled runs
+    enabled: bool = True
+    max_credits_per_run: int = 25
+    priority_sports: List[str] = [
+        "basketball_nba", "americanfootball_nfl", "icehockey_nhl",
+        "basketball_ncaab", "baseball_mlb", "basketball_wnba"
+    ]
+    bookmakers: List[str] = [
+        "fanduel", "draftkings", "betmgm", "betrivers", "lowvig"
+    ]
 
 
 class PropsConfig(ConfigModel):

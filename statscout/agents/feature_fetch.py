@@ -73,10 +73,37 @@ class FeatureFetcher:
             return {}
     
     async def fetch_player_last5(self, sport: str, team_names: List[str] = None, n: int = 5) -> Dict:
-        """Fetch player last N games averages."""
+        """Fetch player last N games averages from actual game logs."""
         try:
-            from ..fetch.espn import player_season_stats
-            return player_season_stats(sport)
+            from ..fetch.espn import player_gamelog
+            gamelog = player_gamelog(sport, n=n)
+            # Compute recency-weighted averages from last N games
+            out = {}
+            for player_name, games in gamelog.items():
+                if not games:
+                    continue
+                # Compute weighted averages (recent games weighted more)
+                total_weight = 0
+                weighted_stats = {}
+                for i, game in enumerate(games[:n]):
+                    weight = 1.0 / (i + 1)  # Recency weighting: 1, 1/2, 1/3...
+                    total_weight += weight
+                    for stat_name, value in game.items():
+                        if stat_name in ('date', 'opponent', 'home_away'):
+                            continue
+                        try:
+                            val = float(value)
+                            if stat_name not in weighted_stats:
+                                weighted_stats[stat_name] = 0
+                            weighted_stats[stat_name] += val * weight
+                        except (TypeError, ValueError):
+                            continue
+                # Normalize by total weight
+                if total_weight > 0:
+                    for stat_name, weighted_sum in weighted_stats.items():
+                        weighted_stats[stat_name] = weighted_sum / total_weight
+                out[player_name] = weighted_stats
+            return out
         except Exception as e:
             print(f"[FeatureFetcher] Player last5 error for {sport}: {e}")
             return {}
@@ -139,9 +166,14 @@ class FeatureFetcher:
                 data["team_epa"] = nfl_team_epa()
                 data["player_receiving"] = nfl_player_receiving()
             elif sport == "basketball_nba":
-                from ..fetch.league_apis import nba_player_per100, nba_lineup_net_rating
+                from ..fetch.league_apis import nba_player_per100, nba_lineup_net_rating, nba_hustle_stats_player, nba_hustle_stats_team, nba_player_tracking_stats, nba_team_tracking_stats, nba_today_starters
                 data["player_per100"] = nba_player_per100()
                 data["lineup_net"] = nba_lineup_net_rating()
+                data["hustle_player"] = nba_hustle_stats_player()
+                data["hustle_team"] = nba_hustle_stats_team()
+                data["tracking_player"] = nba_player_tracking_stats()
+                data["tracking_team"] = nba_team_tracking_stats()
+                data["nba_starters"] = nba_today_starters()
             elif sport == "baseball_mlb":
                 from ..fetch.league_apis import savant_batter_expected, savant_pitcher_pct, mlb_lineups
                 data["batter_expected"] = savant_batter_expected()
@@ -156,11 +188,52 @@ class FeatureFetcher:
                 data["player_advanced"] = torvik_player_advanced()
                 data["four_factors"] = torvik_four_factors()
                 data["team_defense"] = torvik_defense()
+            elif sport == "americanfootball_ncaaf":
+                from ..fetch.league_apis import cfbd_talent, cfbd_ats, cfbd_portal
+                data["cfbd_talent"] = cfbd_talent()
+                data["cfbd_ats"] = cfbd_ats()
+                data["cfbd_portal"] = cfbd_portal()
+            elif sport in ["soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga",
+                           "soccer_italy_serie_a", "soccer_france_ligue_one", "soccer_usa_mls",
+                           "soccer_uefa_champs_league"]:
+                from ..fetch.league_apis import understat_league, fotmob_fixtures, fotmob_xg_table
+                data["understat"] = understat_league(sport)
+                data["fotmob_fixtures"] = fotmob_fixtures(sport)
+                data["fotmob_xg"] = fotmob_xg_table(sport)
+            elif sport == "mma_mixed_martial_arts":
+                from ..fetch.league_apis import fightcanon_events, ufcstats_fighter, ufcstats_fighter_meta
+                data["fightcanon_events"] = fightcanon_events()
+            elif sport == "boxing_boxing":
+                from ..fetch.league_apis import boxrec_ratings
+                data["boxrec_ratings"] = boxrec_ratings()
         except Exception as e:
             print(f"[FeatureFetcher] League-specific error for {sport}: {e}")
         
         return data
     
+    async def fetch_referee_bias(self, sport: str) -> Dict:
+        """Fetch referee/umpire bias data for a sport."""
+        try:
+            if sport == "basketball_nba":
+                from ..fetch.nba_referee import nba_referee_crew_totals
+                return {"nba_referee": nba_referee_crew_totals()}
+            elif sport == "baseball_mlb":
+                from ..fetch.league_apis import mlb_umpire_season_bias, mlb_umpire_impact
+                from datetime import date
+                today = date.today().isoformat()
+                return {
+                    "mlb_umpire_season_bias": mlb_umpire_season_bias(),
+                    "mlb_umpire_impact_today": mlb_umpire_impact(date.today().isoformat()),
+                }
+            elif sport in ["soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga",
+                           "soccer_italy_serie_a", "soccer_france_ligue_one", "soccer_usa_mls",
+                           "soccer_uefa_champs_league"]:
+                from ..fetch.soccer_referee import soccer_referee_tendencies
+                return {"soccer_referee": soccer_referee_tendencies()}
+        except Exception as e:
+            print(f"[FeatureFetcher] Referee bias error for {sport}: {e}")
+        return {}
+
     async def fetch_prop_history(self, sport: str, player: str, market: str, days: int = 30) -> List[Dict]:
         """Fetch prop history for calibration."""
         try:
@@ -169,6 +242,124 @@ class FeatureFetcher:
         except Exception as e:
             print(f"[FeatureFetcher] Prop history error: {e}")
             return []
+
+    async def fetch_player_gamelog(self, sport: str, n: int = 20) -> Dict:
+        """Fetch player game logs for last N games (expanded history)."""
+        try:
+            from ..fetch.espn import player_gamelog
+            return player_gamelog(sport, n=n)
+        except Exception as e:
+            print(f"[FeatureFetcher] Player gamelog error for {sport}: {e}")
+            return {}
+
+    async def fetch_betting_consensus(self, sport: str) -> Dict:
+        """Fetch public betting consensus from free sources."""
+        try:
+            from ..fetch.free_sources import public_betting_consensus
+            return public_betting_consensus(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] Betting consensus error for {sport}: {e}")
+            return {}
+
+    async def fetch_narrative_signals(self, sport: str) -> Dict:
+        """Fetch news/narrative signals from free sources."""
+        try:
+            from ..fetch.free_sources import news_narrative_signals
+            return news_narrative_signals(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] Narrative signals error for {sport}: {e}")
+            return {}
+
+    async def fetch_betting_splits(self, sport: str) -> Dict:
+        """Fetch betting splits from free sources."""
+        try:
+            from ..fetch.free_sources import betting_splits
+            return betting_splits(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] Betting splits error for {sport}: {e}")
+            return {}
+
+
+async def fetch_live_context(db, event_ids: List[str]) -> Dict:
+    """
+    Fetch live context from VM tables (microstructure, news, line moves).
+    Reads from tables populated by live mode on VM.
+    
+    Args:
+        db: Database connection
+        event_ids: List of event IDs to fetch for
+    
+    Returns:
+        Dict with vpin, steam, news, micro for each event
+    """
+    if not event_ids:
+        return {"vpin": {}, "steam": {}, "news": {}, "live_features": {}}
+    
+    import time
+    cutoff = time.time() - 86400  # last 24h
+    placeholders = ",".join("?" * len(event_ids))
+    
+    # VPIN / microstructure
+    vpin_rows = db.execute(f"""
+        SELECT event_id, alert_type, value, threshold, confidence, ts, metadata
+        FROM microstructure_alerts
+        WHERE ts > ? AND event_id IN ({placeholders})
+    """, [cutoff] + event_ids).fetchall()
+    
+    # Steam / sharp money
+    steam_rows = db.execute(f"""
+        SELECT event_id, market, move_bps, attribution, attribution_confidence, timestamp, metadata
+        FROM line_move_attributions
+        WHERE timestamp > ? AND event_id IN ({placeholders})
+    """, [cutoff] + event_ids).fetchall()
+    
+    # News sentiment
+    news_rows = db.execute(f"""
+        SELECT event_id, headline, summary, source, published_at, sentiment_score, relevance_score, entities
+        FROM news_articles
+        WHERE ts > ? AND event_id IN ({placeholders})
+    """, [cutoff] + event_ids).fetchall()
+    
+    # Pre-computed live feature vectors
+    lfv_rows = db.execute(f"""
+        SELECT event_id, feature_json, computed_at, expires_at
+        FROM live_feature_vectors
+        WHERE expires_at > ? AND event_id IN ({placeholders})
+    """, [time.time()] + event_ids).fetchall()
+    
+    # Organize by event_id
+    vpin_by_event = {}
+    for r in vpin_rows:
+        eid = r["event_id"]
+        if eid not in vpin_by_event:
+            vpin_by_event[eid] = []
+        vpin_by_event[eid].append(dict(r))
+    
+    steam_by_event = {}
+    for r in steam_rows:
+        eid = r["event_id"]
+        if eid not in steam_by_event:
+            steam_by_event[eid] = []
+        steam_by_event[eid].append(dict(r))
+    
+    news_by_event = {}
+    for r in news_rows:
+        eid = r["event_id"]
+        if eid not in news_by_event:
+            news_by_event[eid] = []
+        news_by_event[eid].append(dict(r))
+    
+    lfv_by_event = {}
+    for r in lfv_rows:
+        import json
+        lfv_by_event[r["event_id"]] = json.loads(r["feature_json"])
+    
+    return {
+        "vpin": vpin_by_event,
+        "steam": steam_by_event,
+        "news": news_by_event,
+        "live_features": lfv_by_event,
+    }
 
 
 async def fetch_all_pre_game_features(db, config: Dict, sports: List[str], 
@@ -221,5 +412,54 @@ async def fetch_all_pre_game_features(db, config: Dict, sports: List[str],
     for sport in sports:
         league_data[sport] = await fetcher.fetch_league_specific(sport)
     results["league_specific"] = league_data
+    
+    # 7. Live context from VM (microstructure, news, line moves)
+    # Collect event_ids from odds data
+    event_ids = []
+    for sport, games in results["odds"].items():
+        for game in games:
+            if game.get("id"):
+                event_ids.append(game["id"])
+    
+    if event_ids:
+        results["live_context"] = await fetch_live_context(db, event_ids)
+    else:
+        results["live_context"] = {"vpin": {}, "steam": {}, "news": {}, "live_features": {}}
+    
+    # 8. Player gamelog (expanded history)
+    player_gamelog = {}
+    for sport in sports:
+        player_gamelog[sport] = await fetcher.fetch_player_gamelog(sport, n=20)
+    results["player_gamelog"] = player_gamelog
+    
+    # 9. Referee/umpire bias
+    referee_bias = {}
+    for sport in sports:
+        referee_bias[sport] = await fetcher.fetch_referee_bias(sport)
+    results["referee_bias"] = referee_bias
+    
+    # 10. Player gamelog (expanded history)
+    player_gamelog = {}
+    for sport in sports:
+        player_gamelog[sport] = await fetcher.fetch_player_gamelog(sport, n=20)
+    results["player_gamelog"] = player_gamelog
+    
+    # 12. Betting consensus from free sources
+    betting_consensus = {}
+    for sport in sports:
+        betting_consensus[sport] = await fetcher.fetch_betting_consensus(sport)
+    results["betting_consensus"] = betting_consensus
+    
+    # 13. Narrative signals from free sources
+    narrative_signals = {}
+    for sport in sports:
+        narrative_signals[sport] = await fetcher.fetch_narrative_signals(sport)
+    results["narrative_signals"] = narrative_signals
+    
+    # 14. Betting splits from free sources
+    betting_splits = {}
+    for sport in sports:
+        betting_splits[sport] = await fetcher.fetch_betting_splits(sport)
+    results["betting_splits"] = betting_splits
     
     return results

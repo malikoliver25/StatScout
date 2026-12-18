@@ -1,4 +1,5 @@
 """
+        agent_config = config.config if hasattr(config, 'config') else config
 Population-Based Training (PBT) Agent - Evolves Gate Configs Automatically
 
 Medium ROI win. Evolves a population of gate configurations across generations,
@@ -19,6 +20,7 @@ import json
 import sqlite3
 import random
 import copy
+import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
@@ -99,29 +101,30 @@ class PopulationTrainingAgent(BaseAgent):
     def __init__(self, config: AgentConfig, event_bus: EventBus):
         super().__init__(config, event_bus)
         
-        self.db_path = config.params.get("db_path", "statscout_pbt.db")
+        agent_config = config.config if hasattr(config, 'config') else config
+        self.db_path = agent_config.get("db_path", "statscout_pbt.db")
         self._init_db()
         
         # State
         self.populations: Dict[str, Population] = {}  # regime -> Population
-        self.gene_bounds = config.params.get("gene_bounds", self._default_gene_bounds())
+        self.gene_bounds = agent_config.get("gene_bounds", self._default_gene_bounds())
         
         # Evolution parameters
-        self.population_size = config.params.get("population_size", 20)
-        self.elite_fraction = config.params.get("elite_fraction", 0.2)
-        self.tournament_size = config.params.get("tournament_size", 3)
-        self.crossover_rate = config.params.get("crossover_rate", 0.7)
-        self.mutation_rate = config.params.get("mutation_rate", 0.3)
-        self.mutation_strength = config.params.get("mutation_strength", 0.1)
-        self.min_fitness_improvement = config.params.get("min_fitness_improvement", 0.01)
+        self.population_size = agent_config.get("population_size", 20)
+        self.elite_fraction = agent_config.get("elite_fraction", 0.2)
+        self.tournament_size = agent_config.get("tournament_size", 3)
+        self.crossover_rate = agent_config.get("crossover_rate", 0.7)
+        self.mutation_rate = agent_config.get("mutation_rate", 0.3)
+        self.mutation_strength = agent_config.get("mutation_strength", 0.1)
+        self.min_fitness_improvement = agent_config.get("min_fitness_improvement", 0.01)
         
         # Evaluation
-        self.eval_lookback_days = config.params.get("eval_lookback_days", 30)
-        self.min_eval_candidates = config.params.get("min_eval_candidates", 50)
+        self.eval_lookback_days = agent_config.get("eval_lookback_days", 30)
+        self.min_eval_candidates = agent_config.get("min_eval_candidates", 50)
         
         # Deployment
-        self.auto_deploy = config.params.get("auto_deploy", True)
-        self.deploy_threshold = config.params.get("deploy_threshold", 0.02)  # 2% improvement
+        self.auto_deploy = agent_config.get("auto_deploy", True)
+        self.deploy_threshold = agent_config.get("deploy_threshold", 0.02)  # 2% improvement
         
         # State
         self.current_generation = 0
@@ -137,12 +140,31 @@ class PopulationTrainingAgent(BaseAgent):
         # Triggered by regime change
         self.event_bus.subscribe("regime.change", self._on_regime_change)
         self.event_bus.subscribe("config.changed", self._on_config_changed)
+        # Adaptive gates config updates
+        self.event_bus.subscribe("config.adaptive_gates_update", self._on_adaptive_gates_update)
         
         # Counterfactual evaluation integration
         self.event_bus.subscribe("counterfactual.completed", self._on_counterfactual_completed)
         
         # Load from DB
         asyncio.create_task(self._load_from_db())
+    
+    async def _on_start(self) -> None:
+        """Initialize population training agent."""
+        print("[PopulationTrainingAgent] Started")
+    
+    async def _on_stop(self) -> None:
+        """Stop the agent."""
+        print("[PopulationTrainingAgent] Stopped")
+    
+    async def _run_once(self) -> None:
+        """Periodic evolution step - run evolution for all regimes."""
+        # Run evolution for all known regimes
+        for regime in list(self.populations.keys()):
+            try:
+                await self._evolve_regime(regime)
+            except Exception as e:
+                print(f"[PopulationTrainingAgent] Evolution failed for {regime}: {e}")
     
     def _default_gene_bounds(self) -> Dict[str, Tuple[float, float]]:
         """Default bounds for gate parameters."""
@@ -560,7 +582,64 @@ class PopulationTrainingAgent(BaseAgent):
     
     async def _on_config_changed(self, event: Event) -> None:
         """Config changed - could affect gene bounds."""
-        pass
+        # Update gene bounds from adaptive_gates config
+        if self.event_bus:
+            # Reload config from config.yaml or ConfigService
+            pass
+    
+    async def _on_adaptive_gates_update(self, event: Event) -> None:
+        """Receive adaptive gates config from config_integration."""
+        # Update gene bounds based on adaptive_gates param_space
+        new_bounds = event.data.get("param_space", {})
+        for param, bounds in new_bounds.items():
+            if param in self.gene_bounds:
+                self.gene_bounds[param] = (bounds[0], bounds[-1])  # min/max from sweep
+                print(f"[PopulationTraining] Updated gene bound for {param}: {self.gene_bounds[param]}")
+    
+    async def _evaluate_individual(self, individual: Individual) -> float:
+        """Evaluate individual fitness using counterfactual backtest."""
+        # This would call counterfactual agent for backtest
+        # For now, return a placeholder
+        return individual.fitness
+    
+    async def _deploy_best_genome(self, regime: str) -> bool:
+        """Deploy best genome to production via ConfigService."""
+        if regime not in self.populations:
+            return False
+        
+        population = self.populations[regime]
+        if not population.best_genome:
+            return False
+        
+        # Deploy via ConfigService if available
+        try:
+            from ..config_service import ConfigService
+            config_service = ConfigService()
+            
+            # Update gate configs with best genome
+            for param, value in population.best_genome.genes.items():
+                if param.startswith("min_edge"):
+                    config_service.set("gates.min_edge", value)
+                elif param.startswith("max_edge"):
+                    config_service.set("gates.max_edge", value)
+                elif param.startswith("min_model_prob"):
+                    config_service.set("gates.min_model_prob", value)
+                elif param.startswith("max_model_prob"):
+                    config_service.set("gates.max_model_prob", value)
+            
+            # Trigger config change event for gate_council reload
+            if self.event_bus:
+                await self.event_bus.publish("config.changed", {
+                    "source": "population_training",
+                    "regime": regime,
+                    "genome": population.best_genome.genes
+                })
+            
+            print(f"[PopulationTraining] Deployed best genome for {regime}: {population.best_genome.genes}")
+            return True
+        except Exception as e:
+            print(f"[PopulationTraining] Deploy failed: {e}")
+            return False
     
     async def _on_counterfactual_completed(self, event: Event) -> None:
         """Counterfactual evaluation completed - use for fitness."""
@@ -934,6 +1013,27 @@ class PopulationTrainingAgent(BaseAgent):
 # Factory Function
 # ============================================================
 
-def create_population_training_agent(config: AgentConfig, event_bus: EventBus) -> PopulationTrainingAgent:
-    """Factory function for PopulationTrainingAgent."""
-    return PopulationTrainingAgent(config, event_bus)
+async def create_population_training_agent(config: AgentConfig = None, event_bus: EventBus = None) -> PopulationTrainingAgent:
+    """Create and start PopulationTrainingAgent."""
+    if config is None:
+        config = AgentConfig(
+            name="PopulationTraining",
+            interval_seconds=3600,
+            config={
+                "db_path": "statscout_pbt.db",
+                "population_size": 20,
+                "elite_fraction": 0.2,
+                "tournament_size": 3,
+                "crossover_rate": 0.7,
+                "mutation_rate": 0.3,
+                "mutation_strength": 0.1,
+                "min_fitness_improvement": 0.01,
+                "eval_lookback_days": 30,
+                "min_eval_candidates": 50,
+                "auto_deploy": True,
+                "deploy_threshold": 0.02,
+            }
+        )
+    agent = PopulationTrainingAgent(config, event_bus)
+    await agent.start()
+    return agent

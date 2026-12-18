@@ -535,6 +535,71 @@ CREATE TABLE IF NOT EXISTS research_adjustments (
 );
 CREATE INDEX IF NOT EXISTS idx_research_adj_sport_market ON research_adjustments(sport, market);
 CREATE INDEX IF NOT EXISTS idx_research_adj_active ON research_adjustments(active);
+
+-- Live microstructure alerts (VPIN, adverse selection, order flow)
+CREATE TABLE IF NOT EXISTS microstructure_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    alert_type TEXT NOT NULL,  -- vpin_spike, adverse_selection, order_flow_imbalance
+    value REAL NOT NULL,
+    threshold REAL NOT NULL,
+    confidence REAL,
+    ts REAL NOT NULL,
+    metadata TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_microstructure_event ON microstructure_alerts(event_id);
+CREATE INDEX IF NOT EXISTS idx_microstructure_ts ON microstructure_alerts(ts);
+
+-- News articles from beat reporters / RSS
+CREATE TABLE IF NOT EXISTS news_articles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT,
+    sport TEXT,
+    headline TEXT NOT NULL,
+    summary TEXT,
+    url TEXT,
+    source TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    sentiment TEXT,  -- bullish, bearish, neutral
+    sentiment_score REAL,
+    relevance_score REAL,
+    entities TEXT,  -- JSON: players, teams, injuries
+    teams TEXT,  -- JSON array of team names
+    players TEXT,  -- JSON array of player names
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_news_event ON news_articles(event_id);
+CREATE INDEX IF NOT EXISTS idx_news_ts ON news_articles(ts);
+CREATE INDEX IF NOT EXISTS idx_news_sport ON news_articles(sport);
+
+-- Line move attributions (steam vs public)
+CREATE TABLE IF NOT EXISTS line_move_attributions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    market TEXT NOT NULL,
+    move_bps REAL NOT NULL,
+    attribution TEXT NOT NULL,  -- sharp, public, noise
+    attribution_confidence REAL,
+    timestamp REAL NOT NULL,
+    metadata TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_line_move_event ON line_move_attributions(event_id);
+CREATE INDEX IF NOT EXISTS idx_line_move_ts ON line_move_attributions(timestamp);
+
+-- Live feature vectors (pre-computed for scheduled pipeline)
+CREATE TABLE IF NOT EXISTS live_feature_vectors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    feature_json TEXT NOT NULL,  -- JSON: {vpin: {...}, steam: {...}, news: {...}, micro: {...}}
+    computed_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    UNIQUE(event_id, sport)
+);
+CREATE INDEX IF NOT EXISTS idx_lfv_event ON live_feature_vectors(event_id);
+CREATE INDEX IF NOT EXISTS idx_lfv_expires ON live_feature_vectors(expires_at);
 """
 
 

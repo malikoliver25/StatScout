@@ -55,6 +55,34 @@ class PropScanConfig:
         "mma_mixed_martial_arts", "boxing_boxing",
     ])
     
+    # Key numbers for middle detection per sport
+    key_numbers: Dict[str, List[float]] = field(default_factory=lambda: {
+        "americanfootball_nfl": [3, 7, 10, 14, 17, 20, 24, 27],
+        "americanfootball_ncaaf": [3, 7, 10, 14, 17, 21, 24, 28, 31, 35],
+        "basketball_nba": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "basketball_ncaab": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    })
+    
+    # Alternate lines to scan per sport (for middles/arbitrage)
+    alt_lines_by_sport: Dict[str, Dict[str, List[float]]] = field(default_factory=lambda: {
+        "americanfootball_nfl": {
+            "spread": [-2.5, -3.5, -4.5, -5.5, -6.5, -7.5, -8.5, -9.5, -10.5, -11.5, -12.5, -13.5, -14.5],
+            "total": [35.5, 36.5, 37.5, 38.5, 39.5, 40.5, 41.5, 42.5, 43.5, 44.5, 45.5, 46.5, 47.5, 48.5, 49.5, 50.5, 51.5, 52.5, 53.5, 54.5, 55.5],
+        },
+        "americanfootball_ncaaf": {
+            "spread": [-3.5, -7.5, -10.5, -14.5, -17.5, -21.5, -24.5, -28.5, -31.5, -35.5],
+            "total": [40.5, 42.5, 44.5, 46.5, 48.5, 50.5, 52.5, 54.5, 56.5, 58.5, 60.5, 62.5, 64.5, 66.5, 68.5, 70.5, 72.5, 74.5],
+        },
+        "basketball_nba": {
+            "spread": [-1.5, -2.5, -3.5, -4.5, -5.5, -6.5, -7.5, -8.5, -9.5, -10.5, -11.5, -12.5],
+            "total": [200.5, 202.5, 204.5, 206.5, 208.5, 210.5, 212.5, 214.5, 216.5, 218.5, 220.5, 222.5, 224.5, 226.5, 228.5, 230.5, 232.5, 234.5, 236.5, 238.5],
+        },
+        "basketball_ncaab": {
+            "spread": [-1.5, -2.5, -3.5, -4.5, -5.5, -6.5, -7.5, -8.5, -9.5, -10.5, -11.5, -12.5],
+            "total": [120.5, 122.5, 124.5, 126.5, 128.5, 130.5, 132.5, 134.5, 136.5, 138.5, 140.5, 142.5, 144.5, 146.5, 148.5, 150.5, 152.5, 154.5, 156.5, 158.5],
+        },
+    })
+    
     # Prop markets to scan per sport
     markets_by_sport: Dict[str, List[str]] = field(default_factory=lambda: {
         "basketball_nba": [

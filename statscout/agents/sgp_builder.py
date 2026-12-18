@@ -17,6 +17,7 @@ from ..domain.models import Pick, Market, MarketType, BetType
 from ..domain.services import calculate_kelly, calculate_edge, implied_probability, decimal_to_american
 from ..notify import send_agent_alert
 from .. import db as dbmod
+from ..signals.registry import CrossGameCorrelationSignal
 
 
 class CorrelationMethod(str, Enum):
@@ -197,10 +198,124 @@ class SGPBuilderAgent(BaseAgent):
             event_sgps = await self._generate_sgp_combinations(event_picks)
             all_sgps.extend(event_sgps)
         
-        # Sort by edge descending
-        all_sgps.sort(key=lambda s: s.edge, reverse=True)
+        # Sort by true_probability first, then edge (win% then edge)
+        all_sgps.sort(key=lambda s: (s.true_probability, s.edge), reverse=True)
+        
+        # Also build cross-game SGPs (multi-event parlays)
+        cross_game_sgps = await self._generate_cross_game_sgps(picks)
+        all_sgps.extend(cross_game_sgps)
+        all_sgps.sort(key=lambda s: (s.true_probability, s.edge), reverse=True)
         
         return all_sgps[:max_combinations]
+    
+    async def _generate_cross_game_sgps(self, picks: List['Pick']) -> List[SGP]:
+        """Generate cross-game SGP combinations (multi-event parlays)."""
+        if len(picks) < self.sgp_config.min_legs:
+            return []
+        
+        # Group picks by sport and day (for consecutive games)
+        # We need to know game dates - assume picks have commence_time
+        from datetime import datetime
+        
+        # Group by sport
+        by_sport = defaultdict(list)
+        for pick in picks:
+            by_sport[pick.sport].append(pick)
+        
+        all_cross_sgps = []
+        
+        for sport, sport_picks in by_sport.items():
+            # Group by date
+            by_date = defaultdict(list)
+            for pick in sport_picks:
+                try:
+                    dt = datetime.fromisoformat(pick.metadata.get("commence_time", "").replace("Z", "+00:00"))
+                    date_key = dt.date()
+                    by_date[date_key].append(pick)
+                except Exception:
+                    # If no date, put in default
+                    by_date["unknown"].append(pick)
+            
+            # For each date, build cross-game combinations
+            for date, date_picks in by_date.items():
+                if len(date_picks) < self.sgp_config.min_legs:
+                    continue
+                
+                # Generate combinations across events
+                from itertools import combinations
+                for n_legs in range(self.sgp_config.min_legs, min(self.sgp_config.max_legs, len(date_picks)) + 1):
+                    for combo in combinations(date_picks, n_legs):
+                        # Check that picks are from different events
+                        event_ids = set(p.event_id for p in combo)
+                        if len(event_ids) <= 1:
+                            continue  # Same event - handled by regular SGP path
+                        
+                        # Check correlation group limits
+                        if not self._valid_combination(combo):
+                            continue
+                        
+                        # Build cross-game SGP
+                        sgp = await self._build_cross_game_sgp(list(combo))
+                        if sgp and self._validate_sgp(sgp):
+                            all_cross_sgps.append(sgp)
+        
+        return all_cross_sgps
+    
+    async def _build_cross_game_sgp(self, picks: List['Pick']) -> Optional[SGP]:
+        """Build a single cross-game SGP from picks."""
+        if not picks:
+            return None
+        
+        # Use first pick's event_id as reference, but note this is multi-event
+        event_id = "cross_game_" + "_".join(sorted(set(p.event_id for p in picks)))
+        sport = picks[0].sport
+        
+        # Create legs
+        legs = [SGPLeg(pick=p) for p in picks]
+        
+        # Calculate correlation matrix with cross-game correlations
+        correlation_matrix = await self._calculate_correlation_matrix(picks)
+        
+        # Calculate true joint probability
+        true_prob = await self._calculate_joint_probability(picks, correlation_matrix)
+        
+        # Calculate naive (independent) probability
+        naive_prob = 1.0
+        for pick in picks:
+            naive_prob *= pick.confidence
+        
+        # Get book odds (would come from bookmaker API)
+        # For now, estimate from individual odds
+        book_decimal = await self._estimate_book_decimal_odds(picks)
+        book_odds = decimal_to_american(book_decimal)
+        
+        # Calculate edge
+        edge = true_prob * book_decimal - 1
+        
+        # Kelly sizing
+        kelly_units = 0
+        if edge > 0:
+            kelly_units = calculate_kelly(
+                edge,
+                book_odds,
+                kelly_fraction=0.25,
+                max_kelly=0.25
+            )
+        
+        sgp = SGP(
+            event_id=event_id,
+            sport=sport,
+            legs=[SGPLeg(pick=p) for p in picks],
+            true_probability=true_prob,
+            naive_probability=naive_prob,
+            book_odds=book_odds,
+            book_decimal=book_decimal,
+            edge=edge,
+            kelly_units=kelly_units,
+            correlation_matrix=correlation_matrix,
+        )
+        
+        return sgp
     
     async def _generate_sgp_combinations(self, picks: List['Pick']) -> List[SGP]:
         """Generate all valid SGP combinations from picks."""
@@ -383,15 +498,61 @@ class SGPBuilderAgent(BaseAgent):
         # Default small positive
         return 0.05
     
+    async def _calculate_cross_game_correlation(self, picks: List['Pick']) -> float:
+        """Calculate cross-game correlation for multi-game parlays."""
+        if len(picks) < 2:
+            return 0.0
+        
+        # Check if picks are from different events
+        event_ids = set(p.event_id for p in picks)
+        if len(event_ids) <= 1:
+            return 0.0  # Same game - handled by PropCorrelationSignal
+        
+        # Use CrossGameCorrelationSignal for cross-game correlations
+        try:
+            sport = picks[0].sport
+            total_corr = 0.0
+            pairs = 0
+            
+            for i in range(len(picks)):
+                for j in range(i + 1, len(picks)):
+                    pick_a = picks[i]
+                    pick_b = picks[j]
+                    
+                    same_player = (pick_a.metadata.get("player", "") and 
+                                   pick_a.metadata.get("player") == pick_b.metadata.get("player"))
+                    same_team = (pick_a.metadata.get("team", "") and 
+                                 pick_a.metadata.get("team") == pick_b.metadata.get("team"))
+                    
+                    # For cross-game, check if consecutive games
+                    # This would need game scheduling data to determine
+                    consecutive = False  # Would need schedule data
+                    
+                    corr = CrossGameCorrelationSignal.get_cross_game_correlation(
+                        sport, pick_a.market.key, pick_b.market.key,
+                        same_player=same_player,
+                        same_team=same_team,
+                        consecutive_games=consecutive
+                    )
+                    total_corr += corr
+                    pairs += 1
+            
+            return total_corr / max(pairs, 1)
+        except Exception:
+            return 0.0
+    
     async def _calculate_joint_probability(
         self,
         picks: List['Pick'],
         correlation_matrix: List[List[float]]
     ) -> float:
-        """Calculate true joint probability using multivariate normal copula."""
+        """Calculate true joint probability using multivariate normal copula with cross-game correlations."""
         n = len(picks)
         if n == 1:
             return picks[0].confidence
+        
+        # Calculate cross-game correlation
+        cross_game_corr = await self._calculate_cross_game_correlation(picks)
         
         # Use Gaussian copula approximation
         # Convert marginal probabilities to normal quantiles
@@ -403,6 +564,16 @@ class SGPBuilderAgent(BaseAgent):
         # Clip to avoid inf
         probs = [max(0.001, min(0.999, p)) for p in probs]
         z_scores = [stats.norm.ppf(p) for p in probs]
+        
+        # Enhance correlation matrix with cross-game correlations
+        if cross_game_corr > 0:
+            # Add cross-game correlation to off-diagonal elements
+            for i in range(n):
+                for j in range(i + 1, n):
+                    # Only add if picks are from different events
+                    if picks[i].event_id != picks[j].event_id:
+                        correlation_matrix[i][j] = min(0.99, correlation_matrix[i][j] + cross_game_corr)
+                        correlation_matrix[j][i] = correlation_matrix[i][j]
         
         # Apply correlation matrix
         corr_matrix = np.array(correlation_matrix)
@@ -428,7 +599,7 @@ class SGPBuilderAgent(BaseAgent):
             for p in probs:
                 naive *= p
             
-            # Adjustment factor based on average correlation
+            # Adjustment factor based on average correlation (including cross-game)
             off_diag = [correlation_matrix[i][j] for i in range(n) for j in range(i+1, n)]
             avg_corr = np.mean(off_diag) if off_diag else 0
             

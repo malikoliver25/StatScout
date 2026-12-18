@@ -896,3 +896,213 @@ def yesterday_starting_pitcher_ip(league_key, date_iso):
     if out:
         _YESTERDAY_STARTER_IP_CACHE[ck] = (_t.time(), out)
     return out
+
+
+# ----------------------------------------------------------------------
+# Player Gamelog (expanded history via nba-api / nflverse)
+# ----------------------------------------------------------------------
+def player_gamelog(league_key: str, n: int = 20) -> Dict:
+    """
+    Fetch player game logs for last N games using league-specific free APIs.
+    Returns dict: player_name -> [{game_date, opponent, stats...}, ...]
+    """
+    import time as _t
+    cache_key = f"player_gamelog:{league_key}:{n}"
+    try:
+        from .. import db as _dbmod
+        cached = _dbmod.cache_get(None, cache_key, 86400)
+        if cached is not None:
+            return cached
+    except Exception:
+        pass
+    
+    sport, lg = SPORT_MAP.get(league_key, ("", ""))
+    out = {}
+    
+    if sport == "basketball" and "nba" in lg:
+        # NBA: use nba-api for game logs
+        try:
+            from nba_api.stats.endpoints import playergamelog, leaguegamelog
+            from nba_api.stats.static import players
+            
+            # Derive current NBA season from date
+            import datetime as _dt
+            today = _dt.date.today()
+            if today.month >= 10:
+                season = f"{today.year}-{str(today.year + 1)[-2:]}"
+            else:
+                season = f"{today.year - 1}-{str(today.year)[-2:]}"
+            
+            # Get today's game IDs to filter players (performance: only fetch players with games today)
+            today_iso = today.isoformat()
+            player_ids_today = set()
+            try:
+                gl = leaguegamelog.LeagueGameLog(season=season, season_type_all_star='Regular Season', date_from=today_iso, date_to=today_iso)
+                data = gl.get_dict()
+                rows = (gl.get('resultSets', [{}])[0]).get('rowSet', [])
+                hdr = (gl.get('resultSets', [{}])[0]).get('headers', [])
+                # Headers: SEASON_ID, TEAM_ID, TEAM_ABBREVIATION, TEAM_NAME, GAME_ID, GAME_DATE, MATCHUP, WL, MIN, ...
+                # Get team IDs playing today
+                team_ids_today = set()
+                game_ids_today = set()
+                for row in rows:
+                    game_ids_today.add(row[4])  # GAME_ID
+                    team_ids_today.add(row[1])   # TEAM_ID
+                
+                # Now get boxscores for today's games to get player IDs
+                from nba_api.stats.endpoints import boxscoretraditionalv2
+                for gid in game_ids_today:
+                    try:
+                        bx = boxscoretraditionalv2.BoxScoreTraditionalV2(game_id=gid).get_dict()
+                        rows_bx = (bx.get('resultSets', [{}])[0]).get('rowSet', [])
+                        for r in rows_bx:
+                            player_ids_today.add(r[4])  # PLAYER_ID
+                    except Exception:
+                        continue
+            except Exception:
+                # Fallback: use all active players if filtering fails
+                pass
+            
+            # Get active players - filter to today's players if we have them
+            all_players = players.get_active_players()
+            if player_ids_today:
+                all_players = [p for p in all_players if p.get('id') in player_ids_today]
+            
+            # Map headers to indices for safety (verified against nba-api PlayerGameLog)
+            HDR_MAP = {
+                'date': 3, 'matchup': 4, 'wl': 5, 'min': 6,
+                'fgm': 7, 'fga': 8, 'fg_pct': 9,
+                'fg3m': 10, 'fg3a': 11, 'fg3_pct': 12,
+                'ftm': 13, 'fta': 14, 'ft_pct': 15,
+                'oreb': 16, 'dreb': 17, 'reb': 18,
+                'ast': 19, 'stl': 20, 'blk': 21,
+                'tov': 22, 'pf': 23, 'pts': 24,
+                'plus_minus': 25,
+            }
+            
+            out = {}
+            for p in all_players:
+                try:
+                    pid = p.get('id')
+                    name = p.get('full_name', '').lower()
+                    if not pid or not name:
+                        continue
+                    
+                    gl = playergamelog.PlayerGameLog(
+                        player_id=pid,
+                        season=season,
+                        season_type_all_star='Regular Season'
+                    ).get_dict()
+                    
+                    rs = (gl.get('resultSets', [{}])[0])
+                    rows = rs.get('rowSet', [])
+                    if not rows:
+                        continue
+                    
+                    games = []
+                    for row in rows[:20]:
+                        games.append({
+                            'date': row[HDR_MAP['date']],
+                            'matchup': row[HDR_MAP['matchup']],
+                            'wl': row[HDR_MAP['wl']],
+                            'min': row[HDR_MAP['min']],
+                            'fgm': row[HDR_MAP['fgm']],
+                            'fga': row[HDR_MAP['fga']],
+                            'fg_pct': row[HDR_MAP['fg_pct']],
+                            'fg3m': row[HDR_MAP['fg3m']],
+                            'fg3a': row[HDR_MAP['fg3a']],
+                            'fg3_pct': row[HDR_MAP['fg3_pct']],
+                            'ftm': row[HDR_MAP['ftm']],
+                            'fta': row[HDR_MAP['fta']],
+                            'ft_pct': row[HDR_MAP['ft_pct']],
+                            'oreb': row[HDR_MAP['oreb']],
+                            'dreb': row[HDR_MAP['dreb']],
+                            'reb': row[HDR_MAP['reb']],
+                            'ast': row[HDR_MAP['ast']],
+                            'stl': row[HDR_MAP['stl']],
+                            'blk': row[HDR_MAP['blk']],
+                            'tov': row[HDR_MAP['tov']],
+                            'pf': row[HDR_MAP['pf']],
+                            'pts': row[HDR_MAP['pts']],
+                            'plus_minus': row[HDR_MAP['plus_minus']] if len(row) > HDR_MAP['plus_minus'] else None,
+                        })
+                    out[name] = games[:20]
+                except Exception:
+                    continue
+            
+            try:
+                from .. import db as _dbmod
+                if out:
+                    _dbmod.cache_set(None, f"player_gamelog:{league_key}:20", out)
+            except Exception:
+                pass
+            return out
+        except Exception:
+            pass
+    
+    elif sport == "football" and "nfl" in lg:
+        # NFL: use nflverse play-by-play data (list of dicts from csv_cache)
+        try:
+            from ..fetch.csv_cache import load_csv
+            pbp = load_csv("pbp", 2024)
+            if not pbp:
+                return out
+            out = {}
+            # Group by player and get recent games (list of dicts, not DataFrame)
+            from collections import defaultdict
+            player_rows = defaultdict(list)
+            for row in pbp:
+                pid = row.get('player_id') or row.get('passer_player_id') or row.get('receiver_player_id') or row.get('rusher_player_id')
+                if pid:
+                    player_rows[pid].append(row)
+            
+            for pid, rows in player_rows.items():
+                # Sort by game_date descending, take last 20
+                rows_sorted = sorted(rows, key=lambda r: r.get('game_date', ''), reverse=True)[:20]
+                games = []
+                for row in rows_sorted:
+                    games.append({
+                        'date': str(row.get('game_date', '')),
+                        'opponent': row.get('defteam', '') if row.get('posteam') else row.get('posteam', ''),
+                        'home_away': 'home' if row.get('home_team') == row.get('posteam') else 'away',
+                        'passing_yards': int(row.get('passing_yards', 0) or 0),
+                        'rushing_yards': int(row.get('rushing_yards', 0) or 0),
+                        'receiving_yards': int(row.get('receiving_yards', 0) or 0),
+                        'receptions': int(row.get('receptions', 0) or 0),
+                        'tds': int(row.get('td', 0) or 0),
+                        'passing_tds': int(row.get('passing_tds', 0) or 0),
+                        'rushing_tds': int(row.get('rushing_tds', 0) or 0),
+                        'receiving_tds': int(row.get('receiving_tds', 0) or 0),
+                        'targets': int(row.get('targets', 0) or 0),
+                        'carries': int(row.get('carries', 0) or 0),
+                    })
+                    out[str(pid)] = games[:20]
+            try:
+                from .. import db as _dbmod
+                if out:
+                    _dbmod.cache_set(None, f"player_gamelog:nfl:20", out)
+            except Exception:
+                pass
+            return out
+        except Exception:
+            pass
+    
+    # MLB: use pybaseball
+    elif sport == "baseball" and "mlb" in lg:
+        try:
+            from pybaseball import batting_stats_bref, pitching_stats_bref
+            # For MLB, we use season stats as proxy; game logs would need statcast
+            # This is a placeholder - full game logs need statcast or daily data
+            pass
+        except Exception:
+            pass
+    
+    # Cache whatever we got
+        try:
+            from .. import db as _dbmod
+            if out:
+                _dbmod.cache_set(None, f"player_gamelog:{league_key}:20", out)
+        except Exception:
+            pass
+    
+    return out

@@ -191,7 +191,22 @@ class OrderManagerAgent(BaseAgent):
             config = self.broker_configs.get(broker_name, {})
             config["dry_run"] = self.om_config.get("dry_run", True)
             adapter = create_broker_adapter(broker_name, config)
-            await adapter.place_order  # Test connection
+            # Test connection with a minimal valid order
+            test_order = Order(
+                id="test_connection",
+                event_id="test",
+                sport="test",
+                market="test",
+                side="test",
+                line=0.0,
+                price=-110,
+                size=0.0,
+                order_type="limit",
+                time_in_force="DAY",
+                broker=broker_name,
+                metadata={}
+            )
+            await adapter.place_order(test_order)  # Test connection with minimal valid order
             self.brokers[broker_name] = adapter
         
         self.router = SmartRouter(self.brokers)

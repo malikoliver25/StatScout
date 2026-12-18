@@ -248,9 +248,10 @@ class BrokerAgent(BaseAgent):
 
 async def create_broker_agent(config: Dict[str, Any] = None, event_bus: EventBus = None) -> BrokerAgent:
     """Create and start broker agent."""
+    # The config dict contains broker_agent settings, wrap it properly
     agent_config = AgentConfig(
         name="broker_agent",
-        config=config or {}
+        config={"broker_agent": config or {}}
     )
     agent = BrokerAgent(agent_config, event_bus)
     await agent.start()

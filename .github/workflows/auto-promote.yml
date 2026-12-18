@@ -1,0 +1,70 @@
+name: auto-promote
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Backtest window (days)"
+        required: false
+        default: "60"
+      threshold:
+        description: "ROI lift threshold for promotion"
+        required: false
+        default: "0.02"
+      min-picks:
+        description: "Minimum picks for statistical significance"
+        required: false
+        default: "50"
+  schedule:
+    # Run weekly after backtest (Monday 14:00 UTC)
+    - cron: "0 14 * * 1"
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  promote:
+    concurrency:
+      group: auto-promote
+      cancel-in-progress: false
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            statscout.db
+            statscout.db-wal
+            statscout.db-shm
+          key: statscout-db-latest-v18
+          restore-keys: |
+            statscout-db-latest-v18
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+      - run: pip install -r requirements.txt
+      - run: python -m statscout.backtest.auto_promote --days ${{ github.event.inputs.days }} --threshold ${{ github.event.inputs.threshold }} --min-picks ${{ github.event.inputs.min-picks }}
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
+          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+          BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - name: Notify on promotion
+        if: success()
+        run: |
+          python3 -c "
+          import sqlite3, os
+          db = sqlite3.connect('statscout.db')
+          rows = db.execute('SELECT name, version, stage FROM model_registry WHERE stage=\"PRODUCTION\" AND promoted_at > datetime(\"now\", \"-1 hour\")').fetchall()
+          if rows:
+              msg = '🚀 Auto-promoted models:\\n'
+              for r in rows:
+                  msg += f'  - {r[0]} v{r[1]}\\n'
+              try:
+                  from statscout.notify import telegram
+                  telegram.push('StatScout: Model Promotion', msg, priority=3)
+              except: pass
+          "

@@ -125,6 +125,9 @@ class PicksAgent(BaseAgent):
         default_max_price = cfg.get("max_pick_price")
         default_min_price = cfg.get("min_pick_price")
         
+        # Sport-specific overrides (for live mode)
+        sport_overrides = cfg.get("sport_overrides", {})
+        
         def max_price_for(c):
             mkt = c.get("market", "")
             return max_price_by_market.get(mkt, default_max_price)
@@ -136,32 +139,72 @@ class PicksAgent(BaseAgent):
         def min_mp_for(c):
             mkt = c.get("market", "")
             if "total" in mkt:
-                return min_mp_totals
+                return cfg.get("min_model_prob_totals", cfg.get("min_model_prob", 0.55))
             elif "spread" in mkt:
-                return min_mp_spreads
+                return cfg.get("min_model_prob_spreads", cfg.get("min_model_prob", 0.55))
             else:
-                return min_mp
+                return cfg.get("min_model_prob", 0.55)
         
         def max_mp_for(c):
             mkt = c.get("market", "")
             if "spread" in mkt:
-                return max_mp_spreads
+                return cfg.get("max_model_prob_spreads", cfg.get("max_model_prob", 0.90))
             else:
-                return max_mp
+                return cfg.get("max_model_prob", 0.90)
         
-        # Dynamic edge function
+        # Dynamic edge function with sport-specific overrides
         def get_dyn_min_edge(c):
-            # Could be extended for dynamic edge based on market/conditions
+            min_edge = cfg.get("min_edge_to_pick", 0.05)
+            sport = c.get("sport", "")
+            if c.get("live", False) and sport in sport_overrides:
+                override = sport_overrides[sport]
+                min_edge = override.get("min_edge_to_pick", min_edge)
+            return min_edge
+        
+        # Sport-specific max model prob for live mode
+        def get_max_mp(c):
+            sport = c.get("sport", "")
+            max_mp_val = cfg.get("max_model_prob", 0.90)
+            if c.get("live", False) and sport in cfg.get("sport_overrides", {}):
+                override = cfg.get("sport_overrides", {})[sport]
+                max_mp_val = override.get("max_model_prob", max_mp)
+            return max_mp_val
+        
+        def min_mp_for(c):
+            mkt = c.get("market", "")
+            if "total" in mkt:
+                return cfg.get("min_model_prob_totals", cfg.get("min_model_prob", 0.55))
+            elif "spread" in mkt:
+                return cfg.get("min_model_prob_spreads", cfg.get("min_model_prob", 0.55))
+            else:
+                return cfg.get("min_model_prob", 0.55)
+        
+        # Dynamic edge function with sport-specific overrides
+        def get_dyn_min_edge(c):
+            min_edge = cfg.get("min_edge_to_pick", 0.05)
+            sport = c.get("sport", "")
+            if c.get("live", False) and sport in sport_overrides:
+                override = sport_overrides[sport]
+                min_edge = override.get("min_edge_to_pick", min_edge)
             return min_edge
         
         eligible = []
         for c in candidates:
-            # Basic filters
+            # Basic filters with sport-specific overrides for live mode
             if c.get("edge", 0) < get_dyn_min_edge(c):
                 continue
             if c.get("model_prob", 0) < min_mp_for(c):
                 continue
-            if c.get("model_prob", 1.0) > max_mp_for(c):
+            # Check max model prob with sport-specific override for live mode
+            sport = c.get("sport", "")
+            max_mp_val = max_mp_for(c)
+            if c.get("live", False) and sport in cfg.get("sport_overrides", {}):
+                override = cfg.get("sport_overrides", {})[sport]
+                max_mp_val = override.get("max_model_prob", max_mp_for(c))
+            else:
+                max_mp_val = max_mp_for(c)
+            
+            if c.get("model_prob", 1.0) > max_mp_val:
                 continue
             if max_price_for(c) is not None:
                 price = c.get("best_price") or c.get("price", 0)

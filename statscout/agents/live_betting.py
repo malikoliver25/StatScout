@@ -18,6 +18,7 @@ import json
 import math
 import os
 import statistics
+import time
 import uuid
 
 from .base import BaseAgent, AgentConfig
@@ -59,6 +60,7 @@ class LiveOddsSnapshot:
     price: float
     implied_prob: float
     volume: float = 0.0
+    sport: str = ""
     timestamp: datetime = field(default_factory=datetime.utcnow)
 
 
@@ -203,20 +205,29 @@ class LiveBettingAgent(BaseAgent):
             self.event_bus.subscribe("game.state_change", self._on_game_state_change)
             self.event_bus.subscribe("game.play_event", self._on_play_event)
         
-        # Start WebSocket connections
+        # Start WebSocket connections (if configured with valid URLs)
         await self._start_websocket_feeds()
+        
+        # Start Odds API polling for live odds (works with existing credentials)
+        await self.start_odds_api_polling(interval_seconds=30.0)
         
         # Start periodic tasks
         asyncio.create_task(self._win_prob_update_loop())
         asyncio.create_task(self._micro_arb_detection_loop())
         asyncio.create_task(self._correlation_update_loop())
         
+        # Start live odds publisher
+        await self.start_live_odds_publisher(interval_seconds=5.0)
+        
+        # Start live candidate emitter
+        await self.start_live_candidate_emitter(interval_seconds=10.0)
+        
         send_agent_alert(
             self.config.name, "started",
-            "Live Betting Agent started with WebSocket feeds",
+            "Live Betting Agent started with WebSocket feeds, Odds API polling, live odds publisher, and candidate emitter",
             priority=2
         )
-        print("[LiveBettingAgent] Started with real-time in-play engine")
+        print("[LiveBettingAgent] Started with real-time in-play engine, Odds API polling, live odds publisher, and candidate emitter")
     
     async def _on_stop(self) -> None:
         """Stop live betting agent."""
@@ -227,6 +238,12 @@ class LiveBettingAgent(BaseAgent):
                 await task
             except asyncio.CancelledError:
                 pass
+        
+        # Stop Odds API polling
+        await self.stop_odds_api_polling()
+        
+        # Stop live candidate emitter
+        await self.stop_live_candidate_emitter()
         
         if self._db:
             self._db.close()
@@ -341,7 +358,8 @@ class LiveBettingAgent(BaseAgent):
             side=side,
             price=price,
             implied_prob=implied_prob,
-            volume=volume
+            volume=volume,
+            sport=data.get("sport", "")
         )
         
         self._live_odds[event_id][market][book] = snapshot
@@ -380,6 +398,135 @@ class LiveBettingAgent(BaseAgent):
             })
     
     # ============================================================
+    # Odds API Polling (Alternative to WebSockets)
+    # ============================================================
+    
+    async def _poll_odds_api_live(self) -> None:
+        """Poll Odds API for live/in-play odds periodically.
+        
+        Uses the existing odds_api.live_odds() function which supports
+        the 'inPlay': 'true' filter. This is more reliable than WebSockets
+        and works with existing credentials (ODDS_API_KEY).
+        
+        Runs blocking HTTP call in thread pool to avoid blocking event loop.
+        """
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+        from ..fetch import odds as odds_api
+        
+        # Constant 16-sport list (matches leagues.rotation in config.yaml)
+        sports = [
+            "basketball_nba", "americanfootball_nfl", "icehockey_nhl",
+            "basketball_ncaab", "americanfootball_ncaaf", "basketball_wnba",
+            "baseball_mlb", "soccer_epl", "soccer_spain_la_liga",
+            "soccer_germany_bundesliga", "soccer_italy_serie_a",
+            "soccer_france_ligue_one", "soccer_usa_mls", "soccer_uefa_champs_league",
+            "mma_mixed_martial_arts", "boxing_boxing"
+        ]
+        
+        # Get bookmakers from config.yaml bookmakers line (excludes pinnacle which 422s)
+        # Passed via agent config from CLI
+        bookmakers = self.lb_config.bookmakers if hasattr(self.lb_config, 'bookmakers') else [
+            "fanduel", "draftkings", "betmgm", "betrivers", "lowvig", 
+            "espnbet", "hardrockbet", "prizepicks", "underdog"
+        ]
+        # Remove pinnacle - causes 422 on Odds API
+        bookmakers = [b for b in bookmakers if b != "pinnacle"]
+        
+        # Get budget from config (fallback to reasonable default)
+        budget = self.lb_config.poll_budget if hasattr(self.lb_config, 'poll_budget') else 100
+        
+        loop = asyncio.get_event_loop()
+        executor = ThreadPoolExecutor(max_workers=4)
+        
+        async def poll_one_sport(sport: str):
+            """Poll live odds for one sport in thread pool."""
+            try:
+                result = await loop.run_in_executor(
+                    executor,
+                    lambda: odds_api.live_odds(
+                        self._db, 
+                        sport, 
+                        bookmakers=bookmakers,
+                        markets=("h2h", "spreads", "totals"),
+                        budget=budget,
+                        credits=3
+                    )
+                )
+                
+                if result:
+                    # Process the live odds data
+                    for ev in result:
+                        event_id = ev.get("id", "")
+                        for bm in ev.get("bookmakers", []):
+                            book = bm.get("key", "")
+                            for market in bm.get("markets", []):
+                                market_key = market.get("key", "")
+                                for out in market.get("outcomes", []):
+                                    side = out.get("name", "")
+                                    price = out.get("price")
+                                    point = out.get("point")
+                                    
+                                    if price is None:
+                                        continue
+                                    
+                                    implied_prob = self._american_to_implied_prob(price)
+                                    
+                                    snapshot = LiveOddsSnapshot(
+                                        book=book,
+                                        event_id=event_id,
+                                        market=market_key,
+                                        side=side,
+                                        price=price,
+                                        implied_prob=implied_prob,
+                                        volume=100.0,  # Odds API doesn't provide volume
+                                        sport=sport
+                                    )
+                                    
+                                    self._live_odds[event_id][market_key][book] = snapshot
+                                    
+                                    # Update game state to LIVE if we have live odds
+                                    self._game_states[event_id] = InPlayState.LIVE
+                                    
+                                    # Trigger win prob update
+                                    if self.lb_config.enable_win_prob:
+                                        await self._update_win_probability(event_id)
+                                    
+                                    # Check for micro-arbitrage
+                                    if self.lb_config.enable_micro_arb:
+                                        await self._check_micro_arbitrage(event_id, market_key)
+                                        
+            except Exception as e:
+                print(f"[LiveBettingAgent] Error polling live odds for {sport}: {e}")
+        
+        # Poll all sports concurrently (max 4 at a time via executor)
+        tasks = [poll_one_sport(sport) for sport in sports]
+        await asyncio.gather(*tasks, return_exceptions=True)
+        executor.shutdown(wait=False)
+    
+    async def start_odds_api_polling(self, interval_seconds: float = 30.0) -> None:
+        """Start periodic polling of Odds API for live odds."""
+        async def _poll_loop():
+            while True:
+                try:
+                    await self._poll_odds_api_live()
+                except Exception as e:
+                    print(f"[LiveBettingAgent] Error in odds API polling loop: {e}")
+                await asyncio.sleep(interval_seconds)
+        
+        self._odds_api_poll_task = asyncio.create_task(_poll_loop())
+        print(f"[LiveBettingAgent] Started Odds API live polling (every {interval_seconds}s)")
+    
+    async def stop_odds_api_polling(self) -> None:
+        """Stop the Odds API polling task."""
+        if hasattr(self, '_odds_api_poll_task'):
+            self._odds_api_poll_task.cancel()
+            try:
+                await self._odds_api_poll_task
+            except asyncio.CancelledError:
+                pass
+    
+    # ============================================================
     # Event Handlers (from EventBus)
     # ============================================================
     
@@ -405,7 +552,8 @@ class LiveBettingAgent(BaseAgent):
             side=side,
             price=price,
             implied_prob=implied_prob,
-            volume=volume
+            volume=volume,
+            sport=data.get("sport", "")
         )
         
         self._live_odds[event_id][market][book] = snapshot
@@ -930,6 +1078,267 @@ class LiveBettingAgent(BaseAgent):
             signals = [s for s in signals if s.signal_type == signal_type]
         return signals
 
+    # ============================================================
+    # Live Odds Publishing
+    # ============================================================
+    
+    async def publish_live_odds_updates(self) -> None:
+        """Publish live odds updates for all live events.
+        
+        This method emits events with full market data that can be used
+        by the pipeline to generate live picks/props/parlays.
+        """
+        for event_id in list(self._live_odds.keys()):
+            game_state = self._game_states.get(event_id)
+            if game_state not in [InPlayState.LIVE, InPlayState.Q1, InPlayState.Q2, 
+                                   InPlayState.Q3, InPlayState.Q4, InPlayState.HALFTIME, InPlayState.OT]:
+                continue
+            
+            # Get signal data for context
+            signal = self._live_signals.get(event_id)
+            latest_signal = signal[-1] if signal else None
+            
+            for market, books in self._live_odds.get(event_id, {}).items():
+                for book, snapshot in books.items():
+                    if snapshot.volume and snapshot.volume > 0:
+                        await self.event_bus.publish("live.odds_update", {
+                            "event_id": event_id,
+                            "market": market,
+                            "book": snapshot.book,
+                            "side": snapshot.side,
+                            "price": snapshot.price,
+                            "volume": snapshot.volume,
+                            "implied_prob": snapshot.implied_prob,
+                            "book": book,
+                            "event_timestamp": snapshot.timestamp.isoformat(),
+                            "game_state": game_state.value if game_state else None,
+                            "sport": snapshot.sport,
+                            "signal_context": {
+                                "signal_type": latest_signal.signal_type.value if latest_signal else None,
+                                "signal_strength": latest_signal.strength if latest_signal else 0,
+                                "signal_description": latest_signal.description if latest_signal else None,
+                            } if latest_signal else None
+                        })
+    
+    async def start_live_odds_publisher(self, interval_seconds: float = 5.0) -> None:
+        """Start periodic publishing of live odds updates."""
+        async def _publish_loop():
+            while True:
+                try:
+                    await self.publish_live_odds_updates()
+                except Exception as e:
+                    print(f"[LiveBettingAgent] Error publishing live odds: {e}")
+                await asyncio.sleep(interval_seconds)
+        
+        self._odds_publisher_task = asyncio.create_task(_publish_loop())
+    
+    async def stop_live_odds_publisher(self) -> None:
+        """Stop the live odds publisher."""
+        if hasattr(self, '_odds_publisher_task'):
+            self._odds_publisher_task.cancel()
+            try:
+                await self._odds_publisher_task
+            except asyncio.CancelledError:
+                pass
+    
+    def get_all_live_events(self) -> List[str]:
+        """Get all events currently live."""
+        return list(self._game_states.keys())
+
+    # ============================================================
+    # Live Candidate Generation & Scoring
+    # ============================================================
+    
+    async def _emit_live_candidates(self) -> None:
+        """Generate live candidates with scoring and run through full pipeline.
+        
+        This method:
+        1. Gets live odds from _live_odds
+        2. Requests model probability from SignalAttributionAgent via score.game.request
+        2. Builds candidates with model_prob and edge
+        3. Runs through GateCouncil via gates.evaluate_single
+        4. Forwards passed candidates to PicksAgent via picks.generate_request
+        """
+        for event_id in list(self._live_odds.keys()):
+            game_state = self._game_states.get(event_id)
+            if game_state not in [InPlayState.LIVE, InPlayState.Q1, InPlayState.Q2, 
+                                   InPlayState.Q3, InPlayState.Q4, InPlayState.HALFTIME, InPlayState.OT]:
+                continue
+            
+            # Get signal data for context
+            signal = self._live_signals.get(event_id)
+            latest_signal = signal[-1] if signal else None
+            
+            # Get sport for this event
+            sport = None
+            for market, books in self._live_odds.get(event_id, {}).items():
+                for book, snapshot in books.items():
+                    if snapshot.volume and snapshot.volume > 0:
+                        sport = snapshot.sport
+                        break
+                if not sport:
+                    continue
+            
+            for market, books in self._live_odds.get(event_id, {}).items():
+                for book, snapshot in books.items():
+                    if not (snapshot.volume and snapshot.volume > 0):
+                        continue
+                    
+                    price = snapshot.price
+                    implied_prob = snapshot.implied_prob
+                    
+                    # Request model probability from SignalAttributionAgent
+                    score_request_id = str(uuid.uuid4())
+                    score_future = asyncio.Future()
+                    
+                    async def on_score_response(event):
+                        if event.data.get("request_id") == score_request_id:
+                            score_future.set_result(event.data)
+                    
+                    self.event_bus.subscribe("score.game.response", on_score_response)
+                    
+                    # Build the game context for scoring
+                    game_context = {
+                        "event_id": event_id,
+                        "sport": snapshot.sport,
+                        "market": market,
+                        "side": snapshot.side,
+                        "outcome": snapshot.side,
+                        "price": snapshot.price,
+                        "point": 0,  # Point spread not in LiveOddsSnapshot
+                        "best_price": snapshot.price,
+                        "bookmaker": book,
+                    }
+                    
+                    await self.event_bus.publish("score.game.request", {
+                        "request_id": score_request_id,
+                        "game": game_context,
+                        "ctx": {
+                            "signal_context": {
+                                "signal_type": latest_signal.signal_type.value if latest_signal else None,
+                                "signal_strength": latest_signal.strength if latest_signal else 0,
+                                "signal_description": latest_signal.description if latest_signal else None,
+                            } if latest_signal else None,
+                            "game_state": game_state.value if game_state else None,
+                        }
+                    })
+                    
+                    try:
+                        score_response = await asyncio.wait_for(score_future, timeout=10.0)
+                        model_prob = score_response.get("model_prob", 0.5)
+                        category_scores = score_response.get("category_scores", {})
+                        edge = model_prob - implied_prob
+                        
+                        # Build candidate with model_prob and edge
+                        candidate = {
+                            "event_id": event_id,
+                            "market": market,
+                            "side": snapshot.side,
+                            "outcome": snapshot.side,
+                            "price": price,
+                            "point": 0,
+                            "best_price": price,
+                            "bookmaker": book,
+                            "implied_prob": implied_prob,
+                            "live": True,
+                            "volume": snapshot.volume,
+                            "sport": snapshot.sport,
+                            "signal_context": {
+                                "signal_type": latest_signal.signal_type.value if latest_signal else None,
+                                "signal_strength": latest_signal.strength if latest_signal else 0,
+                                "signal_description": latest_signal.description if latest_signal else None,
+                            } if latest_signal else None,
+                            "model_prob": model_prob,
+                            "edge": edge,
+                            "category_scores": category_scores,
+                        }
+                        
+                        # Run through GateCouncil
+                        eval_request_id = str(uuid.uuid4())
+                        eval_future = asyncio.Future()
+                        
+                        async def on_gate_result(event):
+                            if event.data.get("request_id") == eval_request_id:
+                                eval_future.set_result(event.data)
+                        
+                        self.event_bus.subscribe("gates.single_result", on_gate_result)
+                        
+                        await self.event_bus.publish("gates.evaluate_single", {
+                            "request_id": eval_request_id,
+                            "candidate": candidate,
+                            "context": {
+                                "portfolio": {},
+                                "run_id": f"live_{int(time.time())}",
+                            }
+                        })
+                        
+                        try:
+                            gate_result = await asyncio.wait_for(eval_future, timeout=10.0)
+                            decision = gate_result.get("decision", {})
+                            if decision.get("final_decision", False):
+                                # Passed gates, send to PicksAgent for stake sizing
+                                picks_request_id = str(uuid.uuid4())
+                                picks_future = asyncio.Future()
+                                
+                                def on_picks(event):
+                                    if event.data.get("request_id") == picks_request_id:
+                                        picks_future.set_result(event.data)
+                                
+                                self.event_bus.subscribe("picks.generated", on_picks)
+                                
+                                await self.event_bus.publish("picks.generate_request", {
+                                    "request_id": picks_request_id,
+                                    "candidates": [candidate],
+                                    "run_id": f"live_{int(time.time())}"
+                                })
+                                
+                                try:
+                                    picks_data = await asyncio.wait_for(picks_future, timeout=10.0)
+                                    picks = picks_data.get("picks", [])
+                                    
+                                    if picks:
+                                        # Forward to portfolio_construction for allocation
+                                        await self.event_bus.publish("portfolio.allocation", {
+                                            "positions": picks,
+                                            "run_id": f"live_{int(time.time())}"
+                                        })
+                                except asyncio.TimeoutError:
+                                    print(f"[LiveBettingAgent] Gate evaluation timeout for {event_id}")
+                                finally:
+                                    self.event_bus.unsubscribe("gates.single_result", on_gate_result)
+                                    self.event_bus.unsubscribe("picks.generated", on_picks)
+                        
+                        except asyncio.TimeoutError:
+                            print(f"[LiveBettingAgent] Score request timeout for {event_id}")
+                        finally:
+                            self.event_bus.unsubscribe("score.game.response", on_score_response)
+                    
+                    except Exception as e:
+                        print(f"[LiveBettingAgent] Error emitting live candidate for {event_id}: {e}")
+                        continue
+
+
+    async def start_live_candidate_emitter(self, interval_seconds: float = 10.0) -> None:
+        """Start periodic emission of live candidates."""
+        async def _emit_loop():
+            while True:
+                try:
+                    await self._emit_live_candidates()
+                except Exception as e:
+                    print(f"[LiveBettingAgent] Error emitting live candidates: {e}")
+                await asyncio.sleep(interval_seconds)
+        
+        self._candidate_emitter_task = asyncio.create_task(_emit_loop())
+
+    async def stop_live_candidate_emitter(self) -> None:
+        """Stop the live candidate emitter."""
+        if hasattr(self, "_candidate_emitter_task"):
+            self._candidate_emitter_task.cancel()
+            try:
+                await self._candidate_emitter_task
+            except asyncio.CancelledError:
+                pass
+
 
 async def create_live_betting_agent(
     config: AgentConfig = None,
@@ -965,5 +1374,4 @@ async def create_live_betting_agent(
             }
         )
     agent = LiveBettingAgent(config, event_bus)
-    await agent._on_start()
     return agent

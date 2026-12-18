@@ -117,6 +117,14 @@ class SignalAttributionAgent(BaseAgent):
         await self._create_tables()
         await self._load_historical_data()
         
+        # Initialize model selector for champion model queries
+        self._model_selector = None
+        try:
+            from .model_selector import get_model_selector
+            self._model_selector = await get_model_selector(self.event_bus)
+        except Exception as e:
+            print(f"[SignalAttributionAgent] Model selector not available: {e}")
+        
         if self.event_bus:
             self.event_bus.subscribe("signal_attribution.run_ablation", self._on_run_ablation)
             self.event_bus.subscribe("signal_attribution.run_attribution", self._on_run_attribution)
@@ -178,6 +186,19 @@ class SignalAttributionAgent(BaseAgent):
         except Exception as e:
             print(f"[SignalAttribution] Signal computation error: {e}")
         
+        # Query model selector for champion model baseline (if available)
+        model_prob_boost = 0.0
+        if self._model_selector:
+            try:
+                sport = game.get("sport", "")
+                market = game.get("market", "h2h")
+                features = self._prepare_model_features(game, ctx)
+                pred = await self._model_selector.predict(sport, market, features)
+                if pred:
+                    model_prob_boost = (pred.probability - 0.5) * 0.2  # 20% weight to model
+            except Exception:
+                pass
+        
         # Apply regime-aware adjustments (from engine/score.py)
         # Early season adjustments
         if active_features.get("preseason_ratings") and not game.get("ratings"):
@@ -209,7 +230,27 @@ class SignalAttributionAgent(BaseAgent):
             # Clamp to reasonable range
             scores[cat] = max(0.1, min(0.9, scores[cat]))
         
+        # Apply model probability boost
+        if model_prob_boost != 0:
+            # Distribute boost across categories proportionally
+            total_weight = sum(scores.values())
+            for cat in categories:
+                scores[cat] += model_prob_boost * (scores[cat] / total_weight)
+                scores[cat] = max(0.1, min(0.9, scores[cat]))
+        
         return scores
+    
+    def _prepare_model_features(self, game: dict, ctx: dict) -> dict:
+        """Prepare feature vector for model inference."""
+        return {
+            "sport": game.get("sport", ""),
+            "market": game.get("market", "h2h"),
+            "side": game.get("side", ""),
+            "line": game.get("line", 0.0),
+            "price": game.get("price", -110),
+            "implied": 1.0 / (1.0 + 10**(-game.get("price", -110) / 100)) if game.get("price", 0) < 0 else game.get("price", 100) / (game.get("price", 100) + 100),
+            **ctx,
+        }
     
     def _aggregate_to_model_prob(self, category_scores: dict) -> float:
         """Aggregate category scores to model probability."""

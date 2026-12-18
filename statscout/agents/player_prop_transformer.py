@@ -303,13 +303,14 @@ class PlayerPropTransformerAgent(Agent):
     - Regime-aware predictions
     """
     
-    def __init__(self, event_bus: EventBus, config: Dict[str, Any] = None):
-        super().__init__("player_prop_transformer", event_bus, config)
+    def __init__(self, config: AgentConfig, event_bus: EventBus = None):
+        super().__init__(config, event_bus)
         
-        self.config = config or {}
-        self.d_model = config.get("d_model", 128)
-        self.num_heads = config.get("num_heads", 4)
-        self.num_layers = config.get("num_layers", 3)
+        agent_config = config.config if hasattr(config, 'config') else config
+        self.config = agent_config or {}
+        self.d_model = self.config.get("d_model", 128)
+        self.num_heads = self.config.get("num_heads", 4)
+        self.num_layers = self.config.get("num_layers", 3)
         
         # Transformer model
         self.transformer = PlayerPropTransformer(
@@ -351,6 +352,23 @@ class PlayerPropTransformerAgent(Agent):
             "edges_found": 0,
         }
     
+    async def _on_start(self) -> None:
+        """Initialize agent - subscribe to events."""
+        # Subscribe to events
+        self.event_bus.subscribe("props.prediction_request", self._on_prediction_request)
+        self.event_bus.subscribe("props.batch_request", self._on_batch_request)
+        self.event_bus.subscribe("regime.change", self._on_regime_change)
+        
+        print("[PlayerPropTransformerAgent] Started")
+    
+    async def _on_stop(self) -> None:
+        """Stop the agent."""
+        print("[PlayerPropTransformerAgent] Stopped")
+    
+    async def _run_once(self) -> None:
+        """No periodic work - this agent is event-driven."""
+        pass
+    
     async def start(self) -> None:
         await super().start()
         
@@ -359,11 +377,11 @@ class PlayerPropTransformerAgent(Agent):
         self.event_bus.subscribe("props.batch_request", self._on_batch_request)
         self.event_bus.subscribe("regime.change", self._on_regime_change)
         
-        self.logger.info("Player Prop Transformer Agent started")
+        print("[PlayerPropTransformerAgent] Started")
     
     async def stop(self, timeout: float = 30.0) -> None:
         await super().stop(timeout)
-        self.logger.info("Player Prop Transformer Agent stopped")
+        print("[PlayerPropTransformerAgent] Stopped")
     
     async def _on_prediction_request(self, event: Event) -> None:
         """Handle single prop prediction request."""
@@ -428,9 +446,13 @@ class PlayerPropTransformerAgent(Agent):
         
         predictions = []
         for prop_data in props:
-            context = PlayerPropContext(**prop_data)
+            # Pop metadata fields (prefixed with _) so they don't conflict with PlayerPropContext
+            meta = {k: v for k, v in prop_data.items() if k.startswith("_")}
+            context_data = {k: v for k, v in prop_data.items() if not k.startswith("_")}
+            
+            context = PlayerPropContext(**context_data)
             prediction = self.transformer.predict_prop(context)
-            predictions.append({
+            pred_dict = {
                 "player_id": prop_data.get("player_id"),
                 "prop_type": prediction.prop_type,
                 "line": prediction.line,
@@ -441,7 +463,10 @@ class PlayerPropTransformerAgent(Agent):
                 "edge_under": prediction.edge_under,
                 "confidence": prediction.confidence,
                 "key_factors": prediction.key_factors,
-            })
+            }
+            # Echo back metadata for caller to map to event/market/side
+            pred_dict.update(meta)
+            predictions.append(pred_dict)
             
             self.metrics["predictions_made"] += 1
             self.metrics["props_by_type"][prediction.prop_type] += 1
@@ -456,7 +481,7 @@ class PlayerPropTransformerAgent(Agent):
     async def _on_regime_change(self, event: Event) -> None:
         data = event.data
         regime = data.get("regime", "normal")
-        self.logger.info(f"Regime changed to {regime}")
+        print(f"[PlayerPropTransformerAgent] Regime changed to {regime}")
     
     def get_metrics(self) -> Dict:
         return {
@@ -465,5 +490,14 @@ class PlayerPropTransformerAgent(Agent):
         }
 
 
-def create_player_prop_transformer_agent(event_bus: EventBus, config: Dict = None) -> PlayerPropTransformerAgent:
-    return PlayerPropTransformerAgent(event_bus, config or {})
+async def create_player_prop_transformer_agent(config: AgentConfig = None, event_bus: EventBus = None) -> PlayerPropTransformerAgent:
+    """Create and start PlayerPropTransformerAgent."""
+    if config is None:
+        config = AgentConfig(
+            name="PlayerPropTransformer",
+            interval_seconds=60,
+            config={}
+        )
+    agent = PlayerPropTransformerAgent(config, event_bus)
+    await agent.start()
+    return agent

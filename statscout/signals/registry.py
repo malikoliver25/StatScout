@@ -1079,6 +1079,650 @@ class CombatSportsPropSignal(Signal):
 
 
 # ============================================================
+# FATIGUE / LOAD MANAGEMENT SIGNALS
+# ============================================================
+
+class RestAsymmetrySignal(Signal):
+    """Rest day asymmetry - team has more rest than opponent."""
+    
+    name = "rest_asymmetry"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", 
+              "icehockey_nhl", "basketball_ncaab", "basketball_wnba", "baseball_mlb"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["rest_days", "opp_rest_days"]
+    weight = 0.10
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        rd = game.get("rest_days", 1)
+        ord_ = game.get("opp_rest_days", 1)
+        diff = rd - ord_
+        if diff >= 2:
+            return SignalResult(
+                name=self.name,
+                value=0.04 * min(diff, 4),
+                metadata={"rest_days": rd, "opp_rest_days": ord_, "diff": diff, "reason": "rest_advantage"}
+            )
+        elif diff <= -2:
+            return SignalResult(
+                name=self.name,
+                value=-0.04 * min(abs(diff), 4),
+                metadata={"rest_days": rd, "opp_rest_days": ord_, "diff": diff, "reason": "rest_disadvantage"}
+            )
+        return None
+
+
+class TravelDistanceSignal(Signal):
+    """Travel distance impact - cross-country trips with timezone changes."""
+    
+    name = "travel_distance"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", 
+              "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "h2h", "totals"]
+    required_data = ["travel_distance_miles", "timezone_change"]
+    weight = 0.08
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        dist = game.get("travel_distance_miles", 0)
+        tz_change = game.get("timezone_change", 0)
+        if dist >= 2000 and tz_change >= 2:
+            return SignalResult(
+                name=self.name,
+                value=-0.05,
+                metadata={"distance": dist, "tz_change": tz_change, "reason": "cross_country_travel_fatigue"}
+            )
+        elif dist >= 1000 and tz_change >= 1:
+            return SignalResult(
+                name=self.name,
+                value=-0.03,
+                metadata={"distance": dist, "tz_change": tz_change, "reason": "long_travel_fatigue"}
+            )
+        return None
+
+
+class BackToBackSignal(Signal):
+    """Back-to-back games (0 days rest)."""
+    
+    name = "back_to_back"
+    sports = ["basketball_nba", "americanfootball_nfl", "icehockey_nhl", 
+              "basketball_ncaab", "basketball_wnba"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["rest_days"]
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        rd = game.get("rest_days", 1)
+        if rd == 0:
+            ord_ = game.get("opp_rest_days", 1)
+            if ord_ > 0:
+                return SignalResult(
+                    name=self.name,
+                    value=-0.08,
+                    metadata={"rest_days": rd, "opp_rest_days": ord_, "reason": "b2b_vs_rested"}
+                )
+            else:
+                return SignalResult(
+                    name=self.name,
+                    value=-0.04,
+                    metadata={"rest_days": rd, "opp_rest_days": ord_, "reason": "b2b_both"}
+                )
+        return None
+
+
+class ScheduleClusterSignal(Signal):
+    """Dense schedule clusters (3-in-4, 4-in-5, 5-in-7)."""
+    
+    name = "schedule_cluster"
+    sports = ["basketball_nba", "americanfootball_nfl", "icehockey_nhl", 
+              "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["schedule_density"]
+    weight = 0.10
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        density = game.get("schedule_density", "")
+        penalties = {
+            "3in4": -0.03,
+            "4in5": -0.05,
+            "5in7": -0.07,
+            "6in9": -0.09,
+            "7in10": -0.11,
+        }
+        if density in penalties:
+            return SignalResult(
+                name=self.name,
+                value=penalties[density],
+                metadata={"density": density, "reason": "schedule_fatigue"}
+            )
+        return None
+
+
+class LongRoadTripSignal(Signal):
+    """Extended road trips (5+ games away)."""
+    
+    name = "long_road_trip"
+    sports = ["basketball_nba", "americanfootball_nfl", "icehockey_nhl", 
+              "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "h2h", "totals"]
+    required_data = ["road_trip_length"]
+    weight = 0.08
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        length = game.get("road_trip_length", 0)
+        if length >= 7:
+            return SignalResult(
+                name=self.name,
+                value=-0.06,
+                metadata={"road_trip_length": length, "reason": "extended_road_trip_fatigue"}
+            )
+        elif length >= 5:
+            return SignalResult(
+                name=self.name,
+                value=-0.04,
+                metadata={"road_trip_length": length, "reason": "long_road_trip_fatigue"}
+            )
+        return None
+
+
+class HomeStandSignal(Signal):
+    """Extended home stands (5+ games home)."""
+    
+    name = "home_stand"
+    sports = ["basketball_nba", "americanfootball_nfl", "icehockey_nhl", 
+              "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "h2h", "totals"]
+    required_data = ["home_stand_length"]
+    weight = 0.06
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        length = game.get("home_stand_length", 0)
+        if length >= 5:
+            return SignalResult(
+                name=self.name,
+                value=0.03,
+                metadata={"home_stand_length": length, "reason": "home_stand_advantage"}
+            )
+        return None
+
+
+# ============================================================
+# MARKET MICROSTRUCTURE SIGNALS
+# ============================================================
+
+class LineFreezeSignal(Signal):
+    """Book holds line while market moves - stale line opportunity."""
+    
+    name = "line_freeze"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h"]
+    required_data = []
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        freeze_books = game.get("line_freeze_books", [])
+        market_move = game.get("market_move", 0)
+        if len(freeze_books) >= 3 and abs(market_move) >= 0.5:
+            return SignalResult(
+                name=self.name,
+                value=0.06,
+                metadata={"freeze_books": freeze_books, "market_move": market_move, "reason": "stale_line_opportunity"}
+            )
+        return None
+
+
+class StaleLineDetectorSignal(Signal):
+    """Book >5min behind consensus - stale line."""
+    
+    name = "stale_line_detector"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = []
+    weight = 0.20
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        stale_books = game.get("stale_books", [])
+        odds_age = game.get("odds_age_min", 0)
+        if len(stale_books) >= 1 and odds_age >= 5:
+            return SignalResult(
+                name=self.name,
+                value=0.08,
+                metadata={"stale_books": stale_books, "odds_age_min": odds_age, "reason": "stale_line_exploit"}
+            )
+        return None
+
+
+class KillerCrossSignal(Signal):
+    """Divergence then snap-back - killer cross pattern."""
+    
+    name = "killer_cross"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h"]
+    required_data = []
+    weight = 0.18
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        if game.get("killer_cross_detected"):
+            return SignalResult(
+                name=self.name,
+                value=0.07,
+                metadata={"reason": "killer_cross_pattern"}
+            )
+        return None
+
+
+class SharpDivergenceSignal(Signal):
+    """Sharp books (Pinnacle/Circa) diverge from public books."""
+    
+    name = "sharp_divergence"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h"]
+    required_data = []
+    weight = 0.22
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        div = game.get("sharp_divergence_pp", 0)
+        if div >= 0.15:
+            return SignalResult(
+                name=self.name,
+                value=0.08,
+                metadata={"sharp_divergence_pp": div, "reason": "sharp_divergence_authenticated"}
+            )
+        elif div >= 0.10:
+            return SignalResult(
+                name=self.name,
+                value=0.05,
+                metadata={"sharp_divergence_pp": div, "reason": "sharp_divergence_moderate"}
+            )
+        return None
+
+
+class ConsensusFadeSignal(Signal):
+    """Public consensus >80% on one side - fade."""
+    
+    name = "consensus_fade"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h"]
+    required_data = ["public_pct"]
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        pct = game.get("public_pct", 0.5)
+        if pct >= 0.80 or pct <= 0.20:
+            return SignalResult(
+                name=self.name,
+                value=0.05,
+                metadata={"public_pct": pct, "reason": "consensus_fade_triggered"}
+            )
+        return None
+
+
+class MoneyVsTicketSplitSignal(Signal):
+    """Money % vs Ticket % divergence >=15pp = sharp money."""
+    
+    name = "money_ticket_split"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h"]
+    required_data = ["money_pct", "ticket_pct"]
+    weight = 0.20
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        money = game.get("money_pct", 0.5)
+        ticket = game.get("ticket_pct", 0.5)
+        div = abs(money - ticket)
+        if div >= 0.15:
+            sharp_side = "money" if money > ticket else "ticket"
+            return SignalResult(
+                name=self.name,
+                value=0.07,
+                metadata={"money_pct": money, "ticket_pct": ticket, "divergence": div, "sharp_side": sharp_side, "reason": "sharp_money_authenticated"}
+            )
+        return None
+
+
+# ============================================================
+# INJURY / REPLACEMENT SIGNALS
+# ============================================================
+
+class NextManUpSignal(Signal):
+    """Replacement player usage bump when starter out."""
+    
+    name = "next_man_up"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["player_props", "spreads", "totals"]
+    required_data = []
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        if game.get("starter_out") and game.get("replacement_player"):
+            pos = game.get("replacement_position", "")
+            bump = {
+                "QB": 0.08, "RB": 0.06, "WR": 0.05, "TE": 0.04,
+                "PG": 0.07, "SG": 0.05, "SF": 0.04, "PF": 0.04, "C": 0.03,
+                "G": 0.06, "D": 0.04, "F": 0.05,
+                "SP": 0.05, "RP": 0.04,
+            }.get(pos, 0.03)
+            return SignalResult(
+                name=self.name,
+                value=bump,
+                metadata={"position": pos, "reason": "next_man_up_usage_bump"}
+            )
+        return None
+
+
+class InjuryClusterSignal(Signal):
+    """Multiple injuries at same position - depth decimated."""
+    
+    name = "injury_cluster"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "totals", "player_props"]
+    required_data = []
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        pos = game.get("injury_cluster_position", "")
+        count = game.get("injury_cluster_count", 0)
+        if count >= 3:
+            return SignalResult(
+                name=self.name,
+                value=-0.08,
+                metadata={"position": pos, "count": count, "reason": "injury_cluster_depth_decimated"}
+            )
+        elif count >= 2:
+            return SignalResult(
+                name=self.name,
+                value=-0.04,
+                metadata={"position": pos, "count": count, "reason": "injury_cluster_thin_depth"}
+            )
+        return None
+
+
+class LineupConfirmationSignal(Signal):
+    """NBA starters confirmed / NFL inactives - late-breaking edge."""
+    
+    name = "lineup_confirmation"
+    sports = ["basketball_nba", "americanfootball_nfl"]
+    markets = ["spreads", "totals", "player_props"]
+    required_data = []
+    weight = 0.20
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        # NBA starters confirmed
+        nba_starters = game.get("nba_starters") or ctx.get("nba_starters") or {}
+        if nba_starters:
+            # Check if key starters are confirmed (not ruled out)
+            confirmed_starters = sum(1 for v in nba_starters.values() if v.get("confirmed", False))
+            if confirmed_starters >= 5:
+                return SignalResult(
+                    name=self.name,
+                    value=0.03,
+                    metadata={"confirmed_starters": confirmed_starters, "reason": "nba_starters_confirmed"}
+                )
+        
+        # NFL inactives
+        nfl_inactives = game.get("nfl_inactives") or ctx.get("nfl_inactives") or {}
+        if nfl_inactives:
+            # Check for key player inactives (QB, WR1, DE, CB)
+            key_inactive = False
+            for team, players in nfl_inactives.items():
+                for p in players:
+                    pl = p.lower()
+                    if any(kw in pl for kw in ["qb", "quarterback", "wr1", "de ", "cb ", "edge", "lt "]):
+                        key_inactive = True
+                        break
+            if key_inactive:
+                return SignalResult(
+                    name=self.name,
+                    value=-0.05,
+                    metadata={"reason": "nfl_key_player_inactive"}
+                )
+            elif nfl_inactives:
+                # Any inactives = roster clarity
+                return SignalResult(
+                    name=self.name,
+                    value=0.02,
+                    metadata={"reason": "nfl_inactives_released"}
+                )
+        return None
+
+
+# ============================================================
+# WEATHER MICRO SIGNALS
+# ============================================================
+
+class WindDirectionSignal(Signal):
+    """Wind direction impact (in/out at baseball parks)."""
+    
+    name = "wind_direction"
+    sports = ["baseball_mlb"]
+    markets = ["totals", "player_props"]
+    required_data = []
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        wind = game.get("wind_mph", 0)
+        direction = game.get("wind_direction", "")
+        park = game.get("park_id", "")
+        if wind >= 10 and direction in ("out", "blowing_out"):
+            return SignalResult(
+                name=self.name,
+                value=0.05,
+                metadata={"wind_mph": wind, "direction": direction, "park": park, "reason": "wind_blowing_out_hr_boost"}
+            )
+        elif wind >= 15 and direction in ("in", "blowing_in"):
+            return SignalResult(
+                name=self.name,
+                value=-0.05,
+                metadata={"wind_mph": wind, "direction": direction, "park": park, "reason": "wind_blowing_in_hr_suppression"}
+            )
+        return None
+
+
+class PrecipitationSignal(Signal):
+    """Rain/snow impact on totals and passing."""
+    
+    name = "precipitation"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"]
+    markets = ["totals", "player_props"]
+    required_data = []
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        precip = game.get("precipitation_inches", 0)
+        ptype = game.get("precipitation_type", "")
+        if precip >= 0.1:
+            penalty = 0.03
+            if ptype == "snow":
+                penalty += 0.02
+            if precip >= 0.5:
+                penalty += 0.04
+            return SignalResult(
+                name=self.name,
+                value=-penalty,
+                metadata={"precipitation_inches": precip, "type": ptype, "reason": "precipitation_under_boost"}
+            )
+        return None
+
+
+# ============================================================
+# REFEREE / UMPIRE SIGNALS
+# ============================================================
+
+class UmpireStrikeZoneSignal(Signal):
+    """Umpire strike zone tendency (high/low K%)."""
+    
+    name = "umpire_strike_zone"
+    sports = ["baseball_mlb"]
+    markets = ["totals", "player_props"]
+    required_data = ["umpire_k_rate", "league_avg_k_rate"]
+    weight = 0.10
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        ump_k = game.get("umpire_k_rate", 0)
+        league_k = game.get("league_avg_k_rate", 0)
+        if ump_k and league_k:
+            diff = ump_k - league_k
+            if abs(diff) >= 0.02:
+                return SignalResult(
+                    name=self.name,
+                    value=0.03 if diff > 0 else -0.03,
+                    metadata={"umpire_k_rate": ump_k, "league_avg": league_k, "diff": diff, "reason": "umpire_strike_zone_tendency"}
+                )
+        return None
+
+
+class RefereeCardRateSignal(Signal):
+    """Soccer referee card rate (strict/lenient)."""
+    
+    name = "referee_card_rate"
+    sports = ["soccer_epl", "soccer_uefa_champs_league", "soccer_uefa_europa_league",
+              "soccer_spain_la_liga", "soccer_germany_bundesliga", "soccer_italy_serie_a",
+              "soccer_france_ligue_one", "soccer_usa_mls"]
+    markets = ["totals", "player_props"]
+    required_data = ["ref_card_rate", "league_avg_card_rate"]
+    weight = 0.10
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        ref_rate = game.get("ref_card_rate", 1.0)
+        league_avg = game.get("league_avg_card_rate", 1.0)
+        if ref_rate > 1.15:
+            return SignalResult(
+                name=self.name,
+                value=0.03,
+                metadata={"ref_card_rate": ref_rate, "league_avg": league_avg, "reason": "strict_referee_more_cards"}
+            )
+        elif ref_rate < 0.85:
+            return SignalResult(
+                name=self.name,
+                value=-0.02,
+                metadata={"ref_card_rate": ref_rate, "league_avg": league_avg, "reason": "lenient_referee_fewer_cards"}
+            )
+        return None
+
+
+class CrewTendencySignal(Signal):
+    """Referee crew tendencies (home/away bias, pace)."""
+    
+    name = "crew_tendency"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "icehockey_nhl", "basketball_ncaab"]
+    markets = ["spreads", "totals"]
+    required_data = ["crew_id", "crew_home_bias", "crew_pace"]
+    weight = 0.08
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        bias = game.get("crew_home_bias", 0)
+        pace = game.get("crew_pace", 0)
+        if abs(bias) >= 0.03:
+            return SignalResult(
+                name=self.name,
+                value=bias * 0.5,
+                metadata={"crew_home_bias": bias, "reason": "crew_home_bias"}
+            )
+        if pace >= 0.05:
+            return SignalResult(
+                name=self.name,
+                value=0.03,
+                metadata={"crew_pace": pace, "reason": "crew_fast_pace"}
+            )
+        elif pace <= -0.05:
+            return SignalResult(
+                name=self.name,
+                value=-0.03,
+                metadata={"crew_pace": pace, "reason": "crew_slow_pace"}
+            )
+        return None
+
+
+# ============================================================
+# DERIVATIVES / PROPS SIGNALS
+# ============================================================
+
+class PlayerPropVsGameLineSignal(Signal):
+    """Correlation between player props and game lines."""
+    
+    name = "prop_vs_game_line"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", 
+              "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["player_props"]
+    required_data = []
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        gtotal = game.get("game_total", 0)
+        pline = game.get("prop_line", 0)
+        pmarket = game.get("prop_market", "")
+        if gtotal and pline:
+            if "over" in str(game.get("prop_side", "")).lower():
+                if gtotal >= 230 and "nba" in game.get("sport", ""):
+                    return SignalResult(
+                        name=self.name,
+                        value=0.04,
+                        metadata={"game_total": gtotal, "prop_line": pline, "reason": "high_total_prop_over_correlation"}
+                    )
+        return None
+
+
+class AltLineArbitrageSignal(Signal):
+    """Key number alt line arbitrage (3, 7, 10 NFL; 1, 2, 3 NBA)."""
+    
+    name = "alt_line_arb"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab"]
+    markets = ["alt_spreads", "alt_totals"]
+    required_data = []
+    weight = 0.18
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        alt = game.get("alt_lines", {})
+        keys = game.get("key_numbers", [])
+        if alt and keys:
+            for k in keys:
+                if k in alt and abs(alt[k] - k) <= 0.5:
+                    return SignalResult(
+                        name=self.name,
+                        value=0.06,
+                        metadata={"key_number": k, "alt_line": alt[k], "reason": "key_number_alt_line_value"}
+                    )
+        return None
+
+
+class FavoriteLongshotBiasSignal(Signal):
+    """Favorite-longshot bias adjustment per market."""
+    
+    name = "fl_bias_adjustment"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb",
+              "soccer_epl", "mma_mixed_martial_arts", "boxing_boxing"]
+    markets = ["h2h", "spreads", "totals", "player_props"]
+    required_data = ["implied_prob", "market_type"]
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        imp = game.get("implied_prob", 0.5)
+        mkt = game.get("market_type", "")
+        if imp <= 0.30:
+            return SignalResult(
+                name=self.name,
+                value=-0.04,
+                metadata={"implied_prob": imp, "market": mkt, "reason": "longshot_overpriced"}
+            )
+        elif imp >= 0.75:
+            return SignalResult(
+                name=self.name,
+                value=0.02,
+                metadata={"implied_prob": imp, "market": mkt, "reason": "favorite_underpriced"}
+            )
+        return None
+
+
+# ============================================================
 # ADVANCED SIGNALS
 # ============================================================
 
@@ -1090,6 +1734,7 @@ class SteamMoveSignal(Signal):
     """Detects synchronized line moves across 3+ books within 5 minutes.
     
     Now supports player props in addition to traditional markets.
+    Enhanced with acceleration and volume requirements.
     """
     name = "steam_move"
     sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
@@ -1105,6 +1750,8 @@ class SteamMoveSignal(Signal):
     MIN_BOOKS = 3
     TIME_WINDOW_MIN = 5
     MIN_LINE_MOVE = 0.5  # points
+    MIN_ACCELERATION = 0.1  # points/min^2 minimum acceleration
+    MIN_VOLUME_BOOKS = 2    # minimum books showing volume
     
     def __init__(self):
         self._move_history = {}  # (sport, market, outcome) -> list of (timestamp, book, line)
@@ -1115,8 +1762,12 @@ class SteamMoveSignal(Signal):
         return None
     
     def process_line_move(self, sport: str, market: str, outcome: str, book: str, 
-                          old_line: float, new_line: float, timestamp: datetime):
-        """Call this when a line move is detected."""
+                          old_line: float, new_line: float, timestamp: datetime, volume: float = None):
+        """Call this when a line move is detected.
+        
+        Args:
+            volume: Optional volume/bet count for this book's move
+        """
         key = (sport, market, outcome)
         move_size = abs(new_line - old_line)
         
@@ -1133,7 +1784,8 @@ class SteamMoveSignal(Signal):
             "book": book,
             "old_line": old_line,
             "new_line": new_line,
-            "direction": 1 if new_line > old_line else -1
+            "direction": 1 if new_line > old_line else -1,
+            "volume": volume
         })
         
         # Clean old entries
@@ -1143,26 +1795,61 @@ class SteamMoveSignal(Signal):
             if m["timestamp"] > cutoff
         ]
         
-        # Check for steam
+        # Check for steam with acceleration and volume requirements
         moves = self._move_history[key]
         if len(moves) >= self.MIN_BOOKS:
             # Check if same direction
             directions = [m["direction"] for m in moves]
             if all(d == directions[0] for d in directions):
-                books = [m["book"] for m in moves]
-                return SignalResult(
-                    name=self.name,
-                    value=0.20,
-                    metadata={
-                        "type": "STEAM",
-                        "books": books,
-                        "direction": "up" if directions[0] > 0 else "down",
-                        "magnitude": max(abs(m["new_line"] - m["old_line"]) for m in moves),
-                        "books_count": len(moves),
-                        "confidence": min(len(moves) / 5.0, 1.0)
-                    }
-                )
+                # Calculate acceleration (rate of line movement change)
+                acceleration = self._calculate_acceleration(moves)
+                
+                # Check volume - count books with significant volume
+                volume_books = sum(1 for m in moves if m.get("volume", 0) > 0)
+                
+                if acceleration >= self.MIN_ACCELERATION and volume_books >= self.MIN_VOLUME_BOOKS:
+                    books = [m["book"] for m in moves]
+                    return SignalResult(
+                        name=self.name,
+                        value=0.20,
+                        metadata={
+                            "type": "STEAM",
+                            "books": books,
+                            "direction": "up" if directions[0] > 0 else "down",
+                            "magnitude": max(abs(m["new_line"] - m["old_line"]) for m in moves),
+                            "books_count": len(moves),
+                            "acceleration": acceleration,
+                            "volume_books": volume_books,
+                            "confidence": min(len(moves) / 5.0, 1.0)
+                        }
+                    )
         return None
+    
+    def _calculate_acceleration(self, moves: list) -> float:
+        """Calculate line movement acceleration (points/min^2)."""
+        if len(moves) < 3:
+            return 0.0
+        
+        # Sort by timestamp
+        sorted_moves = sorted(moves, key=lambda m: m["timestamp"])
+        
+        # Calculate velocity changes
+        velocities = []
+        for i in range(1, len(sorted_moves)):
+            dt = (sorted_moves[i]["timestamp"] - sorted_moves[i-1]["timestamp"]).total_seconds() / 60.0
+            if dt > 0:
+                dv = sorted_moves[i]["new_line"] - sorted_moves[i-1]["new_line"]
+                velocities.append(dv / dt)
+        
+        if len(velocities) < 2:
+            return 0.0
+        
+        # Acceleration = rate of velocity change
+        accelerations = []
+        for i in range(1, len(velocities)):
+            accelerations.append(abs(velocities[i] - velocities[i-1]))
+        
+        return max(accelerations) if accelerations else 0.0
 
 
 class RLMDetectorSignal(Signal):
@@ -1221,7 +1908,10 @@ class PropCorrelationSignal(Signal):
     
     name = "prop_correlation"
     sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb",
+              "soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga",
+              "soccer_italy_serie_a", "soccer_france_ligue_one", "soccer_usa_mls", "soccer_uefa_champs_league",
+              "mma_mixed_martial_arts", "boxing_boxing"]
     markets = ["player_props", "player_props_sgp"]
     weight = 0.15
     required_data = ["market", "player"]
@@ -1269,6 +1959,114 @@ class PropCorrelationSignal(Signal):
             ("player_goals", "player_shots"): 0.60,
             ("player_assists", "player_shots"): 0.30,
         },
+        "americanfootball_ncaaf": {
+            ("player_pass_yards", "player_pass_tds"): 0.70,
+            ("player_pass_yards", "player_pass_completions"): 0.80,
+            ("player_pass_yards", "player_pass_attempts"): 0.55,
+            ("player_pass_tds", "player_pass_interceptions"): -0.25,
+            ("player_rush_yards", "player_rush_attempts"): 0.80,
+            ("player_rush_yards", "player_rush_tds"): 0.40,
+            ("player_rush_yards", "player_receiving_yards"): -0.20,
+            ("player_receiving_yards", "player_receptions"): 0.65,
+            ("player_receiving_yards", "player_receiving_tds"): 0.45,
+            ("player_receptions", "player_receiving_tds"): 0.50,
+            ("player_pass_yards", "game_total"): 0.35,
+            ("player_rush_yards", "game_total"): 0.15,
+            ("player_pass_yards", "game_spread"): 0.25,
+            ("player_rush_yards", "player_pass_yards"): -0.30,
+            ("player_rush_attempts", "player_pass_attempts"): -0.45,
+        },
+        "basketball_ncaab": {
+            ("player_points", "player_assists"): 0.30,
+            ("player_points", "player_rebounds"): 0.12,
+            ("player_assists", "player_rebounds"): 0.08,
+            ("player_points", "player_threes"): 0.35,
+            ("player_assists", "player_turnovers"): 0.25,
+            ("team_points", "player_points"): 0.55,
+            ("team_points", "player_assists"): 0.40,
+            ("team_rebounds", "player_rebounds"): 0.50,
+            ("player_points", "player_turnovers"): -0.12,
+            ("player_minutes", "player_turnovers"): 0.20,
+        },
+        "soccer_epl": {
+            ("player_shots", "player_goals"): 0.45,
+            ("player_shots_on_target", "player_goals"): 0.65,
+            ("player_assists", "player_goals"): 0.40,
+            ("player_shots", "player_shots_on_target"): 0.70,
+            ("player_fouls", "player_cards"): 0.50,
+            ("player_shots", "player_assists"): 0.25,
+            ("player_goals", "game_total"): 0.55,
+            ("player_shots", "game_total"): 0.30,
+        },
+        "soccer_spain_la_liga": {
+            ("player_shots", "player_goals"): 0.42,
+            ("player_shots_on_target", "player_goals"): 0.62,
+            ("player_assists", "player_goals"): 0.38,
+            ("player_shots", "player_shots_on_target"): 0.68,
+            ("player_fouls", "player_cards"): 0.48,
+            ("player_shots", "player_assists"): 0.23,
+            ("player_goals", "game_total"): 0.52,
+            ("player_shots", "game_total"): 0.28,
+        },
+        "soccer_germany_bundesliga": {
+            ("player_shots", "player_goals"): 0.48,
+            ("player_shots_on_target", "player_goals"): 0.68,
+            ("player_assists", "player_goals"): 0.42,
+            ("player_shots", "player_shots_on_target"): 0.72,
+            ("player_fouls", "player_cards"): 0.52,
+            ("player_shots", "player_assists"): 0.27,
+            ("player_goals", "game_total"): 0.58,
+            ("player_shots", "game_total"): 0.32,
+        },
+        "soccer_italy_serie_a": {
+            ("player_shots", "player_goals"): 0.40,
+            ("player_shots_on_target", "player_goals"): 0.60,
+            ("player_assists", "player_goals"): 0.35,
+            ("player_shots", "player_shots_on_target"): 0.65,
+            ("player_fouls", "player_cards"): 0.45,
+            ("player_shots", "player_assists"): 0.20,
+            ("player_goals", "game_total"): 0.50,
+            ("player_shots", "game_total"): 0.25,
+        },
+        "soccer_france_ligue_one": {
+            ("player_shots", "player_goals"): 0.43,
+            ("player_shots_on_target", "player_goals"): 0.63,
+            ("player_assists", "player_goals"): 0.38,
+            ("player_shots", "player_shots_on_target"): 0.68,
+            ("player_fouls", "player_cards"): 0.48,
+            ("player_shots", "player_assists"): 0.23,
+            ("player_goals", "game_total"): 0.53,
+            ("player_shots", "game_total"): 0.28,
+        },
+        "soccer_usa_mls": {
+            ("player_shots", "player_goals"): 0.45,
+            ("player_shots_on_target", "player_goals"): 0.65,
+            ("player_assists", "player_goals"): 0.40,
+            ("player_shots", "player_shots_on_target"): 0.70,
+            ("player_fouls", "player_cards"): 0.50,
+            ("player_shots", "player_assists"): 0.25,
+            ("player_goals", "game_total"): 0.55,
+            ("player_shots", "game_total"): 0.30,
+        },
+        "soccer_uefa_champs_league": {
+            ("player_shots", "player_goals"): 0.48,
+            ("player_shots_on_target", "player_goals"): 0.68,
+            ("player_assists", "player_goals"): 0.42,
+            ("player_shots", "player_shots_on_target"): 0.72,
+            ("player_fouls", "player_cards"): 0.52,
+            ("player_shots", "player_assists"): 0.27,
+            ("player_goals", "game_total"): 0.58,
+            ("player_shots", "game_total"): 0.32,
+        },
+        "mma_mixed_martial_arts": {
+            ("player_significant_strikes", "player_takedowns"): -0.15,
+            ("player_significant_strikes", "player_knockdowns"): 0.25,
+            ("player_takedowns", "player_knockdowns"): -0.10,
+        },
+        "boxing_boxing": {
+            ("player_significant_strikes", "player_knockdowns"): 0.30,
+            ("player_significant_strikes", "player_takedowns"): -0.10,
+        },
     }
     
     # High-vol regime correlations (increased magnitudes)
@@ -1310,6 +2108,114 @@ class PropCorrelationSignal(Signal):
             ("player_goals", "player_shots"): 0.70,
             ("player_assists", "player_shots"): 0.40,
         },
+        "americanfootball_ncaaf": {
+            ("player_pass_yards", "player_pass_tds"): 0.80,
+            ("player_pass_yards", "player_pass_completions"): 0.90,
+            ("player_pass_yards", "player_pass_attempts"): 0.65,
+            ("player_pass_tds", "player_pass_interceptions"): -0.35,
+            ("player_rush_yards", "player_rush_attempts"): 0.90,
+            ("player_rush_yards", "player_rush_tds"): 0.50,
+            ("player_rush_yards", "player_receiving_yards"): -0.30,
+            ("player_receiving_yards", "player_receptions"): 0.75,
+            ("player_receiving_yards", "player_receiving_tds"): 0.55,
+            ("player_receptions", "player_receiving_tds"): 0.60,
+            ("player_pass_yards", "game_total"): 0.45,
+            ("player_rush_yards", "game_total"): 0.25,
+            ("player_pass_yards", "game_spread"): 0.35,
+            ("player_rush_yards", "player_pass_yards"): -0.40,
+            ("player_rush_attempts", "player_pass_attempts"): -0.55,
+        },
+        "basketball_ncaab": {
+            ("player_points", "player_assists"): 0.40,
+            ("player_points", "player_rebounds"): 0.22,
+            ("player_assists", "player_rebounds"): 0.18,
+            ("player_points", "player_threes"): 0.45,
+            ("player_assists", "player_turnovers"): 0.35,
+            ("team_points", "player_points"): 0.65,
+            ("team_points", "player_assists"): 0.50,
+            ("team_rebounds", "player_rebounds"): 0.60,
+            ("player_points", "player_turnovers"): -0.22,
+            ("player_minutes", "player_turnovers"): 0.30,
+        },
+        "soccer_epl": {
+            ("player_shots", "player_goals"): 0.55,
+            ("player_shots_on_target", "player_goals"): 0.75,
+            ("player_assists", "player_goals"): 0.50,
+            ("player_shots", "player_shots_on_target"): 0.80,
+            ("player_fouls", "player_cards"): 0.60,
+            ("player_shots", "player_assists"): 0.35,
+            ("player_goals", "game_total"): 0.65,
+            ("player_shots", "game_total"): 0.40,
+        },
+        "soccer_spain_la_liga": {
+            ("player_shots", "player_goals"): 0.52,
+            ("player_shots_on_target", "player_goals"): 0.72,
+            ("player_assists", "player_goals"): 0.48,
+            ("player_shots", "player_shots_on_target"): 0.78,
+            ("player_fouls", "player_cards"): 0.58,
+            ("player_shots", "player_assists"): 0.33,
+            ("player_goals", "game_total"): 0.62,
+            ("player_shots", "game_total"): 0.38,
+        },
+        "soccer_germany_bundesliga": {
+            ("player_shots", "player_goals"): 0.58,
+            ("player_shots_on_target", "player_goals"): 0.78,
+            ("player_assists", "player_goals"): 0.52,
+            ("player_shots", "player_shots_on_target"): 0.82,
+            ("player_fouls", "player_cards"): 0.62,
+            ("player_shots", "player_assists"): 0.37,
+            ("player_goals", "game_total"): 0.68,
+            ("player_shots", "game_total"): 0.42,
+        },
+        "soccer_italy_serie_a": {
+            ("player_shots", "player_goals"): 0.50,
+            ("player_shots_on_target", "player_goals"): 0.70,
+            ("player_assists", "player_goals"): 0.45,
+            ("player_shots", "player_shots_on_target"): 0.75,
+            ("player_fouls", "player_cards"): 0.55,
+            ("player_shots", "player_assists"): 0.30,
+            ("player_goals", "game_total"): 0.60,
+            ("player_shots", "game_total"): 0.35,
+        },
+        "soccer_france_ligue_one": {
+            ("player_shots", "player_goals"): 0.53,
+            ("player_shots_on_target", "player_goals"): 0.73,
+            ("player_assists", "player_goals"): 0.48,
+            ("player_shots", "player_shots_on_target"): 0.78,
+            ("player_fouls", "player_cards"): 0.58,
+            ("player_shots", "player_assists"): 0.33,
+            ("player_goals", "game_total"): 0.63,
+            ("player_shots", "game_total"): 0.38,
+        },
+        "soccer_usa_mls": {
+            ("player_shots", "player_goals"): 0.55,
+            ("player_shots_on_target", "player_goals"): 0.75,
+            ("player_assists", "player_goals"): 0.50,
+            ("player_shots", "player_shots_on_target"): 0.80,
+            ("player_fouls", "player_cards"): 0.60,
+            ("player_shots", "player_assists"): 0.35,
+            ("player_goals", "game_total"): 0.65,
+            ("player_shots", "game_total"): 0.40,
+        },
+        "soccer_uefa_champs_league": {
+            ("player_shots", "player_goals"): 0.58,
+            ("player_shots_on_target", "player_goals"): 0.78,
+            ("player_assists", "player_goals"): 0.52,
+            ("player_shots", "player_shots_on_target"): 0.82,
+            ("player_fouls", "player_cards"): 0.62,
+            ("player_shots", "player_assists"): 0.37,
+            ("player_goals", "game_total"): 0.68,
+            ("player_shots", "game_total"): 0.42,
+        },
+        "mma_mixed_martial_arts": {
+            ("player_significant_strikes", "player_takedowns"): -0.20,
+            ("player_significant_strikes", "player_knockdowns"): 0.35,
+            ("player_takedowns", "player_knockdowns"): -0.15,
+        },
+        "boxing_boxing": {
+            ("player_significant_strikes", "player_knockdowns"): 0.40,
+            ("player_significant_strikes", "player_takedowns"): -0.15,
+        },
     }
     
     # Low-vol regime correlations (decreased magnitudes)
@@ -1350,6 +2256,114 @@ class PropCorrelationSignal(Signal):
             ("goalie_saves", "opponent_shots_on_goal"): 0.60,
             ("player_goals", "player_shots"): 0.50,
             ("player_assists", "player_shots"): 0.20,
+        },
+        "americanfootball_ncaaf": {
+            ("player_pass_yards", "player_pass_tds"): 0.60,
+            ("player_pass_yards", "player_pass_completions"): 0.70,
+            ("player_pass_yards", "player_pass_attempts"): 0.45,
+            ("player_pass_tds", "player_pass_interceptions"): -0.15,
+            ("player_rush_yards", "player_rush_attempts"): 0.70,
+            ("player_rush_yards", "player_rush_tds"): 0.30,
+            ("player_rush_yards", "player_receiving_yards"): -0.10,
+            ("player_receiving_yards", "player_receptions"): 0.55,
+            ("player_receiving_yards", "player_receiving_tds"): 0.35,
+            ("player_receptions", "player_receiving_tds"): 0.40,
+            ("player_pass_yards", "game_total"): 0.25,
+            ("player_rush_yards", "game_total"): 0.10,
+            ("player_pass_yards", "game_spread"): 0.15,
+            ("player_rush_yards", "player_pass_yards"): -0.20,
+            ("player_rush_attempts", "player_pass_attempts"): -0.35,
+        },
+        "basketball_ncaab": {
+            ("player_points", "player_assists"): 0.20,
+            ("player_points", "player_rebounds"): 0.08,
+            ("player_assists", "player_rebounds"): 0.05,
+            ("player_points", "player_threes"): 0.25,
+            ("player_assists", "player_turnovers"): 0.15,
+            ("team_points", "player_points"): 0.45,
+            ("team_points", "player_assists"): 0.30,
+            ("team_rebounds", "player_rebounds"): 0.40,
+            ("player_points", "player_turnovers"): -0.08,
+            ("player_minutes", "player_turnovers"): 0.15,
+        },
+        "soccer_epl": {
+            ("player_shots", "player_goals"): 0.35,
+            ("player_shots_on_target", "player_goals"): 0.55,
+            ("player_assists", "player_goals"): 0.30,
+            ("player_shots", "player_shots_on_target"): 0.60,
+            ("player_fouls", "player_cards"): 0.40,
+            ("player_shots", "player_assists"): 0.15,
+            ("player_goals", "game_total"): 0.45,
+            ("player_shots", "game_total"): 0.20,
+        },
+        "soccer_spain_la_liga": {
+            ("player_shots", "player_goals"): 0.32,
+            ("player_shots_on_target", "player_goals"): 0.52,
+            ("player_assists", "player_goals"): 0.28,
+            ("player_shots", "player_shots_on_target"): 0.58,
+            ("player_fouls", "player_cards"): 0.38,
+            ("player_shots", "player_assists"): 0.13,
+            ("player_goals", "game_total"): 0.42,
+            ("player_shots", "game_total"): 0.18,
+        },
+        "soccer_germany_bundesliga": {
+            ("player_shots", "player_goals"): 0.38,
+            ("player_shots_on_target", "player_goals"): 0.58,
+            ("player_assists", "player_goals"): 0.32,
+            ("player_shots", "player_shots_on_target"): 0.62,
+            ("player_fouls", "player_cards"): 0.42,
+            ("player_shots", "player_assists"): 0.17,
+            ("player_goals", "game_total"): 0.48,
+            ("player_shots", "game_total"): 0.22,
+        },
+        "soccer_italy_serie_a": {
+            ("player_shots", "player_goals"): 0.30,
+            ("player_shots_on_target", "player_goals"): 0.50,
+            ("player_assists", "player_goals"): 0.25,
+            ("player_shots", "player_shots_on_target"): 0.55,
+            ("player_fouls", "player_cards"): 0.35,
+            ("player_shots", "player_assists"): 0.10,
+            ("player_goals", "game_total"): 0.40,
+            ("player_shots", "game_total"): 0.15,
+        },
+        "soccer_france_ligue_one": {
+            ("player_shots", "player_goals"): 0.33,
+            ("player_shots_on_target", "player_goals"): 0.53,
+            ("player_assists", "player_goals"): 0.28,
+            ("player_shots", "player_shots_on_target"): 0.58,
+            ("player_fouls", "player_cards"): 0.38,
+            ("player_shots", "player_assists"): 0.13,
+            ("player_goals", "game_total"): 0.43,
+            ("player_shots", "game_total"): 0.18,
+        },
+        "soccer_usa_mls": {
+            ("player_shots", "player_goals"): 0.35,
+            ("player_shots_on_target", "player_goals"): 0.55,
+            ("player_assists", "player_goals"): 0.30,
+            ("player_shots", "player_shots_on_target"): 0.60,
+            ("player_fouls", "player_cards"): 0.40,
+            ("player_shots", "player_assists"): 0.15,
+            ("player_goals", "game_total"): 0.45,
+            ("player_shots", "game_total"): 0.20,
+        },
+        "soccer_uefa_champs_league": {
+            ("player_shots", "player_goals"): 0.38,
+            ("player_shots_on_target", "player_goals"): 0.58,
+            ("player_assists", "player_goals"): 0.32,
+            ("player_shots", "player_shots_on_target"): 0.62,
+            ("player_fouls", "player_cards"): 0.42,
+            ("player_shots", "player_assists"): 0.17,
+            ("player_goals", "game_total"): 0.48,
+            ("player_shots", "game_total"): 0.22,
+        },
+        "mma_mixed_martial_arts": {
+            ("player_significant_strikes", "player_takedowns"): -0.10,
+            ("player_significant_strikes", "player_knockdowns"): 0.15,
+            ("player_takedowns", "player_knockdowns"): -0.05,
+        },
+        "boxing_boxing": {
+            ("player_significant_strikes", "player_knockdowns"): 0.20,
+            ("player_significant_strikes", "player_takedowns"): -0.05,
         },
     }
     
@@ -1563,6 +2577,97 @@ class PropCorrelationSignal(Signal):
                 "tracking_profiles_loaded": len(tracking_profiles)
             }
         )
+
+
+class CrossGameCorrelationSignal(Signal):
+    """Cross-game correlations for multi-game parlays (same player across games, same team back-to-back, weather clusters)."""
+    
+    name = "cross_game_correlation"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb",
+              "soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga",
+              "soccer_italy_serie_a", "soccer_france_ligue_one", "soccer_usa_mls", "soccer_uefa_champs_league",
+              "mma_mixed_martial_arts", "boxing_boxing"]
+    markets = ["player_props", "player_props_sgp", "spreads", "totals"]
+    required_data = []
+    weight = 0.12
+    
+    @property
+    def category(self) -> str:
+        return "matchup"
+    
+    # Cross-game correlation rules
+    # Key format: (market1, market2) -> correlation
+    CROSS_GAME_RULES = {
+        # Same player across consecutive games
+        "basketball_nba": {
+            "same_player_consecutive": 0.25,  # Player points G1 vs G2
+            "same_player_back_to_back": 0.15,  # B2B games
+            "same_team_back_to_back": 0.20,  # Team total G1 vs G2
+        },
+        "basketball_ncaab": {
+            "same_player_consecutive": 0.20,
+            "same_player_back_to_back": 0.10,
+            "same_team_back_to_back": 0.15,
+        },
+        "americanfootball_nfl": {
+            "same_player_consecutive": 0.30,  # Player yards G1 vs G2
+            "same_team_consecutive": 0.25,  # Team total G1 vs G2
+            "same_player_short_week": 0.20,  # Thu-Sun rest
+        },
+        "americanfootball_ncaaf": {
+            "same_player_consecutive": 0.25,
+            "same_team_consecutive": 0.20,
+        },
+        "baseball_mlb": {
+            "same_player_series": 0.35,  # Series games (high correlation)
+            "same_team_series": 0.30,
+            "pitcher_vs_batter": 0.40,  # SP vs batter matchup
+        },
+        "icehockey_nhl": {
+            "same_player_consecutive": 0.20,
+            "same_team_consecutive": 0.15,
+            "goalie_series": 0.25,
+        },
+        "soccer_epl": {
+            "same_player_consecutive": 0.15,
+            "same_team_consecutive": 0.10,
+        },
+        "mma_mixed_martial_arts": {
+            "same_fighter_event": 0.40,  # Multiple props same fighter
+        },
+        "boxing_boxing": {
+            "same_fighter_event": 0.35,
+        },
+    }
+    
+    @classmethod
+    def get_cross_game_correlation(cls, sport: str, leg1_market: str, leg2_market: str, 
+                                     same_player: bool = False, same_team: bool = False,
+                                     consecutive_games: bool = False) -> float:
+        """Get cross-game correlation for multi-game parlay legs."""
+        rules = cls.CROSS_GAME_RULES.get(sport, {})
+        
+        if same_player and consecutive_games:
+            return rules.get("same_player_consecutive", 0.0)
+        elif same_player and not consecutive_games:
+            return rules.get("same_player_series", 0.0)
+        elif same_team and consecutive_games:
+            return rules.get("same_team_consecutive", 0.0)
+        elif same_team and not consecutive_games:
+            return rules.get("same_team_series", 0.0)
+        return 0.0
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        # This signal is primarily used via class methods for SGP builder
+        # Return a baseline value when cross-game context exists
+        if game.get("cross_game_context"):
+            return SignalResult(
+                name=self.name,
+                value=0.02,
+                metadata={"reason": "cross_game_context_available"}
+            )
+        return None
 
 
 # ============================================================
@@ -4035,6 +5140,42 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(SoccerPlayerPropSignal())
     SIGNAL_REGISTRY.register(CombatSportsPropSignal())
 
+    # Fatigue / Load Management signals
+    SIGNAL_REGISTRY.register(RestAsymmetrySignal())
+    SIGNAL_REGISTRY.register(TravelDistanceSignal())
+    SIGNAL_REGISTRY.register(BackToBackSignal())
+    SIGNAL_REGISTRY.register(ScheduleClusterSignal())
+    SIGNAL_REGISTRY.register(LongRoadTripSignal())
+    SIGNAL_REGISTRY.register(HomeStandSignal())
+
+    # Market Microstructure signals
+    SIGNAL_REGISTRY.register(LineFreezeSignal())
+    SIGNAL_REGISTRY.register(StaleLineDetectorSignal())
+    SIGNAL_REGISTRY.register(KillerCrossSignal())
+    SIGNAL_REGISTRY.register(SharpDivergenceSignal())
+    SIGNAL_REGISTRY.register(ConsensusFadeSignal())
+    SIGNAL_REGISTRY.register(MoneyVsTicketSplitSignal())
+
+    # Injury / Replacement signals
+    SIGNAL_REGISTRY.register(NextManUpSignal())
+    SIGNAL_REGISTRY.register(InjuryClusterSignal())
+    SIGNAL_REGISTRY.register(LineupConfirmationSignal())
+
+    # Weather Micro signals
+    SIGNAL_REGISTRY.register(WindDirectionSignal())
+    SIGNAL_REGISTRY.register(DomeTeamOutdoorSignal())
+    SIGNAL_REGISTRY.register(PrecipitationSignal())
+
+    # Referee / Umpire signals
+    SIGNAL_REGISTRY.register(UmpireStrikeZoneSignal())
+    SIGNAL_REGISTRY.register(RefereeCardRateSignal())
+    SIGNAL_REGISTRY.register(CrewTendencySignal())
+
+    # Derivatives / Props signals
+    SIGNAL_REGISTRY.register(PlayerPropVsGameLineSignal())
+    SIGNAL_REGISTRY.register(AltLineArbitrageSignal())
+    SIGNAL_REGISTRY.register(FavoriteLongshotBiasSignal())
+
 
     # News / Narrative signals
 
@@ -4081,6 +5222,7 @@ def register_builtin_signals():
 
     # Prop Distribution Artifact signals
     SIGNAL_REGISTRY.register(PropCorrelationSignal())
+    SIGNAL_REGISTRY.register(CrossGameCorrelationSignal())
 
     # Venue / Environmental Micro-Factor signals
     SIGNAL_REGISTRY.register(InjuryImpactSignal())

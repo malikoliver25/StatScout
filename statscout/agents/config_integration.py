@@ -73,6 +73,14 @@ class ConfigIntegrationAgent(BaseAgent):
         
         print("[ConfigIntegrationAgent] Started with hot-reload gate configs")
     
+    async def _on_stop(self) -> None:
+        """Stop the agent."""
+        print("[ConfigIntegrationAgent] Stopped")
+    
+    async def _run_once(self) -> None:
+        """Periodic check - no periodic work needed."""
+        pass
+    
     async def _subscribe_to_gate_configs(self) -> None:
         """Subscribe to ConfigService for gate config changes."""
         gate_configs = [
@@ -174,12 +182,47 @@ class ConfigIntegrationAgent(BaseAgent):
             "threshold": self._gate_thresholds.get(key),
         })
         
+        # Also publish adaptive_gates update if this is a gate param
+        if key.startswith("gates."):
+            await self.event_bus.publish("config.adaptive_gates_update", {
+                "param_space": self._get_adaptive_gates_param_space(),
+            })
+        
         # Call registered callbacks
         for callback in self._change_callbacks:
             try:
                 await callback(key, old_value, new_value)
             except Exception as e:
                 print(f"[ConfigIntegrationAgent] Callback error: {e}")
+
+    def _get_adaptive_gates_param_space(self) -> Dict:
+        """Extract param_space from current gate configs for adaptive_gates."""
+        # Map gate keys to adaptive_gates param_space keys
+        gate_to_param = {
+            "gates.min_edge": "min_edge",
+            "gates.max_edge": "max_edge",
+            "gates.min_model_prob": "min_model_prob",
+            "gates.max_model_prob": "max_model_prob",
+        }
+        
+        # Build param_space from current gate thresholds
+        param_space = {}
+        for gate_key, param_name in gate_to_param.items():
+            if gate_key in self._gate_thresholds:
+                threshold = self._gate_thresholds[gate_key]
+                # Use current value as center of sweep
+                val = threshold.value
+                if isinstance(val, (int, float)):
+                    # Create sweep around current value ±20%
+                    center = float(val)
+                    spread = center * 0.2
+                    param_space[param_name] = [
+                        max(0.01, center - spread),
+                        center,
+                        min(0.99, center + spread),
+                    ]
+        
+        return param_space
     
     def _validate_threshold(self, key: str, value: Any) -> bool:
         """Validate a threshold value."""

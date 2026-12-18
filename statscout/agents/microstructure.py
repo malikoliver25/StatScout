@@ -535,6 +535,77 @@ class MarketMicrostructureAgent(BaseAgent):
                         "vpin": tox.vpin
                     })
     
+    async def _compute_live_feature_vectors(self) -> None:
+        """Compute and store live feature vectors for scheduled pipeline consumption."""
+        import time
+        import json
+        
+        # Group by event_id - need to infer from market data
+        # For now, use market as proxy for event grouping
+        event_features = defaultdict(lambda: {
+            "vpin": {},
+            "steam": {},
+            "news": {},
+            "micro": {}
+        })
+        
+        # Add VPIN and toxicity features
+        for key, vpin_result in self._vpin_results.items():
+            book, market = key.split(":", 1)
+            tox = self._toxicity_metrics.get(key)
+            adverse = self._adverse_selection_results.get(key)
+            
+            # Use market as event_id proxy (would need proper mapping in production)
+            event_id = market
+            
+            event_features[event_id]["micro"][f"{book}_vpin"] = vpin_result.vpin
+            event_features[event_id]["micro"][f"{book}_toxicity"] = tox.toxicity_score if tox else 0
+            event_features[event_id]["micro"][f"{book}_buy_vol"] = vpin_result.buy_volume
+            event_features[event_id]["micro"][f"{book}_sell_vol"] = vpin_result.sell_volume
+            
+            if adverse and adverse.detected:
+                event_features[event_id]["micro"][f"{book}_adverse_sel"] = {
+                    "confidence": adverse.confidence,
+                    "signal_type": adverse.signal_type.value,
+                    "price_impact": adverse.price_impact,
+                    "vol_imbalance": adverse.volume_imbalance
+                }
+        
+        # Store feature vectors in database
+        now = time.time()
+        expires_at = now + 3600  # 1 hour TTL
+        
+        # Clean up expired rows first
+        try:
+            self._db.execute("DELETE FROM live_feature_vectors WHERE expires_at < ?", (now,))
+            self._db.commit()
+        except Exception as e:
+            print(f"[MarketMicrostructureAgent] Failed to clean expired feature vectors: {e}")
+        
+        for event_id, features in event_features.items():
+            if not features["micro"]:
+                continue
+                
+            feature_json = json.dumps(features)
+            
+            try:
+                self._db.execute("""
+                    INSERT INTO live_feature_vectors 
+                    (event_id, sport, feature_json, computed_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (event_id, "live", feature_json, now, expires_at))
+                self._db.commit()
+            except Exception as e:
+                print(f"[MarketMicrostructureAgent] Failed to store feature vector: {e}")
+    
+    async def _run_once(self) -> None:
+        """Periodic microstructure analysis."""
+        await self._compute_vpin_all()
+        await self._detect_adverse_selection_all()
+        await self._update_toxicity_metrics()
+        await self._check_alerts()
+        await self._compute_live_feature_vectors()  # Store feature vectors for scheduled pipeline
+    
     async def _emit_alert(self, signal_type: MicrostructureSignal, data: Dict) -> None:
         """Emit alert via event bus."""
         if not self.event_bus:

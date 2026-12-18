@@ -29,18 +29,28 @@ def _not_paper(db, table: str = "picks") -> str:
 
 CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]  # local copy — score.py imports from here (circular otherwise)
 BIN_EDGES = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 1.00]
+# Per-market calibration bins (2026-12: research shows per-market calibration significantly improves Brier/log-loss)
+MARKET_BIN_EDGES = {
+    "spreads": [0.50, 0.52, 0.54, 0.56, 0.58, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00],
+    "totals": [0.50, 0.52, 0.54, 0.56, 0.58, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00],
+    "props": [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00],
+    "h2h": [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00],
+    "parlay": [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00],
+}
 MIN_SAMPLES = 5  # don't trust a bin until it has at least this many settled picks
 MIN_LEDGER = 30  # 2026-12-02: ledger has 34 graded picks — at 100 the calibrator never remapped and raw
                   # model_prob (systematically overconfident, esp. edge>=0.12 tail) flowed straight into
                   # edge/EV/stakes. 30 = enough that per-bin remap is meaningful; below that, raw passes.
 
 
-def _bin_index(prob: float) -> int:
+def _bin_index(prob: float, family: str = "") -> int:
+    """Get bin index using per-market calibration bins if family specified, else global BIN_EDGES."""
     prob = max(0.50, min(0.99, prob))
-    for i in range(len(BIN_EDGES) - 1):
-        if BIN_EDGES[i] <= prob < BIN_EDGES[i + 1]:
+    edges = MARKET_BIN_EDGES.get(family, BIN_EDGES) if family else BIN_EDGES
+    for i in range(len(edges) - 1):
+        if edges[i] <= prob < edges[i + 1]:
             return i
-    return len(BIN_EDGES) - 2
+    return len(edges) - 2
 
 
 def _market_family(market: str) -> str:
@@ -371,10 +381,12 @@ def _calibration_bins(db, ledger: str = "picks", family: str = "") -> tuple[list
     if len(rows) < MIN_LEDGER:
         _BIN_CACHE[ck] = (now, None)
         return None
-    wins = [0] * (len(BIN_EDGES) - 1)
-    total = [0] * (len(BIN_EDGES) - 1)
+    # Use the correct number of bins for this family
+    edges = MARKET_BIN_EDGES.get(family, BIN_EDGES)
+    wins = [0] * (len(edges) - 1)
+    total = [0] * (len(edges) - 1)
     for r in rows:
-        bi = _bin_index(r["model_prob"])
+        bi = _bin_index(r["model_prob"], family)
         total[bi] += 1
         if r["result"] and r["result"].strip().lower() == "win":
             wins[bi] += 1
@@ -396,7 +408,9 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
     if bt is None:
         return model_prob
     wins, total = bt
-    bi = _bin_index(model_prob)
+    bi = _bin_index(model_prob, fam)
+    # Use family-specific edges for array bounds
+    edges = MARKET_BIN_EDGES.get(fam, BIN_EDGES)
     # 2026-12-03: calibrate the DELTA (model vs market), not the raw level. The raw global win
     # rate (~0.11 on a ledger dominated by kill-listed totals/parlays) is not the right prior for
     # a pick the gates already selected on edge; it collapsed every mid-range candidate to ~0 and
@@ -415,12 +429,12 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
         fam_be = defaultdict(lambda: defaultdict(list)); fam_res = defaultdict(lambda: defaultdict(list))
         for r in rows:
             f = _market_family(r["market"] or "")
-            b = _bin_index(r["model_prob"])
+            b = _bin_index(r["model_prob"], f)
             fam_be[f][b].append(r["implied_prob"]); fam_res[f][b].append(1 if str(r["result"]).strip().lower() == "win" else 0)
         def _family_lift(f):
             bin_be, bin_res = fam_be.get(f, {}), fam_res.get(f, {})
             lift = {}
-            for b in range(len(BIN_EDGES) - 1):
+            for b in range(len(MARKET_BIN_EDGES.get(f, BIN_EDGES)) - 1):
                 if bin_res.get(b):
                     be = sum(bin_be[b]) / len(bin_be[b])
                     lift[b] = sum(bin_res[b]) / len(bin_res[b]) - be

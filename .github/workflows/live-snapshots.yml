@@ -1,0 +1,65 @@
+name: live-snapshots
+on:
+  schedule:
+    - cron: "*/15 * * * *"  # every 15 minutes
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force run outside game hours"
+        required: false
+        default: "false"
+      sports:
+        description: "Comma-separated sports to snapshot"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  snapshot:
+    if: github.event_name == 'workflow_dispatch' || github.event.inputs.force == 'true' || github.event.schedule
+    concurrency:
+      group: live-snapshots
+      cancel-in-progress: true
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            statscout.db
+            statscout.db-wal
+            statscout.db-shm
+          key: statscout-db-live-${{ github.run_id }}
+          restore-keys: |
+            statscout-db-live-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+      - run: pip install -r requirements.txt
+      - run: python -c "from statscout import db as dbmod; db=dbmod.connect(); dbmod.migrate(db); print('DB migrated')"
+      - name: Run odds snapshot
+        run: python -m statscout.agents.cli --mode snapshot --sports "${{ github.event.inputs.sports }}"
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
+          STATSCOUT_DRY_RUN: "0"
+      - name: Verify snapshots written
+        run: |
+          python3 -c "
+          import sqlite3
+          db = sqlite3.connect('statscout.db')
+          row = db.execute('SELECT COUNT(*) FROM odds_snapshots WHERE ts > ?', (str(int(__import__('time').time() - 900)),)).fetchone()
+          print(f'New snapshots (last 15min): {row[0]}')
+          row = db.execute('SELECT COUNT(*) FROM line_move_attributions WHERE timestamp > ?', (str(int(__import__('time').time() - 900)),)).fetchone()
+          print(f'New attributions (last 15min): {row[0]}')
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: statscout-db-live-${{ github.run_id }}
+          path: statscout.db*
+          retention-days: 2
+          if-no-files-found: warn

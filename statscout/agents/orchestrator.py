@@ -105,6 +105,12 @@ class OrchestratorConfig:
         "model_drift",
         "online_calibration",
         "risk_parity_cvar",
+        # New Sharp/Market Agents
+        "sharp_book_tracker",
+        "closing_line_analyzer",
+        "arbitrage_detector",
+        "weather_impact",
+        "injury_replacement",
     ])
     
     # Agent-specific configs
@@ -128,17 +134,25 @@ class AgentOrchestrator:
     - Signal handling
     """
     
-    def __init__(self, config: OrchestratorConfig = None):
+    def __init__(self, config: OrchestratorConfig = None, live_mode: bool = False):
         self.config = config or OrchestratorConfig()
         self.event_bus = EventBus()
         self.registry = AgentRegistry(self.event_bus)
         self.agents: Dict[str, Any] = {}
         self._shutdown_event = asyncio.Event()
         self._health_check_task: Optional[asyncio.Task] = None
+        self._live_mode = live_mode
     
     async def start(self) -> None:
         """Start the orchestrator and all agents."""
         print("Starting StatScout Agent Orchestrator...")
+        
+        # Run database migration first
+        from .. import db as dbmod
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        db.close()
+        print("[Orchestrator] Database migrated")
         
         # Set global instances
         from .event_bus import set_event_bus
@@ -256,6 +270,7 @@ class AgentOrchestrator:
             "online_pricing": self._create_online_pricing,
             "conformal_prediction": self._create_conformal_prediction,
             "risk_parity_cvar": self._create_risk_parity_cvar,
+            "risk_engine": self._create_risk_engine,
             "multimodal_fusion": self._create_multimodal_fusion,
             "rl_live_wagering": self._create_rl_live_wagering,
             "dynamic_wager_placement": self._create_dynamic_wager_placement,
@@ -286,6 +301,12 @@ class AgentOrchestrator:
             "referee_umpire": self._create_referee_umpire,
             "market_microstructure": self._create_market_microstructure,
             "player_tracking": self._create_player_tracking,
+            # New Sharp/Market Agents
+            "sharp_book_tracker": self._create_sharp_book_tracker,
+            "closing_line_analyzer": self._create_closing_line_analyzer,
+            "arbitrage_detector": self._create_arbitrage_detector,
+            "weather_impact": self._create_weather_impact,
+            "injury_replacement": self._create_injury_replacement,
             # Tier 4: Infrastructure Hardening
             "circuit_breaker": self._create_circuit_breaker,
             "failover_ha": self._create_failover_ha,
@@ -506,12 +527,10 @@ class AgentOrchestrator:
     # Tier 2: Model Quality & Robustness
     async def _create_data_quality(self):
         from .data_quality import create_data_quality_agent
-        config = AgentConfig(
-            name="DataQuality",
-            interval_seconds=60,
-            config=self.config.agent_configs.get("data_quality", {})
+        return await create_data_quality_agent(
+            self.config.agent_configs.get("data_quality", {}),
+            self.event_bus
         )
-        return await create_data_quality_agent(config, self.event_bus)
     
     async def _create_model_drift(self):
         from .model_drift import create_model_drift_agent
@@ -524,12 +543,10 @@ class AgentOrchestrator:
     
     async def _create_ab_testing(self):
         from .ab_testing import create_ab_testing_agent
-        config = AgentConfig(
-            name="ABTesting",
-            interval_seconds=300,
-            config=self.config.agent_configs.get("ab_testing", {})
+        return await create_ab_testing_agent(
+            self.config.agent_configs.get("ab_testing", {}),
+            self.event_bus
         )
-        return await create_ab_testing_agent(config, self.event_bus)
     
     async def _create_performance_attribution(self):
         from .performance_attribution import create_performance_attribution_agent
@@ -552,23 +569,29 @@ class AgentOrchestrator:
     
     async def _create_gate_council(self):
         from .gate_council import create_gate_council
+        
+        # Get base config
+        base_config = self.config.agent_configs.get("gate_council", {})
+        
+        # Add live_gates if in live mode
+        if hasattr(self, '_live_mode') and self._live_mode:
+            # Load live_gates from config.yaml
+            from ..config_models import load_config
+            cfg = load_config()
+            live_gates = cfg.get("live_gates", {})
+            
+            # Merge live_gates into config
+            for key, value in live_gates.items():
+                if key in ["min_edge_to_pick", "max_edge_to_pick", "min_model_prob", 
+                          "max_model_prob", "min_consensus", "max_stale_seconds",
+                          "max_total_exposure", "max_sport_exposure", "max_clv_leak",
+                          "max_pick_price", "min_pick_price"]:
+                    base_config[key] = value
+        
         config = AgentConfig(
             name="GateCouncil",
             interval_seconds=0,  # Event-driven
-            config=self.config.agent_configs.get("gate_council", {
-                "selection_threshold": 3,
-                "min_edge_to_pick": 0.05,
-                "max_edge_to_pick": 0.15,
-                "min_model_prob": 0.55,
-                "max_model_prob": 0.90,
-                "min_consensus": 0.40,
-                "max_stale_seconds": 300,
-                "max_total_exposure": 15.0,
-                "max_sport_exposure": 5.0,
-                "max_clv_leak": 0.05,
-                "max_pick_price": -300,
-                "min_pick_price": 250,
-            })
+            config=base_config
         )
         return await create_gate_council(config, self.event_bus)
     
@@ -962,7 +985,7 @@ class AgentOrchestrator:
                 "num_layers": 3,
             })
         )
-        return await create_player_prop_transformer_agent(self.event_bus, config.config)
+        return await create_player_prop_transformer_agent(config, self.event_bus)
     
     async def _create_quantum_portfolio(self):
         from .quantum_portfolio import create_quantum_portfolio_agent
@@ -982,6 +1005,27 @@ class AgentOrchestrator:
             })
         )
         return await create_quantum_portfolio_agent(self.event_bus, config.config)
+    
+    async def _create_risk_engine(self):
+        from .risk_engine import create_risk_engine_agent
+        config = AgentConfig(
+            name="RiskEngine",
+            interval_seconds=60,
+            config=self.config.agent_configs.get("risk_engine", {
+                "risk_budgets": {
+                    "daily_loss_units": 10.0,
+                    "weekly_loss_units": 20.0,
+                    "max_drawdown_pct": 0.15,
+                    "max_per_event_units": 2.0,
+                    "max_per_sport_units": 5.0,
+                    "max_correlated_units": 3.0,
+                    "kelly_fraction": 0.125,
+                    "props_kelly_fraction": 0.025,
+                    "parlay_kelly_fraction": 0.05,
+                }
+            })
+        )
+        return await create_risk_engine_agent(config, self.event_bus)
     
     async def _create_kelly_sizing(self):
         from .kelly_sizing import create_kelly_sizing_agent
@@ -1081,6 +1125,59 @@ class AgentOrchestrator:
             })
         )
         return await create_alternative_data_agent(config, self.event_bus)
+    
+    async def _create_sharp_book_tracker(self):
+        from .sharp_book_tracker import create_sharp_book_tracker
+        config = AgentConfig(
+            name="SharpBookTracker",
+            interval_seconds=60,  # Check every minute
+            config=self.config.agent_configs.get("sharp_book_tracker", {
+                "sharp_books": ["pinnacle", "circa", "betonline", "bookmaker", "lowvig"],
+                "divergence_threshold": 0.15,
+                "steam_window_min": 5,
+                "min_books_for_steam": 3,
+            })
+        )
+        return await create_sharp_book_tracker(config, self.event_bus)
+    
+    async def _create_closing_line_analyzer(self):
+        from .closing_line_analyzer import create_closing_line_analyzer
+        config = AgentConfig(
+            name="ClosingLineAnalyzer",
+            interval_seconds=300,  # Every 5 minutes
+            config=self.config.agent_configs.get("closing_line_analyzer", {})
+        )
+        return await create_closing_line_analyzer(config, self.event_bus)
+    
+    async def _create_arbitrage_detector(self):
+        from .arbitrage_detector import create_arbitrage_detector
+        config = AgentConfig(
+            name="ArbitrageDetector",
+            interval_seconds=60,  # Every minute
+            config=self.config.agent_configs.get("arbitrage_detector", {
+                "min_profit_pct": 0.01,
+                "max_stake_pct": 0.05,
+            })
+        )
+        return await create_arbitrage_detector(config, self.event_bus)
+    
+    async def _create_weather_impact(self):
+        from .weather_impact import create_weather_impact_agent
+        config = AgentConfig(
+            name="WeatherImpact",
+            interval_seconds=1800,  # Every 30 minutes
+            config=self.config.agent_configs.get("weather_impact", {})
+        )
+        return await create_weather_impact_agent(config, self.event_bus)
+    
+    async def _create_injury_replacement(self):
+        from .injury_replacement import create_injury_replacement_agent
+        config = AgentConfig(
+            name="InjuryReplacement",
+            interval_seconds=1800,  # Every 30 minutes
+            config=self.config.agent_configs.get("injury_replacement", {})
+        )
+        return await create_injury_replacement_agent(config, self.event_bus)
     
     async def _create_microstructure(self):
         from .microstructure import create_microstructure_agent
@@ -1306,12 +1403,10 @@ class AgentOrchestrator:
     
     async def _create_broker_agent(self):
         from .broker_agent import create_broker_agent
-        config = AgentConfig(
-            name="BrokerAgent",
-            interval_seconds=10,
-            config=self.config.agent_configs.get("broker_agent", {})
+        return await create_broker_agent(
+            self.config.agent_configs.get("broker_agent", {}),
+            self.event_bus
         )
-        return await create_broker_agent(config, self.event_bus)
     
     def _wire_events(self) -> None:
         """Wire inter-agent event subscriptions."""
@@ -1346,6 +1441,9 @@ class AgentOrchestrator:
         
         # LiveBetting → PortfolioManager
         self.event_bus.subscribe("live.bet_opportunity", self._on_live_bet_opportunity)
+        
+        # Live odds updates → Candidate generation
+        self.event_bus.subscribe("live.odds_update", self._on_live_odds_update)
         
         # Backtester → All (gate optimization results)
         self.event_bus.subscribe("backtest.completed", self._on_backtest_completed)
@@ -1550,6 +1648,16 @@ class AgentOrchestrator:
         
         # Model Rollback (response/ack only - direct producer->consumer for rollback requests)
         self.event_bus.subscribe("model.rollback_response", self._on_model_rollback_response)
+        
+        # New Sharp/Market Agents
+        self.event_bus.subscribe("sharp.divergence_detected", self._on_sharp_divergence)
+        self.event_bus.subscribe("sharp.steam_move", self._on_sharp_steam)
+        self.event_bus.subscribe("clv.record", self._on_clv_record)
+        self.event_bus.subscribe("clv.summary", self._on_clv_summary)
+        self.event_bus.subscribe("arbitrage.opportunity", self._on_arbitrage_opportunity)
+        self.event_bus.subscribe("arbitrage.middle", self._on_arbitrage_middle)
+        self.event_bus.subscribe("weather.impact_updated", self._on_weather_impact)
+        self.event_bus.subscribe("injury.replacement_projection", self._on_injury_replacement)
         
     # ============================================================
     # Event Handlers (wire agents together)
@@ -1959,6 +2067,11 @@ class AgentOrchestrator:
     
     async def _send_pick_alert(self, pick_data: Dict, units: float) -> None:
         """Send formatted pick alert to Telegram."""
+        # Skip if live silent mode enabled (VM ingest-only)
+        import os
+        if os.getenv("STATSCOUT_LIVE_SILENT") == "1":
+            return
+            
         try:
             # Format pick for Telegram
             message = self._format_pick_message(pick_data, units)
@@ -2037,10 +2150,10 @@ class AgentOrchestrator:
         try:
             from ..notify.telegram import digest as tg_digest, dfs_digest as tg_dfs_digest, parlay_digest as tg_parlay_digest
             
-            # Sort by model_prob/edge descending
-            picks_sorted = sorted(picks, key=lambda p: p.get("model_prob", 0), reverse=True)
-            props_sorted = sorted(props, key=lambda p: p.get("model_prob", 0), reverse=True)
-            parlays_sorted = sorted(parlays, key=lambda p: p.get("win_prob", p.get("model_prob", 0)), reverse=True)
+            # Sort by model_prob first, then edge (win% then edge)
+            picks_sorted = sorted(picks, key=lambda p: (p.get("model_prob", 0), p.get("edge", 0)), reverse=True)
+            props_sorted = sorted(props, key=lambda p: (p.get("model_prob", 0), p.get("edge", 0)), reverse=True)
+            parlays_sorted = sorted(parlays, key=lambda p: (p.get("win_prob", p.get("model_prob", 0)), p.get("edge", 0)), reverse=True)
             
             # Send picks digest
             if picks_sorted:
@@ -2120,10 +2233,18 @@ class AgentOrchestrator:
         """Correlation group found → notify SGPBuilder."""
         pass
     
+    async def _on_live_signal(self, event: Event) -> None:
+        """Live signal received (no-op: live pick bridge not yet implemented)."""
+        pass
+
     async def _on_live_bet_opportunity(self, event: Event) -> None:
         """Live bet opportunity → PortfolioManager for sizing."""
         pass
     
+    async def _on_live_odds_update(self, event: Event) -> None:
+        """Live odds update (no-op: live pick bridge moved to LiveBettingAgent)."""
+        pass
+
     async def _on_backtest_completed(self, event: Event) -> None:
         """Backtest completed → update gates."""
         pass
@@ -2714,6 +2835,129 @@ class AgentOrchestrator:
         """Circuit breaker triggered → halt all new bets."""
         print("[Orchestrator] CIRCUIT BREAKER TRIGGERED - Halting new bets")
         # Could publish halt command to all agents
+    
+    # ============================================================
+    # New Sharp/Market Agent Handlers
+    # ============================================================
+    
+    async def _on_sharp_divergence(self, event: Event) -> None:
+        """Sharp divergence detected → trigger research and alert."""
+        data = event.data
+        print(f"[Orchestrator] Sharp divergence: {data.get('sport')} {data.get('market')} "
+              f"divergence={data.get('divergence_pp'):.1%} direction={data.get('direction')}")
+        
+        # Trigger research
+        await self.event_bus.publish("research.triggered", {
+            "trigger": "sharp_divergence",
+            "sport": data.get("sport"),
+            "market": data.get("market"),
+            "outcome": data.get("outcome"),
+            "divergence_pp": data.get("divergence_pp"),
+            "direction": data.get("direction"),
+            "sharp_books": data.get("sharp_books"),
+        })
+        
+        # Alert if significant
+        if data.get("divergence_pp", 0) >= 0.20:
+            await self.event_bus.publish("notification.send", {
+                "channel": "telegram",
+                "subject": f"🔍 Sharp Divergence Alert",
+                "body": f"{data.get('sport')} {data.get('market')}: Sharp books diverge {data.get('divergence_pp'):.1%} from public",
+                "priority": "high",
+                "metadata": {"alert_type": "sharp_divergence", "data": data}
+            })
+    
+    async def _on_sharp_steam(self, event: Event) -> None:
+        """Sharp steam move → trigger research and alert."""
+        data = event.data
+        print(f"[Orchestrator] Sharp steam: {data.get('sport')} {data.get('market')} "
+              f"move={data.get('move_size'):.2f} books={data.get('books')}")
+        
+        await self.event_bus.publish("research.triggered", {
+            "trigger": "sharp_steam",
+            "sport": data.get("sport"),
+            "market": data.get("market"),
+            "outcome": data.get("outcome"),
+            "books": data.get("books"),
+            "move_size": data.get("move_size"),
+        })
+        
+        await self.event_bus.publish("notification.send", {
+            "channel": "telegram",
+            "subject": f"⚡ Sharp Steam Move",
+            "body": f"{data.get('sport')} {data.get('market')}: {len(data.get('books', []))} sharp books moved {data.get('move_size'):.2f}",
+            "priority": "high",
+            "metadata": {"alert_type": "sharp_steam", "data": data}
+        })
+    
+    async def _on_clv_record(self, event: Event) -> None:
+        """CLV record created → log and check for leaks."""
+        data = event.data
+        clv_pp = data.get("clv_pp", 0)
+        if clv_pp < -0.05:
+            print(f"[Orchestrator] Negative CLV alert: {data.get('book')} {data.get('sport')} {data.get('market')} "
+                  f"CLV={clv_pp:.1%}")
+    
+    async def _on_clv_summary(self, event: Event) -> None:
+        """CLV summary updated → check for leaks."""
+        data = event.data
+        leaks = data.get("leaks", {})
+        for key, summary in leaks.items():
+            print(f"[Orchestrator] CLV LEAK: {key} avg_clv={summary.get('avg_clv_pp', 0):.1%} n={summary.get('n_picks', 0)}")
+    
+    async def _on_arbitrage_opportunity(self, event: Event) -> None:
+        """Arbitrage opportunity detected → alert."""
+        data = event.data
+        print(f"[Orchestrator] ARBITRAGE: {data.get('sport')} {data.get('market')} "
+              f"profit={data.get('profit_pct'):.2%} total_implied={data.get('total_implied'):.3f}")
+        
+        await self.event_bus.publish("notification.send", {
+            "channel": "telegram",
+            "subject": f"💰 Arbitrage Opportunity",
+            "body": f"{data.get('sport')} {data.get('market')}: Risk-free {data.get('profit_pct'):.2%} profit",
+            "priority": "high",
+            "metadata": {"alert_type": "arbitrage", "data": data}
+        })
+    
+    async def _on_arbitrage_middle(self, event: Event) -> None:
+        """Middle opportunity detected → alert."""
+        data = event.data
+        print(f"[Orchestrator] MIDDLE: {data.get('sport')} {data.get('market')} "
+              f"gap={data.get('gap'):.1f} points")
+        
+        await self.event_bus.publish("notification.send", {
+            "channel": "telegram",
+            "subject": f"🎯 Middle Opportunity",
+            "body": f"{data.get('sport')} {data.get('market')}: {data.get('gap'):.1f}pt middle on {data.get('outcome')}",
+            "priority": "high",
+            "metadata": {"alert_type": "middle", "data": data}
+        })
+    
+    async def _on_weather_impact(self, event: Event) -> None:
+        """Weather impact updated → notify relevant agents."""
+        data = event.data
+        impact = data.get("impact", {})
+        total_impact = impact.get("total_impact", 0)
+        if abs(total_impact) >= 2.0:
+            print(f"[Orchestrator] Significant weather impact: {data.get('event_id')} "
+                  f"total={total_impact:+.1f} pts")
+    
+    async def _on_injury_replacement(self, event: Event) -> None:
+        """Injury replacement projection → trigger prop research."""
+        data = event.data
+        print(f"[Orchestrator] Injury replacement: {data.get('starter')} → {data.get('replacement')} "
+              f"({data.get('position')}) usage_bump={data.get('usage_bump_pct'):.0%}")
+        
+        await self.event_bus.publish("research.triggered", {
+            "trigger": "injury_replacement",
+            "sport": data.get("sport"),
+            "team": data.get("team"),
+            "starter": data.get("starter"),
+            "replacement": data.get("replacement"),
+            "position": data.get("position"),
+            "usage_bump_pct": data.get("usage_bump_pct"),
+            "projected_stats": data.get("projected_stats"),
+        })
     
     # ============================================================
     # Lifecycle Management
