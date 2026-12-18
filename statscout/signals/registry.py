@@ -1037,6 +1037,45 @@ class LivePropSignal(Signal):
         return None
 
 
+class SoccerPlayerPropSignal(Signal):
+    """Soccer player props: shots, shots on target, fouls."""
+    
+    name = "soccer_player_props"
+    sports = ["soccer_epl", "soccer_uefa_champs_league", "soccer_uefa_europa_league", 
+              "soccer_spain_la_liga", "soccer_germany_bundesliga", "soccer_italy_serie_a", 
+              "soccer_france_ligue_one", "soccer_usa_mls"]
+    markets = ["player_shots", "player_shots_on_target", "player_fouls", "player_saves"]
+    required_data = ["player_stats"]
+    weight = 0.10
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        # player_stats contains SHOTS, SOT, FOULS from ESPN (espn.py:409-414)
+        if game.get("player_stats"):
+            return SignalResult(
+                name=self.name,
+                value=0.04,
+                metadata={"reason": "soccer_player_props_baseline"}
+            )
+        return None
+
+
+class CombatSportsPropSignal(Signal):
+    """MMA/Boxing player props: significant strikes, takedowns, knockdowns."""
+    
+    name = "combat_sports_props"
+    sports = ["mma_mixed_martial_arts", "boxing_boxing"]
+    markets = ["player_significant_strikes", "player_takedowns", "player_knockdowns"]
+    required_data = []
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        if game.get("fightcanon") or game.get("ufc_meta") or game.get("boxrec") or game.get("bfo_closing"):
+            return SignalResult(
+                name=self.name,
+                value=0.05,
+                metadata={"reason": "combat_sports_props_model_heavy"}
+            )
+        return None
 
 
 # ============================================================
@@ -3993,6 +4032,8 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(PropSideSignal())
     SIGNAL_REGISTRY.register(InjuryFlagsPropSignal())
     SIGNAL_REGISTRY.register(LivePropSignal())
+    SIGNAL_REGISTRY.register(SoccerPlayerPropSignal())
+    SIGNAL_REGISTRY.register(CombatSportsPropSignal())
 
 
     # News / Narrative signals

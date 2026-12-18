@@ -51,6 +51,8 @@ class PropScanConfig:
         "americanfootball_nfl", "americanfootball_ncaaf",
         "icehockey_nhl", "baseball_mlb",
         "soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga",
+        "soccer_italy_serie_a", "soccer_france_ligue_one", "soccer_usa_mls", "soccer_uefa_champs_league",
+        "mma_mixed_martial_arts", "boxing_boxing",
     ])
     
     # Prop markets to scan per sport
@@ -115,6 +117,27 @@ class PropScanConfig:
         "soccer_uefa_champs_league": [
             "player_first_goal_scorer", "player_goal_scorer_anytime",
             "player_shots", "player_shots_on_target", "player_assists",
+        ],
+        "soccer_italy_serie_a": [
+            "player_first_goal_scorer", "player_goal_scorer_anytime",
+            "player_shots", "player_shots_on_target", "player_assists",
+            "player_fouls", "player_saves",
+        ],
+        "soccer_france_ligue_one": [
+            "player_first_goal_scorer", "player_goal_scorer_anytime",
+            "player_shots", "player_shots_on_target", "player_assists",
+            "player_fouls", "player_saves",
+        ],
+        "soccer_usa_mls": [
+            "player_first_goal_scorer", "player_goal_scorer_anytime",
+            "player_shots", "player_shots_on_target", "player_assists",
+            "player_fouls", "player_saves",
+        ],
+        "mma_mixed_martial_arts": [
+            "player_significant_strikes", "player_takedowns", "player_knockdowns",
+        ],
+        "boxing_boxing": [
+            "player_significant_strikes", "player_takedowns", "player_knockdowns",
         ],
     })
 

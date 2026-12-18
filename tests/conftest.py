@@ -10,6 +10,9 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+# Force dry-run mode for ALL tests to prevent live API calls
+os.environ.setdefault("STATSCOUT_DRY_RUN", "1")
+
 
 @pytest.fixture
 def temp_db():

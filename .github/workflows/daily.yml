@@ -46,6 +46,8 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -c "from statscout import db as dbmod; db=dbmod.connect(); dbmod.migrate(db); print('DB migrated')"
       - run: python -m pytest -v || true
+        env:
+          STATSCOUT_DRY_RUN: "1"
       # Main scheduled run - uses unified orchestrator in scheduled mode
       - run: python -m statscout.agents.cli --mode scheduled
         env:

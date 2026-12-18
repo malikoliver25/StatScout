@@ -87,6 +87,10 @@ def test_calibrate_thin_ledger_returns_raw():
 def test_key_rotation_drains_sequentially():
     """On success _get must NOT advance _KEY_IDX — each key is used to remaining=0
     before the next is tried (sequential drain, so 4x500 keys last the month)."""
+    import os
+    was_dry = os.environ.get("STATSCOUT_DRY_RUN")
+    if "STATSCOUT_DRY_RUN" in os.environ:
+        del os.environ["STATSCOUT_DRY_RUN"]
     from statscout.fetch import odds as odds_mod
     calls = []
     def fake_get_retry(url, timeout=30):
@@ -102,6 +106,8 @@ def test_key_rotation_drains_sequentially():
         odds_mod._get("/sports/", {})
     finally:
         odds_mod._get_retry, odds_mod._KEYS, odds_mod._KEY_IDX = orig_retry, orig_keys, orig_idx
+        if was_dry is not None:
+            os.environ["STATSCOUT_DRY_RUN"] = was_dry
     assert odds_mod._KEY_IDX == 0 or calls  # pointer unchanged after successful calls
     assert all("apiKey=k1" in c for c in calls), calls  # every successful call stayed on k1
 
@@ -516,6 +522,10 @@ def test_attach_venues_top3():
 def test_quota_remaining_all_probes_fail_returns_none():
     """ScoutBudget #1: if every key probe fails, quota_remaining must return None (not 0),
     so the run falls back to local-ledger pacing instead of false quota-out."""
+    import os
+    was_dry = os.environ.get("STATSCOUT_DRY_RUN")
+    if "STATSCOUT_DRY_RUN" in os.environ:
+        del os.environ["STATSCOUT_DRY_RUN"]
     from statscout.fetch import odds as o
     orig_retry, orig_keys = o._get_retry, o._KEYS
     o._get_retry = lambda *a, **k: (_ for _ in ()).throw(OSError("network down"))
@@ -529,6 +539,8 @@ def test_quota_remaining_all_probes_fail_returns_none():
         urllib.request.urlopen = orig_urlopen
     finally:
         o._get_retry, o._KEYS = orig_retry, orig_keys
+        if was_dry is not None:
+            os.environ["STATSCOUT_DRY_RUN"] = was_dry
 
 def test_clv_delta_totals_over_orientation():
     """ScoutEngine #2: totals Over CLV — entry line BELOW close is BETTER (positive delta)."""
@@ -1934,8 +1946,9 @@ def test_prob_scores_brier_logloss():
     fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
     db = sqlite3.connect(path); db.row_factory = sqlite3.Row
     dbmod.init_schema(db)
-    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (1,'e','h2h','A','p','win',0.7)")
-    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (2,'e','h2h','A','p','loss',0.7)")
+    # Use timestamps 24h apart (86400 seconds) to avoid unique constraint on date
+    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (0,'e','h2h','A','p','win',0.7)")
+    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (86400,'e','h2h','A','p','loss',0.7)")
     db.commit()
     sc = prob_scores(db, family="h2h")
     assert sc["n"] == 2 and abs(sc["brier"] - 0.29) < 1e-3 and sc["log_loss"] > 0
@@ -1972,8 +1985,9 @@ def test_prob_scores_excludes_push():
     fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
     db = sqlite3.connect(path); db.row_factory = sqlite3.Row
     dbmod.init_schema(db)
-    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (1,'e','h2h','A','p','win',0.7)")
-    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (2,'e','h2h','A','p','push',0.7)")
+    # Use timestamps 24h apart (86400 seconds) to avoid unique constraint on date
+    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (0,'e','h2h','A','p','win',0.7)")
+    db.execute("INSERT INTO picks (ts,event_id,market,outcome,book,result,model_prob) VALUES (86400,'e','h2h','A','p','push',0.7)")
     db.commit()
     sc = prob_scores(db)
     assert sc["n"] == 1, "push must be excluded from Brier/log-loss"

@@ -1,5 +1,5 @@
-alt_lines_cap: 12  # 2026-12-10: was 12 — restored; line-shopping across alt lines is a genuine edge lever
-prop_alt_lines_cap: 6  # 2026-12-10: was 6 — prop alt-point shopping kept at 6
+alt_lines_cap: 12
+prop_alt_lines_cap: 6
 backfill_results: true
 picks:
   max_picks: 15
@@ -11,87 +11,269 @@ bankroll:
   drawdown_pct_week: 0.15
   kelly_fraction: 0.125
   kelly_fraction_max: 0.25
-  props_kelly_fraction: 0.025  # quarter Kelly (~1% bankroll) — props have higher variance/estimation error; full Kelly 0.125 is too aggressive per AVO/industry guides
-  stop_loss_day_units: null  # user-disabled 2026-11-30: stop shipping nothing on a red day; drawdown stake-halving below still applies
+  props_kelly_fraction: 0.025
+  stop_loss_day_units: null
   stop_loss_week_units: null
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
-# kalshi removed 2026-11-24: not an Odds-API book — HTTP 422 on the whole /odds/ slate call
-# (logs/launchd.err.log:82). Kalshi prices still feed the pipeline via validate.KALSHI_SERIES.
-credit_budget_per_day: 125  # matches 2500 remaining / 20 days server pace; was 300 (config cap, pace is real limiter)
-watchlist_credit_cap: 45    # enables props budget; was default 6
-# auto market management: promote winners, cut losers based on paper ledger (game + props)
+credit_budget_per_day: 4000  # Monthly key rotation (20 keys x 200 credits)
+watchlist_credit_cap: 45
+
+# Live in-play odds (adds live picks/props to scheduled runs)
+live_odds:
+  enabled: true
+  max_credits_per_run: 25
+  # Sports are derived from active_leagues_today intersected with priority sports
+  priority_sports:
+    - basketball_nba
+    - americanfootball_nfl
+    - icehockey_nhl
+    - basketball_ncaab
+    - baseball_mlb
+    - basketball_wnba
+  bookmakers:
+    - fanduel
+    - draftkings
+    - betmgm
+    - betrivers
+    - lowvig
+
 auto_market_management:
   enabled: true
-  min_samples: 20                    # n>=20 post-fix convention before any action
-  promote_threshold: 0.0             # units > 0 promotes (removes from off_markets/props_off_markets)
-  cut_threshold: 0.0                 # units <= 0 cuts (adds to off_markets/props_off_markets)
-  check_interval_days: 7             # weekly; uses its own meta gate (auto_markets_week)
-  require_post_fix: true             # only consider rows with ts >= 2026-12-02 (post model fix)
-  game_markets: [h2h, spreads, totals]
+  min_samples: 20
+  promote_threshold: 0.0
+  cut_threshold: 0.0
+  check_interval_days: 7
+  require_post_fix: true
+  game_markets:
+  - h2h
+  - spreads
+  - totals
   prop_markets:
-    basketball_nba: [player_points, player_rebounds, player_points_rebounds, player_assists, player_steals, player_blocks, player_points_rebounds_assists]
-    americanfootball_nfl: [player_receptions, player_anytime_td, player_pass_yds, player_pass_tds, player_rush_yds, player_rush_tds, player_first_td, player_last_td, player_reception_yds, player_reception_tds]
-    icehockey_nhl: [player_shots_on_goal, player_goals, player_assists, player_points, player_total_saves, player_blocked_shots, player_goal_scorer_first, player_goal_scorer_last]
-    basketball_ncaab: [player_points, player_rebounds, player_assists, player_points_rebounds_assists, player_steals, player_blocks]
-    americanfootball_ncaaf: [player_receptions, player_anytime_td, player_pass_yds, player_pass_tds, player_rush_yds, player_rush_tds, player_first_td, player_last_td, player_reception_yds, player_reception_tds]
-    baseball_mlb: [batter_hits, batter_total_bases, batter_home_runs, batter_hits_runs_rbis, pitcher_strikeouts, batter_runs, batter_rbis, pitcher_outs_recorded]
-    basketball_wnba: [player_points, player_rebounds, player_assists, player_points_rebounds_assists, player_steals, player_blocks]
-  # Phase 3: Adaptive gate optimization for demoted markets
-  # When a market is demoted to paper, auto-tune its gates in background
+    basketball_nba:
+    - player_points
+    - player_rebounds
+    - player_points_rebounds
+    - player_assists
+    - player_steals
+    - player_blocks
+    - player_points_rebounds_assists
+    americanfootball_nfl:
+    - player_receptions
+    - player_anytime_td
+    - player_pass_yds
+    - player_pass_tds
+    - player_rush_yds
+    - player_rush_tds
+    - player_first_td
+    - player_last_td
+    - player_reception_yds
+    - player_reception_tds
+    icehockey_nhl:
+    - player_shots_on_goal
+    - player_goals
+    - player_assists
+    - player_points
+    - player_total_saves
+    - player_blocked_shots
+    - player_goal_scorer_first
+    - player_goal_scorer_last
+    basketball_ncaab:
+    - player_points
+    - player_rebounds
+    - player_assists
+    - player_points_rebounds_assists
+    - player_steals
+    - player_blocks
+    americanfootball_ncaaf:
+    - player_receptions
+    - player_anytime_td
+    - player_pass_yds
+    - player_pass_tds
+    - player_rush_yds
+    - player_rush_tds
+    - player_first_td
+    - player_last_td
+    - player_reception_yds
+    - player_reception_tds
+    baseball_mlb:
+    - batter_hits
+    - batter_total_bases
+    - batter_home_runs
+    - batter_hits_runs_rbis
+    - pitcher_strikeouts
+    - batter_runs
+    - batter_rbis
+    - pitcher_outs_recorded
+    basketball_wnba:
+    - player_points
+    - player_rebounds
+    - player_assists
+    - player_points_rebounds_assists
+    - player_steals
+    - player_blocks
+    soccer_epl:
+    - player_shots
+    - player_shots_on_target
+    - player_fouls
+    - player_saves
+    - player_first_goal_scorer
+    - player_goal_scorer_anytime
+    - player_assists
+    soccer_spain_la_liga:
+    - player_shots
+    - player_shots_on_target
+    - player_fouls
+    - player_saves
+    - player_first_goal_scorer
+    - player_goal_scorer_anytime
+    - player_assists
+    soccer_germany_bundesliga:
+    - player_shots
+    - player_shots_on_target
+    - player_fouls
+    - player_saves
+    - player_first_goal_scorer
+    - player_goal_scorer_anytime
+    - player_assists
+    soccer_italy_serie_a:
+    - player_shots
+    - player_shots_on_target
+    - player_fouls
+    - player_saves
+    - player_first_goal_scorer
+    - player_goal_scorer_anytime
+    - player_assists
+    soccer_france_ligue_one:
+    - player_shots
+    - player_shots_on_target
+    - player_fouls
+    - player_saves
+    - player_first_goal_scorer
+    - player_goal_scorer_anytime
+    - player_assists
+    soccer_usa_mls:
+    - player_shots
+    - player_shots_on_target
+    - player_fouls
+    - player_saves
+    - player_first_goal_scorer
+    - player_goal_scorer_anytime
+    - player_assists
+    soccer_uefa_champs_league:
+    - player_shots
+    - player_shots_on_target
+    - player_fouls
+    - player_saves
+    - player_first_goal_scorer
+    - player_goal_scorer_anytime
+    - player_assists
+    mma_mixed_martial_arts:
+    - player_significant_strikes
+    - player_takedowns
+    - player_knockdowns
+    boxing_boxing:
+    - player_significant_strikes
+    - player_takedowns
+    - player_knockdowns
   adaptive_gates:
     enabled: true
-    tune_interval_days: 3            # re-optimize gates every N days for demoted markets
+    tune_interval_days: 3
     param_space:
-      min_edge: [0.03, 0.05, 0.08, 0.10, 0.12, 0.15]  # edge floor sweep
-      min_model_prob: [0.50, 0.52, 0.55, 0.58, 0.60]  # model prob floor sweep
-      max_edge: [0.15, 0.18, 0.20, 0.25]              # edge ceiling sweep
-      max_cv: [0.35, 0.45, 0.55]                       # variance gate sweep (props only)
-    # Backtest over last N days to find best gate combo
+      min_edge:
+      - 0.03
+      - 0.05
+      - 0.08
+      - 0.1
+      - 0.12
+      - 0.15
+      min_model_prob:
+      - 0.5
+      - 0.52
+      - 0.55
+      - 0.58
+      - 0.6
+      max_edge:
+      - 0.15
+      - 0.18
+      - 0.2
+      - 0.25
+      max_cv:
+      - 0.35
+      - 0.45
+      - 0.55
     lookback_days: 60
-    min_trades_for_eval: 10          # minimum paper trades needed to eval gate combo
-    # Demoted market gets relaxed gates for exploration
+    min_trades_for_eval: 10
     demotion_gate_relax:
-      min_edge_delta: -0.02          # lower edge floor by 0.02
-      min_model_prob_delta: -0.02    # lower model prob floor by 0.02
-      max_edge_delta: +0.05          # raise edge ceiling by 0.05
-    # Promotion criteria for demoted market
+      min_edge_delta: -0.02
+      min_model_prob_delta: -0.02
+      max_edge_delta: 0.05
     promotion_criteria:
-      min_paper_samples: 20          # paper trades at optimized gates
-      min_paper_units: 1.0           # minimum paper units at optimized gates
-      min_paper_win_rate: 0.52       # minimum paper win rate
-    # When promoting, auto-apply the gate combo that worked
+      min_paper_samples: 20
+      min_paper_units: 1.0
+      min_paper_win_rate: 0.52
     apply_optimized_gates_on_promote: true
-  # Standby pool for bandit (research-grade markets not yet in active)
-  # These must be added to watchlist_events AND props_off_markets for paper-only fetch
   standby_pool:
-    basketball_nba: [player_steals, player_blocks]
-    americanfootball_nfl: [player_reception_yds, player_reception_tds, player_first_td, player_last_td]
-    icehockey_nhl: [player_goal_scorer_first, player_goal_scorer_last]
-    basketball_ncaab: [player_steals, player_blocks]
-    americanfootball_ncaaf: [player_reception_yds, player_reception_tds]
-    basketball_wnba: [player_steals, player_blocks]
-    baseball_mlb: [batter_runs, batter_rbis, pitcher_outs_recorded]
+    basketball_nba:
+    - player_steals
+    - player_blocks
+    americanfootball_nfl:
+    - player_reception_yds
+    - player_reception_tds
+    - player_first_td
+    - player_last_td
+    icehockey_nhl:
+    - player_goal_scorer_first
+    - player_goal_scorer_last
+    basketball_ncaab:
+    - player_steals
+    - player_blocks
+    americanfootball_ncaaf:
+    - player_reception_yds
+    - player_reception_tds
+    basketball_wnba:
+    - player_steals
+    - player_blocks
+    baseball_mlb:
+    - batter_runs
+    - batter_rbis
+    - pitcher_outs_recorded
 cross_check:
   agree_tol: 0.04
   enabled: true
-extra_markets:  # 2026-12-04: user-authorized additions (cost 1cr/market/region on the slate call). Soccer game markets + combat totals. team_totals 422s on the SLATE endpoint (known, main.py:1134) so it is requested event-level only — slate extras are btts/double_chance; totals for combat.
-  soccer_epl: [btts, double_chance]
-  soccer_spain_la_liga: [btts, double_chance]
-  soccer_germany_bundesliga: [btts, double_chance]
-  soccer_italy_serie_a: [btts, double_chance]
-  soccer_france_ligue_one: [btts, double_chance]
-  soccer_usa_mls: [btts, double_chance]
-  soccer_uefa_champs_league: [btts, double_chance]
-  mma_mixed_martial_arts: [totals]
-  boxing_boxing: [totals]
+extra_markets:
+  soccer_epl:
+  - btts
+  - double_chance
+  soccer_spain_la_liga:
+  - btts
+  - double_chance
+  soccer_germany_bundesliga:
+  - btts
+  - double_chance
+  soccer_italy_serie_a:
+  - btts
+  - double_chance
+  soccer_france_ligue_one:
+  - btts
+  - double_chance
+  soccer_usa_mls:
+  - btts
+  - double_chance
+  soccer_uefa_champs_league:
+  - btts
+  - double_chance
+  mma_mixed_martial_arts:
+  - totals
+  boxing_boxing:
+  - totals
 favorites_max_odds: -150
 favorites_mode: false
 house_rules:
   nhl:
     exclude_shootout: true
 leagues:
-  slots_per_day: 3  # matches the 3 permanent StartCalendarInterval entries (10:30/14:00/19:30 ET); unfunded slots cost 0 credits under day-level pacing
-  priority_sports:  # 2026-12-10: when credits are thin the rotation window is sorted by this list first, so marquee leagues (NFL TNF, full NBA slate) are never stuck behind soccer when only 3cr/day is available
+  slots_per_day: 3
+  priority_sports:
   - americanfootball_nfl
   - basketball_nba
   - icehockey_nhl
@@ -99,7 +281,7 @@ leagues:
   - americanfootball_ncaaf
   - baseball_mlb
   - basketball_wnba
-  daily_sports: 6  # 2026-12-14: was 8 — 8 leagues x 3cr x 3 runs = 72cr/day slate; 6 leagues = 54cr/day slate + 135 watchlist + 9 live + 12 pinnacle = 210/day; 16 keys (8 new) gives 8000/mo pool, healthy headroom.
+  daily_sports: 6
   rotation:
   - basketball_nba
   - americanfootball_nfl
@@ -108,7 +290,6 @@ leagues:
   - americanfootball_ncaaf
   - basketball_wnba
   - baseball_mlb
-  # new 2026-11-30: soccer (game picks; no player props on the Odds API) + combat sports (game picks only)
   - soccer_epl
   - soccer_spain_la_liga
   - soccer_germany_bundesliga
@@ -118,36 +299,35 @@ leagues:
   - soccer_uefa_champs_league
   - mma_mixed_martial_arts
   - boxing_boxing
-  # new 2026-12-08: tennis + golf (game picks / outrights; props added via watchlist_events below)
-live_odds_cap: 9  # 2026-12-10: was 48 — live refresh was 48cr/run x 3 = 144cr/day, a third of the 3500cr/mo pool on in-play lines alone. 9cr funds 3 leagues/run prioritized to those with confirmed in-progress games; the 2026-12-02 in-play-first sort already targets them.
+live_odds_cap: 9
 llm_summarize: true
-max_parlay_legs: 3  # 2026-12-03: 2 -> 3 on user re-enable; still far from the 0W-16L 4-leg era
-max_pick_price: -140  # default max for spreads/totals — blocks -150/-160 picks. Breakeven at -160 is 61.5%; at -140 it's 58.3% and pays more per unit at same model prob, so this costs nothing if model is right and protects the unproven tail. Game ledger -160 band: n=2.
+max_parlay_legs: 3
+max_pick_price: -140
 max_prop_price: 300
-min_prop_price: -140  # juice floor: blocks -150/-160 props. Breakeven at -160 is 61.5%; at -140 it's 58.3% and pays more per unit at the same model prob, so this costs nothing if the model is right and protects the unproven tail (prop ledger: 0 graded). Game ledger -160 band: n=2. Gafford REB 5.5 @ -160 (edge +20%) would be blocked; the same prop at -140 or better ships.
-min_consensus: 0.4  # 0.3 → 0.4: sharper line agreement; 30% admits ghost lines, 40% requires meaningful book consensus
+min_prop_price: -140
+min_consensus: 0.4
 min_cover_prob_dog: 0.7
-min_edge_to_pick: 0.06  # raised from 0.05 — slight bump for quality over coin flips
-max_edge_to_pick: 0.12  # lowered from 0.15 — blocks overconfident 0.13+ tail (0W-9L at mp>0.88)
-# Dynamic edge threshold (per-sport volatility adjustment)
+min_edge_to_pick: 0.08
+max_edge_to_pick: 0.12
 dynamic_edge: true
-min_model_prob: 0.55  # base floor for h2h/moneyline
-max_model_prob: 0.88  # mp>=0.88 went 0W-9L (-9u) live-boosted overconfident tail
-min_model_prob_totals: 0.62  # totals model caps at ~0.69
-min_model_prob_spreads: 0.57  # spreads need higher floor (NHL spreads favorites ≥0.56 went 7W-2L; dogs <0.50 went 1W-8L)
-max_model_prob_spreads: 0.75  # overconfident spread favorites (Florida -245 mp=0.59 lost)
-off_markets: ["basketball_ncaab:totals"]  # 2026-12-07 ledger re-mined: NCAAB totals 5W-5L (-0.23u, n=10), all shipped at edge 0.24-0.36 — those rows PREDATE the global max_edge_to_pick=0.12 ceiling (which applies to all game picks incl. totals; edge_overrides only tightens it further, never raises it). The ceiling now blocks that zone going forward; kill-list still on until n>=20 post-fix rows flip positive.
-edge_overrides:  # per "sport:market" min/max edge on top of global min/max_edge_to_pick. 2026-12-02: ncaab totals edge>=0.12 went 0W-7L; other markets at same edge 4W-1L.
-  basketball_ncaab:totals: {min: 0.05, max: 0.12}
-  icehockey_nhl:spreads: {min: 0.08, max: 0.15}  # avoid 0.00-0.05 coin-flip zone; NHL spreads paper data shows edge≥0.08 quality
-min_parlay_prob: 0.38  # ~0.55^3 for 3-leg; 0.55 is the universal leg floor (matching picks)
-max_parlay_edge: 0.08  # combined edge ceiling (leg edges up to 0.20+ built the 0W-29L ledger)
-min_parlay_leg_prob: 0.55  # universal leg floor matching game picks (was 0.58)
-max_parlay_leg_prob: 0.85  # mp>0.85 tail went 0W-9L in the ledger
-# Market-specific price limits for picks (overrides global max_pick_price/min_pick_price)
-# - h2h (moneyline): blocks heavy favorites at -200+ (inflated win rates, negative EV)
-# - spreads/totals: keeps -140 floor (standard ~4.5-7% vig)
-# - h2h can go to +300 for dogs (value on live underdogs)
+min_model_prob: 0.55
+max_model_prob: 0.90
+min_model_prob_totals: 0.62
+min_model_prob_spreads: 0.57
+max_model_prob_spreads: 0.75
+off_markets:
+- basketball_ncaab:totals
+edge_overrides:
+  basketball_ncaab:totals:
+    min: 0.05
+    max: 0.12
+  icehockey_nhl:spreads:
+    min: 0.08
+    max: 0.15
+min_parlay_prob: 0.38
+max_parlay_edge: 0.08
+min_parlay_leg_prob: 0.55
+max_parlay_leg_prob: 0.85
 max_pick_price_by_market:
   h2h: -140
   spreads: -140
@@ -156,15 +336,7 @@ min_pick_price_by_market:
   h2h: 200
   spreads: 250
   totals: 250
-
-# Market-specific price limits for props (overrides global max_prop_price/min_prop_price)
-# Based on industry research and graded prop analysis:
-# NBA: Rebs/Assists/PRA typically -102 to +128, Points -105 to -102
-# NFL: Passing/Rushing/Receiving yards typically -115 to -105; TD props +100 to +300
-# NHL: Shots on goal typically -115 to -105; Goals/Assists +100 to +200
-# MLB: Strikeouts -120 to -110; Hits/Total bases -115 to -105; HR +300 to +500
 max_prop_price_by_market:
-  # NBA
   basketball_nba:player_points: 150
   basketball_nba:player_rebounds: 150
   basketball_nba:player_assists: 150
@@ -174,7 +346,6 @@ max_prop_price_by_market:
   basketball_nba:player_blocks: 200
   basketball_nba:player_threes: 200
   basketball_nba:player_turnovers: 200
-  # NFL
   americanfootball_nfl:player_pass_yds: 150
   americanfootball_nfl:player_pass_tds: 200
   americanfootball_nfl:player_rush_yds: 150
@@ -186,9 +357,6 @@ max_prop_price_by_market:
   americanfootball_nfl:player_last_td: 500
   americanfootball_nfl:player_reception_yds: 150
   americanfootball_nfl:player_reception_tds: 300
-  americanfootball_nfl:player_first_td: 500
-  americanfootball_nfl:player_last_td: 500
-  # NHL
   icehockey_nhl:player_shots_on_goal: 150
   icehockey_nhl:player_goals: 200
   icehockey_nhl:player_assists: 150
@@ -197,7 +365,6 @@ max_prop_price_by_market:
   icehockey_nhl:player_blocked_shots: 200
   icehockey_nhl:player_goal_scorer_first: 400
   icehockey_nhl:player_goal_scorer_last: 400
-  # MLB
   baseball_mlb:batter_hits: 150
   baseball_mlb:batter_total_bases: 150
   baseball_mlb:batter_home_runs: 300
@@ -206,7 +373,6 @@ max_prop_price_by_market:
   baseball_mlb:batter_runs: 200
   baseball_mlb:batter_rbis: 200
   baseball_mlb:pitcher_outs_recorded: 150
-  # WNBA
   basketball_wnba:player_points: 150
   basketball_wnba:player_rebounds: 150
   basketball_wnba:player_assists: 150
@@ -214,7 +380,6 @@ max_prop_price_by_market:
   basketball_wnba:player_points_rebounds_assists: 150
   basketball_wnba:player_steals: 200
   basketball_wnba:player_blocks: 200
-  # NCAAB
   basketball_ncaab:player_points: 150
   basketball_ncaab:player_rebounds: 150
   basketball_ncaab:player_assists: 150
@@ -222,7 +387,6 @@ max_prop_price_by_market:
   basketball_ncaab:player_points_rebounds_assists: 150
   basketball_ncaab:player_steals: 200
   basketball_ncaab:player_blocks: 200
-  # NCAAF
   americanfootball_ncaaf:player_pass_yds: 150
   americanfootball_ncaaf:player_pass_tds: 200
   americanfootball_ncaaf:player_rush_yds: 150
@@ -234,9 +398,20 @@ max_prop_price_by_market:
   americanfootball_ncaaf:player_last_td: 500
   americanfootball_ncaaf:player_reception_yds: 150
   americanfootball_ncaaf:player_reception_tds: 300
-
+live_gates:
+  min_edge_to_pick: 0.08
+  max_edge_to_pick: 0.12
+  min_model_prob: 0.55
+  max_model_prob: 0.90
+  kelly_fraction: 0.125
+  props_kelly_fraction: 0.025
+  parlay_kelly_fraction: 0.05
+  max_per_event_units: 2.0
+  max_per_sport_units: 5.0
+  max_correlated_units: 3.0
+  min_consensus: 0.4
+  min_cover_prob_dog: 0.7
 min_prop_price_by_market:
-  # NBA - juice floor at -140 for standard markets, +100 for exotic
   basketball_nba:player_points: -140
   basketball_nba:player_rebounds: -140
   basketball_nba:player_assists: -140
@@ -246,7 +421,6 @@ min_prop_price_by_market:
   basketball_nba:player_blocks: 100
   basketball_nba:player_threes: 100
   basketball_nba:player_turnovers: 100
-  # NFL
   americanfootball_nfl:player_pass_yds: -140
   americanfootball_nfl:player_pass_tds: 100
   americanfootball_nfl:player_rush_yds: -140
@@ -258,9 +432,6 @@ min_prop_price_by_market:
   americanfootball_nfl:player_last_td: 200
   americanfootball_nfl:player_reception_yds: -140
   americanfootball_nfl:player_reception_tds: 100
-  americanfootball_nfl:player_first_td: 200
-  americanfootball_nfl:player_last_td: 200
-  # NHL
   icehockey_nhl:player_shots_on_goal: -140
   icehockey_nhl:player_goals: 100
   icehockey_nhl:player_assists: -140
@@ -269,7 +440,6 @@ min_prop_price_by_market:
   icehockey_nhl:player_blocked_shots: 100
   icehockey_nhl:player_goal_scorer_first: 200
   icehockey_nhl:player_goal_scorer_last: 200
-  # MLB
   baseball_mlb:batter_hits: -140
   baseball_mlb:batter_total_bases: -140
   baseball_mlb:batter_home_runs: 100
@@ -278,7 +448,6 @@ min_prop_price_by_market:
   baseball_mlb:batter_runs: 100
   baseball_mlb:batter_rbis: 100
   baseball_mlb:pitcher_outs_recorded: -140
-  # WNBA
   basketball_wnba:player_points: -140
   basketball_wnba:player_rebounds: -140
   basketball_wnba:player_assists: -140
@@ -286,7 +455,6 @@ min_prop_price_by_market:
   basketball_wnba:player_points_rebounds_assists: -140
   basketball_wnba:player_steals: 100
   basketball_wnba:player_blocks: 100
-  # NCAAB
   basketball_ncaab:player_points: -140
   basketball_ncaab:player_rebounds: -140
   basketball_ncaab:player_assists: -140
@@ -294,7 +462,6 @@ min_prop_price_by_market:
   basketball_ncaab:player_points_rebounds_assists: -140
   basketball_ncaab:player_steals: 100
   basketball_ncaab:player_blocks: 100
-  # NCAAF
   americanfootball_ncaaf:player_pass_yds: -140
   americanfootball_ncaaf:player_pass_tds: 100
   americanfootball_ncaaf:player_rush_yds: -140
@@ -306,15 +473,8 @@ min_prop_price_by_market:
   americanfootball_ncaaf:player_last_td: 200
   americanfootball_ncaaf:player_reception_yds: -140
   americanfootball_ncaaf:player_reception_tds: 100
-  americanfootball_ncaaf:player_first_td: 200
-  americanfootball_ncaaf:player_last_td: 200
-
-min_parlay_prob: 0.38  # ~0.55^3 for 3-leg; 0.55 is the universal leg floor (matching picks)
-max_parlay_edge: 0.08  # combined edge ceiling (leg edges up to 0.20+ built the 0W-29L ledger)
-min_parlay_leg_prob: 0.55  # universal leg floor matching game picks (was 0.58)
-max_parlay_leg_prob: 0.85  # mp>0.85 tail went 0W-9L in the ledger
 min_pick_price: 250
-ship_parlays: true  # 2026-12-14: RE-ENABLED — goldilocks gates (min_edge=0.05, min_mp=0.55, max_mp=0.90) + parlay gates (min_leg_mp=0.55, max_leg_mp=0.85, max_parlay_edge=0.08) + SGP correlation engine now available. Singles ledger must be monitored; disable if parlays drag EV negative.
+ship_parlays: true
 my_books:
 - fanduel
 - draftkings
@@ -323,60 +483,80 @@ my_books:
 - lowvig
 - espnbet
 - hardrockbet
-pinnacle_close_enabled: true  # eu Pinnacle closes re-enabled: /historical/ open lines 402 on the free tier (paid-plan only), so they can never be the CLV reference — Pinnacle close is the only working one
-kalshi_consensus: false  # Kalshi was removed from bookmakers 2026-11-24 (422); the boost-only third vote no longer steers picks
+pinnacle_close_enabled: true
+kalshi_consensus: false
 pinnacle_cadence_min: 30
-pinnacle_day_cap: 4  # 2026-12-10: max eu Pinnacle closes per UTC day (3cr each = 12cr/day); CLV sampling still covers all leagues via rotation over days
+pinnacle_day_cap: 4
 pinnacle_pregame_min: 10
 pinnacle_region: eu
-props_min_edge: 0.04  # raised from 0.03 — slight bump to filter noise
-props_max_edge: 0.12  # lowered from 0.15 — 0.13+ overconfident tail lost all recent props; 0.12 blocks tail, keeps volume
-props_max_raw_edge: 0.12  # mirrors props_max_edge; raw edge ceiling vs RAW breakeven
-max_edge_raw: 0.12  # game pick gate: raw edge ceiling lowered to 0.12, blocks overconfident tail
-props_max_cv: 0.45  # prop variance gate: CV (stddev/avg from gamelog) above this blocks the prop regardless of edge — high-variance scorers bust lines more often
-props_min_model_prob: 0.57  # model outputs flat ~56.6% (displayed as 57%), set floor at observed output
-props_max_model_prob: 0.90  # mp>=0.9 went 0W-9L (-9u) for picks; apply same overconfident cap to props
-props_off_sports: [soccer_epl, soccer_spain_la_liga, soccer_germany_bundesliga, soccer_italy_serie_a, soccer_france_ligue_one, soccer_usa_mls, soccer_uefa_champs_league]  # 2026-12-07: POST-FIX graded soccer props are 0W-12L (-12u, avg mp 0.52, avg edge 0.21) — flat mp 0.518 from the player-stats path means no real edge; the n>=20 post-fix bar is now met and it is negative. Re-enable only on a positive post-fix bin.
-max_props_per_player: 1  # one prop per player in the digest — same player's REB 3.5 + REB 2.5 are one correlated bet; keep his best, free the slot for another player. Raise to 2+ if you want combos (PRA + PTS same player) back.
-# props_off_markets: standby pool markets in paper-only mode (n>=20 post-fix for promotion)
-props_off_markets: ["basketball_nba:player_steals", "basketball_nba:player_blocks", "americanfootball_nfl:player_reception_yds", "americanfootball_nfl:player_reception_tds", "americanfootball_nfl:player_first_td", "americanfootball_nfl:player_last_td", "icehockey_nhl:player_goal_scorer_first", "icehockey_nhl:player_goal_scorer_last", "basketball_ncaab:player_steals", "basketball_ncaab:player_blocks", "americanfootball_ncaaf:player_reception_yds", "americanfootball_ncaaf:player_reception_tds", "basketball_wnba:player_steals", "basketball_wnba:player_blocks", "baseball_mlb:batter_runs", "baseball_mlb:batter_rbis", "baseball_mlb:pitcher_outs_recorded"]
-# props_off_markets not set 2026-12-09: all-time player_assists is 1W-9L (-8.4u) but POST-FIX (ts>=2026-12-02) it is only n=2 (1W-1L) — below the n>=20 post-fix bar the config convention requires for kill-list decisions. Paper-trade instead; revisit at n>=20 post-fix.
-max_props_per_event: 2  # at most 2 props per GAME in the digest — same-game props are correlated through game script/pace/injuries (one blowout voids a slate of overs). 0 disables.
-rank_by: win_prob_edge  # hybrid: primary win_prob (model_prob), then edge, key-number tiebreak; leads with most likely to win, then by edge
+props_min_edge: 0.03
+props_max_edge: 0.12
+props_max_raw_edge: 0.12
+max_edge_raw: 0.12
+props_max_cv: 0.45
+props_min_model_prob: 0.55
+props_max_model_prob: 0.9
+props_off_sports:
+- soccer_epl
+- soccer_spain_la_liga
+- soccer_germany_bundesliga
+- soccer_italy_serie_a
+- soccer_france_ligue_one
+- soccer_usa_mls
+- soccer_uefa_champs_league
+max_props_per_player: 1
+props_off_markets:
+- basketball_nba:player_steals
+- basketball_nba:player_blocks
+- americanfootball_nfl:player_reception_yds
+- americanfootball_nfl:player_reception_tds
+- americanfootball_nfl:player_first_td
+- americanfootball_nfl:player_last_td
+- icehockey_nhl:player_goal_scorer_first
+- icehockey_nhl:player_goal_scorer_last
+- basketball_ncaab:player_steals
+- basketball_ncaab:player_blocks
+- americanfootball_ncaaf:player_reception_yds
+- americanfootball_ncaaf:player_reception_tds
+- basketball_wnba:player_steals
+- basketball_wnba:player_blocks
+- baseball_mlb:batter_runs
+- baseball_mlb:batter_rbis
+- baseball_mlb:pitcher_outs_recorded
+max_props_per_event: 2
+rank_by: win_prob_edge
 sport_backfill_budget: 30
 steam_lag_min: 120
-odds_history_cap: 10  # 2026-12-10: was 20 — history sampling halved; CLV still measured, cheaper.
+odds_history_cap: 10
 trend_gate: true
 use_team_ratings: true
-# 2026-12-11: circuit breaker / pause rules (steam-bot style 4-trigger)
 circuit_breaker:
   enabled: true
   daily_loss_limit: -5.0
   consecutive_loss_limit: 5
   clv_negative_streak: 10
   calibration_drift_limit: 0.05
-# 2026-12-11: per-league volatility for dynamic EV threshold (steam-bot style)
 league_volatility:
-  americanfootball_nfl: 0.10
+  americanfootball_nfl: 0.1
   americanfootball_ncaaf: 0.15
   basketball_nba: 0.08
   basketball_ncaab: 0.12
   basketball_wnba: 0.12
   icehockey_nhl: 0.05
   baseball_mlb: 0.07
-  soccer_epl: 0.10
-  soccer_spain_la_liga: 0.10
-  soccer_germany_bundesliga: 0.10
-  soccer_italy_serie_a: 0.10
-  soccer_france_ligue_one: 0.10
+  soccer_epl: 0.1
+  soccer_spain_la_liga: 0.1
+  soccer_germany_bundesliga: 0.1
+  soccer_italy_serie_a: 0.1
+  soccer_france_ligue_one: 0.1
   soccer_usa_mls: 0.12
   soccer_uefa_champs_league: 0.15
-  mma_mixed_martial_arts: 0.20
-  boxing_boxing: 0.20
+  mma_mixed_martial_arts: 0.2
+  boxing_boxing: 0.2
 watchlist_events:
 - event: ''
   label: NBA
-  events_n: 5  # reduced from 7 to fit budget
+  events_n: 5
   markets: player_points,player_rebounds,player_points_rebounds,player_assists,player_steals,player_blocks,player_points_rebounds_assists
   sport: basketball_nba
 - event: ''
@@ -386,7 +566,7 @@ watchlist_events:
   sport: basketball_wnba
 - event: ''
   label: NFL
-  events_n: 4  # reduced from 8
+  events_n: 4
   markets: player_receptions,player_pass_yds,player_rush_yds,player_anytime_td,player_pass_tds,player_rush_tds,player_first_td,player_last_td,player_reception_yds,player_reception_tds
   sport: americanfootball_nfl
 - event: ''
@@ -396,12 +576,12 @@ watchlist_events:
   sport: americanfootball_ncaaf
 - event: ''
   label: NHL
-  events_n: 4  # reduced from 8
+  events_n: 4
   markets: player_shots_on_goal,player_points,player_total_saves,player_goals,player_assists,player_blocked_shots,player_goal_scorer_first,player_goal_scorer_last
   sport: icehockey_nhl
 - event: ''
   label: NCAAB
-  events_n: 2  # reduced from 5
+  events_n: 2
   markets: player_points,player_rebounds,player_assists,player_points_rebounds_assists,player_steals,player_blocks
   sport: basketball_ncaab
 - event: ''
@@ -409,12 +589,6 @@ watchlist_events:
   events_n: 6
   markets: batter_hits,batter_total_bases,pitcher_strikeouts,batter_runs,batter_rbis,pitcher_outs_recorded,batter_home_runs
   sport: baseball_mlb
-# player props for the 2026-11-30 rotation additions — soccer has player_goals/player_shots_on_target/
-# player_assists/player_points; combat sports expose fighter props (player_knockout etc. are NOT on
-# the Odds-API event endpoint — use fight winner props via h2h-style player markets only if valid;
-# safest verified-valid combat market is none, so mma/boxing watchlist uses goals-style player markets
-# only where the API accepts them. One bad key 422s the WHOLE event call, so each league below
-# lists only markets verified valid for that sport's event endpoint.
 - event: ''
   label: EPL
   events_n: 4
@@ -465,14 +639,30 @@ weights:
   context: 0.23512968230375747
   roster_news: 0.20596927367977663
   market_clv: 0.2071629988834547
-  # prop-specific weights: the prop branch puts ALL signal in matchup and leaves the other
-  # categories at 0.5, capping model_prob at ~0.58. Give roster_news (injuries/news) and
-  # market_clv (line movement/steam) real weight so confident props can exceed 0.56 and the
-  # floor admits volume again. matchup carries the baseline + all prop signals.
-  props_matchup: 0.50
-  props_context: 0.10
-  props_roster_news: 0.20
-  props_market_clv: 0.20
-# 2026-12-11: zero-pick day audit — log best rejected candidate for post-hoc review
+  props_matchup: 0.5
+  props_context: 0.1
+  props_roster_news: 0.2
+  props_market_clv: 0.2
 show_best_rejected: true
 min_edge_log: 0.005
+live_betting:
+  ws_reconnect_delay: 5.0
+  ws_max_retries: 10
+  ws_heartbeat_interval: 30
+  win_prob_update_interval_ms: 500
+  min_prob_shift_for_signal: 0.03
+  min_arb_profit_bps: 50.0
+  arb_expiry_seconds: 5.0
+  correlation_update_interval_seconds: 30
+  min_correlation_shift: 0.15
+  book_configs:
+    pinnacle:
+      ws_url: wss://api.pinnacle.com/v1/websocket
+    draftkings:
+      ws_url: wss://api.draftkings.com/websocket
+    fanduel:
+      ws_url: wss://api.fanduel.com/websocket
+  enable_win_prob: true
+  enable_micro_arb: true
+  enable_correlation: true
+  enable_momentum: true

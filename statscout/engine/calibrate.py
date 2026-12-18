@@ -25,7 +25,7 @@ from ..fetch import espn as espn_fetch
 
 def _not_paper(db, table: str = "picks") -> str:
     """' AND paper=0' when the table has the paper column; '' on minimal test schemas."""
-    return not_paper(db, table)
+    return _not_paper_util(db, table)
 
 CATEGORIES = ["matchup", "context", "roster_news", "market_clv"]  # local copy — score.py imports from here (circular otherwise)
 BIN_EDGES = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 1.00]

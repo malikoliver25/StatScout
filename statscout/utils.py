@@ -20,11 +20,44 @@ def redact(s: str) -> str:
 
 
 def public_fade_ok(c: Dict, pb_map: Dict, threshold: float = 0.80) -> bool:
-    """Check if public fade condition is met."""
-    public_pct = c.get("public_pct")
-    if public_pct is None:
+    """True unless public betting % on OUR side of a two-way market >= threshold (line inflated).
+    2026-12-09: money% vs ticket% divergence overrides — if sharp money (money%) is >=10pts
+    on the OPPONENT's side while tickets lean our way, the line hasn't moved yet but the smart
+    money is against us: still fade. If money% is on OUR side, public lopsidedness is confirmed
+    and the fade stands."""
+    ep = (pb_map or {}).get(c.get("event_id"))
+    if not ep:
         return True
-    return public_pct <= threshold
+    # 2026-12-09: per-market rows — pick the row for this pick's market. Totals store
+    # Over in "home" / Under in "away", so map our side to the right key per market.
+    _mkt = (c.get("market_key") or c.get("market") or "h2h")
+    # 2026-12-09: per-market rows. A flat {home, away, ...} map (manual public_betting.json,
+    # no market keys) is the legacy shape — use it directly.
+    if isinstance(ep, dict) and any(k in ep for k in ("home", "away")):
+        _row = ep  # legacy flat shape
+    else:
+        _row = ep.get({"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_mkt, _mkt)) if isinstance(ep, dict) else None
+    if not _row:
+        return True
+    side = (c.get("side_team") or c.get("side") or "")
+    teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
+    if _mkt in ("totals", "team_totals") or (side or "").lower() in ("over", "under"):
+        our_key = "home" if (side or "").lower() in ("over", "o") else "away"  # Over stored as home
+    elif len(teams) == 2:
+        our_key = "away" if side == teams[1] else "home"
+    else:
+        return True  # can't resolve our side — no fade (pins the short-_teams guard)
+    opp_key = "home" if our_key == "away" else "away"
+    pct = _row.get(our_key)
+    if pct is not None and pct >= threshold:
+        # money% heavy on the opponent = pre-steam against us -> fade regardless
+        opp_money = _row.get(f"{opp_key}_money")
+        our_money = _row.get(f"{our_key}_money")
+        if isinstance(opp_money, (int, float)) and isinstance(our_money, (int, float)):
+            if float(opp_money) - float(our_money) >= 0.15:  # 2026-12-10: was 0.10 — 15pp divergence is the researched sharp threshold
+                return False  # sharp money already on the other side
+        return False
+    return True
 
 
 def match_espn_event(ev: Dict, sport: str) -> Optional[str]:
