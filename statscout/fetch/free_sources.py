@@ -368,47 +368,6 @@ def prop_distribution_artifacts(player_stats: dict, prop_player: str, market: st
     return out
 
 
-# ----------------------------------------------------------------------
-# Betting Splits (free: Action Network, Covers public data)
-# ----------------------------------------------------------------------
-_BETTING_SPLITS_CACHE = {}
-
-def betting_splits(sport: str, date: str = None, lookback_days: int = 7) -> dict:
-    """
-    Fetch betting splits (tickets vs money) from free sources.
-    Returns {game_id: {tickets: {home: %, away: %}, money: {home: %, away: %}}}
-    """
-    import time as _t
-    from datetime import datetime, timedelta
-    
-    cache_key = f"betting_splits:{sport}:{date or 'today'}:{lookback_days}"
-    cached = _BETTING_SPLITS_CACHE.get(cache_key)
-    if cached and _t.time() - cached[0] < 3600:
-        return cached[1]
-    
-    out = {}
-    try:
-        import urllib.request
-        import json
-        import re
-        
-        # Try to fetch from Action Network public API (they have some free endpoints)
-        # This is a placeholder - real implementation would parse their public pages
-        # or use their free API if available
-        
-        # For now, return empty structure with expected format
-        # Real implementation would parse:
-        # - Action Network public ticket % pages
-        # - Covers consensus pages  
-        # - SportsInsights free consensus
-        pass
-    except Exception as e:
-        pass
-    
-    if out:
-        _BETTING_SPLITS_CACHE[cache_key] = (_t.time(), out)
-    return out
-
 def venue_micro_factors(sport: str, venue: str = None, date_iso: str = None) -> dict:
     """
     Compute venue-specific micro-factors.

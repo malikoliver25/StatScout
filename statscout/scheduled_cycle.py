@@ -75,6 +75,29 @@ def _normalize_market_quotes(game):
     return markets
 
 
+
+def _remap_public_betting_keys(public_betting: dict, home_team: str, away_team: str) -> dict:
+    """
+    Remap public betting keys from "home vs away:market" format to bare market keys.
+    
+    action_public_betting returns keys like "Team A vs Team B:spread" 
+    but the rest of the pipeline expects bare market keys like "spread", "total", "moneyline"
+    """
+    if not public_betting:
+        return {}
+    
+    # Build the expected label
+    label = f"{home_team} vs {away_team}"
+    
+    remapped = {}
+    for key, value in public_betting.items():
+        if key.startswith(label + ":"):
+            market = key[len(label) + 1:]  # Remove "label:" prefix
+            remapped[market] = value
+    
+    return remapped
+
+
 def _best_quotes(quotes):
     best = {}
     for quote in quotes:
@@ -330,7 +353,12 @@ async def run_scheduled_cycle(orchestrator) -> None:
                         "features": features_results.get("league_specific", {}).get(sport, {}),
                         "player_stats": features_results.get("player_stats", {}).get(sport, {}),
                         "context": features_results.get("context", {}).get(sport, {}),
-                        "public_betting": features_results.get("betting_splits", {}).get(sport, {}),
+                        # Fix keymap: action_public_betting returns "home vs away:market" but we need bare market keys
+                        "public_betting": _remap_public_betting_keys(
+                            features_results.get("betting_splits", {}).get(sport, {}),
+                            game.get("home_team", ""),
+                            game.get("away_team", "")
+                        ),
                         "betting_consensus": features_results.get("betting_consensus", {}).get(sport, {}),
                     },
                     "live": is_live  # Mark based on inPlay flag
