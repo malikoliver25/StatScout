@@ -857,6 +857,10 @@ class UnifiedOrchestrator:
 async def main() -> int:
     args = parse_args()
     
+    # Validate config on startup
+    from ..config_models import validate_config_or_exit
+    validate_config_or_exit(args.config)
+    
     # Set dry-run env var for agents
     if args.dry_run:
         os.environ["STATSCOUT_DRY_RUN"] = "1"

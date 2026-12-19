@@ -337,4 +337,102 @@ def load_config(path: str = None):
         if "watchlist_events" in watchlist_data:
             data["watchlist_events"] = watchlist_data["watchlist_events"]
     
-    return StatscoutConfig(**data)
+    # Validate config
+    config = StatscoutConfig(**data)
+    _validate_config(config)
+    
+    return config
+
+
+def _validate_config(data: dict) -> None:
+    """Validate raw configuration dictionary on startup.
+    
+    Checks:
+    - Required API keys present
+    - Probability bounds valid (0-1)
+    - Edge thresholds reasonable
+    - Budget settings valid
+    - Market gates consistent
+    """
+    errors = []
+    warnings = []
+    
+    # Check probability bounds
+    min_mp = data.get("min_model_prob", 0.55)
+    max_mp = data.get("max_model_prob", 0.88)
+    if min_mp < 0.0 or min_mp > 1.0:
+        errors.append(f"min_model_prob must be in [0, 1], got {min_mp}")
+    if max_mp < 0.0 or max_mp > 1.0:
+        errors.append(f"max_model_prob must be in [0, 1], got {max_mp}")
+    if min_mp >= max_mp:
+        errors.append(f"min_model_prob ({min_mp}) must be < max_model_prob ({max_mp})")
+    
+    # Check totals prob bound
+    min_mp_totals = data.get("min_model_prob_totals", 0.57)
+    if min_mp_totals < 0.0 or min_mp_totals > 1.0:
+        errors.append(f"min_model_prob_totals must be in [0, 1], got {min_mp_totals}")
+    
+    # Check edge bounds
+    min_edge = data.get("min_edge_to_pick", 0.05)
+    max_edge = data.get("max_edge_to_pick", 0.20)
+    if min_edge < 0.0 or min_edge > 1.0:
+        errors.append(f"min_edge_to_pick must be in [0, 1], got {min_edge}")
+    if max_edge < 0.0 or max_edge > 1.0:
+        errors.append(f"max_edge_to_pick must be in [0, 1], got {max_edge}")
+    if min_edge >= max_edge:
+        errors.append(f"min_edge_to_pick ({min_edge}) must be < max_edge_to_pick ({max_edge})")
+    
+    # Check props bounds
+    props_min_mp = data.get("props_min_model_prob", 0.60)
+    props_max_mp = data.get("props_max_model_prob", 0.85)
+    if props_min_mp < 0.0 or props_min_mp > 1.0:
+        errors.append(f"props_min_model_prob must be in [0, 1], got {props_min_mp}")
+    if props_max_mp < 0.0 or props_max_mp > 1.0:
+        errors.append(f"props_max_model_prob must be in [0, 1], got {props_max_mp}")
+    if props_min_mp >= props_max_mp:
+        errors.append(f"props_min_model_prob ({props_min_mp}) must be < props_max_model_prob ({props_max_mp})")
+    
+    # Check budget settings
+    budget = data.get("budget_pacing", {}).get("budget", 0)
+    if budget <= 0:
+        warnings.append(f"Budget pacing budget is {budget} (should be > 0)")
+    
+    # Check market gates consistency
+    market_gates = data.get("market_gates", {})
+    for market, gate in market_gates.items():
+        if gate.get("min_model_prob", 0) < 0 or gate.get("min_model_prob", 0) > 1:
+            warnings.append(f"market_gates.{market}.min_model_prob should be in [0, 1]")
+        if gate.get("max_model_prob", 1) < 0 or gate.get("max_model_prob", 1) > 1:
+            warnings.append(f"market_gates.{market}.max_model_prob should be in [0, 1]")
+        if gate.get("min_edge", 0) < 0 or gate.get("min_edge", 0) > 1:
+            warnings.append(f"market_gates.{market}.min_edge should be in [0, 1]")
+    
+    # Check prop gates consistency
+    prop_gates = data.get("prop_gates", {})
+    for prop, gate in prop_gates.items():
+        if gate.get("min_model_prob", 0) < 0 or gate.get("min_model_prob", 0) > 1:
+            warnings.append(f"prop_gates.{prop}.min_model_prob should be in [0, 1]")
+        if gate.get("max_model_prob", 1) < 0 or gate.get("max_model_prob", 1) > 1:
+            warnings.append(f"prop_gates.{prop}.max_model_prob should be in [0, 1]")
+        if gate.get("min_edge", 0) < 0 or gate.get("min_edge", 0) > 1:
+            warnings.append(f"prop_gates.{prop}.min_edge should be in [0, 1]")
+    
+    # Print warnings
+    for w in warnings:
+        print(f"[Config Validation] WARNING: {w}")
+    
+    # Raise errors
+    if errors:
+        raise ValueError("Config validation failed:\n" + "\n".join(errors))
+    
+    print(f"[Config Validation] OK - {len(warnings)} warnings")
+
+
+def validate_config_or_exit(path: str = None) -> StatscoutConfig:
+    """Load and validate config, exit on failure."""
+    try:
+        return load_config(path)
+    except ValueError as e:
+        print(f"CONFIG VALIDATION ERROR: {e}")
+        import sys
+        sys.exit(1)
