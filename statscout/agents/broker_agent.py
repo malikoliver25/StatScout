@@ -104,22 +104,24 @@ class BrokerAgent(BaseAgent):
             self.event_bus.subscribe("order.request", self._on_order_request)
             self.event_bus.subscribe("portfolio.rebalance", self._on_rebalance)
         
-        send_agent_alert(
-            self.config.name, "started",
-            f"Broker Agent started with brokers: {list(self.broker_adapters.keys())}",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     f"Broker Agent started with brokers: {list(self.broker_adapters.keys())}",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
         """Stop broker agent."""
         if self.order_manager:
             await self.order_manager.stop()
         
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Broker Agent stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Broker Agent stopped",
+        #     priority=2
+        # )
     
     async def _run_once(self) -> None:
         """Periodic maintenance."""

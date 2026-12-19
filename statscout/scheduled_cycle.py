@@ -159,7 +159,52 @@ def _persist_picks(db, picks):
         record["units"] = pick.get("units") or 0
         record["category_scores"] = json.dumps(pick.get("category_scores") or {})
         try:
-            dbmod.log_pick(db, record)
+            db.execute("""
+                INSERT OR REPLACE INTO picks (
+                    ts, event_id, event_label, side_role, market, outcome, book,
+                    entry_price, entry_point, model_prob, implied_prob, edge,
+                    ev_per_unit, venues, confidence, kelly_frac, stake, units,
+                    pinnacle_close_price, pinnacle_close_ts, model_version,
+                    category_scores, sport, clv_delta, result, result_graded_ts,
+                    clv_excluded, paper, commence_time, live, win_prob,
+                    fallback_no_edge, espn_event_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                record.get("ts"),
+                record.get("event_id", ""),
+                record.get("event_label", ""),
+                record.get("side_role", ""),
+                record.get("market", ""),
+                record.get("outcome", ""),
+                record.get("book", ""),
+                record.get("entry_price", 0),
+                record.get("entry_point", 0),
+                record.get("model_prob", 0),
+                record.get("implied_prob", 0),
+                record.get("edge", 0),
+                record.get("ev_per_unit", 0),
+                record.get("venues", ""),
+                record.get("confidence", ""),
+                record.get("kelly_frac", 0),
+                record.get("stake", 0),
+                record.get("units", 0),
+                record.get("pinnacle_close_price"),
+                record.get("pinnacle_close_ts"),
+                record.get("model_version", ""),
+                record.get("category_scores", "{}"),
+                record.get("sport", ""),
+                record.get("clv_delta"),
+                record.get("result"),
+                record.get("result_graded_ts"),
+                record.get("clv_excluded", 0),
+                record.get("paper", 0),
+                record.get("commence_time", 0),
+                record.get("live", 0),
+                record.get("win_prob", 0),
+                record.get("fallback_no_edge", 0),
+                record.get("espn_event_id", ""),
+            ))
+            dbmod.commit(db)
             saved += 1
         except Exception as e:
             print(f"[Orchestrator] Pick persist skipped: {e}")
@@ -221,8 +266,44 @@ def _persist_props(db, props):
             saved += 1
         except Exception as e:
             print(f"[Orchestrator] Prop persist skipped: {e}")
-    print(f"[Orchestrator] Persisted {saved}/{len(props)} props")
 
+
+def _persist_parlays(db, parlays):
+    """Persist parlay picks to parlay_picks table."""
+    saved = 0
+    for parlay in parlays:
+        record = dict(parlay)
+        record["ts"] = parlay.get("ts") or time.time()
+        record["entry_price"] = parlay.get("entry_price") or parlay.get("price")
+        record["payout"] = parlay.get("payout", 0)
+        record["legs"] = json.dumps(parlay.get("legs") or [])
+        record["sport"] = parlay.get("sport", "")
+        record["stake"] = parlay.get("stake") or 0
+        record["units"] = parlay.get("units") or 0
+        record["category_scores"] = json.dumps(parlay.get("category_scores") or {})
+        record["is_sgp"] = 1 if parlay.get("is_sgp") else 0
+        try:
+            db.execute("""
+                INSERT INTO parlay_picks (
+                    ts, sport, entry_price, payout, legs, stake, units,
+                    category_scores, is_sgp
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                record["ts"],
+                record["sport"],
+                record.get("entry_price", 0),
+                record.get("payout", 0),
+                record["legs"],
+                record.get("stake", 0),
+                record.get("units", 0),
+                record["category_scores"],
+                record["is_sgp"],
+            ))
+            dbmod.commit(db)
+            saved += 1
+        except Exception as e:
+            print(f"[Orchestrator] Parlay persist skipped: {e}")
+    print(f"[Orchestrator] Persisted {saved}/{len(parlays)} parlays")
 
 async def run_scheduled_cycle(orchestrator) -> None:
     """
@@ -284,16 +365,19 @@ async def run_scheduled_cycle(orchestrator) -> None:
         print(f"[Orchestrator] Live odds enabled: {len(live_sports)} sports, budget={live_budget} credits")
         
         try:
-            from ..fetch import odds as odds_api
+            from statscout.fetch import odds as odds_api
             import concurrent.futures
+            
+            # Get DB connection for live odds (use orchestrator's or create new)
+            live_db = orchestrator._db if hasattr(orchestrator, '_db') else dbmod.connect()
             
             loop = asyncio.get_event_loop()
             executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
             
-            def poll_one_sport(sport):
+            def poll_one_sport(sport, db_conn):
                 try:
                     return sport, odds_api.live_odds(
-                        orchestrator._db if hasattr(orchestrator, '_db') else dbmod.connect(),
+                        db_conn,
                         sport, 
                         bookmakers=live_bookmakers,
                         markets=("h2h", "spreads", "totals"),
@@ -304,7 +388,7 @@ async def run_scheduled_cycle(orchestrator) -> None:
                     print(f"[Orchestrator] Error polling live odds for {sport}: {e}")
                     return sport, None
             
-            tasks = [loop.run_in_executor(executor, poll_one_sport, sport) for sport in live_sports]
+            tasks = [loop.run_in_executor(executor, poll_one_sport, sport, live_db) for sport in live_sports]
             results = await asyncio.gather(*tasks, return_exceptions=True)
             
             for result in results:
@@ -320,7 +404,9 @@ async def run_scheduled_cycle(orchestrator) -> None:
             print(f"[Orchestrator] Live odds: {live_events} events across {len(live_odds_results)} sports")
             
         except Exception as e:
-            print(f"[Orchestrator] Live odds fetch error: {e}")
+            # Avoid closure issues with dbmod
+            err_msg = str(e)
+            print(f"[Orchestrator] Live odds fetch error: {err_msg}")
     else:
         reason = "disabled" if not live_enabled else "no active priority sports" if not live_sports else f"budget={slate_budget} < {live_max_credits}"
         print(f"[Orchestrator] Skipping live odds ({reason})")
@@ -783,6 +869,119 @@ async def run_scheduled_cycle(orchestrator) -> None:
                             db.close()
                     
                     # Flush pending props for daily summary (includes props now)
+                    await orchestrator._flush_pending_picks()
+                    
+                    # Publish props batch response for NotificationAgent
+                    await orchestrator.event_bus.publish("props.batch_response", {
+                        "request_id": props_request_id,
+                        "props": prop_picks,
+                        "run_id": run_id,
+                    })
+                    
+                    # Build parlays and SGPs from picks + props
+                    try:
+                        from ..engine import picks as picks_mod
+                        # Get all picks for parlay building
+                        all_legs = list(picks) + list(prop_picks)
+                        if all_legs and cfg.get("ship_parlays", True):
+                            # Build cross-game parlays
+                            parlays = picks_mod.build_parlays(
+                                all_legs,
+                                max_legs=cfg.get("max_parlay_legs", 3),
+                                min_prob=cfg.get("min_parlay_prob", 0.25),
+                                max_leg_edge=cfg.get("max_parlay_leg_edge", cfg.get("max_edge_to_pick")),
+                                max_parlay_edge=cfg.get("max_parlay_edge"),
+                                min_leg_prob=cfg.get("min_parlay_leg_prob"),
+                                max_leg_prob=cfg.get("max_parlay_leg_prob")
+                            )
+                            
+                            if parlays:
+                                # Add metadata to parlays
+                                for p in parlays:
+                                    p["event_id"] = f"parlay_{uuid.uuid4().hex[:8]}"
+                                    p["event_label"] = "Cross-game parlay"
+                                    p["sports"] = list(set(leg.get("sport", "") for leg in p.get("legs", [])))
+                                
+                                # Add to pending parlays
+                                for p in parlays:
+                                    orchestrator._pending_parlays.append(p)
+                                
+                                # Persist parlays
+                                db = getattr(orchestrator, "_db", None)
+                                owns_db = db is None
+                                if owns_db:
+                                    db = dbmod.connect()
+                                try:
+                                    _persist_parlays(db, parlays)
+                                finally:
+                                    if owns_db:
+                                        db.close()
+                                
+                                # Publish parlays event
+                                await orchestrator.event_bus.publish("parlays.generated", {
+                                    "request_id": str(uuid.uuid4()),
+                                    "parlays": parlays,
+                                    "run_id": run_id,
+                                })
+                            
+                            # Build SGPs (same-game correlated parlays)
+                            try:
+                                from ..engine.sgp_engine import SGPEngine
+                                from collections import defaultdict
+                                by_event = defaultdict(list)
+                                for c in all_legs:
+                                    if c.get("live"):
+                                        continue
+                                    by_event[c["event_id"]].append(c)
+                                
+                                sgps = []
+                                for _eid, legs in by_event.items():
+                                    if len(legs) >= 2:
+                                        _sgp_eng = SGPEngine(
+                                            db=db if 'db' in locals() else None,
+                                            min_legs=2,
+                                            max_legs=cfg.get("max_parlay_legs", 3)
+                                        )
+                                        _event_sgps = _sgp_eng.build_sgps_for_event(
+                                            _eid, 
+                                            legs[0].get("sport", ""), 
+                                            legs, 
+                                            max_sgps=5
+                                        )
+                                        for s in _event_sgps:
+                                            s["event_id"] = _eid
+                                            s["event_label"] = legs[0].get("event_label", "")
+                                            s["same_game"] = True
+                                            sgps.append(s)
+                                
+                                if sgps:
+                                    # Add to pending SGPs
+                                    for s in sgps:
+                                        orchestrator._pending_parlays.append(s)
+                                    
+                                    # Persist SGPs
+                                    db = getattr(orchestrator, "_db", None)
+                                    owns_db = db is None
+                                    if owns_db:
+                                        db = dbmod.connect()
+                                    try:
+                                        _persist_parlays(db, sgps)
+                                    finally:
+                                        if owns_db:
+                                            db.close()
+                                    
+                                    # Publish SGPs event
+                                    await orchestrator.event_bus.publish("sgps.generated", {
+                                        "request_id": str(uuid.uuid4()),
+                                        "sgps": sgps,
+                                        "run_id": run_id,
+                                    })
+                            except Exception as e:
+                                print(f"[Orchestrator] SGP build error: {e}")
+                    except Exception as e:
+                        print(f"[Orchestrator] Parlay/SGP build error: {e}")
+                    
+                    # Flush pending for daily summary (includes parlays/SGPs now)
                     await orchestrator._flush_pending_picks()
                 
             except asyncio.TimeoutError:

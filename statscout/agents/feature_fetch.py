@@ -35,24 +35,73 @@ class FeatureFetcher:
         self._config = config or {}
     
     async def fetch_pre_game_odds(self, sports: List[str], markets: List[str] = None, 
-                                   budget: int = 100) -> List[FetchResult]:
-        """Fetch pre-game odds for scheduled run (uses Odds API credits)."""
+                                   budget: int = 100, per_sport_budget: int = 0) -> List[FetchResult]:
+        """Fetch pre-game odds for scheduled run (uses Odds API credits).
+        
+        Args:
+            budget: Total run budget (run_cap) for _over_budget checks
+            per_sport_budget: Per-sport budget for internal filtering
+        """
         if markets is None:
             markets = ["h2h", "spreads", "totals"]
+        
+        # Player prop markets to fetch (only for sports that support them)
+        prop_markets_by_sport = {
+            "basketball_nba": [
+                "player_points", "player_rebounds", "player_assists",
+                "player_points_rebounds", "player_points_rebounds_assists",
+                "player_blocks", "player_steals", "player_threes_made"
+            ],
+            "basketball_ncaab": [
+                "player_points", "player_rebounds", "player_assists",
+                "player_points_rebounds", "player_points_rebounds_assists",
+                "player_blocks", "player_steals", "player_threes_made"
+            ],
+            "americanfootball_nfl": [
+                "player_pass_attempts", "player_rush_attempts",
+                "player_receiving_yards", "player_receptions"
+            ],
+            "americanfootball_ncaaf": [],
+            "baseball_mlb": [],
+            "icehockey_nhl": [],
+            "soccer_epl": [],
+            "soccer_spain_la_liga": [],
+            "soccer_germany_bundesliga": [],
+            "soccer_italy_serie_a": [],
+            "soccer_france_ligue_one": [],
+            "soccer_usa_mls": [],
+            "soccer_uefa_champs_league": [],
+        }
         
         results = []
         bookmakers = self._config.get("bookmakers", ["pinnacle", "draftkings", "fanduel", "betmgm", "caesars"])
         
         for sport in sports:
             try:
-                # Check budget via BudgetPacingAgent
-                data = odds_api.events(self._db, sport, bookmakers, markets, budget=budget)
+                # Get prop markets for this sport
+                prop_markets = prop_markets_by_sport.get(sport, [])
+                all_markets = markets + prop_markets
+                
+                # Check per-sport budget for internal filtering
+                credits = len(all_markets)  # 1 credit per market per region (us=1 region)
+                if per_sport_budget > 0 and credits > per_sport_budget:
+                    print(f"[FeatureFetcher] Skipping {sport}: {credits} credits > per_sport_budget {per_sport_budget}")
+                    results.append(FetchResult(
+                        sport=sport,
+                        source="odds_api",
+                        success=False,
+                        error=f"Budget exceeded: {credits} > {per_sport_budget}"
+                    ))
+                    continue
+                
+                # Pass total budget (run_cap) for _over_budget checks
+                data = odds_api.events(self._db, sport, bookmakers, all_markets, budget=budget)
                 results.append(FetchResult(
                     sport=sport,
                     source="odds_api",
                     success=True,
                     data=data,
-                    credits_used=len(markets)  # 1 credit per market
+                    credits_used=credits
                 ))
             except Exception as e:
                 results.append(FetchResult(
@@ -398,12 +447,17 @@ async def fetch_all_pre_game_features(db, config: Dict, sports: List[str],
     """
     fetcher = FeatureFetcher(db, config)
     
+    # Allocate budget per sport (evenly split from the slate budget)
+    per_sport_budget = budget // max(1, len(sports)) if budget > 0 else 0
+    
     # Run fetches in parallel where possible
     results = {}
     
     # 1. Pre-game odds (uses budget) - skip if budget is 0 (dry_run mode)
+    # Pass the total run budget (run_cap) for _over_budget checks, 
+    # and per_sport_budget for internal sport filtering
     if budget > 0:
-        odds_results = await fetcher.fetch_pre_game_odds(sports, budget=budget)
+        odds_results = await fetcher.fetch_pre_game_odds(sports, budget=budget, per_sport_budget=per_sport_budget)
         results["odds"] = {r.sport: r.data for r in odds_results if r.success}
         results["odds_errors"] = {r.sport: r.error for r in odds_results if not r.success}
     else:

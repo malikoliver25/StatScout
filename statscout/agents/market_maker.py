@@ -99,20 +99,22 @@ class MarketMakerAgent(BaseAgent):
             self.event_bus.subscribe("market.close", self._on_market_close)
             self.event_bus.subscribe("bet.filled", self._on_bet_filled)
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Market Maker started - posting two-sided lines",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Market Maker started - posting two-sided lines",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
         """Save state and close markets."""
         await self._close_all_markets("Agent stopped")
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Market Maker stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Market Maker stopped",
+        #     priority=2
+        # )
     
     async def _run_once(self) -> None:
         """Main loop: refresh lines, rebalance, post new markets."""

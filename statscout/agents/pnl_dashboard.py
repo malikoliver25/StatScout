@@ -157,18 +157,21 @@ class PnLDashboardAgent(BaseAgent):
         asyncio.create_task(self._snapshot_loop())
         asyncio.create_task(self._risk_monitor_loop())
         
-        send_agent_alert(
-            self.config.name, "started",
-            "P&L Dashboard started - tracking positions, Greeks, scenarios",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "P&L Dashboard started - tracking positions, Greeks, scenarios",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "P&L Dashboard stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "P&L Dashboard stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         await self._update_metrics()

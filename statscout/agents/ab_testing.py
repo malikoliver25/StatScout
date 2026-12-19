@@ -182,18 +182,21 @@ class ABTestingAgent(BaseAgent):
             self.event_bus.subscribe("bet.graded", self._on_bet_result)
             self.event_bus.subscribe("gate.evaluated", self._on_gate_evaluated)
         
-        send_agent_alert(
-            self.config.name, "started",
-            "A/B Testing Framework started - champion/challenger ready",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "A/B Testing Framework started - champion/challenger ready",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "A/B Testing Framework stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "A/B Testing Framework stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Check experiments for completion/early stopping."""

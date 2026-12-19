@@ -120,18 +120,21 @@ class SGPBuilderAgent(BaseAgent):
             self.event_bus.subscribe("picks.generated", self._on_picks_generated)
             self.event_bus.subscribe("sgp.build_requested", self._on_build_requested)
         
-        send_agent_alert(
-            self.config.name, "started",
-            "SGP Builder started - building correlated parlays",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "SGP Builder started - building correlated parlays",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "SGP Builder stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "SGP Builder stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Periodic SGP building for upcoming games."""

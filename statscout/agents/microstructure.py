@@ -154,21 +154,23 @@ class MarketMicrostructureAgent(BaseAgent):
             self.event_bus.subscribe("order.flow", self._on_order_flow)
             self.event_bus.subscribe("sharp.money.detected", self._on_sharp_money)
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Market Microstructure Agent started",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Market Microstructure Agent started",
+        #     priority=2
+        # )
         print("[MarketMicrostructureAgent] Started with VPIN, adverse selection, toxicity")
     
     async def _on_stop(self) -> None:
         if self._db:
             self._db.close()
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Market Microstructure Agent stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Market Microstructure Agent stopped",
+        #     priority=2
+        # )
     
     async def _run_once(self) -> None:
         """Periodic microstructure analysis."""

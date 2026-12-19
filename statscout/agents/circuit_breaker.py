@@ -211,18 +211,21 @@ class CircuitBreakerAgent(BaseAgent):
         # Start monitoring
         asyncio.create_task(self._monitor_loop())
         
-        send_agent_alert(
-            self.config.name, "started",
-            f"Circuit Breaker Agent started - {len(self._circuits)} circuits active",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     f"Circuit Breaker Agent started - {len(self._circuits)} circuits active",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Circuit Breaker Agent stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Circuit Breaker Agent stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Periodic circuit health checks."""

@@ -213,6 +213,16 @@ def events(db, sport, bookmakers, markets=("h2h", "spreads", "totals"), date_fro
     for ev in data:
         if not ev.get("id"):
             continue  # malformed event — skip row, never abort the whole slate's snapshot log
+        # Upsert game info
+        dbmod.upsert_game(
+            db,
+            ev["id"],
+            sport,
+            ev.get("home_team", ""),
+            ev.get("away_team", ""),
+            ev.get("commence_time", ""),
+            ev.get("venue", "")
+        )
         for bm in ev.get("bookmakers", []):
             if not bm.get("key"):
                 continue

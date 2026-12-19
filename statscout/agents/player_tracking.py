@@ -226,18 +226,21 @@ class PlayerTrackingAgent(BaseAgent):
         # Load profiles
         await self._load_profiles()
         
-        send_agent_alert(
-            self.config.name, "started",
-            f"Player Tracking Agent started - {len(self._players)} players loaded",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     f"Player Tracking Agent started - {len(self._players)} players loaded",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Player Tracking Agent stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Player Tracking Agent stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Periodic updates."""

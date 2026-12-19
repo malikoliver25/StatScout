@@ -158,18 +158,21 @@ class ExplainabilityAgent(BaseAgent):
             self.event_bus.subscribe("explain.batch", self._on_explain_batch)
             self.event_bus.subscribe("explain.template", self._on_template_request)
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Explainability Dashboard started",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Explainability Dashboard started",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Explainability Dashboard stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Explainability Dashboard stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Periodic explanation generation for recent picks."""

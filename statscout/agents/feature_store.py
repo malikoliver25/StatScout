@@ -165,21 +165,23 @@ class FeatureStoreAgent(BaseAgent):
             self.event_bus.subscribe("feature.invalidate", self._on_feature_invalidate)
             self.event_bus.subscribe("feature.freshness.check", self._on_freshness_check)
         
-        send_agent_alert(
-            self.config.name, "started",
-            f"Feature Store started - backend: {self.fs_config.backend.value}",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     f"Feature Store started - backend: {self.fs_config.backend.value}",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
         if self._redis_client:
             await self._redis_client.close()
         
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Feature Store stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Feature Store stopped",
+        #     priority=2
+        # )
     
     async def _run_once(self) -> None:
         """Periodic maintenance."""

@@ -221,18 +221,21 @@ class MarketMicrostructureAgent(BaseAgent):
             self.event_bus.subscribe("odds.updated", self._on_odds_update)
             self.event_bus.subscribe("market.live", self._on_live_market)
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Market Microstructure Agent started - monitoring order books, spreads, liquidity",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Market Microstructure Agent started - monitoring order books, spreads, liquidity",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Market Microstructure Agent stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Market Microstructure Agent stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Periodic microstructure analysis."""

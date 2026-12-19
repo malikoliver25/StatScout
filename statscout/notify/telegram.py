@@ -101,6 +101,10 @@ def fmt_pick(p: dict) -> str:
     _edge = max(0.0, min(1.0, p.get('edge', 0)))
     _ebar = "🟩" * int(round(_edge * 10))
     out = f"{p['side']} — {mkt}{line}{evtxt} @ {_entry:+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%} {_ebar}{juice_txt}. {why}."
+    # Model info
+    _model = p.get("model_version") or p.get("model_name")
+    if _model:
+        out += f" [model: {_model}]"
     # per-pick CLV vs Pinnacle close (when a close snapshot exists) and line movement since open
     _close = p.get("_close_price")
     if _close is not None and _entry:
@@ -221,6 +225,10 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
         juice = p.get("_overround_pct")
         juice_txt = f" | juice {juice * 100:.1f}%" if (juice is not None and juice <= 1.0) else (f" | juice {juice:.1f}%" if juice is not None else "")
         lines.append(f"{p['side']} {label}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | model {p['model_prob']:.0%} vs market {mktpct} | edge {_edge:+.1%} {_ebar}{juice_txt}{live_tag}")
+        # Model info
+        _model = p.get("model_version") or p.get("model_name")
+        if _model:
+            lines.append(f"   [model: {_model}]")
         # CLV
         _close = p.get("_close_price")
         _entry = p.get("best_price") or p.get("price", 0)

@@ -273,18 +273,21 @@ class MultiPortfolioAgent(BaseAgent):
             self.event_bus.subscribe("portfolio.rebalance", self._on_rebalance_request)
             self.event_bus.subscribe("strategy.signal", self._on_strategy_signal)
         
-        send_agent_alert(
-            self.config.name, "started",
-            f"Multi-Portfolio Agent started - {len(self._strategies)} strategies, ${self.global_config.total_capital:,.0f} total capital",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     f"Multi-Portfolio Agent started - {len(self._strategies)} strategies, ${self.global_config.total_capital:,.0f} total capital",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Multi-Portfolio Agent stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Multi-Portfolio Agent stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Periodic portfolio management."""

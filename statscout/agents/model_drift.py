@@ -184,18 +184,21 @@ class ModelDriftAgent(BaseAgent):
             self.event_bus.subscribe("feature.set", self._on_feature_received)
             self.event_bus.subscribe("prediction.made", self._on_prediction_made)
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Model Drift Detection started - monitoring feature & prediction distributions",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Model Drift Detection started - monitoring feature & prediction distributions",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Model Drift Detection stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Model Drift Detection stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Run drift detection checks."""

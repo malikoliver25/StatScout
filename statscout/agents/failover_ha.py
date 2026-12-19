@@ -224,18 +224,21 @@ class FailoverHAAgent(BaseAgent):
         # Start health check loop
         asyncio.create_task(self._health_check_loop())
         
-        send_agent_alert(
-            self.config.name, "started",
-            f"Failover/HA Agent started - {len(self._services)} services configured",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     f"Failover/HA Agent started - {len(self._services)} services configured",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Failover/HA Agent stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Failover/HA Agent stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Periodic failover checks."""

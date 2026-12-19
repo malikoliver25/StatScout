@@ -217,11 +217,12 @@ class NewsSentimentAgent(BaseAgent):
         self._firehose_task = asyncio.create_task(self._start_bluesky_firehose())
         self._polling_tasks['bluesky_firehose'] = self._firehose_task
         
-        send_agent_alert(
-            self.config.name, "started",
-            "News Sentiment Agent started",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "News Sentiment Agent started",
+        #     priority=2
+        # )
         print(f"[NewsSentimentAgent] Started with {len(self._sources)} sources")
     
     async def _on_stop(self) -> None:
@@ -237,11 +238,12 @@ class NewsSentimentAgent(BaseAgent):
         if self._db:
             self._db.close()
         
-        send_agent_alert(
-            self.config.name, "stopped",
-            "News Sentiment Agent stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "News Sentiment Agent stopped",
+        #     priority=2
+        # )
     
     async def _run_once(self) -> None:
         """Periodic maintenance."""

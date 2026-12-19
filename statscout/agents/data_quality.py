@@ -180,18 +180,21 @@ class DataQualityAgent(BaseAgent):
         # Load recent issues
         await self._load_recent_issues()
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Data Quality Gates started - monitoring all data sources",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Data Quality Gates started - monitoring all data sources",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Data Quality Gates stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Data Quality Gates stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Run all quality checks."""

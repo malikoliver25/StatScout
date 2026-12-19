@@ -119,11 +119,12 @@ class PropCorrelationEngineAgent(BaseAgent):
             self.event_bus.subscribe("sgp.build_requested", self._on_sgp_build_requested)
             self.event_bus.subscribe("regime.change", self._on_regime_change)
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Prop Correlation Engine started",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Prop Correlation Engine started",
+        #     priority=2
+        # )
     
     async def _on_regime_change(self, event: Event) -> None:
         """Handle regime change event."""
@@ -134,11 +135,13 @@ class PropCorrelationEngineAgent(BaseAgent):
         print(f"[PropCorrelationEngine] Regime changed: {old_regime} -> {self._current_regime} (event: {data})")
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Prop Correlation Engine stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Prop Correlation Engine stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Periodic correlation updates."""

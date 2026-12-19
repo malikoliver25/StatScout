@@ -142,18 +142,21 @@ class PerformanceAttributionAgent(BaseAgent):
         # Load recent attributions
         await self._load_recent_attributions()
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Performance Attribution started - decomposing P&L",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Performance Attribution started - decomposing P&L",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Performance Attribution stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Performance Attribution stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Run periodic attribution."""

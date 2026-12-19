@@ -237,20 +237,22 @@ class AuditLogAgent(BaseAgent):
         asyncio.create_task(self._flush_loop())
         asyncio.create_task(self._integrity_check_loop())
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Audit Log started - immutable event sourcing active",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Audit Log started - immutable event sourcing active",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
         """Flush remaining events on stop."""
         await self._flush()
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Audit Log stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Audit Log stopped",
+        #     priority=2
+        # )
     
     async def _run_once(self) -> None:
         await self._flush()

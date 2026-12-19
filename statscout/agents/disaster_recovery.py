@@ -302,18 +302,21 @@ class DisasterRecoveryAgent(BaseAgent):
         asyncio.create_task(self._backup_loop())
         asyncio.create_task(self._replication_monitor_loop())
         
-        send_agent_alert(
-            self.config.name, "started",
-            f"Disaster Recovery Agent started - {len(self._backup_configs)} backup configs",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     f"Disaster Recovery Agent started - {len(self._backup_configs)} backup configs",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Disaster Recovery Agent stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Disaster Recovery Agent stopped",
+        #     priority=2
+        # )
+        pass
     
     async def _run_once(self) -> None:
         """Periodic DR checks."""

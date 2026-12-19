@@ -143,11 +143,12 @@ class LineWatcherAgent(BaseAgent):
         # Start continuous fetching
         self._fetch_task = asyncio.create_task(self._continuous_fetch())
         
-        send_agent_alert(
-            self.config.name, "started",
-            f"Line Watcher started - monitoring {len(self.lw_config.sports)} sports",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     f"Line Watcher started - monitoring {len(self.lw_config.sports)} sports",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
         """Save state and stop fetcher."""
@@ -159,11 +160,12 @@ class LineWatcherAgent(BaseAgent):
                 pass
         
         await self._save_tracking_state()
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Line Watcher stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Line Watcher stopped",
+        #     priority=2
+        # )
     
     async def _run_once(self) -> None:
         """Periodic analysis and alerting."""
