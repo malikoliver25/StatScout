@@ -96,6 +96,27 @@ def parse_args() -> argparse.Namespace:
         help="Hit pct correlation threshold for dead signal removal"
     )
     parser.add_argument(
+        "--rotate-secrets",
+        action="store_true",
+        help="Rotate API keys and secrets in .env file"
+    )
+    parser.add_argument(
+        "--secret-name",
+        type=str,
+        default=None,
+        help="Specific secret to rotate (e.g., ODDS_API_KEY)"
+    )
+    parser.add_argument(
+        "--dry-run-ci",
+        action="store_true",
+        help="Run dry-run mode for CI gate (exits 0 on success)"
+    )
+    parser.add_argument(
+        "--migrate-schema",
+        action="store_true",
+        help="Run database schema migrations"
+    )
+    parser.add_argument(
         "--config",
         type=str,
         default=None,
@@ -853,6 +874,130 @@ class UnifiedOrchestrator:
                 await self.orchestrator.stop()
             return 1
 
+    async def rotate_secrets(self) -> int:
+        """Rotate API keys and secrets in .env file."""
+        import os
+        from pathlib import Path
+        import secrets
+        
+        secret_name = self.args.secret_name
+        env_path = Path(".env")
+        
+        if not env_path.exists():
+            print("ERROR: .env file not found")
+            return 1
+        
+        # Read current .env
+        env_content = env_path.read_text()
+        lines = env_content.splitlines()
+        
+        # Secrets that can be rotated
+        rotatable_secrets = {
+            "ODDS_API_KEY": "The Odds API key",
+            "ODDS_API_KEYS": "The Odds API keys (comma-separated)",
+            "CFBD_API_KEY": "College Football Data API key",
+            "BALLDONTLIE_API_KEY": "BallDontLie API key",
+            "TELEGRAM_BOT_TOKEN": "Telegram bot token",
+            "GEMINI_API_KEY": "Google Gemini API key",
+        }
+        
+        if secret_name and secret_name not in rotatable_secrets:
+            print(f"ERROR: Unknown secret '{secret_name}'. Rotatable: {list(rotatable_secrets.keys())}")
+            return 1
+        
+        # Generate new secret for the specified one (or all if none specified)
+        new_secrets = {}
+        if secret_name:
+            new_secrets[secret_name] = secrets.token_urlsafe(32)
+        else:
+            # Don't auto-rotate all - require explicit selection for safety
+            print("ERROR: --secret-name required for safety. Rotatable secrets:")
+            for k, v in rotatable_secrets.items():
+                print(f"  {k}: {v}")
+            return 1
+        
+        # Update .env file
+        new_lines = []
+        for line in lines:
+            key = line.split("=")[0].strip() if "=" in line else None
+            if key in new_secrets:
+                new_lines.append(f"{key}={new_secrets[key]}")
+                print(f"  Rotated {key}")
+            else:
+                new_lines.append(line)
+        
+        env_path.write_text("\n".join(new_lines) + "\n")
+        print(f"[UnifiedOrchestrator] Secrets rotated. Restart required.")
+        return 0
+
+    async def dry_run_ci(self) -> int:
+        """Run dry-run mode for CI gate - exits 0 on success."""
+        print("[UnifiedOrchestrator] Running CI dry-run gate...")
+        
+        # This will run the full pipeline in dry-run mode
+        os.environ["STATSCOUT_DRY_RUN"] = "1"
+        
+        # Validate config
+        from ..config_models import validate_config_or_exit
+        validate_config_or_exit(self.args.config)
+        
+        # Run database migration
+        from .. import db as dbmod
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        db.close()
+        print("[CI Gate] Database migration: OK")
+        
+        # Create orchestrator
+        config = self._build_config()
+        self.orchestrator = AgentOrchestrator(config)
+        
+        try:
+            from .event_bus import set_event_bus
+            from .registry import set_registry
+            set_event_bus(self.orchestrator.event_bus)
+            set_registry(self.orchestrator.registry)
+            
+            await self.orchestrator._create_agents()
+            self.orchestrator._wire_events()
+            await self.orchestrator._start_all_agents()
+            
+            # Run one cycle in dry-run
+            print("[CI Gate] Running scheduled cycle (dry-run)...")
+            await self.orchestrator._run_daily_picks_cycle()
+            
+            # Wait for completion
+            await asyncio.sleep(5.0)
+            
+            # Flush pending
+            await self.orchestrator._flush_pending_picks()
+            
+            print("[CI Gate] Dry-run completed successfully")
+            await self.orchestrator.stop()
+            return 0
+            
+        except Exception as e:
+            print(f"[CI Gate] FAILED: {e}", file=sys.stderr)
+            if self.orchestrator:
+                await self.orchestrator.stop()
+            return 1
+
+    async def migrate_schema(self) -> int:
+        """Run database schema migrations."""
+        print("[UnifiedOrchestrator] Running database schema migrations...")
+        
+        from .. import db as dbmod
+        db = dbmod.connect()
+        try:
+            dbmod.migrate(db)
+            print("[UnifiedOrchestrator] Schema migrations completed")
+            return 0
+        except Exception as e:
+            print(f"[UnifiedOrchestrator] Migration failed: {e}", file=sys.stderr)
+            return 1
+        finally:
+            db.close()
+
 
 async def main() -> int:
     args = parse_args()
@@ -878,6 +1023,18 @@ async def main() -> int:
     # Handle clean-dead-signals as standalone action (not a mode)
     if args.clean_dead_signals:
         return await orchestrator.clean_dead_signals()
+    
+    # Handle rotate-secrets as standalone action
+    if args.rotate_secrets:
+        return await orchestrator.rotate_secrets()
+    
+    # Handle dry-run-ci as standalone action (CI gate)
+    if args.dry_run_ci:
+        return await orchestrator.dry_run_ci()
+    
+    # Handle migrate-schema as standalone action
+    if args.migrate_schema:
+        return await orchestrator.migrate_schema()
     
     if args.mode == "scheduled":
         return await orchestrator.run_scheduled()
