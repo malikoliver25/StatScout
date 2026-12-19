@@ -208,25 +208,27 @@ class LiveBettingAgent(BaseAgent):
         # Start WebSocket connections (if configured with valid URLs)
         await self._start_websocket_feeds()
         
-        # Start Odds API polling for live odds (works with existing credentials)
-        await self.start_odds_api_polling(interval_seconds=30.0)
+        # DISABLED: Continuous Odds API polling burns credits (8640+/day).
+        # Live odds are fetched ONCE per scheduled run (3x/day) in scheduled_cycle.py.
+        # To enable: await self.start_odds_api_polling(interval_seconds=30.0)
         
-        # Start periodic tasks
+        # Start periodic tasks (WebSocket-based, no API cost)
         asyncio.create_task(self._win_prob_update_loop())
         asyncio.create_task(self._micro_arb_detection_loop())
         asyncio.create_task(self._correlation_update_loop())
         
-        # Start live odds publisher
+        # Start live odds publisher (publishes cached/WebSocket data)
         await self.start_live_odds_publisher(interval_seconds=5.0)
         
-        # Start live candidate emitter
+        # Start live candidate emitter (uses cached/WebSocket data)
         await self.start_live_candidate_emitter(interval_seconds=10.0)
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Live Betting Agent started with WebSocket feeds, Odds API polling, live odds publisher, and candidate emitter",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Live Betting Agent started with WebSocket feeds, Odds API polling, live odds publisher, and candidate emitter",
+        #     priority=2
+        # )
         print("[LiveBettingAgent] Started with real-time in-play engine, Odds API polling, live odds publisher, and candidate emitter")
     
     async def _on_stop(self) -> None:
@@ -248,11 +250,12 @@ class LiveBettingAgent(BaseAgent):
         if self._db:
             self._db.close()
         
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Live Betting Agent stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Live Betting Agent stopped",
+        #     priority=2
+        # )
     
     async def _run_once(self) -> None:
         """Periodic maintenance."""
