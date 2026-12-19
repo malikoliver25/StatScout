@@ -677,6 +677,239 @@ class InactivesSignal(Signal):
         return None
 
 
+# ============================================================
+# ROSTER/NEWS SIGNALS (Missing from audit)
+# ============================================================
+
+class PracticeParticipationSignal(Signal):
+    """Practice participation (DNP/Limited/Full) - granular injury status."""
+    
+    name = "practice_participation"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["practice_report"]
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        report = game.get("practice_report", {})
+        if not report:
+            return None
+        
+        # report format: {player_name: {"status": "DNP/Limited/Full", "body_part": "...", "days_missed": N}}
+        dnp_players = [p for p, d in report.items() if d.get("status") == "DNP"]
+        limited_players = [p for p, d in report.items() if d.get("status") == "Limited"]
+        
+        # Key player DNP = bigger impact
+        key_dnp = any(self._is_key_player(p, game) for p in dnp_players)
+        key_limited = any(self._is_key_player(p, game) for p in limited_players)
+        
+        impact = 0.0
+        if key_dnp:
+            impact -= 0.08
+        if key_limited:
+            impact -= 0.04
+        if len(dnp_players) >= 3:
+            impact -= 0.04
+        if len(limited_players) >= 3:
+            impact -= 0.02
+            
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=impact,
+                metadata={
+                    "dnp_players": dnp_players,
+                    "limited_players": limited_players,
+                    "key_dnp": key_dnp,
+                    "key_limited": key_limited,
+                    "reason": "practice_participation_impact"
+                }
+            )
+        return None
+    
+    def _is_key_player(self, player: str, game: dict) -> bool:
+        """Check if player is a key contributor (simplified)."""
+        # In production: check usage rate, EPA, etc.
+        key_players = game.get("key_players", [])
+        return player in key_players
+
+
+class LateScratchSignal(Signal):
+    """Late scratch timing - 90min vs 10min before tip = different market reaction."""
+    
+    name = "late_scratch"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["late_scratch"]
+    weight = 0.20
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        scratch = game.get("late_scratch", {})
+        if not scratch:
+            return None
+        
+        minutes_before = scratch.get("minutes_before_game", 90)
+        player = scratch.get("player", "")
+        is_key = self._is_key_player(player, game)
+        
+        # Impact scales with timing and player importance
+        if minutes_before <= 10:
+            impact = -0.10 if is_key else -0.05
+        elif minutes_before <= 30:
+            impact = -0.06 if is_key else -0.03
+        elif minutes_before <= 60:
+            impact = -0.04 if is_key else -0.02
+        else:
+            impact = -0.02 if is_key else -0.01
+            
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=impact,
+                metadata={
+                    "player": player,
+                    "minutes_before": minutes_before,
+                    "is_key": is_key,
+                    "reason": "late_scratch_timing"
+                }
+            )
+        return None
+    
+    def _is_key_player(self, player: str, game: dict) -> bool:
+        key_players = game.get("key_players", [])
+        return player in key_players
+
+
+class CoachCommentsSignal(Signal):
+    """Coach comments interpretation - 'day-to-day' vs 'week-to-week' language."""
+    
+    name = "coach_comments"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["coach_comments"]
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        comments = game.get("coach_comments", {})
+        if not comments:
+            return None
+        
+        # comments format: {player: {"text": "...", "sentiment": "positive/negative/neutral", "severity": "day-to-day/week-to-week/months"}}
+        impact = 0.0
+        reasons = []
+        
+        for player, comment in comments.items():
+            severity = comment.get("severity", "")
+            sentiment = comment.get("sentiment", "neutral")
+            
+            if severity == "day-to-day" and sentiment == "positive":
+                impact += 0.02
+                reasons.append(f"{player}: day-to-day positive")
+            elif severity == "week-to-week":
+                impact -= 0.04
+                reasons.append(f"{player}: week-to-week")
+            elif severity == "month-to-month" or severity == "season-ending":
+                impact -= 0.08
+                reasons.append(f"{player}: long-term")
+            elif sentiment == "negative" and "setback" in comment.get("text", "").lower():
+                impact -= 0.05
+                reasons.append(f"{player}: setback")
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=max(-0.10, min(0.05, impact)),  # clamp
+                metadata={"reasons": reasons, "reason": "coach_comments_impact"}
+            )
+        return None
+
+
+class LoadManagementSignal(Signal):
+    """Load management patterns - Kawhi/LeBron rest games predictable."""
+    
+    name = "load_management"
+    sports = ["basketball_nba", "basketball_ncaab"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["load_management"]
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        lm = game.get("load_management", {})
+        if not lm:
+            return None
+        
+        # lm format: {player: {"pattern": "every_3rd_game/back_to_back_only/scheduled", "games_rested_this_season": N, "next_expected_rest": date}}
+        impact = 0.0
+        reasons = []
+        
+        for player, pattern in lm.items():
+            if pattern.get("games_rested_this_season", 0) >= 15:
+                # High load management = more predictable rest
+                next_rest = pattern.get("next_expected_rest")
+                if next_rest and game.get("date") == next_rest:
+                    impact -= 0.06
+                    reasons.append(f"{player}: scheduled rest")
+            elif pattern.get("pattern") == "back_to_back_only":
+                if game.get("rest_days") == 0:
+                    impact -= 0.04
+                    reasons.append(f"{player}: B2B rest")
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=max(-0.10, impact),
+                metadata={"reasons": reasons, "reason": "load_management_pattern"}
+            )
+        return None
+
+
+class MinorInjuryAccumulationSignal(Signal):
+    """Minor injury accumulation - nagging hamstring → reduced minutes before OUT."""
+    
+    name = "minor_injury_accumulation"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["injury_history"]
+    weight = 0.10
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        history = game.get("injury_history", {})
+        if not history:
+            return None
+        
+        # history format: {player: [{"body_part": "hamstring", "date": "...", "status": "minor/major", "games_missed": N}, ...]}
+        impact = 0.0
+        reasons = []
+        
+        for player, injuries in history.items():
+            minor_count = sum(1 for i in injuries if i.get("status") == "minor")
+            same_part = {}
+            for inj in injuries:
+                part = inj.get("body_part", "")
+                same_part[part] = same_part.get(part, 0) + 1
+            
+            # Repeated same body part = accumulation risk
+            for part, count in same_part.items():
+                if count >= 3:
+                    impact -= 0.05
+                    reasons.append(f"{player}: {part} x{count}")
+                elif count >= 2:
+                    impact -= 0.02
+                    reasons.append(f"{player}: {part} x{count}")
+            
+            if minor_count >= 5:
+                impact -= 0.03
+                reasons.append(f"{player}: {minor_count} minor injuries")
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=max(-0.10, impact),
+                metadata={"reasons": reasons, "reason": "injury_accumulation"}
+            )
+        return None
+
+
 class CFBDConferenceSignal(Signal):
     """CFBD conference game."""
     
@@ -1165,8 +1398,1009 @@ class CombatSportsPropSignal(Signal):
 
 
 # ============================================================
-# FATIGUE / LOAD MANAGEMENT SIGNALS
+# PROP-SPECIFIC SIGNALS (Missing from audit)
 # ============================================================
+
+class PlayerFormTrajectorySignal(Signal):
+    """Player form trajectory - last 5 games vs line, trend direction."""
+    
+    name = "player_form_trajectory"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["player_points", "player_rebounds", "player_assists", "player_pass_yds", "player_rush_yds", "player_rec_yds", "player_hits", "player_home_runs"]
+    required_data = ["player_last5", "player_line"]
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        last5 = game.get("player_last5", [])
+        line = game.get("player_line", 0)
+        side = game.get("prop_side", "").lower()
+        
+        if not last5 or not line:
+            return None
+        
+        # Calculate trend: compare last 5 vs line
+        overs = sum(1 for val in last5 if val > line)
+        unders = len(last5) - overs
+        
+        # Recent trend: last 3 games vs first 2
+        recent = last5[-3:] if len(last5) >= 3 else last5
+        recent_overs = sum(1 for val in recent if val > line)
+        
+        impact = 0.0
+        if overs >= 4:  # 4-1 or 5-0 over
+            impact = 0.05
+        elif unders >= 4:  # 4-1 or 5-0 under
+            impact = -0.05
+        elif recent_overs >= 2 and len(recent) >= 3:  # hot streak
+            impact = 0.03
+        elif recent_overs <= 1 and len(recent) >= 3:  # cold streak
+            impact = -0.03
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=impact if side == "over" else -impact,
+                metadata={"last5": last5, "line": line, "overs": overs, "recent_overs": recent_overs, "reason": "form_trajectory"}
+            )
+        return None
+
+
+class UsageRateChangeSignal(Signal):
+    """Usage rate change - star OUT → role player usage spike."""
+    
+    name = "usage_rate_change"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab"]
+    markets = ["player_points", "player_rebounds", "player_assists", "player_pass_yds", "player_rush_yds", "player_rec_yds"]
+    required_data = ["usage_rate", "starter_out"]
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        starter_out = game.get("starter_out", False)
+        if not starter_out:
+            return None
+        
+        usage = game.get("usage_rate", 0)
+        position = game.get("position", "")
+        player = game.get("player", "")
+        
+        # Position-based usage bump expectations
+        expected_bump = {
+            "PG": 0.08, "SG": 0.05, "SF": 0.04, "PF": 0.04, "C": 0.03,
+            "QB": 0.08, "RB": 0.06, "WR": 0.05, "TE": 0.04,
+            "G": 0.06, "D": 0.04, "F": 0.05,
+            "SP": 0.05, "RP": 0.04,
+        }.get(game.get("position", ""), 0.03)
+        
+        # If player's current usage is low but they're getting opportunity
+        if usage < 0.20 and game.get("starter_out"):
+            return SignalResult(
+                name=self.name,
+                value=expected_bump * 0.8,  # 80% of expected bump
+                metadata={"usage_rate": usage, "expected_bump": expected_bump, "reason": "usage_spike_opportunity"}
+            )
+        return None
+
+
+class MatchupSplitsSignal(Signal):
+    """Matchup-specific splits - home/away, vs position, vs team."""
+    
+    name = "matchup_splits"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["player_points", "player_rebounds", "player_assists", "player_pass_yds", "player_rush_yds", "player_rec_yds", "player_hits", "player_home_runs"]
+    required_data = ["matchup_splits"]
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        splits = game.get("matchup_splits", {})
+        if not splits:
+            return None
+        
+        # splits format: {"home": val, "away": val, "vs_position": val, "vs_team": val, "vs_def_rank": val}
+        impact = 0.0
+        reasons = []
+        
+        if game.get("home_away") == "home" and "home" in splits:
+            diff = splits["home"] - splits.get("overall", splits["home"])
+            if abs(diff) > 0.1:
+                impact += 0.03 if diff > 0 else -0.03
+                reasons.append(f"home_split: {diff:+.1f}")
+        
+        if game.get("home_away") == "away" and "away" in splits:
+            diff = splits["away"] - splits.get("overall", splits["away"])
+            if abs(diff) > 0.1:
+                impact += 0.03 if diff > 0 else -0.03
+                reasons.append(f"away_split: {diff:+.1f}")
+        
+        if "vs_position" in splits:
+            diff = splits["vs_position"] - splits.get("overall", splits["vs_position"])
+            if abs(diff) > 0.15:
+                impact += 0.04 if diff > 0 else -0.04
+                reasons.append(f"vs_pos_split: {diff:+.1f}")
+        
+        if "vs_team" in splits:
+            diff = splits["vs_team"] - splits.get("overall", splits["vs_team"])
+            if abs(diff) > 0.15:
+                impact += 0.04 if diff > 0 else -0.04
+                reasons.append(f"vs_team_split: {diff:+.1f}")
+        
+        if "vs_def_rank" in splits:
+            def_rank = splits["vs_def_rank"]
+            if def_rank <= 5:
+                impact += 0.03
+                reasons.append(f"vs_elite_def: {def_rank}")
+            elif def_rank >= 25:
+                impact -= 0.03
+                reasons.append(f"vs_poor_def: {def_rank}")
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=max(-0.08, min(0.08, impact)),
+                metadata={"reasons": reasons, "reason": "matchup_splits"}
+            )
+        return None
+
+
+class RestDaysPropImpactSignal(Signal):
+    """Rest day impact on props - B2B → minutes drop → under on points/rebounds."""
+    
+    name = "rest_days_prop_impact"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["player_points", "player_rebounds", "player_assists", "player_pass_yds", "player_rush_yds", "player_rec_yds"]
+    required_data = ["rest_days"]
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        rd = game.get("rest_days", 1)
+        market = game.get("market", "")
+        position = game.get("position", "")
+        
+        if rd == 0:  # B2B
+            # B2B impact varies by market and position
+            impact = 0.0
+            if "points" in market:
+                impact = -0.05  # scoring drops on B2B
+            elif "rebounds" in market:
+                impact = -0.04  # rebounding drops slightly
+            elif "assists" in market:
+                impact = -0.02  # assists stable
+            elif "pass" in market or "rush" in market or "rec" in market:
+                impact = -0.03  # NFL volume drops on short rest
+            
+            if impact != 0:
+                return SignalResult(
+                    name=self.name,
+                    value=impact,
+                    metadata={"rest_days": rd, "market": market, "reason": "b2b_fatigue_impact"}
+                )
+        
+        # Extended rest bonus
+        elif game.get("rest_days", 1) >= 3:
+            return SignalResult(
+                name=self.name,
+                value=0.02,
+                metadata={"rest_days": rd, "reason": "extended_rest_bonus"}
+            )
+        
+        return None
+
+
+class PaceAdjustedProjectionSignal(Signal):
+    """Pace-adjusted projections - high pace + high usage = overs."""
+    
+    name = "pace_adjusted_projection"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["player_points", "player_rebounds", "player_assists", "player_pass_yds", "player_rush_yds", "player_rec_yds", "player_hits", "player_home_runs"]
+    required_data = ["pace", "usage_rate", "player_line"]
+    weight = 0.18
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        pace = game.get("pace", 100)  # NBA ~100, NFL ~65, MLB ~variable
+        usage = game.get("usage_rate", 0)
+        line = game.get("player_line", 0)
+        side = game.get("prop_side", "").lower()
+        
+        if not pace or not usage or not line:
+            return None
+        
+        sport = game.get("sport", "")
+        
+        # Sport-specific pace thresholds
+        pace_thresholds = {
+            "basketball_nba": {"high": 102, "low": 96},
+            "americanfootball_nfl": {"high": 70, "low": 60},
+            "americanfootball_ncaaf": {"high": 75, "low": 62},
+            "icehockey_nhl": {"high": 65, "low": 58},
+            "baseball_mlb": {"high": 9.5, "low": 8.0},
+        }
+        
+        thresholds = pace_thresholds.get(sport, {"high": 100, "low": 90})
+        
+        impact = 0.0
+        high_usage = usage > 0.25
+        
+        if pace >= thresholds["high"] and high_usage:
+            # High pace + high usage = overs
+            impact = 0.04
+        elif pace <= thresholds["low"] and not high_usage:
+            # Low pace + low usage = unders
+            impact = -0.03
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=impact if side == "over" else -impact,
+                metadata={"pace": pace, "usage": usage, "line": line, "reason": "pace_usage_interaction"}
+            )
+        return None
+
+
+# ============================================================
+# LIVE-ONLY SIGNALS (Missing from audit)
+# ============================================================
+
+class LiveFoulTroubleSignal(Signal):
+    """Live foul trouble - star picks up 3rd foul in Q2."""
+    
+    name = "live_foul_trouble"
+    sports = ["basketball_nba", "basketball_ncaab", "basketball_wnba"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = ["live", "foul_trouble"]
+    weight = 0.25
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        if not game.get("live"):
+            return None
+        
+        foul_trouble = game.get("foul_trouble", {})
+        if not foul_trouble:
+            return None
+        
+        # foul_trouble format: {player: {"fouls": N, "quarter": Q, "is_key": bool}}
+        impact = 0.0
+        reasons = []
+        
+        for player, info in foul_trouble.items():
+            fouls = info.get("fouls", 0)
+            quarter = info.get("quarter", 1)
+            is_key = info.get("is_key", False)
+            
+            if fouls >= 4:
+                impact = -0.10 if info.get("is_key") else -0.05
+                reasons.append(f"{player}: {fouls} fouls in Q{quarter}")
+            elif fouls >= 3 and quarter <= 2:
+                impact = -0.06 if info.get("is_key") else -0.03
+                reasons.append(f"{player}: 3 fouls early")
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=impact,
+                metadata={"reasons": reasons, "reason": "live_foul_trouble"}
+            )
+        return None
+
+
+class LivePaceAccelerationSignal(Signal):
+    """Live pace acceleration - game speeding up → total overs."""
+    
+    name = "live_pace_acceleration"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["totals", "team_totals", "player_props"]
+    required_data = ["live", "pace"]
+    weight = 0.22
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        if not game.get("live"):
+            return None
+        
+        pace = game.get("pace", 0)
+        expected_pace = game.get("expected_pace", 0)
+        
+        if not pace or not expected_pace:
+            return None
+        
+        pace_ratio = pace / expected_pace
+        
+        if pace_ratio >= 1.15:  # 15% faster than expected
+            impact = 0.06
+        elif pace_ratio >= 1.10:
+            impact = 0.04
+        elif pace_ratio <= 0.85:
+            impact = -0.05
+        elif pace_ratio <= 0.90:
+            impact = -0.03
+        else:
+            return None
+        
+        return SignalResult(
+            name=self.name,
+            value=impact,
+            metadata={"pace": pace, "expected": expected_pace, "ratio": pace_ratio, "reason": "pace_acceleration"}
+        )
+
+
+class LiveTimeoutUsageSignal(Signal):
+    """Live timeout usage - coach saving timeouts = close game expectation."""
+    
+    name = "live_timeout_usage"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab"]
+    markets = ["spreads", "totals", "h2h"]
+    required_data = ["live", "timeouts_remaining", "quarter"]
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        if not game.get("live"):
+            return None
+        
+        timeouts = game.get("timeouts_remaining", {})
+        quarter = game.get("quarter", 1)
+        time_remaining = game.get("time_remaining_seconds", 0)
+        
+        if not timeouts or time_remaining <= 0:
+            return None
+        
+        home_tos = timeouts.get("home", 0)
+        away_tos = timeouts.get("away", 0)
+        
+        # Few timeouts late = coach expects close game
+        if quarter >= 4 and time_remaining < 300:  # last 5 minutes
+            if home_tos <= 1 and away_tos <= 1:
+                return SignalResult(
+                    name=self.name,
+                    value=0.04,
+                    metadata={"home_tos": home_tos, "away_tos": away_tos, "quarter": quarter, "reason": "coach_expects_close_game"}
+                )
+            elif home_tos == 0 or away_tos == 0:
+                return SignalResult(
+                    name=self.name,
+                    value=0.03,
+                    metadata={"home_tos": home_tos, "away_tos": away_tos, "reason": "no_timeouts_late"}
+                )
+        
+        return None
+
+
+# ============================================================
+# CONTEXT SIGNALS (Missing from audit)
+# ============================================================
+
+class RefereeQuarterTendencySignal(Signal):
+    """Referee tendencies by quarter - early whistle vs swallow whistle in Q4."""
+    
+    name = "referee_quarter_tendency"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = ["referee_quarter_stats"]
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        ref_stats = game.get("referee_quarter_stats", {})
+        quarter = game.get("quarter", 1)
+        
+        if not ref_stats:
+            return None
+        
+        q_key = f"Q{quarter}"
+        if q_key not in ref_stats:
+            return None
+        
+        q_stat = ref_stats[q_key]
+        avg_pf = q_stat.get("avg_personal_fouls", 0)
+        avg_tc = q_stat.get("avg_technical_fouls", 0)
+        pace = q_stat.get("pace", 1.0)
+        
+        impact = 0.0
+        reasons = []
+        
+        if quarter == 4:
+            # Q4 tendencies matter most
+            if avg_pf >= 6:  # whistle happy in 4th
+                impact = -0.03
+                reasons.append("Q4_whistle_happy")
+            elif avg_pf <= 3:  # swallow whistle
+                impact = 0.03
+                reasons.append("Q4_swallow_whistle")
+            
+            if avg_tc >= 0.5:
+                impact -= 0.02
+                reasons.append("Q4_tech_prone")
+        
+        if pace >= 1.1:
+            impact += 0.02
+            reasons.append("fast_pace_ref")
+        elif pace <= 0.9:
+            impact -= 0.02
+            reasons.append("slow_pace_ref")
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=max(-0.05, min(0.05, impact)),
+                metadata={"quarter": quarter, "ref_stats": q_stat, "reasons": reasons, "reason": "referee_quarter_tendency"}
+            )
+        return None
+
+
+class CrowdNoiseImpactSignal(Signal):
+    """Crowd noise impact - decibel level → FT% / TOV."""
+    
+    name = "crowd_noise_impact"
+    sports = ["basketball_nba", "basketball_ncaab", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = ["crowd_noise_db", "venue"]
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        db_level = game.get("crowd_noise_db", 0)
+        venue = game.get("venue", "")
+        home_away = game.get("home_away", "home")
+        
+        if db_level <= 80:
+            return None
+        
+        impact = 0.0
+        reasons = []
+        
+        if db_level >= 110:  # extremely loud
+            # Away team FT% drops, TOV increases
+            if home_away == "away":
+                impact = -0.04
+                reasons.append("extreme_crowd_away_penalty")
+            else:
+                impact = 0.02
+                reasons.append("extreme_crowd_home_boost")
+        elif db_level >= 100:  # very loud
+            if home_away == "away":
+                impact = -0.02
+                reasons.append("loud_crowd_away_penalty")
+            else:
+                impact = 0.01
+                reasons.append("loud_crowd_home_boost")
+        
+        # Known loud venues
+        loud_venues = ["Arrowhead", "Lumen Field", "CenturyLink", "The Swamp", "Death Valley", "Cameron Indoor", "Allen Fieldhouse"]
+        if any(v in venue for v in loud_venues):
+            if home_away == "away":
+                impact -= 0.02
+                reasons.append("known_loud_venue_away")
+            else:
+                impact += 0.01
+                reasons.append("known_loud_venue_home")
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=max(-0.05, min(0.05, impact)),
+                metadata={"db_level": db_level, "venue": venue, "reasons": reasons, "reason": "crowd_noise"}
+            )
+        return None
+
+
+class TravelFatigueGranularSignal(Signal):
+    """Travel fatigue granularity - 1 TZ vs 3 TZ vs back-to-back vs 4-in-5."""
+    
+    name = "travel_fatigue_granular"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["travel_tz", "rest_days", "schedule_density"]
+    weight = 0.15
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        tz = abs(game.get("travel_tz", 0))
+        rest = game.get("rest_days", 1)
+        density = game.get("schedule_density", "")
+        
+        impact = 0.0
+        reasons = []
+        
+        # Timezone component
+        if tz >= 3:
+            impact -= 0.06
+            reasons.append(f"3+tz_travel")
+        elif tz == 2:
+            impact -= 0.04
+            reasons.append("2tz_travel")
+        elif tz == 1:
+            impact -= 0.02
+            reasons.append("1tz_travel")
+        
+        # Rest component
+        if rest == 0:
+            impact -= 0.05
+            reasons.append("b2b")
+        elif rest == 1:
+            impact -= 0.02
+            reasons.append("1_day_rest")
+        
+        # Density component
+        if game.get("schedule_density") in ("4in5", "5in7", "6in9"):
+            impact -= 0.03
+            reasons.append(f"density_{density}")
+        
+        # Interaction: 3 TZ + B2B = extra penalty
+        if tz >= 2 and rest == 0:
+            impact -= 0.04
+            reasons.append("tz_plus_b2b")
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=max(-0.12, impact),
+                metadata={"tz": tz, "rest": rest, "density": density, "reasons": reasons, "reason": "travel_fatigue_granular"}
+            )
+        return None
+
+
+class AltitudeAcclimationSignal(Signal):
+    """Altitude acclimation - DEN visitors game 1 vs game 3 of trip."""
+    
+    name = "altitude_acclimation"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl", "basketball_ncaab", "baseball_mlb", "soccer"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["altitude_ft", "games_at_altitude"]
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        alt = game.get("altitude_ft", 0)
+        games_at_alt = game.get("games_at_altitude", 0)
+        home_away = game.get("home_away", "away")
+        
+        if alt < 5000:
+            return None
+        
+        if home_away == "home":
+            # Home teams already acclimated
+            return None
+        
+        impact = 0.0
+        reasons = []
+        
+        if games_at_alt == 0:
+            impact = -0.08
+            reasons.append("first_game_at_altitude")
+        elif games_at_alt == 1:
+            impact = -0.05
+            reasons.append("second_game_at_altitude")
+        elif games_at_alt == 2:
+            impact = -0.03
+            reasons.append("third_game_at_altitude")
+        elif games_at_alt >= 3:
+            impact = -0.01
+            reasons.append("acclimated")
+        
+        # High altitude specific (DEN, Mexico City)
+        if game.get("venue") in ["Ball Arena", "Estadio Azteca", "Mile High"]:
+            if games_at_alt == 0:
+                impact = -0.10
+                reasons.append("extreme_altitude_first_game")
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=max(-0.12, impact),
+                metadata={"altitude": alt, "games_at_alt": games_at_alt, "reasons": reasons, "reason": "altitude_acclimation"}
+            )
+        return None
+
+
+# ============================================================
+# MARKET/CLV SIGNALS (Atomic - Missing from audit)
+# ============================================================
+
+class SteamMoveAtomicSignal(Signal):
+    """Atomic steam move detector - 3+ books move same direction within 5 min."""
+    
+    name = "steam_move_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = []
+    weight = 0.25
+    category = "market_clv"
+    
+    MIN_BOOKS = 3
+    TIME_WINDOW_MIN = 5
+    MIN_LINE_MOVE = 0.5
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        # This is event-driven; use steam_move_real_time instead
+        steam = game.get("steam_move", {})
+        if not steam:
+            return None
+        
+        books = steam.get("books", 0)
+        move = steam.get("move_pp", 0)
+        time_window = steam.get("time_window_min", 10)
+        
+        if books >= self.MIN_BOOKS and move >= 0.5 and time_window <= 5:
+            return SignalResult(
+                name=self.name,
+                value=0.08,
+                metadata={"books": books, "move_pp": move, "time_window": time_window, "reason": "steam_move_detected"}
+            )
+        return None
+
+
+class RLMDetectionAtomicSignal(Signal):
+    """Atomic RLM detector - line moves opposite to public money."""
+    
+    name = "rlm_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = []
+    weight = 0.22
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        rlm = game.get("rlm_detected", {})
+        if not rlm:
+            return None
+        
+        move = rlm.get("move_pp", 0)
+        public_pct = rlm.get("public_pct", 0.5)
+        books = rlm.get("books", 0)
+        
+        if move >= 0.3 and books >= 2 and (public_pct >= 0.6 or public_pct <= 0.4):
+            return SignalResult(
+                name=self.name,
+                value=0.07,
+                metadata={"move_pp": move, "public_pct": public_pct, "books": books, "reason": "rlm_authenticated"}
+            )
+        return None
+
+
+class SharpDivergenceAtomicSignal(Signal):
+    """Sharp book divergence - Pinnacle/Circa diverge from public books."""
+    
+    name = "sharp_divergence_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = []
+    weight = 0.22
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        div = game.get("sharp_divergence", {})
+        if not div:
+            return None
+        
+        div_pp = div.get("divergence_pp", 0)
+        books = div.get("sharp_books", 0)
+        
+        if div.get("divergence") >= 0.15 and books >= 2:
+            return SignalResult(
+                name=self.name,
+                value=0.08,
+                metadata={"divergence_pp": div.get("divergence_pp", 0), "sharp_books": books, "reason": "sharp_divergence"}
+            )
+        return None
+
+
+class LineFreezeAtomicSignal(Signal):
+    """Atomic line freeze - book holds line while market moves."""
+    
+    name = "line_freeze_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = []
+    weight = 0.20
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        freeze = game.get("line_freeze", {})
+        if not freeze:
+            return None
+        
+        freeze_books = freeze.get("books", [])
+        market_move = freeze.get("market_move", 0)
+        
+        if len(freeze_books) >= 3 and abs(market_move) >= 0.5:
+            return SignalResult(
+                name=self.name,
+                value=0.07,
+                metadata={"freeze_books": freeze_books, "market_move": market_move, "reason": "stale_line_opportunity"}
+            )
+        return None
+
+
+class ConsensusFadeAtomicSignal(Signal):
+    """Atomic consensus fade - public >80% on one side."""
+    
+    name = "consensus_fade_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = ["public_pct"]
+    weight = 0.15
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        pct = game.get("public_pct", 0.5)
+        if pct >= 0.80 or pct <= 0.20:
+            return SignalResult(
+                name=self.name,
+                value=0.05,
+                metadata={"public_pct": pct, "reason": "consensus_fade"}
+            )
+        return None
+
+
+class MoneyTicketSplitAtomicSignal(Signal):
+    """Atomic money vs ticket split - >=15pp divergence = sharp money."""
+    
+    name = "money_ticket_split_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = ["money_pct", "ticket_pct"]
+    weight = 0.20
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        money = game.get("money_pct", 0.5)
+        ticket = game.get("ticket_pct", 0.5)
+        div = abs(money - ticket)
+        
+        if div >= 0.15:
+            sharp_side = "money" if money > ticket else "ticket"
+            return SignalResult(
+                name=self.name,
+                value=0.07,
+                metadata={"money_pct": money, "ticket_pct": ticket, "divergence": div, "sharp_side": sharp_side, "reason": "sharp_money_authenticated"}
+            )
+        return None
+
+
+class OddsOutlierAtomicSignal(Signal):
+    """Single book outlier - one book significantly off consensus."""
+    
+    name = "odds_outlier_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = []
+    weight = 0.18
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        outlier = game.get("odds_outlier", {})
+        if not outlier:
+            return None
+        
+        book = outlier.get("book", "")
+        diff = outlier.get("diff_from_consensus", 0)
+        
+        if abs(diff) >= 0.8:  # 80 cents difference
+            return SignalResult(
+                name=self.name,
+                value=0.06,
+                metadata={"book": book, "diff": diff, "reason": "odds_outlier_exploit"}
+            )
+        return None
+
+
+class StaleLineAtomicSignal(Signal):
+    """Atomic stale line - book >5min behind consensus."""
+    
+    name = "stale_line_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = []
+    weight = 0.20
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        stale = game.get("stale_line", {})
+        if not stale:
+            return None
+        
+        book = stale.get("book", "")
+        age = stale.get("age_min", 0)
+        
+        if age >= 5:
+            return SignalResult(
+                name=self.name,
+                value=0.07,
+                metadata={"book": book, "age_min": age, "reason": "stale_line_exploit"}
+            )
+        return None
+
+
+class KillerCrossAtomicSignal(Signal):
+    """Atomic killer cross - divergence then snap-back pattern."""
+    
+    name = "killer_cross_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb"]
+    markets = ["spreads", "totals", "h2h"]
+    required_data = []
+    weight = 0.18
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        kc = game.get("killer_cross", {})
+        if kc.get("detected"):
+            return SignalResult(
+                name=self.name,
+                value=0.07,
+                metadata={"reason": "killer_cross_pattern"}
+            )
+        return None
+
+
+# ============================================================
+# DERIVATIVE / PROPS ATOMIC SIGNALS
+# ============================================================
+
+class PropVsGameLineAtomicSignal(Signal):
+    """Correlation between player props and game lines."""
+    
+    name = "prop_vs_game_line_atomic"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", 
+              "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["player_props"]
+    required_data = ["game_total", "prop_line", "prop_side"]
+    weight = 0.15
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        gtotal = game.get("game_total", 0)
+        pline = game.get("prop_line", 0)
+        side = game.get("prop_side", "").lower()
+        
+        if gtotal and game.get("prop_line"):
+            if "over" in side and gtotal >= 230:
+                return SignalResult(
+                    name=self.name,
+                    value=0.04,
+                    metadata={"game_total": gtotal, "prop_line": pline, "reason": "high_total_prop_over_correlation"}
+                )
+        return None
+
+
+class AltLineArbAtomicSignal(Signal):
+    """Key number alt line arbitrage (3, 7, 10 NFL; 1, 2, 3 NBA)."""
+    
+    name = "alt_line_arb_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab"]
+    markets = ["alt_spreads", "alt_totals"]
+    required_data = ["alt_lines", "key_numbers"]
+    weight = 0.18
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        alt = game.get("alt_lines", {})
+        keys = game.get("key_numbers", [])
+        
+        if alt and keys:
+            for k in keys:
+                if k in alt and abs(alt[k] - k) <= 0.5:
+                    return SignalResult(
+                        name=self.name,
+                        value=0.06,
+                        metadata={"key_number": k, "alt_line": alt[k], "reason": "key_number_alt_line_value"}
+                    )
+        return None
+
+
+class FavoriteLongshotBiasAtomicSignal(Signal):
+    """Favorite-longshot bias adjustment per market."""
+    
+    name = "fl_bias_adjustment_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb",
+              "soccer_epl", "mma_mixed_martial_arts", "boxing_boxing"]
+    markets = ["h2h", "spreads", "totals", "player_props"]
+    required_data = ["implied_prob", "market_type"]
+    weight = 0.12
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        imp = game.get("implied_prob", 0.5)
+        mkt = game.get("market_type", "")
+        
+        if imp <= 0.30:
+            return SignalResult(
+                name=self.name,
+                value=-0.04,
+                metadata={"implied_prob": imp, "market": mkt, "reason": "longshot_overpriced"}
+            )
+        elif imp >= 0.75:
+            return SignalResult(
+                name=self.name,
+                value=0.02,
+                metadata={"implied_prob": imp, "market": mkt, "reason": "favorite_underpriced"}
+            )
+        return None
+
+
+class PropVsGameLineAtomicSignal(Signal):
+    """Correlation between player props and game lines."""
+    
+    name = "prop_vs_game_line_atomic"
+    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", 
+              "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
+    markets = ["player_props"]
+    required_data = ["game_total", "prop_line", "prop_side"]
+    weight = 0.15
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        gtotal = game.get("game_total", 0)
+        pline = game.get("prop_line", 0)
+        side = game.get("prop_side", "").lower()
+        
+        if gtotal and game.get("prop_line"):
+            if "over" in side and gtotal >= 230:
+                return SignalResult(
+                    name=self.name,
+                    value=0.04,
+                    metadata={"game_total": gtotal, "prop_line": pline, "reason": "high_total_prop_over_correlation"}
+                )
+        return None
+
+
+class AltLineArbAtomicSignal(Signal):
+    """Key number alt line arbitrage (3, 7, 10 NFL; 1, 2, 3 NBA)."""
+    
+    name = "alt_line_arb_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab"]
+    markets = ["alt_spreads", "alt_totals"]
+    required_data = ["alt_lines", "key_numbers"]
+    weight = 0.18
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        alt = game.get("alt_lines", {})
+        keys = game.get("key_numbers", [])
+        
+        if alt and keys:
+            for k in keys:
+                if k in alt and abs(alt[k] - k) <= 0.5:
+                    return SignalResult(
+                        name=self.name,
+                        value=0.06,
+                        metadata={"key_number": k, "alt_line": alt[k], "reason": "key_number_alt_line_value"}
+                    )
+        return None
+
+
+class FavoriteLongshotBiasAtomicSignal(Signal):
+    """Favorite-longshot bias adjustment per market."""
+    
+    name = "fl_bias_adjustment_atomic"
+    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
+              "basketball_ncaab", "icehockey_nhl", "baseball_mlb",
+              "soccer_epl", "mma_mixed_martial_arts", "boxing_boxing"]
+    markets = ["h2h", "spreads", "totals", "player_props"]
+    required_data = ["implied_prob", "market_type"]
+    weight = 0.12
+    category = "market_clv"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        imp = game.get("implied_prob", 0.5)
+        mkt = game.get("market_type", "")
+        
+        if imp <= 0.30:
+            return SignalResult(
+                name=self.name,
+                value=-0.04,
+                metadata={"implied_prob": imp, "market": mkt, "reason": "longshot_overpriced"}
+            )
+        elif imp >= 0.75:
+            return SignalResult(
+                name=self.name,
+                value=0.02,
+                metadata={"implied_prob": imp, "market": mkt, "reason": "favorite_underpriced"}
+            )
+        return None
 
 class RestAsymmetrySignal(Signal):
     """Rest day asymmetry - team has more rest than opponent."""
@@ -5319,6 +6553,108 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(RefereeProfileSignal())
     SIGNAL_REGISTRY.register(WeatherMicroSignal())
     SIGNAL_REGISTRY.register(GameScriptSignal())
+    
+    # ============================================================
+    # NEW SIGNALS (Added per audit - all missing categories)
+    # ============================================================
+    
+    # ROSTER/NEWS SIGNALS
+    SIGNAL_REGISTRY.register(PracticeParticipationSignal())
+    SIGNAL_REGISTRY.register(LateScratchSignal())
+    SIGNAL_REGISTRY.register(CoachCommentsSignal())
+    SIGNAL_REGISTRY.register(LoadManagementSignal())
+    SIGNAL_REGISTRY.register(MinorInjuryAccumulationSignal())
+    
+    # PROP-SPECIFIC SIGNALS
+    SIGNAL_REGISTRY.register(PlayerFormTrajectorySignal())
+    SIGNAL_REGISTRY.register(UsageRateChangeSignal())
+    SIGNAL_REGISTRY.register(MatchupSplitsSignal())
+    SIGNAL_REGISTRY.register(RestDaysPropImpactSignal())
+    SIGNAL_REGISTRY.register(PaceAdjustedProjectionSignal())
+    
+    # LIVE-ONLY SIGNALS
+    SIGNAL_REGISTRY.register(LiveFoulTroubleSignal())
+    SIGNAL_REGISTRY.register(LivePaceAccelerationSignal())
+    SIGNAL_REGISTRY.register(LiveTimeoutUsageSignal())
+    
+    # CONTEXT SIGNALS
+    SIGNAL_REGISTRY.register(RefereeQuarterTendencySignal())
+    SIGNAL_REGISTRY.register(CrowdNoiseImpactSignal())
+    SIGNAL_REGISTRY.register(TravelFatigueGranularSignal())
+    SIGNAL_REGISTRY.register(AltitudeAcclimationSignal())
+    
+    # MARKET/CLV ATOMIC SIGNALS
+    SIGNAL_REGISTRY.register(SteamMoveAtomicSignal())
+    SIGNAL_REGISTRY.register(RLMDetectionAtomicSignal())
+    SIGNAL_REGISTRY.register(SharpDivergenceAtomicSignal())
+    SIGNAL_REGISTRY.register(LineFreezeAtomicSignal())
+    SIGNAL_REGISTRY.register(ConsensusFadeAtomicSignal())
+    SIGNAL_REGISTRY.register(MoneyTicketSplitAtomicSignal())
+    SIGNAL_REGISTRY.register(OddsOutlierAtomicSignal())
+    SIGNAL_REGISTRY.register(StaleLineAtomicSignal())
+    SIGNAL_REGISTRY.register(KillerCrossAtomicSignal())
+    
+    # DERIVATIVE/PROPS ATOMIC SIGNALS
+    SIGNAL_REGISTRY.register(PropVsGameLineAtomicSignal())
+    SIGNAL_REGISTRY.register(AltLineArbAtomicSignal())
+    SIGNAL_REGISTRY.register(FavoriteLongshotBiasAtomicSignal())
+    SIGNAL_REGISTRY.register(PropVsGameLineAtomicSignal())
+    SIGNAL_REGISTRY.register(AltLineArbAtomicSignal())
+    SIGNAL_REGISTRY.register(FavoriteLongshotBiasAtomicSignal())
+    
+    # LIVE-ONLY SIGNALS
+    SIGNAL_REGISTRY.register(LiveFoulTroubleSignal())
+    SIGNAL_REGISTRY.register(LivePaceAccelerationSignal())
+    SIGNAL_REGISTRY.register(LiveTimeoutUsageSignal())
+    
+    # CONTEXT SIGNALS
+    SIGNAL_REGISTRY.register(RefereeQuarterTendencySignal())
+    SIGNAL_REGISTRY.register(CrowdNoiseImpactSignal())
+    SIGNAL_REGISTRY.register(TravelFatigueGranularSignal())
+    SIGNAL_REGISTRY.register(AltitudeAcclimationSignal())
+    
+    # MARKET/CLV ATOMIC SIGNALS
+    SIGNAL_REGISTRY.register(SteamMoveAtomicSignal())
+    SIGNAL_REGISTRY.register(RLMDetectionAtomicSignal())
+    SIGNAL_REGISTRY.register(SharpDivergenceAtomicSignal())
+    SIGNAL_REGISTRY.register(LineFreezeAtomicSignal())
+    SIGNAL_REGISTRY.register(ConsensusFadeAtomicSignal())
+    SIGNAL_REGISTRY.register(MoneyTicketSplitAtomicSignal())
+    SIGNAL_REGISTRY.register(OddsOutlierAtomicSignal())
+    SIGNAL_REGISTRY.register(StaleLineAtomicSignal())
+    SIGNAL_REGISTRY.register(KillerCrossAtomicSignal())
+    
+    # DERIVATIVE/PROPS ATOMIC SIGNALS
+    SIGNAL_REGISTRY.register(PropVsGameLineAtomicSignal())
+    SIGNAL_REGISTRY.register(AltLineArbAtomicSignal())
+    SIGNAL_REGISTRY.register(FavoriteLongshotBiasAtomicSignal())
+    
+    # LIVE-ONLY SIGNALS
+    SIGNAL_REGISTRY.register(LiveFoulTroubleSignal())
+    SIGNAL_REGISTRY.register(LivePaceAccelerationSignal())
+    SIGNAL_REGISTRY.register(LiveTimeoutUsageSignal())
+    
+    # CONTEXT SIGNALS
+    SIGNAL_REGISTRY.register(RefereeQuarterTendencySignal())
+    SIGNAL_REGISTRY.register(CrowdNoiseImpactSignal())
+    SIGNAL_REGISTRY.register(TravelFatigueGranularSignal())
+    SIGNAL_REGISTRY.register(AltitudeAcclimationSignal())
+    
+    # MARKET/CLV ATOMIC SIGNALS
+    SIGNAL_REGISTRY.register(SteamMoveAtomicSignal())
+    SIGNAL_REGISTRY.register(RLMDetectionAtomicSignal())
+    SIGNAL_REGISTRY.register(SharpDivergenceAtomicSignal())
+    SIGNAL_REGISTRY.register(LineFreezeAtomicSignal())
+    SIGNAL_REGISTRY.register(ConsensusFadeAtomicSignal())
+    SIGNAL_REGISTRY.register(MoneyTicketSplitAtomicSignal())
+    SIGNAL_REGISTRY.register(OddsOutlierAtomicSignal())
+    SIGNAL_REGISTRY.register(StaleLineAtomicSignal())
+    SIGNAL_REGISTRY.register(KillerCrossAtomicSignal())
+    
+    # DERIVATIVE/PROPS ATOMIC SIGNALS
+    SIGNAL_REGISTRY.register(PropVsGameLineAtomicSignal())
+    SIGNAL_REGISTRY.register(AltLineArbAtomicSignal())
+    SIGNAL_REGISTRY.register(FavoriteLongshotBiasAtomicSignal())
 # Auto-register on import
 register_builtin_signals()
 
