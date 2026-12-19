@@ -85,6 +85,17 @@ def parse_args() -> argparse.Namespace:
         help="Output file for ablation results"
     )
     parser.add_argument(
+        "--clean-dead-signals",
+        action="store_true",
+        help="Remove dead signals (hit pct near 50) from registry"
+    )
+    parser.add_argument(
+        "--dead-signal-threshold",
+        type=float,
+        default=0.02,
+        help="Hit pct correlation threshold for dead signal removal"
+    )
+    parser.add_argument(
         "--config",
         type=str,
         default=None,
@@ -760,6 +771,88 @@ class UnifiedOrchestrator:
                 await self.orchestrator.stop()
             return 1
 
+    async def clean_dead_signals(self) -> int:
+        """Remove dead signals (|r|<threshold hit% correlation) from registry."""
+        from .. import db as dbmod
+        
+        threshold = self.args.dead_signal_threshold
+        print(f"[UnifiedOrchestrator] Cleaning dead signals (threshold={threshold})...")
+        
+        # Run database migration first
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        db.close()
+        print("[UnifiedOrchestrator] Database migrated")
+        
+        config = self._build_config()
+        self.orchestrator = AgentOrchestrator(config)
+        
+        try:
+            from .event_bus import set_event_bus
+            from .registry import set_registry
+            set_event_bus(self.orchestrator.event_bus)
+            set_registry(self.orchestrator.registry)
+            
+            await self.orchestrator._create_agents()
+            self.orchestrator._wire_events()
+            await self.orchestrator._start_all_agents()
+            
+            # Query dead signals from v_signal_hitrate
+            db = dbmod.connect()
+            
+            # Get signals with low hit% correlation
+            rows = db.execute("""
+                SELECT signal_name, sport, market, hit_rate, bets_with_signal
+                FROM v_signal_hitrate
+                WHERE ABS(hit_rate - 0.5) < ?
+                ORDER BY ABS(hit_rate - 0.5) ASC
+            """, (threshold,)).fetchall()
+            
+            dead_signals = []
+            for row in rows:
+                dead_signals.append({
+                    "signal_name": row["signal_name"],
+                    "sport": row["sport"],
+                    "market": row["market"],
+                    "hit_rate": row["hit_rate"],
+                    "bets_with_signal": row["bets_with_signal"],
+                    "deviation": abs(row["hit_rate"] - 0.5),
+                })
+            
+            if not dead_signals:
+                print("No dead signals found below threshold")
+                return 0
+            
+            print(f"\n=== DEAD SIGNALS (|hit_rate - 50%| < {threshold:.0%}) ===")
+            for s in dead_signals:
+                print(f"  {s['signal_name']} ({s['sport']}/{s['market']}): hit_rate={s['hit_rate']:.1%}, "
+                      f"bets={s['bets_with_signal']}, deviation={s['deviation']:.3f}")
+            
+            # Remove from registry (SignalAttributionAgent has access to SIGNAL_REGISTRY)
+            signal_attr = self.orchestrator.agents.get("signal_attribution")
+            if signal_attr:
+                from ..signals.registry import SIGNAL_REGISTRY
+                removed = 0
+                for s in dead_signals:
+                    if SIGNAL_REGISTRY.unregister(s["signal_name"]):
+                        print(f"  Removed: {s['signal_name']}")
+                        removed += 1
+                    else:
+                        print(f"  Not in registry: {s['signal_name']}")
+                
+                print(f"\nRemoved {removed} dead signals from registry")
+            else:
+                print("\nSignalAttributionAgent not available for registry access")
+            
+            await self.orchestrator.stop()
+            return 0
+            
+        except Exception as e:
+            print(f"Dead signal cleanup failed: {e}", file=sys.stderr)
+            if self.orchestrator:
+                await self.orchestrator.stop()
+            return 1
+
 
 async def main() -> int:
     args = parse_args()
@@ -777,6 +870,10 @@ async def main() -> int:
     # Handle run-ablation as standalone action (not a mode)
     if args.run_ablation:
         return await orchestrator.run_ablation()
+    
+    # Handle clean-dead-signals as standalone action (not a mode)
+    if args.clean_dead_signals:
+        return await orchestrator.clean_dead_signals()
     
     if args.mode == "scheduled":
         return await orchestrator.run_scheduled()
