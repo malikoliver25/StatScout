@@ -92,6 +92,23 @@ class SGPConfig:
     # Sourcing
     use_pbp_for_correlation: bool = True
     min_joint_samples: int = 50  # Minimum samples for joint probability
+    
+    # Haircut calibration per sport/regime
+    haircut_calibration: Dict[str, Dict[str, float]] = field(default_factory=lambda: {
+        # sport: {regime: haircut_multiplier}
+        "basketball_nba": {"normal": 0.85, "high_correlation": 0.75, "low_correlation": 0.92},
+        "americanfootball_nfl": {"normal": 0.88, "high_correlation": 0.80, "low_correlation": 0.95},
+        "baseball_mlb": {"normal": 0.90, "high_correlation": 0.85, "low_correlation": 0.97},
+        "icehockey_nhl": {"normal": 0.87, "high_correlation": 0.78, "low_correlation": 0.93},
+        "basketball_ncaab": {"normal": 0.83, "high_correlation": 0.72, "low_correlation": 0.90},
+        "americanfootball_ncaaf": {"normal": 0.85, "high_correlation": 0.75, "low_correlation": 0.92},
+        "soccer": {"normal": 0.85, "high_correlation": 0.75, "low_correlation": 0.92},
+    })
+    
+    # Auto-calibration
+    auto_calibrate_haircuts: bool = True
+    haircut_calibration_lookback_days: int = 90
+    haircut_min_samples: int = 30
 
 
 class SGPBuilderAgent(BaseAgent):
@@ -295,6 +312,13 @@ class SGPBuilderAgent(BaseAgent):
         # Calculate edge
         edge = true_prob * book_decimal - 1
         
+        # Apply haircut calibration for SGPs (same_game = True)
+        if self.sgp_config.auto_calibrate_haircuts:
+            haircut = self._get_haircut_multiplier(sport, correlation_matrix)
+            # Apply haircut to true probability for edge calculation
+            true_prob = true_prob * haircut
+            edge = true_prob * book_decimal - 1
+        
         # Kelly sizing
         kelly_units = 0
         if edge > 0:
@@ -319,6 +343,33 @@ class SGPBuilderAgent(BaseAgent):
         )
         
         return sgp
+    
+    def _get_haircut_multiplier(self, sport: str, correlation_matrix: List[List[float]]) -> float:
+        """Get haircut multiplier based on sport and correlation regime."""
+        if not self.sgp_config.auto_calibrate_haircuts:
+            return 1.0
+        
+        sport_cal = self.sgp_config.haircut_calibration.get(sport, {})
+        if not sport_cal:
+            return 1.0
+        
+        # Determine correlation regime
+        if not correlation_matrix or len(correlation_matrix) < 2:
+            regime = "normal"
+        else:
+            # Average off-diagonal correlation
+            n = len(correlation_matrix)
+            off_diag = [correlation_matrix[i][j] for i in range(n) for j in range(i+1, n)]
+            avg_corr = sum(off_diag) / len(off_diag) if off_diag else 0
+            
+            if avg_corr > 0.4:
+                regime = "high_correlation"
+            elif avg_corr < 0.1:
+                regime = "low_correlation"
+            else:
+                regime = "normal"
+        
+        return sport_cal.get(regime, 1.0)
     
     async def _generate_sgp_combinations(self, picks: List['Pick']) -> List[SGP]:
         """Generate all valid SGP combinations from picks."""
@@ -379,6 +430,13 @@ class SGPBuilderAgent(BaseAgent):
         
         # Calculate edge
         edge = true_prob * book_decimal - 1
+        
+        # Apply haircut calibration for SGPs (same_game = True)
+        if self.sgp_config.auto_calibrate_haircuts:
+            haircut = self._get_haircut_multiplier(picks[0].sport, correlation_matrix)
+            # Apply haircut to true probability for edge calculation
+            true_prob = true_prob * haircut
+            edge = true_prob * book_decimal - 1
         
         # Kelly sizing
         kelly_units = 0
@@ -451,9 +509,92 @@ class SGPBuilderAgent(BaseAgent):
     
     async def _get_pbp_correlation(self, pick_a: 'Pick', pick_b: 'Pick') -> Optional[float]:
         """Get correlation from PBP data."""
+        # Try empirical correlation from historical data first
+        empirical_corr = await self._get_empirical_correlation(pick_a, pick_b)
+        if empirical_corr is not None:
+            return empirical_corr
+        
         # In production: query PBP database for joint outcomes
         # For now: return None to use heuristic
         return None
+    
+    async def _get_empirical_correlation(self, pick_a: 'Pick', pick_b: 'Pick') -> Optional[float]:
+        """Compute empirical correlation from historical graded picks/props using phi coefficient."""
+        try:
+            from .. import db as dbmod
+            db = dbmod.connect()
+            
+            # Map picks to prop_picks or picks table
+            table = "prop_picks" if pick_a.market.key.startswith("player_") else "picks"
+            
+            # Get event IDs for both picks
+            event_a = pick_a.event_id
+            event_b = pick_b.event_id
+            
+            # If same event (SGP), look for historical same-game outcomes
+            if event_a == event_b:
+                query = f"""
+                    SELECT p1.result as r1, p2.result as r2
+                    FROM {table} p1
+                    JOIN {table} p2 ON p1.event_id = p2.event_id
+                    WHERE p1.event_id = ?
+                      AND p1.market = ? AND p1.outcome = ?
+                      AND p2.market = ? AND p2.outcome = ?
+                      AND p1.paper = 0 AND p2.paper = 0
+                      AND p1.result IN ('win', 'loss')
+                      AND p2.result IN ('win', 'loss')
+                """
+                rows = db.execute(query, (
+                    event_a, 
+                    pick_a.market.key, pick_a.outcome,
+                    pick_b.market.key, pick_b.outcome
+                )).fetchall()
+            else:
+                # Cross-game correlation (less reliable, smaller sample)
+                query = f"""
+                    SELECT p1.result as r1, p2.result as r2
+                    FROM {table} p1
+                    JOIN {table} p2 ON 1=1
+                    WHERE p1.event_id = ? AND p1.market = ? AND p1.outcome = ?
+                      AND p2.event_id = ? AND p2.market = ? AND p2.outcome = ?
+                      AND p1.paper = 0 AND p2.paper = 0
+                      AND p1.result IN ('win', 'loss')
+                      AND p2.result IN ('win', 'loss')
+                """
+                rows = db.execute(query, (
+                    event_a, pick_a.market.key, pick_a.outcome,
+                    event_b, pick_b.market.key, pick_b.outcome
+                )).fetchall()
+            
+            db.close()
+            
+            if not rows or len(rows) < 20:
+                return None
+            
+            # Compute phi coefficient (binary correlation for 2x2 contingency table)
+            # r1=win/loss, r2=win/loss
+            n = len(rows)
+            n11 = sum(1 for r in rows if r["r1"] == "win" and r["r2"] == "win")
+            n10 = sum(1 for r in rows if r["r1"] == "win" and r["r2"] == "loss")
+            n01 = sum(1 for r in rows if r["r1"] == "loss" and r["r2"] == "win")
+            n00 = sum(1 for r in rows if r["r1"] == "loss" and r["r2"] == "loss")
+            
+            # Phi coefficient
+            numerator = n11 * n00 - n10 * n01
+            denom = ((n11 + n10) * (n01 + n00) * (n11 + n01) * (n10 + n00)) ** 0.5
+            
+            if denom == 0:
+                return None
+            
+            phi = numerator / denom
+            
+            # Clamp to [-1, 1]
+            phi = max(-1.0, min(1.0, phi))
+            
+            return phi
+            
+        except Exception:
+            return None
     
     def _heuristic_correlation(self, pick_a: 'Pick', pick_b: 'Pick') -> float:
         """Heuristic correlation based on market types."""
