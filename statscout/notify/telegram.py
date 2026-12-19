@@ -70,7 +70,8 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
 
 
 def fmt_pick(p: dict) -> str:
-    """Minimal readable block: team/player + market(+line), win%, one-sentence why."""
+    """Full detailed block: team/player + market(+line), win%, edge bar, all context tags,
+    followed by a 2-3 sentence summary on a new line."""
     mkt = _mkt_label(p.get("market", "h2h"))
     pt = p.get("point")
     if pt is None:
@@ -79,10 +80,13 @@ def fmt_pick(p: dict) -> str:
         line = f" {pt:+.1f}"  # signed: +10.5 vs -10.5 are different bets
     else:
         line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}"  # totals have no sign
-    why = p.get("reason") or "model vs market"  # show ALL fired context reasons, not a truncated subset
+    # Show ALL fired context reasons (split by " | "), no truncation
+    why = " | ".join((p.get("reason") or "model vs market").split(" | "))
     ev = p.get("event_label") or p.get("_teams") or ""
     evtxt = f" [{ev}]" if ev else ""
-    mktpct = f"{p['implied']:.0%} (devigged)" if not p.get("implied_raw") else f"{p['implied']:.0%} (raw, single-sided)"
+    # Handle both 'implied' (legacy) and 'implied_prob' (DB column) keys
+    implied_val = p.get("implied") if p.get("implied") is not None else p.get("implied_prob", 0)
+    mktpct = f"{implied_val:.0%} (devigged)" if not p.get("implied_raw") else f"{implied_val:.0%} (raw, single-sided)"
     from ..engine.odds_math import breakeven_pct as _be
     juice = p.get("_overround_pct")  # stored as percent (score.py:714 multiplies by 100); guard against a raw fraction leaking in
     juice_txt = f" | juice {juice * 100:.1f}%" if (juice is not None and juice <= 1.0) else (f" | juice {juice:.1f}%" if juice is not None else "")
@@ -91,8 +95,10 @@ def fmt_pick(p: dict) -> str:
         win_label = "under" if str(p.get("side", "")).lower() == "under" else "over"
     else:
         win_label = "cover" if "spread" in p.get("market", "") else "win"
-    _entry = p.get("best_price") or p["price"]
-    _edge = max(0.0, min(1.0, p['edge']))
+    # Map 'side' to 'outcome' if needed
+    p['side'] = p.get('side') or p.get('outcome', '')
+    _entry = p.get("best_price") or p.get("entry_price") or p.get("price", 0)
+    _edge = max(0.0, min(1.0, p.get('edge', 0)))
     _ebar = "🟩" * int(round(_edge * 10))
     out = f"{p['side']} — {mkt}{line}{evtxt} @ {_entry:+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%} {_ebar}{juice_txt}. {why}."
     # per-pick CLV vs Pinnacle close (when a close snapshot exists) and line movement since open
@@ -148,8 +154,9 @@ def fmt_pick(p: dict) -> str:
         out += f" | key alt: {_b.get('point'):+.1f} @ {_b.get('price'):+.0f} on {_b.get('book')} (key {_b.get('key_number')})"
     if p.get("single_book_fallback"):
         out += " [single-book fallback]"
+    # 2-3 sentence summary on a new line (not inline)
     if p.get("summary"):
-        out += f" {p['summary']}"
+        out += f"\n   {p['summary']}"
     return out
 
 
@@ -185,7 +192,8 @@ def digest(picks: list[dict]) -> bool:
 
 
 def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str = "win_prob") -> bool:
-    """DFS section: player props ranked by edge or model_prob per rank_by config, each followed by its event's context note."""
+    """DFS section: player props ranked by edge or model_prob per rank_by config, each followed by its event's context note.
+    Full detailed format: edge bar, model vs market, CLV, line move, public %, steam lag, key number, alt lines, top books, summary on new line."""
     if not props:
         return True   # nothing to send: not a failure
     # rank_by can be "edge", "win_prob", or "win_prob_edge" (default)
@@ -206,7 +214,68 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
         evtxt = f" [{ev}]" if ev else ""
         mktpct = f"{p['implied']:.0%} (devigged)" if not p.get("implied_raw") else f"{p['implied']:.0%} (raw)"
         live_tag = " [LIVE in-play]" if p.get("live") else ""
-        lines.append(f"{p['side']} {label}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | model {p['model_prob']:.0%} vs market {mktpct}{live_tag}")
+        # Edge bar
+        _edge = max(0.0, min(1.0, p.get('edge', 0)))
+        _ebar = "🟩" * int(round(_edge * 10))
+        # Juice
+        juice = p.get("_overround_pct")
+        juice_txt = f" | juice {juice * 100:.1f}%" if (juice is not None and juice <= 1.0) else (f" | juice {juice:.1f}%" if juice is not None else "")
+        lines.append(f"{p['side']} {label}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | model {p['model_prob']:.0%} vs market {mktpct} | edge {_edge:+.1%} {_ebar}{juice_txt}{live_tag}")
+        # CLV
+        _close = p.get("_close_price")
+        _entry = p.get("best_price") or p.get("price", 0)
+        if _close is not None and _entry:
+            from ..engine.clv import clv_delta as _clv_delta
+            _d = _clv_delta(_entry, _close, p.get("market", "h2h"), p.get("point"), p.get("_close_point"), side=p.get("side", ""))
+            if _d is not None:
+                _m = p.get("market", "h2h")
+                lines.append(f"   [CLV {_d:+.1f}pt]" if _m in ("spreads", "totals", "team_totals") or _m.startswith("player_") else f"   [CLV {_d:+.0f}c]")
+        # Line move
+        _open = p.get("_open_price")
+        if _open is not None and _entry and _open != _entry:
+            lines.append(f"   [line {_open:+.0f}->{_entry:+.0f}]")
+        # Steam lag
+        _ctx = p.get("ctx") or {}
+        _lag = _ctx.get("steam_lag_min")
+        if _lag is not None and _lag < 120:
+            lines.append(f"   [steam lag {_lag:.0f}min]")
+        # Public betting %
+        _pp = (_ctx.get("public_betting_pct") or {}).get(p.get("event_id")) or {}
+        _side_team = p.get("side_team") or p.get("side") or ""
+        _teams = [t for t in (p.get("_teams") or p.get("event_label") or "").split(" vs ") if t]
+        if _pp:
+            _pmkt = (p.get("market_key") or p.get("market") or "h2h")
+            _prow = _pp.get({"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_pmkt, _pmkt)) if isinstance(_pp, dict) else None
+            if _prow is None and isinstance(_pp, dict) and any(k in _pp for k in ("home", "away")):
+                _prow = _pp
+            _prow = _prow or {}
+            _st_l = str(_side_team or "").lower()
+            if _pmkt in ("totals", "team_totals") or _st_l in ("over", "o", "under", "u") or (p.get("market") or "").startswith("player_"):
+                _pct = _prow.get("home") if _st_l in ("over", "o") else _prow.get("away")
+            elif len(_teams) == 2:
+                _pct = _prow.get("away") if _side_team == _teams[1] else _prow.get("home")
+            else:
+                _pct = None
+            if _pct is not None:
+                lines.append(f"   [public {_pct:.0%} on this side{' — fade risk' if _pct >= 0.80 else ''}]")
+        # Key number
+        if p.get("key_number"):
+            lines.append("   [KEY-NUMBER line]")
+        if p.get("clv_tier"):
+            lines.append("   [CLV+]")
+        # Alt lines
+        if p.get("alt_lines"):
+            lines.append("   | alts: " + ", ".join(f"{a['book']} {a.get('point'):+.1f} @ {a['price']:+.0f}" for a in p["alt_lines"]))
+        # Top 3 books
+        if p.get("top3_books"):
+            lines.append("   | books: " + ", ".join(f"{b} {v:+.0f}" for b, v in p["top3_books"]))
+        # Best key alt
+        if p.get("best_key_alt"):
+            _b = p["best_key_alt"]
+            lines.append(f"   | key alt: {_b.get('point'):+.1f} @ {_b.get('price'):+.0f} on {_b.get('book')} (key {_b.get('key_number')})")
+        if p.get("single_book_fallback"):
+            lines.append("   [single-book fallback]")
+        # 2-3 sentence summary on a new line
         note = p.get("summary") or note
         if note:
             lines.append(f"   {note}")
@@ -219,6 +288,7 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
 
 def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
     """Parlays section: ranked by win% then EV. SGP legs flagged + haircut shown.
+    Full detailed format: each parlay has legs + summary on new line.
     Wong teaser (6pt, crosses 3 and 7 on every leg) appended when present."""
     if not parlays and not teaser:
         return True
@@ -233,7 +303,11 @@ def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
             + f" @{(c.get('best_price') or c['price']):+.0f}" + (f" [{c.get('event_label') or ''}]" if c.get("event_label") else "")
             for c in p["legs"]
         )
-        lines.append(f"win {p['model_prob']:.0%} | EV {p.get('ev', 0)*100:+.1f}% | payout {p['payout_decimal']:.2f}x | stake {p.get('stake', 0):.2f}u{tag}\n   {leg_txt}")
+        lines.append(f"win {p['model_prob']:.0%} | EV {p.get('ev', 0)*100:+.1f}% | payout {p['payout_decimal']:.2f}x | stake {p.get('stake', 0):.2f}u{tag}")
+        lines.append(f"   {leg_txt}")
+        # 2-3 sentence summary on a new line
+        if p.get("summary"):
+            lines.append(f"   {p['summary']}")
         lines.append("")
     if teaser:
         lines.append(f"Wong 6pt teaser ({len(teaser['legs'])} legs, payout {teaser['payout']:.2f}x):")

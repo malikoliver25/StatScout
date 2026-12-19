@@ -105,28 +105,29 @@ class PicksAgent(BaseAgent):
         return [self._format_pick(c, run_id) for c in final]
     
     def _apply_market_filters(self, candidates: List[Dict]) -> List[Dict]:
-        """Apply market-specific probability floors/ceilings and price bands."""
+        """Apply market-specific probability floors/ceilings and price bands.
+        Now uses market_gates and prop_gates from config for research-backed thresholds."""
+        # Load global config for price filtering (falls back to agent config if needed)
+        from ..config_models import load_config
+        global_cfg = load_config()
+        
         cfg = self._config
         
-        min_mp = cfg.get("min_model_prob", 0.55)
-        min_mp_totals = cfg.get("min_model_prob_totals", min_mp)
-        min_mp_spreads = cfg.get("min_model_prob_spreads", min_mp)
-        max_mp = cfg.get("max_model_prob", 0.90)
-        max_mp_spreads = cfg.get("max_model_prob_spreads", max_mp)
-        max_pick_price = cfg.get("max_pick_price")
-        min_pick_price = cfg.get("min_pick_price")
+        # Load market and prop gates (research-backed thresholds)
+        market_gates = global_cfg.get("market_gates", {})
+        prop_gates = global_cfg.get("prop_gates", {})
         
         # Dynamic edge function
-        min_edge = cfg.get("min_edge_to_pick", 0.05)
+        min_edge = cfg.get("min_edge_to_pick", global_cfg.get("min_edge_to_pick", 0.05))
         
-        # Market-specific price limits
-        max_price_by_market = cfg.get("max_pick_price_by_market", {})
-        min_price_by_market = cfg.get("min_pick_price_by_market", {})
-        default_max_price = cfg.get("max_pick_price")
-        default_min_price = cfg.get("min_pick_price")
+        # Market-specific price limits (legacy, fallback)
+        max_price_by_market = cfg.get("max_pick_price_by_market", global_cfg.get("max_pick_price_by_market", {}))
+        min_price_by_market = cfg.get("min_pick_price_by_market", global_cfg.get("min_pick_price_by_market", {}))
+        default_max_price = cfg.get("max_pick_price", global_cfg.get("max_pick_price"))
+        default_min_price = cfg.get("min_pick_price", global_cfg.get("min_pick_price"))
         
         # Sport-specific overrides (for live mode)
-        sport_overrides = cfg.get("sport_overrides", {})
+        sport_overrides = cfg.get("sport_overrides", global_cfg.get("sport_overrides", {}))
         
         def max_price_for(c):
             mkt = c.get("market", "")
@@ -188,6 +189,77 @@ class PicksAgent(BaseAgent):
                 min_edge = override.get("min_edge_to_pick", min_edge)
             return min_edge
         
+        # --- NEW: Market/Prop gate lookup functions ---
+        def get_market_gate(c):
+            """Get gate config for a market type."""
+            mkt = c.get("market", "")
+            sport = c.get("sport", "")
+            # Check sport-specific market gate first
+            sport_key = f"{sport}:{mkt}"
+            if sport_key in market_gates:
+                return market_gates[sport_key]
+            # Check generic market gate
+            if mkt in market_gates:
+                return market_gates[mkt]
+            # Check prop gate
+            prop_key = f"{sport}:{mkt}" if mkt.startswith("player_") else None
+            if prop_key and prop_key in prop_gates:
+                return prop_gates[prop_key]
+            return None
+        
+        def apply_gate(c, gate):
+            """Apply gate config to candidate."""
+            if not gate:
+                return True
+            # Model probability floor/ceiling
+            if "min_model_prob" in gate:
+                if c.get("model_prob", 0) < gate["min_model_prob"]:
+                    return False
+            if "max_model_prob" in gate:
+                if c.get("model_prob", 1.0) > gate["max_model_prob"]:
+                    return False
+            # Edge floor
+            if "min_edge" in gate:
+                if c.get("edge", 0) < gate["min_edge"]:
+                    return False
+            # Price bands - handle American odds correctly
+            # max_price: worst price we'll accept (e.g., -120 for spreads, +180 for dogs)
+            # min_price: best price we'll accept (e.g., 180 for dogs, -110 for favorites)
+            # For NEGATIVE odds: -110 is BETTER than -130 (less juice)
+            # For POSITIVE odds: +200 is BETTER than +150 (more payout)
+            price = c.get("best_price") or c.get("price", 0)
+            if "max_price" in gate and gate["max_price"] is not None:
+                max_price = gate["max_price"]
+                # Reject if price is WORSE than max_price (same sign only)
+                # For negatives: -130 is worse than -110 (more juice)
+                # For positives: +200 is worse than +150 (more juice)
+                if (price < 0 and max_price < 0 and price < max_price) or \
+                   (price > 0 and max_price > 0 and price > max_price):
+                    return False
+            if "min_price" in gate and gate["min_price"] is not None:
+                min_price = gate["min_price"]
+                # Reject if price is WORSE than min_price (same sign only)
+                # For negatives: -140 is worse than -110 (more juice) -> price < min_price
+                # For positives: +150 is worse than +180 (less payout) -> price < min_price
+                if (price > 0 and min_price > 0 and price < min_price) or \
+                   (price < 0 and min_price < 0 and price < min_price):
+                    return False
+            # Sharp consensus requirement (for main markets)
+            if gate.get("require_sharp_consensus", False):
+                ctx = c.get("ctx") or {}
+                sharp_books = {"pinnacle", "circa", "betcris", "bookmaker"}
+                books = c.get("top3_books") or []
+                has_sharp = any(b[0].lower() in sharp_books for b in books if b)
+                if not has_sharp:
+                    return False
+            # Line shopping requirement (for props)
+            if gate.get("require_line_shopping", False):
+                min_books = gate.get("min_books", 3)
+                books = c.get("top3_books") or c.get("alt_lines") or []
+                if len(books) < min_books:
+                    return False
+            return True
+        
         eligible = []
         for c in candidates:
             # Basic filters with sport-specific overrides for live mode
@@ -214,6 +286,12 @@ class PicksAgent(BaseAgent):
                 price = c.get("best_price") or c.get("price", 0)
                 if price > min_price_for(c):
                     continue
+            
+            # --- NEW: Apply market/prop gates ---
+            gate = get_market_gate(c)
+            if gate and not apply_gate(c, gate):
+                continue
+            
             eligible.append(c)
         
         return eligible

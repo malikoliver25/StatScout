@@ -302,19 +302,19 @@ leagues:
 live_odds_cap: 9
 llm_summarize: true
 max_parlay_legs: 3
-max_pick_price: -140
-max_prop_price: 300
-min_prop_price: -140
+max_pick_price: -130
+max_prop_price: 180
+min_prop_price: -150
 min_consensus: 0.4
 min_cover_prob_dog: 0.7
-min_edge_to_pick: 0.08
-max_edge_to_pick: 0.12
+min_edge_to_pick: 0.05
+max_edge_to_pick: 0.20
 dynamic_edge: true
 min_model_prob: 0.55
-max_model_prob: 0.90
-min_model_prob_totals: 0.62
-min_model_prob_spreads: 0.57
-max_model_prob_spreads: 0.75
+max_model_prob: 0.88
+min_model_prob_totals: 0.57
+min_model_prob_spreads: 0.56
+max_model_prob_spreads: 0.80
 off_markets:
 - basketball_ncaab:totals
 edge_overrides:
@@ -329,80 +329,415 @@ max_parlay_edge: 0.08
 min_parlay_leg_prob: 0.55
 max_parlay_leg_prob: 0.85
 max_pick_price_by_market:
-  h2h: -140
-  spreads: -140
-  totals: -140
+  h2h: -130
+  spreads: -120
+  totals: -120
+  team_totals: -125
 min_pick_price_by_market:
-  h2h: 200
-  spreads: 250
-  totals: 250
+  h2h: 180
+  spreads: 220
+  totals: 220
+  team_totals: 250
+
+# ============================================================
+# MARKET-SPECIFIC GATES (based on hold/efficiency research)
+# Hold: spreads/totals 4.5%, ML 4.0-4.3%, team totals ~5%, 1H/2H ~4.5-5%
+# Player props 6.3-6.8%, alt lines 5.3-6.0%, SGP 10-15%+
+# ============================================================
+market_gates:
+  # Main markets - tightest thresholds (most efficient)
+  h2h:
+    min_model_prob: 0.58        # ML needs higher prob due to variable juice
+    max_model_prob: 0.85
+    min_edge: 0.05
+    max_price: -130
+    min_price: 180
+    require_sharp_consensus: true
+  spreads:
+    min_model_prob: 0.56        # Most efficient market
+    max_model_prob: 0.80
+    min_edge: 0.04
+    max_price: -120
+    min_price: 220
+    require_sharp_consensus: true
+  totals:
+    min_model_prob: 0.57
+    max_model_prob: 0.80
+    min_edge: 0.04
+    max_price: -120
+    min_price: 220
+    require_sharp_consensus: true
+  team_totals:
+    min_model_prob: 0.58        # Moderate efficiency
+    max_model_prob: 0.80
+    min_edge: 0.05
+    max_price: -125
+    min_price: 250
+    require_sharp_consensus: false
+  # Half/quarter markets
+  "1h_spreads":
+    min_model_prob: 0.58
+    max_model_prob: 0.80
+    min_edge: 0.05
+    max_price: -115
+    min_price: 220
+  "1h_totals":
+    min_model_prob: 0.58
+    max_model_prob: 0.80
+    min_edge: 0.05
+    max_price: -115
+    min_price: 220
+  "2h_spreads":
+    min_model_prob: 0.58
+    max_model_prob: 0.80
+    min_edge: 0.05
+    max_price: -115
+    min_price: 220
+  "2h_totals":
+    min_model_prob: 0.58
+    max_model_prob: 0.80
+    min_edge: 0.05
+    max_price: -115
+    min_price: 220
+  # Alternate lines - higher hold
+  alt_spreads:
+    min_model_prob: 0.60
+    max_model_prob: 0.80
+    min_edge: 0.06
+    max_price: -120
+    min_price: 250
+  alt_totals:
+    min_model_prob: 0.60
+    max_model_prob: 0.80
+    min_edge: 0.06
+    max_price: -120
+    min_price: 250
+
+# ============================================================
+# PROP-SPECIFIC GATES (hold 6.3-6.8%, line shopping saves 1.7-4.2%)
+# Higher thresholds needed; line shopping critical
+# ============================================================
+prop_gates:
+  # NBA Props (hold 6.3-6.4%, best savings on line shopping)
+  basketball_nba:player_points:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  basketball_nba:player_rebounds:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  basketball_nba:player_assists:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  basketball_nba:player_points_rebounds:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  basketball_nba:player_points_rebounds_assists:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  basketball_nba:player_threes:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 180
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  basketball_nba:player_steals:
+    min_model_prob: 0.65
+    max_model_prob: 0.85
+    min_edge: 0.08
+    max_price: 180
+    min_price: 120
+    require_line_shopping: true
+    min_books: 3
+  basketball_nba:player_blocks:
+    min_model_prob: 0.65
+    max_model_prob: 0.85
+    min_edge: 0.08
+    max_price: 180
+    min_price: 120
+    require_line_shopping: true
+    min_books: 3
+  basketball_nba:player_turnovers:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 180
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  # NFL Props (hold 6.3-6.5%, best savings on receptions 4.2%)
+  americanfootball_nfl:player_pass_yds:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  americanfootball_nfl:player_pass_tds:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 180
+    min_price: 120
+    require_line_shopping: true
+    min_books: 3
+  americanfootball_nfl:player_rush_yds:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  americanfootball_nfl:player_rush_tds:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 180
+    min_price: 120
+    require_line_shopping: true
+    min_books: 3
+  americanfootball_nfl:player_receptions:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 4  # best line shopping savings (4.2%)
+  americanfootball_nfl:player_receiving_yds:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  americanfootball_nfl:player_reception_yds:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  americanfootball_nfl:player_anytime_td:
+    min_model_prob: 0.65
+    max_model_prob: 0.85
+    min_edge: 0.08
+    max_price: 250
+    min_price: 150
+    require_line_shopping: true
+    min_books: 3
+  americanfootball_nfl:player_first_td:
+    min_model_prob: 0.68
+    max_model_prob: 0.85
+    min_edge: 0.10
+    max_price: 350
+    min_price: 250
+    require_line_shopping: true
+    min_books: 3
+  americanfootball_nfl:player_last_td:
+    min_model_prob: 0.68
+    max_model_prob: 0.85
+    min_edge: 0.10
+    max_price: 350
+    min_price: 250
+    require_line_shopping: true
+    min_books: 3
+  # NHL Props (hold 6.5-6.8%, higher on assists)
+  icehockey_nhl:player_shots_on_goal:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  icehockey_nhl:player_goals:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 180
+    min_price: 120
+    require_line_shopping: true
+    min_books: 3
+  icehockey_nhl:player_assists:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  icehockey_nhl:player_points:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  icehockey_nhl:player_total_saves:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  icehockey_nhl:player_blocked_shots:
+    min_model_prob: 0.65
+    max_model_prob: 0.85
+    min_edge: 0.08
+    max_price: 180
+    min_price: 120
+    require_line_shopping: true
+    min_books: 3
+  # MLB Props
+  baseball_mlb:batter_hits:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  baseball_mlb:batter_total_bases:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  baseball_mlb:batter_home_runs:
+    min_model_prob: 0.65
+    max_model_prob: 0.85
+    min_edge: 0.08
+    max_price: 250
+    min_price: 150
+    require_line_shopping: true
+    min_books: 3
+  baseball_mlb:pitcher_strikeouts:
+    min_model_prob: 0.60
+    max_model_prob: 0.85
+    min_edge: 0.06
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  baseball_mlb:batter_runs:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 180
+    min_price: 120
+    require_line_shopping: true
+    min_books: 3
+  baseball_mlb:batter_rbis:
+    min_model_prob: 0.62
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: 180
+    min_price: 120
+    require_line_shopping: true
+    min_books: 3
+
 max_prop_price_by_market:
   basketball_nba:player_points: 150
   basketball_nba:player_rebounds: 150
   basketball_nba:player_assists: 150
   basketball_nba:player_points_rebounds: 150
   basketball_nba:player_points_rebounds_assists: 150
-  basketball_nba:player_steals: 200
-  basketball_nba:player_blocks: 200
-  basketball_nba:player_threes: 200
-  basketball_nba:player_turnovers: 200
+  basketball_nba:player_steals: 180
+  basketball_nba:player_blocks: 180
+  basketball_nba:player_threes: 180
+  basketball_nba:player_turnovers: 180
   americanfootball_nfl:player_pass_yds: 150
-  americanfootball_nfl:player_pass_tds: 200
+  americanfootball_nfl:player_pass_tds: 180
   americanfootball_nfl:player_rush_yds: 150
-  americanfootball_nfl:player_rush_tds: 200
+  americanfootball_nfl:player_rush_tds: 180
   americanfootball_nfl:player_receptions: 150
   americanfootball_nfl:player_receiving_yds: 150
-  americanfootball_nfl:player_anytime_td: 300
-  americanfootball_nfl:player_first_td: 500
-  americanfootball_nfl:player_last_td: 500
+  americanfootball_nfl:player_anytime_td: 250
+  americanfootball_nfl:player_first_td: 350
+  americanfootball_nfl:player_last_td: 350
   americanfootball_nfl:player_reception_yds: 150
-  americanfootball_nfl:player_reception_tds: 300
+  americanfootball_nfl:player_reception_tds: 250
   icehockey_nhl:player_shots_on_goal: 150
-  icehockey_nhl:player_goals: 200
+  icehockey_nhl:player_goals: 180
   icehockey_nhl:player_assists: 150
   icehockey_nhl:player_points: 150
   icehockey_nhl:player_total_saves: 150
-  icehockey_nhl:player_blocked_shots: 200
-  icehockey_nhl:player_goal_scorer_first: 400
-  icehockey_nhl:player_goal_scorer_last: 400
+  icehockey_nhl:player_blocked_shots: 180
+  icehockey_nhl:player_goal_scorer_first: 300
+  icehockey_nhl:player_goal_scorer_last: 300
   baseball_mlb:batter_hits: 150
   baseball_mlb:batter_total_bases: 150
-  baseball_mlb:batter_home_runs: 300
+  baseball_mlb:batter_home_runs: 250
   baseball_mlb:batter_hits_runs_rbis: 150
   baseball_mlb:pitcher_strikeouts: 150
-  baseball_mlb:batter_runs: 200
-  baseball_mlb:batter_rbis: 200
+  baseball_mlb:batter_runs: 180
+  baseball_mlb:batter_rbis: 180
   baseball_mlb:pitcher_outs_recorded: 150
   basketball_wnba:player_points: 150
   basketball_wnba:player_rebounds: 150
   basketball_wnba:player_assists: 150
   basketball_wnba:player_points_rebounds: 150
   basketball_wnba:player_points_rebounds_assists: 150
-  basketball_wnba:player_steals: 200
-  basketball_wnba:player_blocks: 200
+  basketball_wnba:player_steals: 180
+  basketball_wnba:player_blocks: 180
   basketball_ncaab:player_points: 150
   basketball_ncaab:player_rebounds: 150
   basketball_ncaab:player_assists: 150
   basketball_ncaab:player_points_rebounds: 150
   basketball_ncaab:player_points_rebounds_assists: 150
-  basketball_ncaab:player_steals: 200
-  basketball_ncaab:player_blocks: 200
+  basketball_ncaab:player_steals: 180
+  basketball_ncaab:player_blocks: 180
   americanfootball_ncaaf:player_pass_yds: 150
-  americanfootball_ncaaf:player_pass_tds: 200
+  americanfootball_ncaaf:player_pass_tds: 180
   americanfootball_ncaaf:player_rush_yds: 150
-  americanfootball_ncaaf:player_rush_tds: 200
+  americanfootball_ncaaf:player_rush_tds: 180
   americanfootball_ncaaf:player_receptions: 150
   americanfootball_ncaaf:player_receiving_yds: 150
-  americanfootball_ncaaf:player_anytime_td: 300
-  americanfootball_ncaaf:player_first_td: 500
-  americanfootball_ncaaf:player_last_td: 500
+  americanfootball_ncaaf:player_anytime_td: 250
+  americanfootball_ncaaf:player_first_td: 350
+  americanfootball_ncaaf:player_last_td: 350
   americanfootball_ncaaf:player_reception_yds: 150
-  americanfootball_ncaaf:player_reception_tds: 300
+  americanfootball_ncaaf:player_reception_tds: 250
 live_gates:
-  min_edge_to_pick: 0.08
-  max_edge_to_pick: 0.12
+  min_edge_to_pick: 0.05
+  max_edge_to_pick: 0.20
   min_model_prob: 0.55
-  max_model_prob: 0.90
+  max_model_prob: 0.88
   kelly_fraction: 0.125
   props_kelly_fraction: 0.025
   parlay_kelly_fraction: 0.05
@@ -412,68 +747,117 @@ live_gates:
   min_consensus: 0.4
   min_cover_prob_dog: 0.7
 min_prop_price_by_market:
-  basketball_nba:player_points: -140
-  basketball_nba:player_rebounds: -140
-  basketball_nba:player_assists: -140
-  basketball_nba:player_points_rebounds: -140
-  basketball_nba:player_points_rebounds_assists: -140
-  basketball_nba:player_steals: 100
-  basketball_nba:player_blocks: 100
-  basketball_nba:player_threes: 100
-  basketball_nba:player_turnovers: 100
-  americanfootball_nfl:player_pass_yds: -140
-  americanfootball_nfl:player_pass_tds: 100
-  americanfootball_nfl:player_rush_yds: -140
-  americanfootball_nfl:player_rush_tds: 100
-  americanfootball_nfl:player_receptions: -140
-  americanfootball_nfl:player_receiving_yds: -140
-  americanfootball_nfl:player_anytime_td: 100
-  americanfootball_nfl:player_first_td: 200
-  americanfootball_nfl:player_last_td: 200
-  americanfootball_nfl:player_reception_yds: -140
-  americanfootball_nfl:player_reception_tds: 100
-  icehockey_nhl:player_shots_on_goal: -140
-  icehockey_nhl:player_goals: 100
-  icehockey_nhl:player_assists: -140
-  icehockey_nhl:player_points: -140
-  icehockey_nhl:player_total_saves: -140
-  icehockey_nhl:player_blocked_shots: 100
+  basketball_nba:player_points: -130
+  basketball_nba:player_rebounds: -130
+  basketball_nba:player_assists: -130
+  basketball_nba:player_points_rebounds: -130
+  basketball_nba:player_points_rebounds_assists: -130
+  basketball_nba:player_steals: 120
+  basketball_nba:player_blocks: 120
+  basketball_nba:player_threes: 120
+  basketball_nba:player_turnovers: 120
+sport_overrides:
+  americanfootball_nfl:
+    min_model_prob: 0.56
+    max_pick_price_by_market:
+      h2h: -130
+      spreads: -120
+      totals: -120
+  basketball_nba:
+    min_model_prob: 0.56
+    max_pick_price_by_market:
+      h2h: -125
+      spreads: -115
+      totals: -115
+  baseball_mlb:
+    min_model_prob: 0.55
+    max_pick_price_by_market:
+      h2h: -140
+      spreads: -120
+      totals: -115
+  icehockey_nhl:
+    min_model_prob: 0.57
+    max_pick_price_by_market:
+      h2h: -135
+      spreads: -125
+      totals: -115
+  americanfootball_ncaaf:
+    min_model_prob: 0.58
+    max_pick_price_by_market:
+      h2h: -130
+      spreads: -120
+      totals: -120
+  basketball_ncaab:
+    min_model_prob: 0.58
+    max_pick_price_by_market:
+      h2h: -130
+      spreads: -120
+      totals: -120
+  soccer:
+    min_model_prob: 0.58
+    max_pick_price_by_market:
+      h2h: -130
+      spreads: -120
+      totals: -120
+
+# Props need higher threshold due to 5-8% vig:
+props_min_model_prob: 0.60
+props_max_model_prob: 0.85
+
+min_prop_price_by_market:
+  americanfootball_nfl:player_pass_yds: -130
+  americanfootball_nfl:player_pass_tds: 120
+  americanfootball_nfl:player_rush_yds: -130
+  americanfootball_nfl:player_rush_tds: 120
+  americanfootball_nfl:player_receptions: -130
+  americanfootball_nfl:player_receiving_yds: -130
+  americanfootball_nfl:player_anytime_td: 150
+  americanfootball_nfl:player_first_td: 250
+  americanfootball_nfl:player_last_td: 250
+  americanfootball_nfl:player_reception_yds: -130
+  americanfootball_nfl:player_reception_tds: 150
+  icehockey_nhl:player_shots_on_goal: -130
+  icehockey_nhl:player_goals: 120
+  icehockey_nhl:player_assists: -130
+  icehockey_nhl:player_points: -130
+  icehockey_nhl:player_total_saves: -130
+  icehockey_nhl:player_blocked_shots: 120
   icehockey_nhl:player_goal_scorer_first: 200
   icehockey_nhl:player_goal_scorer_last: 200
-  baseball_mlb:batter_hits: -140
-  baseball_mlb:batter_total_bases: -140
-  baseball_mlb:batter_home_runs: 100
-  baseball_mlb:batter_hits_runs_rbis: -140
-  baseball_mlb:pitcher_strikeouts: -140
-  baseball_mlb:batter_runs: 100
-  baseball_mlb:batter_rbis: 100
-  baseball_mlb:pitcher_outs_recorded: -140
-  basketball_wnba:player_points: -140
-  basketball_wnba:player_rebounds: -140
-  basketball_wnba:player_assists: -140
-  basketball_wnba:player_points_rebounds: -140
-  basketball_wnba:player_points_rebounds_assists: -140
-  basketball_wnba:player_steals: 100
-  basketball_wnba:player_blocks: 100
-  basketball_ncaab:player_points: -140
-  basketball_ncaab:player_rebounds: -140
-  basketball_ncaab:player_assists: -140
-  basketball_ncaab:player_points_rebounds: -140
-  basketball_ncaab:player_points_rebounds_assists: -140
-  basketball_ncaab:player_steals: 100
-  basketball_ncaab:player_blocks: 100
-  americanfootball_ncaaf:player_pass_yds: -140
-  americanfootball_ncaaf:player_pass_tds: 100
-  americanfootball_ncaaf:player_rush_yds: -140
-  americanfootball_ncaaf:player_rush_tds: 100
-  americanfootball_ncaaf:player_receptions: -140
-  americanfootball_ncaaf:player_receiving_yds: -140
-  americanfootball_ncaaf:player_anytime_td: 100
-  americanfootball_ncaaf:player_first_td: 200
-  americanfootball_ncaaf:player_last_td: 200
-  americanfootball_ncaaf:player_reception_yds: -140
-  americanfootball_ncaaf:player_reception_tds: 100
-min_pick_price: 250
+  baseball_mlb:batter_hits: -130
+  baseball_mlb:batter_total_bases: -130
+  baseball_mlb:batter_home_runs: 150
+  baseball_mlb:batter_hits_runs_rbis: -130
+  baseball_mlb:pitcher_strikeouts: -130
+  baseball_mlb:batter_runs: 120
+  baseball_mlb:batter_rbis: 120
+  baseball_mlb:pitcher_outs_recorded: -130
+  basketball_wnba:player_points: -130
+  basketball_wnba:player_rebounds: -130
+  basketball_wnba:player_assists: -130
+  basketball_wnba:player_points_rebounds: -130
+  basketball_wnba:player_points_rebounds_assists: -130
+  basketball_wnba:player_steals: 120
+  basketball_wnba:player_blocks: 120
+  basketball_ncaab:player_points: -130
+  basketball_ncaab:player_rebounds: -130
+  basketball_ncaab:player_assists: -130
+  basketball_ncaab:player_points_rebounds: -130
+  basketball_ncaab:player_points_rebounds_assists: -130
+  basketball_ncaab:player_steals: 120
+  basketball_ncaab:player_blocks: 120
+  americanfootball_ncaaf:player_pass_yds: -130
+  americanfootball_ncaaf:player_pass_tds: 120
+  americanfootball_ncaaf:player_rush_yds: -130
+  americanfootball_ncaaf:player_rush_tds: 120
+  americanfootball_ncaaf:player_receptions: -130
+  americanfootball_ncaaf:player_receiving_yds: -130
+  americanfootball_ncaaf:player_anytime_td: 150
+  americanfootball_ncaaf:player_first_td: 250
+  americanfootball_ncaaf:player_last_td: 250
+  americanfootball_ncaaf:player_reception_yds: -130
+  americanfootball_ncaaf:player_reception_tds: 150
+min_pick_price: 220
 ship_parlays: true
 my_books:
 - fanduel
@@ -489,13 +873,13 @@ pinnacle_cadence_min: 30
 pinnacle_day_cap: 4
 pinnacle_pregame_min: 10
 pinnacle_region: eu
-props_min_edge: 0.03
-props_max_edge: 0.12
-props_max_raw_edge: 0.12
-max_edge_raw: 0.12
+props_min_edge: 0.05
+props_max_edge: 0.20
+props_max_raw_edge: 0.20
+max_edge_raw: 0.20
 props_max_cv: 0.45
-props_min_model_prob: 0.55
-props_max_model_prob: 0.9
+props_min_model_prob: 0.60
+props_max_model_prob: 0.85
 props_off_sports:
 - soccer_epl
 - soccer_spain_la_liga

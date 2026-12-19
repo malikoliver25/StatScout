@@ -57,7 +57,7 @@ class NotificationAgent(BaseAgent):
             print(f"[NotificationAgent] Failed to send notification: {e}")
     
     async def _on_picks_generated(self, event: Event) -> None:
-        """Send individual pick alerts + batch summary."""
+        """Send detailed picks digest with 2-3 sentence summaries, ranked by win% then edge."""
         data = event.data
         picks = data.get("picks", [])
         run_id = data.get("run_id", "")
@@ -65,69 +65,72 @@ class NotificationAgent(BaseAgent):
         if not picks:
             return
         
-        # Send individual pick alerts
-        for pick in picks:
-            await self._send_pick_alert(pick)
+        # Rank by model_prob (win%) then edge
+        picks_sorted = sorted(picks, key=lambda p: (p.get("model_prob", 0), p.get("edge", 0)), reverse=True)
         
-        # Send batch summary
-        await self._send_batch_summary(picks, run_id)
-    
-    async def _send_pick_alert(self, pick: Dict) -> None:
-        """Format and send a single pick alert."""
-        sport = pick.get("sport", "").replace("_", " ").upper()
-        market = pick.get("market", "")
-        side = pick.get("side", "")
-        model_prob = pick.get("model_prob", 0)
-        edge = pick.get("edge", 0)
-        best_price = pick.get("best_price")
-        point = pick.get("point")
-        stake = pick.get("stake", 0)
-        
-        # Format point
-        pt_str = f" {point:+.1f}" if point is not None else ""
-        
-        # Format price
-        price_str = f" @ {best_price}" if best_price else ""
-        
-        # Format stake
-        stake_str = f" | {stake:.1f}u" if stake else ""
-        
-        # Format edge
-        edge_str = f" | Edge: {edge:+.1%}" if edge else ""
-        
-        # Format model prob
-        prob_str = f" | P={model_prob:.0%}" if model_prob else ""
-        
-        message = f"🎯 {sport}: {market}{pt_str}{price_str}{stake_str}{prob_str}{edge_str}"
-        
+        # Send detailed picks digest (uses telegram.digest which includes fmt_pick with summaries)
         try:
-            telegram.push(message, priority=3, tags=["pick", "alert"])
+            telegram.digest(picks_sorted)
+            print(f"[NotificationAgent] Sent {len(picks_sorted)} picks digest to Telegram")
         except Exception as e:
-            print(f"[NotificationAgent] Pick alert failed: {e}")
+            print(f"[NotificationAgent] Picks digest failed: {e}")
     
-    async def _send_batch_summary(self, picks: List[Dict], run_id: str) -> None:
-        """Send batch summary of all picks."""
-        if not picks:
+    async def _on_props_batch(self, event: Event) -> None:
+        """Send detailed props digest with 2-3 sentence LLM summaries, ranked by win% then edge."""
+        data = event.data
+        props = data.get("props", [])
+        run_id = data.get("run_id", "")
+        
+        if not props:
             return
         
-        total_stake = sum((p.get("stake") or 0) for p in picks)
-        sports = {}
-        for p in picks:
-            s = p.get("sport", "").replace("_", " ").upper()
-            sports[s] = sports.get(s, 0) + 1
+        # Rank by model_prob (win%) then edge
+        props_sorted = sorted(props, key=lambda p: (p.get("model_prob", 0), p.get("edge", 0)), reverse=True)
         
-        sport_str = ", ".join(f"{s}: {c}" for s, c in sports.items())
-        
-        message = (
-            f"📋 StatScout Picks — {run_id}\n"
-            f"Total: {len(picks)} picks | Exposure: {total_stake:.1f}u\n"
-            f"Sports: {sport_str}"
-        )
-        
+        # Send detailed props digest (uses telegram.dfs_digest which includes LLM summaries)
         try:
-            telegram.push(message, priority=2, tags=["summary", "batch"])
+            telegram.dfs_digest(props_sorted, rank_by="win_prob")
+            print(f"[NotificationAgent] Sent {len(props_sorted)} props digest to Telegram")
         except Exception as e:
-            print(f"[NotificationAgent] Batch summary failed: {e}")
+            print(f"[NotificationAgent] Props digest failed: {e}")
+    
+    async def _on_parlays_generated(self, event: Event) -> None:
+        """Send detailed parlays digest with 2-3 sentence LLM summaries, ranked by win% then EV."""
+        data = event.data
+        parlays = data.get("parlays", [])
+        run_id = data.get("run_id", "")
+        
+        if not parlays:
+            return
+        
+        # Rank by model_prob (win%) then EV
+        parlays_sorted = sorted(parlays, key=lambda p: (p.get("model_prob", 0), p.get("ev", 0)), reverse=True)
+        
+        # Send detailed parlays digest (uses telegram.parlay_digest which includes LLM summaries)
+        try:
+            telegram.parlay_digest(parlays_sorted)
+            print(f"[NotificationAgent] Sent {len(parlays_sorted)} parlays digest to Telegram")
+        except Exception as e:
+            print(f"[NotificationAgent] Parlays digest failed: {e}")
+    
+    async def _on_sgps_generated(self, event: Event) -> None:
+        """Send detailed SGPs digest with 2-3 sentence LLM summaries, ranked by win% then EV."""
+        data = event.data
+        sgps = data.get("sgps", [])
+        run_id = data.get("run_id", "")
+        
+        if not sgps:
+            return
+        
+        # Rank by model_prob (win%) then EV
+        sgps_sorted = sorted(sgps, key=lambda p: (p.get("model_prob", 0), p.get("ev", 0)), reverse=True)
+        
+        # SGPs are same format as parlays with same_game flag
+        try:
+            telegram.parlay_digest(sgps_sorted)
+            print(f"[NotificationAgent] Sent {len(sgps_sorted)} SGPs digest to Telegram")
+        except Exception as e:
+            print(f"[NotificationAgent] SGPs digest failed: {e}")
     
     async def _on_daily_summary_request(self, event: Event) -> None:
         """Generate and send daily summary (P&L, CLV, etc.)."""
