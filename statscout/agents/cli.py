@@ -74,6 +74,17 @@ def parse_args() -> argparse.Namespace:
         help="Output directory for model cards"
     )
     parser.add_argument(
+        "--run-ablation",
+        action="store_true",
+        help="Run signal ablation studies"
+    )
+    parser.add_argument(
+        "--ablation-output",
+        type=str,
+        default="ablation_results.json",
+        help="Output file for ablation results"
+    )
+    parser.add_argument(
         "--config",
         type=str,
         default=None,
@@ -676,6 +687,79 @@ class UnifiedOrchestrator:
                 await self.orchestrator.stop()
             return 1
 
+    async def run_ablation(self) -> int:
+        """Run signal ablation studies and save results."""
+        import json
+        from pathlib import Path
+        
+        output_path = Path(self.args.ablation_output)
+        
+        print(f"[UnifiedOrchestrator] Running signal ablation studies...")
+        print(f"  Output: {output_path}")
+        
+        # Run database migration first
+        from .. import db as dbmod
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        db.close()
+        print("[UnifiedOrchestrator] Database migrated")
+        
+        config = self._build_config()
+        self.orchestrator = AgentOrchestrator(config)
+        
+        try:
+            from .event_bus import set_event_bus
+            from .registry import set_registry
+            set_event_bus(self.orchestrator.event_bus)
+            set_registry(self.orchestrator.registry)
+            
+            await self.orchestrator._create_agents()
+            self.orchestrator._wire_events()
+            await self.orchestrator._start_all_agents()
+            
+            # Get SignalAttributionAgent
+            signal_attr = self.orchestrator.agents.get("signal_attribution")
+            if not signal_attr:
+                print("ERROR: SignalAttributionAgent not found in orchestrator")
+                return 1
+            
+            # Run ablation studies manually
+            print("[UnifiedOrchestrator] Running ablation studies...")
+            await signal_attr._run_ablation_studies()
+            
+            # Get results
+            results = signal_attr._ablation_results
+            
+            # Save to file
+            output_data = {
+                "computed_at": __import__('datetime').datetime.utcnow().isoformat() + "Z",
+                "total_signals_studied": len(results),
+                "results": results,
+            }
+            
+            with open(output_path, 'w') as f:
+                json.dump(output_data, f, indent=2)
+            
+            print(f"\n[UnifiedOrchestrator] Ablation results saved to {output_path}")
+            print(f"  Signals studied: {len(results)}")
+            
+            # Print summary
+            if results:
+                print("\n=== ABLATION SUMMARY ===")
+                for r in results:
+                    print(f"  {r['signal_name']}: PnL Δ={r.get('pnl_delta', 0):+.4f} ({r.get('pnl_pct_change', 0):+.1%}) | "
+                          f"Sharpe Δ={r.get('sharpe_delta', 0):+.3f} | Win% Δ={r.get('win_rate_delta', 0):+.1%} | "
+                          f"Confidence={r.get('confidence', 0):.0%} | Affected={r.get('bets_affected', 0)}")
+            
+            await self.orchestrator.stop()
+            return 0
+            
+        except Exception as e:
+            print(f"Ablation run failed: {e}", file=sys.stderr)
+            if self.orchestrator:
+                await self.orchestrator.stop()
+            return 1
+
 
 async def main() -> int:
     args = parse_args()
@@ -689,6 +773,10 @@ async def main() -> int:
     # Handle export-model-cards as standalone action (not a mode)
     if args.export_model_cards:
         return await orchestrator.export_model_cards()
+    
+    # Handle run-ablation as standalone action (not a mode)
+    if args.run_ablation:
+        return await orchestrator.run_ablation()
     
     if args.mode == "scheduled":
         return await orchestrator.run_scheduled()
