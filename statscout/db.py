@@ -1713,6 +1713,78 @@ def create_analytical_views(db) -> None:
         FROM picks
         WHERE paper = 0 AND result IN ('win', 'loss', 'push') AND clv_delta IS NOT NULL
         GROUP BY sport, market
+        """,
+        
+        # Per-signal hit% correlation (parses category_scores JSON)
+        """
+        CREATE VIEW IF NOT EXISTS v_signal_hitrate AS
+        WITH signal_expanded AS (
+            SELECT 
+                sport,
+                market,
+                result,
+                json_each.key as signal_name,
+                CAST(json_each.value AS REAL) as signal_score
+            FROM picks,
+            json_each(picks.category_scores)
+            WHERE paper = 0 
+              AND result IN ('win', 'loss')
+              AND category_scores IS NOT NULL
+              AND category_scores != '{}'
+              AND CAST(json_each.value AS REAL) > 0
+        )
+        SELECT 
+            sport,
+            market,
+            signal_name,
+            COUNT(*) as bets_with_signal,
+            SUM(CASE WHEN result = 'win' THEN 1 ELSE 0 END) as wins,
+            SUM(CASE WHEN result = 'loss' THEN 1 ELSE 0 END) as losses,
+            AVG(CASE WHEN result = 'win' THEN 1.0 ELSE 0.0 END) as hit_rate,
+            AVG(signal_score) as avg_signal_score
+        FROM signal_expanded
+        GROUP BY sport, market, signal_name
+        HAVING COUNT(*) >= 5
+        """,
+        
+        # Signal correlation matrix (co-occurrence)
+        """
+        CREATE VIEW IF NOT EXISTS v_signal_correlation AS
+        WITH signal_pairs AS (
+            SELECT 
+                p1.sport,
+                p1.market,
+                se1.key as signal_a,
+                se2.key as signal_b,
+                COUNT(*) as co_occurrences,
+                SUM(CASE WHEN p1.result = 'win' THEN 1 ELSE 0 END) * 1.0 / COUNT(*) as joint_hit_rate,
+                (SELECT hit_rate FROM v_signal_hitrate v WHERE v.sport = p1.sport AND v.market = p1.market AND v.signal_name = se1.key) as hit_a,
+                (SELECT hit_rate FROM v_signal_hitrate v WHERE v.sport = p1.sport AND v.market = p1.market AND v.signal_name = se2.key) as hit_b
+            FROM picks p1,
+            json_each(p1.category_scores) se1,
+            json_each(p1.category_scores) se2
+            WHERE p1.paper = 0
+              AND p1.result IN ('win', 'loss')
+              AND p1.category_scores IS NOT NULL
+              AND p1.category_scores != '{}'
+              AND se1.key < se2.key
+              AND CAST(se1.value AS REAL) > 0
+              AND CAST(se2.value AS REAL) > 0
+            GROUP BY p1.sport, p1.market, se1.key, se2.key
+            HAVING COUNT(*) >= 10
+        )
+        SELECT 
+            sport,
+            market,
+            signal_a,
+            signal_b,
+            co_occurrences,
+            joint_hit_rate,
+            hit_a,
+            hit_b,
+            joint_hit_rate - (hit_a * hit_b) as correlation_excess
+        FROM signal_pairs
+        ORDER BY sport, market, ABS(correlation_excess) DESC
         """
     ]
     
