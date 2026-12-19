@@ -1253,8 +1253,7 @@ class AgentOrchestrator:
                 "max_model_prob": 0.90,
                 "max_model_prob_spreads": 0.90,
                 "min_edge_to_pick": 0.05,
-                "max_pick_price": None,
-                "min_pick_price": None,
+                # Use global config.yaml settings (max_pick_price: -140, min_pick_price: 200/250/250)
             })
         )
         return await create_picks_agent(config, self.event_bus)
@@ -2207,6 +2206,24 @@ class AgentOrchestrator:
         """
         from ..scheduled_cycle import run_scheduled_cycle
         await run_scheduled_cycle(self)
+        
+        # Weekly backtest report (run on first cycle of Monday UTC)
+        try:
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc)
+            if now.weekday() == 0 and now.hour < 12:  # Monday before noon
+                await self._trigger_weekly_backtest_report()
+        except Exception as e:
+            print(f"[Orchestrator] Weekly backtest report check failed: {e}")
+
+    async def _trigger_weekly_backtest_report(self) -> None:
+        """Trigger weekly backtest report via NotificationAgent."""
+        if self.event_bus:
+            await self.event_bus.publish("backtest.report.request", {
+                "sport": "all",
+                "market": "all",
+                "days_back": 7,
+            })
     
     async def _on_explain_pick(self, event: Event) -> None:
         """Explain pick request → Explainability."""

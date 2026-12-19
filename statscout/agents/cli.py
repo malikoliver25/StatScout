@@ -22,9 +22,56 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="StatScout Unified Orchestrator")
     parser.add_argument(
         "--mode",
-        choices=["scheduled", "live", "snapshot"],
+        choices=["scheduled", "live", "snapshot", "backtest"],
         default="scheduled",
-        help="Run mode: scheduled (one cycle), live (24/7 persistent), or snapshot (odds fetch only)"
+        help="Run mode: scheduled (one cycle), live (24/7 persistent), snapshot (odds fetch only), or backtest (walk-forward validation)"
+    )
+    parser.add_argument(
+        "--backtest-sport",
+        type=str,
+        default=None,
+        help="Sport for backtest (e.g., basketball_nba, americanfootball_nfl)"
+    )
+    parser.add_argument(
+        "--backtest-market",
+        type=str,
+        default=None,
+        help="Market for backtest (e.g., spreads, totals, h2h, player_points)"
+    )
+    parser.add_argument(
+        "--backtest-start",
+        type=str,
+        default=None,
+        help="Backtest start date (YYYY-MM-DD)"
+    )
+    parser.add_argument(
+        "--backtest-end",
+        type=str,
+        default=None,
+        help="Backtest end date (YYYY-MM-DD)"
+    )
+    parser.add_argument(
+        "--backtest-mode",
+        type=str,
+        choices=["walk_forward", "expanding_window", "fixed_window", "monte_carlo"],
+        default="walk_forward",
+        help="Backtest mode"
+    )
+    parser.add_argument(
+        "--backtest-report",
+        action="store_true",
+        help="Generate backtest report to Telegram"
+    )
+    parser.add_argument(
+        "--export-model-cards",
+        action="store_true",
+        help="Export prop model cards with feature importance to JSON"
+    )
+    parser.add_argument(
+        "--model-card-output",
+        type=str,
+        default="model_cards",
+        help="Output directory for model cards"
     )
     parser.add_argument(
         "--config",
@@ -406,6 +453,229 @@ class UnifiedOrchestrator:
         except Exception as e:
             print(f"Summary error: {e}")
 
+    async def run_backtest(self) -> int:
+        """Run walk-forward backtest and optionally report to Telegram."""
+        if not self.args.backtest_sport:
+            print("ERROR: --backtest-sport required (e.g., basketball_nba)")
+            return 1
+        if not self.args.backtest_market:
+            print("ERROR: --backtest-market required (e.g., spreads, totals, h2h, player_points)")
+            return 1
+        
+        print(f"[UnifiedOrchestrator] Starting BACKTEST mode")
+        print(f"  Sport: {self.args.backtest_sport}")
+        print(f"  Market: {self.args.backtest_market}")
+        print(f"  Mode: {self.args.backtest_mode}")
+        print(f"  Start: {self.args.backtest_start or '1 year ago'}")
+        print(f"  End: {self.args.backtest_end or 'today'}")
+        print(f"  Report to Telegram: {self.args.backtest_report}")
+        
+        # Run database migration first
+        from .. import db as dbmod
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        db.close()
+        print("[UnifiedOrchestrator] Database migrated")
+        
+        config = self._build_config()
+        self.orchestrator = AgentOrchestrator(config)
+        
+        try:
+            from .event_bus import set_event_bus
+            from .registry import set_registry
+            set_event_bus(self.orchestrator.event_bus)
+            set_registry(self.orchestrator.registry)
+            
+            await self.orchestrator._create_agents()
+            self.orchestrator._wire_events()
+            await self.orchestrator._start_all_agents()
+            
+            # Get backtester agent
+            backtester = self.orchestrator.agents.get("backtester")
+            if not backtester:
+                print("ERROR: BacktesterAgent not found in orchestrator")
+                return 1
+            
+            # Run backtest
+            result = await backtester.run_backtest(
+                sport=self.args.backtest_sport,
+                market=self.args.backtest_market,
+                start_date=self.args.backtest_start,
+                end_date=self.args.backtest_end,
+                config_override={"mode": self.args.backtest_mode}
+            )
+            
+            # Print results
+            print(f"\n=== BACKTEST RESULT ===")
+            print(f"Sport/Market: {result.config_name}")
+            print(f"Passed: {result.passed}")
+            print(f"Total Return: {result.total_return:+.2%}")
+            print(f"Sharpe Ratio: {result.sharpe_ratio:+.2f}")
+            print(f"Max Drawdown: {result.max_drawdown:.2%}")
+            print(f"Hit Rate: {result.hit_rate:.1%}")
+            print(f"Total Picks: {result.total_picks}")
+            print(f"Avg Edge: {result.avg_edge:+.2%}")
+            if result.failure_reasons:
+                print(f"Failures: {', '.join(result.failure_reasons)}")
+            if result.metadata:
+                print(f"Param Stability: {result.metadata.get('parameter_stability', 'N/A')}")
+            
+            # Send to Telegram if requested
+            if self.args.backtest_report:
+                from ..notify import push
+                msg = (
+                    f"Backtest: {self.args.backtest_sport} {self.args.backtest_market} ({self.args.backtest_mode})\n"
+                    f"Return: {result.total_return:+.2%} | Sharpe: {result.sharpe_ratio:+.2f} | DD: {result.max_drawdown:.2%}\n"
+                    f"Hit: {result.hit_rate:.1%} | Picks: {result.total_picks} | Edge: {result.avg_edge:+.2%}\n"
+                    f"Passed: {'✅' if result.passed else '❌'}"
+                )
+                push(f"StatScout Backtest", msg)
+                print("[UnifiedOrchestrator] Backtest report sent to Telegram")
+            
+            await self.orchestrator.stop()
+            return 0 if result.passed else 1
+            
+        except Exception as e:
+            print(f"Backtest run failed: {e}", file=sys.stderr)
+            if self.orchestrator:
+                await self.orchestrator.stop()
+            return 1
+
+    async def export_model_cards(self) -> int:
+        """Export prop model cards with feature importance to JSON."""
+        import os
+        import json
+        from pathlib import Path
+        
+        output_dir = Path(self.args.model_card_output)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        
+        print(f"[UnifiedOrchestrator] Exporting model cards to {output_dir}")
+        
+        # Run database migration first
+        from .. import db as dbmod
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        db.close()
+        print("[UnifiedOrchestrator] Database migrated")
+        
+        config = self._build_config()
+        self.orchestrator = AgentOrchestrator(config)
+        
+        try:
+            from .event_bus import set_event_bus
+            from .registry import set_registry
+            set_event_bus(self.orchestrator.event_bus)
+            set_registry(self.orchestrator.registry)
+            
+            await self.orchestrator._create_agents()
+            self.orchestrator._wire_events()
+            await self.orchestrator._start_all_agents()
+            
+            # Get PlayerPropTransformerAgent (has the ensemble)
+            prop_transformer = self.orchestrator.agents.get("player_prop_transformer")
+            if not prop_transformer:
+                print("ERROR: PlayerPropTransformerAgent not found in orchestrator")
+                return 1
+            
+            # Get ensemble model
+            ensemble = getattr(prop_transformer, 'ensemble', None)
+            if not ensemble:
+                print("ERROR: PropEnsembleModel not found in PlayerPropTransformerAgent")
+                return 1
+            
+            # Get feature names from feature store
+            feature_names = []
+            feature_store = self.orchestrator.agents.get("feature_store")
+            if feature_store:
+                # Try to get feature names from feature store
+                try:
+                    feature_names = list(feature_store._feature_names) if hasattr(feature_store, '_feature_names') else []
+                except:
+                    pass
+            
+            # Default feature names for props
+            if not feature_names:
+                feature_names = [
+                    "recent_form", "vs_defense", "game_total", "rest_days",
+                    "density", "weather", "side", "injury_flags",
+                    "home_away", "opponent_rank", "pace", "referee_ftr"
+                ]
+            
+            # Sports and markets to export
+            prop_sports_markets = [
+                ("basketball_nba", "player_points"),
+                ("basketball_nba", "player_rebounds"),
+                ("basketball_nba", "player_assists"),
+                ("americanfootball_nfl", "player_pass_yds"),
+                ("americanfootball_nfl", "player_rush_yds"),
+                ("americanfootball_nfl", "player_receptions"),
+                ("icehockey_nhl", "player_shots_on_goal"),
+                ("icehockey_nhl", "player_points"),
+                ("baseball_mlb", "batter_hits"),
+                ("baseball_mlb", "pitcher_strikeouts"),
+            ]
+            
+            for sport, market in prop_sports_markets:
+                try:
+                    # Get validation metrics from DB if available
+                    val_metrics = {}
+                    try:
+                        rows = dbmod.connect().execute("""
+                            SELECT AVG(edge) as avg_edge, AVG(model_prob) as avg_model_prob,
+                                   COUNT(*) as n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END)*1.0/COUNT(*) as hit_rate
+                            FROM prop_picks
+                            WHERE sport=? AND market=? AND paper=0 AND result IN ('win','loss')
+                        """, (sport, market)).fetchone()
+                        if rows and rows["n"] > 0:
+                            val_metrics = {
+                                "avg_edge": rows["avg_edge"],
+                                "avg_model_prob": rows["avg_model_prob"],
+                                "n": rows["n"],
+                                "hit_rate": rows["hit_rate"],
+                            }
+                    except:
+                        pass
+                    
+                    # Generate model card
+                    card = ensemble.get_model_card(sport, market, val_metrics)
+                    
+                    # Export feature importance
+                    fi = ensemble.export_feature_importance(feature_names)
+                    card["feature_importance"] = fi
+                    
+                    # Save to file
+                    filename = f"{sport}_{market}_model_card.json"
+                    filepath = output_dir / filename
+                    with open(filepath, 'w') as f:
+                        json.dump(card, f, indent=2)
+                    
+                    print(f"  Exported: {filepath}")
+                    
+                except Exception as e:
+                    print(f"  Failed {sport} {market}: {e}")
+            
+            # Also create a summary index
+            index = {
+                "exported_at": __import__('datetime').datetime.utcnow().isoformat() + "Z",
+                "total_models": len(prop_sports_markets),
+                "models": [f"{s}_{m}" for s, m in prop_sports_markets],
+            }
+            with open(output_dir / "index.json", 'w') as f:
+                json.dump(index, f, indent=2)
+            
+            print(f"\n[UnifiedOrchestrator] Model cards exported to {output_dir}")
+            print(f"  Index: {output_dir / 'index.json'}")
+            
+            await self.orchestrator.stop()
+            return 0
+            
+        except Exception as e:
+            print(f"Model card export failed: {e}", file=sys.stderr)
+            if self.orchestrator:
+                await self.orchestrator.stop()
+            return 1
+
 
 async def main() -> int:
     args = parse_args()
@@ -416,12 +686,18 @@ async def main() -> int:
     
     orchestrator = UnifiedOrchestrator(args)
     
+    # Handle export-model-cards as standalone action (not a mode)
+    if args.export_model_cards:
+        return await orchestrator.export_model_cards()
+    
     if args.mode == "scheduled":
         return await orchestrator.run_scheduled()
     elif args.mode == "live":
         return await orchestrator.run_live()
     elif args.mode == "snapshot":
         return await orchestrator.run_snapshot()
+    elif args.mode == "backtest":
+        return await orchestrator.run_backtest()
     else:
         print(f"Unknown mode: {args.mode}")
         return 1

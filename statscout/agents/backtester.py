@@ -99,6 +99,10 @@ class BacktestResult:
     avg_model_prob: float = 0.0
     avg_units: float = 0.0
     
+    # CLV metrics
+    avg_clv: float = 0.0
+    clv_beat_rate: float = 0.0
+    
     # Per-market breakdown
     by_market: Dict[str, Dict] = field(default_factory=dict)
     by_sport: Dict[str, Dict] = field(default_factory=dict)
@@ -159,19 +163,21 @@ class BacktesterAgent(BaseAgent):
             self.event_bus.subscribe("backtest.requested", self._on_backtest_requested)
             self.event_bus.subscribe("gates.optimization_requested", self._on_optimization_requested)
         
-        send_agent_alert(
-            self.config.name, "started",
-            "Backtester started - ready for walk-forward validation",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "started",
+        #     "Backtester started - ready for walk-forward validation",
+        #     priority=2
+        # )
     
     async def _on_stop(self) -> None:
         """Save any pending results."""
-        send_agent_alert(
-            self.config.name, "stopped",
-            "Backtester stopped",
-            priority=2
-        )
+        # Disabled: agent start/stop notifications burned GitHub Actions quota
+        # send_agent_alert(
+        #     self.config.name, "stopped",
+        #     "Backtester stopped",
+        #     priority=2
+        # )
     
     async def _run_once(self) -> None:
         """Periodic check for scheduled backtests."""
@@ -503,11 +509,14 @@ class BacktesterAgent(BaseAgent):
             
             bankroll += pnl
             returns.append(pnl / max(config.initial_bankroll, 1))
+            # Include CLV from pick metadata
+            clv_delta = pick.metadata.get("clv_delta")
             trades.append({
                 "units": units,
                 "pnl": pnl,
                 "result": result,
                 "bankroll": bankroll,
+                "clv_delta": clv_delta,
             })
             
             if bankroll > peak:
@@ -575,6 +584,11 @@ class BacktesterAgent(BaseAgent):
         avg_loss = np.mean(loss_amounts) if loss_amounts else 0
         profit_factor = abs(np.sum(win_amounts) / np.sum(loss_amounts)) if loss_amounts and np.sum(loss_amounts) != 0 else 0
         
+        # CLV stats
+        clv_deltas = [t.get("clv_delta", 0) for t in trades if t.get("clv_delta") is not None]
+        avg_clv = np.mean(clv_deltas) if clv_deltas else 0
+        clv_beat_rate = sum(1 for c in clv_deltas if c > 0) / len(clv_deltas) if clv_deltas else 0
+        
         # VaR / CVaR
         var_95 = np.percentile(returns_arr, 5) if len(returns_arr) > 0 else 0
         cvar_95 = np.mean(returns_arr[returns_arr <= var_95]) if len(returns_arr) > 0 else 0
@@ -604,6 +618,8 @@ class BacktesterAgent(BaseAgent):
             cvar_95=cvar_95,
             skewness=skewness,
             kurtosis=kurtosis,
+            avg_clv=avg_clv,
+            clv_beat_rate=clv_beat_rate,
         )
     
     def _validate_result(self, result: BacktestResult, config: BacktestConfig) -> BacktestResult:
@@ -697,9 +713,64 @@ class BacktesterAgent(BaseAgent):
         end: date
     ) -> List[Pick]:
         """Load historical picks from database."""
-        # In production: query graded picks from database
-        # For now: return empty list (would need actual graded data)
-        return []
+        from .. import db as dbmod
+        
+        db = dbmod.connect()
+        
+        # Build date range filter
+        start_ts = start.strftime("%Y-%m-%d")
+        end_ts = end.strftime("%Y-%m-%d")
+        
+        # Query graded picks with CLV data
+        query = """
+            SELECT 
+                id, ts, event_id, event_label, outcome as side_role,
+                market, outcome, book, entry_price, entry_point,
+                model_prob, implied_prob, edge, ev_per_unit,
+                kelly_frac, stake, units,
+                pinnacle_close_price, pinnacle_close_ts,
+                model_version, category_scores,
+                sport, clv_delta, result, result_graded_ts,
+                paper, commence_time, live, win_prob
+            FROM picks
+            WHERE sport = ? AND market = ?
+              AND paper = 0
+              AND result IN ('win', 'loss', 'push')
+              AND date(ts, 'unixepoch') >= ?
+              AND date(ts, 'unixepoch') <= ?
+            ORDER BY ts ASC
+        """
+        
+        rows = db.execute(query, (sport, market, start_ts, end_ts)).fetchall()
+        db.close()
+        
+        picks = []
+        for row in rows:
+            # Convert to Pick-like object (dict for now)
+            pick = Pick(
+                metadata={
+                    "game_date": row["commence_time"] or row["ts"],
+                    "result": row["result"],
+                    "graded_ts": row["result_graded_ts"],
+                    "clv_delta": row["clv_delta"],
+                    "pinnacle_close_price": row["pinnacle_close_price"],
+                },
+                sport=row["sport"],
+                market=row["market"],
+                outcome=row["outcome"],
+                book=row["book"],
+                price=row["entry_price"],
+                point=row["entry_point"],
+                model_prob=row["model_prob"],
+                implied_prob=row["implied_prob"],
+                edge=row["edge"],
+                ev_per_unit=row["ev_per_unit"],
+                kelly_frac=row["kelly_frac"] or 0.125,
+            )
+            picks.append(pick)
+        
+        print(f"[Backtester] Loaded {len(picks)} historical picks for {sport} {market} from {start} to {end}")
+        return picks
     
     # ============================================================
     # Other Backtest Modes

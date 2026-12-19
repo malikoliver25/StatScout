@@ -30,6 +30,7 @@ class NotificationAgent(BaseAgent):
             self.event_bus.subscribe("picks.generated", self._on_picks_generated)
             self.event_bus.subscribe("daily.summary.request", self._on_daily_summary_request)
             self.event_bus.subscribe("alert.send", self._on_alert)
+            self.event_bus.subscribe("backtest.report.request", self._on_backtest_report)
         
         print("[NotificationAgent] Started")
     
@@ -192,6 +193,157 @@ class NotificationAgent(BaseAgent):
             telegram.push(full_message, priority=priority, tags=["alert"])
         except Exception as e:
             print(f"[NotificationAgent] Alert failed: {e}")
+
+    async def _on_backtest_report(self, event: Event) -> None:
+        """Generate and send weekly backtest report to Telegram."""
+        data = event.data
+        sport = data.get("sport", "all")
+        market = data.get("market", "all")
+        days_back = data.get("days_back", 7)
+        
+        try:
+            report = await self._generate_backtest_report(sport, market, days_back)
+            telegram.push(f"StatScout Weekly Backtest Report ({days_back}d)", report)
+            print(f"[NotificationAgent] Weekly backtest report sent to Telegram")
+        except Exception as e:
+            print(f"[NotificationAgent] Backtest report failed: {e}")
+
+    async def _generate_backtest_report(self, sport: str, market: str, days_back: int) -> str:
+        """Generate weekly backtest report using analytical views."""
+        if not self._db:
+            return "No DB connection for backtest report"
+        
+        try:
+            # Build WHERE clause
+            sport_where = "" if sport == "all" else f"AND sport = '{sport}'"
+            market_where = "" if market == "all" else f"AND market = '{market}'"
+            
+            # Get performance from views
+            perf_rows = self._db.execute(f"""
+                SELECT sport, market, total_picks, hit_rate, avg_edge, avg_model_prob,
+                       avg_clv_delta, clv_beat_rate, total_units_pnl, avg_units_pnl
+                FROM v_picks_performance
+                WHERE total_picks > 0 {sport_where} {market_where}
+                ORDER BY sport, market
+            """).fetchall()
+            
+            # Get sport-level summary
+            sport_rows = self._db.execute(f"""
+                SELECT sport, total_picks, hit_rate, avg_edge, avg_model_prob,
+                       avg_clv_delta, clv_beat_rate
+                FROM v_picks_performance_sport
+                WHERE total_picks > 0 {sport_where}
+                ORDER BY sport
+            """).fetchall()
+            
+            # Get monthly trend (last 6 months)
+            month_rows = self._db.execute(f"""
+                SELECT sport, year_month, total_picks, hit_rate, avg_edge, avg_model_prob, avg_clv_delta
+                FROM v_picks_performance_month
+                WHERE year_month >= strftime('%Y-%m', 'now', '-{days_back} days')
+                ORDER BY sport, year_month
+            """).fetchall()
+            
+            # Get prop performance if available
+            prop_rows = self._db.execute(f"""
+                SELECT sport, market, total_props, hit_rate, avg_edge, avg_model_prob,
+                       avg_clv_delta, clv_beat_rate
+                FROM v_props_performance
+                WHERE total_props > 0 {sport_where} {market_where}
+                ORDER BY sport, market
+            """).fetchall()
+            
+            # Get CLV breakdown
+            clv_rows = self._db.execute(f"""
+                SELECT sport, market, avg_clv_delta, clv_beat_rate, total_graded
+                FROM v_clv_breakdown
+                WHERE total_graded > 0 {sport_where} {market_where}
+                ORDER BY sport, market
+            """).fetchall()
+            
+            # Build report
+            lines = [
+                f"📊 Weekly Backtest Report (Last {days_back} days)",
+                f"{'='*40}",
+                ""
+            ]
+            
+            # Sport summary
+            if sport_rows:
+                lines.append("🏈 SPORT SUMMARY")
+                for r in sport_rows:
+                    lines.append(
+                        f"  {r['sport'].replace('_', ' ').title()}: "
+                        f"{r['total_picks']} picks | "
+                        f"{r['hit_rate']:.1%} hit | "
+                        f"{r['avg_edge']:+.2%} edge | "
+                        f"{r['avg_model_prob']:.0%} model | "
+                        f"CLV {r['avg_clv_delta']:+.1%} ({r['clv_beat_rate']:.0%} beat)"
+                    )
+                lines.append("")
+            
+            # Market breakdown
+            if perf_rows:
+                lines.append("📈 MARKET BREAKDOWN")
+                for r in perf_rows:
+                    lines.append(
+                        f"  {r['sport'].replace('_', ' ').title()} {r['market'].title()}: "
+                        f"{r['total_picks']} picks | "
+                        f"{r['hit_rate']:.1%} hit | "
+                        f"{r['avg_edge']:+.2%} edge | "
+                        f"CLV {r['avg_clv_delta']:+.1%} ({r['clv_beat_rate']:.0%} beat) | "
+                        f"PnL {r['total_units_pnl']:+.2f}u"
+                    )
+                lines.append("")
+            
+            # CLV breakdown
+            if clv_rows:
+                lines.append("🎯 CLV BREAKDOWN")
+                for r in clv_rows:
+                    lines.append(
+                        f"  {r['sport'].replace('_', ' ').title()} {r['market'].title()}: "
+                        f"{r['avg_clv_delta']:+.1%} avg | "
+                        f"{r['clv_beat_rate']:.0%} beat rate | "
+                        f"{r['total_graded']} graded"
+                    )
+                lines.append("")
+            
+            # Monthly trend (last 3 months)
+            if month_rows:
+                lines.append("📅 RECENT MONTHLY TREND")
+                current_sport = None
+                for r in month_rows:
+                    if r['sport'] != current_sport:
+                        current_sport = r['sport']
+                        lines.append(f"  {r['sport'].replace('_', ' ').title()}:")
+                    lines.append(
+                        f"    {r['year_month']}: {r['total_picks']} picks | "
+                        f"{r['hit_rate']:.1%} hit | "
+                        f"{r['avg_edge']:+.2%} edge | "
+                        f"CLV {r['avg_clv_delta']:+.1%}"
+                    )
+                lines.append("")
+            
+            # Props summary
+            if prop_rows:
+                lines.append("🎲 PROP PERFORMANCE")
+                for r in prop_rows:
+                    lines.append(
+                        f"  {r['sport'].replace('_', ' ').title()} {r['market'].title()}: "
+                        f"{r['total_props']} props | "
+                        f"{r['hit_rate']:.1%} hit | "
+                        f"{r['avg_edge']:+.2%} edge | "
+                        f"CLV {r['avg_clv_delta']:+.1%} ({r['clv_beat_rate']:.0%} beat)"
+                    )
+                lines.append("")
+            
+            lines.append(f"{'='*40}")
+            lines.append("Generated from analytical views (v_picks_performance, etc.)")
+            
+            return "\n".join(lines)
+            
+        except Exception as e:
+            return f"Backtest report error: {e}"
 
 
 async def create_notification_agent(config: AgentConfig = None, event_bus: EventBus = None) -> NotificationAgent:

@@ -611,6 +611,7 @@ def connect(db_path="statscout.db"):
     db.execute("PRAGMA journal_mode = WAL")
     db.execute("PRAGMA synchronous = NORMAL")
     init_schema(db)
+    create_analytical_views(db)
     return db
 
 
@@ -1329,6 +1330,24 @@ def log_snapshot(db, event_id: str, sport: str, book: str, market: str, outcome:
     db.commit()
 
 
+def upsert_game(db, event_id: str, sport: str, home_team: str, away_team: str, commence_time: str, venue: str = None) -> None:
+    """Upsert a game from odds API event data."""
+    import datetime
+    ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    db.execute(
+        """INSERT INTO games (event_id, sport, home_team, away_team, commence_time, venue, ts)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(event_id, sport) DO UPDATE SET
+               home_team=excluded.home_team,
+               away_team=excluded.away_team,
+               commence_time=excluded.commence_time,
+               venue=excluded.venue,
+               ts=excluded.ts""",
+        (event_id, sport, home_team, away_team, commence_time, venue, ts)
+    )
+    db.commit()
+
+
 def latest_snapshot(db, event_id: str, market: str, outcome: str) -> dict | None:
     """Get the latest odds snapshot for a specific event/market/outcome."""
     row = db.execute(
@@ -1563,4 +1582,144 @@ def log_pick(db, pick_data: dict) -> None:
             pick_data.get("result_graded_ts"),
         )
     )
+    db.commit()
+
+
+# ============================================================
+# Analytical Views (created on connect for backtest/analysis)
+# ============================================================
+
+def create_analytical_views(db) -> None:
+    """Create SQL views for hit%, ROI, Sharpe per market/sport/month.
+    These are idempotent and safe to run on every connect."""
+    
+    views = [
+        # Per-market performance (graded picks only)
+        """
+        CREATE VIEW IF NOT EXISTS v_picks_performance AS
+        SELECT 
+            sport,
+            market,
+            COUNT(*) as total_picks,
+            SUM(CASE WHEN result = 'win' THEN 1 ELSE 0 END) as wins,
+            SUM(CASE WHEN result = 'loss' THEN 1 ELSE 0 END) as losses,
+            SUM(CASE WHEN result = 'push' THEN 1 ELSE 0 END) as pushes,
+            AVG(CASE WHEN result IN ('win','loss') THEN 
+                CASE WHEN result = 'win' THEN 1.0 ELSE 0.0 END 
+            END) as hit_rate,
+            AVG(edge) as avg_edge,
+            AVG(model_prob) as avg_model_prob,
+            AVG(clv_delta) as avg_clv_delta,
+            SUM(CASE WHEN clv_delta > 0 THEN 1 ELSE 0 END) * 1.0 / 
+                NULLIF(SUM(CASE WHEN clv_delta IS NOT NULL THEN 1 ELSE 0 END), 0) as clv_beat_rate,
+            SUM(units * 
+                CASE 
+                    WHEN result = 'win' THEN 
+                        CASE WHEN entry_price > 0 THEN entry_price / 100.0 ELSE 100.0 / ABS(entry_price) END
+                    WHEN result = 'loss' THEN -1.0
+                    ELSE 0.0
+                END
+            ) as total_units_pnl,
+            AVG(units * 
+                CASE 
+                    WHEN result = 'win' THEN 
+                        CASE WHEN entry_price > 0 THEN entry_price / 100.0 ELSE 100.0 / ABS(entry_price) END
+                    WHEN result = 'loss' THEN -1.0
+                    ELSE 0.0
+                END
+            ) as avg_units_pnl
+        FROM picks
+        WHERE paper = 0 AND result IN ('win', 'loss', 'push')
+        GROUP BY sport, market
+        """,
+        
+        # Per-sport performance
+        """
+        CREATE VIEW IF NOT EXISTS v_picks_performance_sport AS
+        SELECT 
+            sport,
+            COUNT(*) as total_picks,
+            SUM(CASE WHEN result = 'win' THEN 1 ELSE 0 END) as wins,
+            SUM(CASE WHEN result = 'loss' THEN 1 ELSE 0 END) as losses,
+            SUM(CASE WHEN result = 'push' THEN 1 ELSE 0 END) as pushes,
+            AVG(CASE WHEN result IN ('win','loss') THEN 
+                CASE WHEN result = 'win' THEN 1.0 ELSE 0.0 END 
+            END) as hit_rate,
+            AVG(edge) as avg_edge,
+            AVG(model_prob) as avg_model_prob,
+            AVG(clv_delta) as avg_clv_delta,
+            SUM(CASE WHEN clv_delta > 0 THEN 1 ELSE 0 END) * 1.0 / 
+                NULLIF(SUM(CASE WHEN clv_delta IS NOT NULL THEN 1 ELSE 0 END), 0) as clv_beat_rate
+        FROM picks
+        WHERE paper = 0 AND result IN ('win', 'loss', 'push')
+        GROUP BY sport
+        """,
+        
+        # Per-month performance (for seasonal analysis)
+        """
+        CREATE VIEW IF NOT EXISTS v_picks_performance_month AS
+        SELECT 
+            sport,
+            strftime('%Y-%m', ts, 'unixepoch') as year_month,
+            COUNT(*) as total_picks,
+            SUM(CASE WHEN result = 'win' THEN 1 ELSE 0 END) as wins,
+            SUM(CASE WHEN result = 'loss' THEN 1 ELSE 0 END) as losses,
+            AVG(CASE WHEN result IN ('win','loss') THEN 
+                CASE WHEN result = 'win' THEN 1.0 ELSE 0.0 END 
+            END) as hit_rate,
+            AVG(edge) as avg_edge,
+            AVG(model_prob) as avg_model_prob,
+            AVG(clv_delta) as avg_clv_delta
+        FROM picks
+        WHERE paper = 0 AND result IN ('win', 'loss', 'push')
+        GROUP BY sport, year_month
+        ORDER BY sport, year_month
+        """,
+        
+        # Prop picks performance
+        """
+        CREATE VIEW IF NOT EXISTS v_props_performance AS
+        SELECT 
+            sport,
+            market,
+            COUNT(*) as total_props,
+            SUM(CASE WHEN result = 'win' THEN 1 ELSE 0 END) as wins,
+            SUM(CASE WHEN result = 'loss' THEN 1 ELSE 0 END) as losses,
+            AVG(CASE WHEN result IN ('win','loss') THEN 
+                CASE WHEN result = 'win' THEN 1.0 ELSE 0.0 END 
+            END) as hit_rate,
+            AVG(edge) as avg_edge,
+            AVG(model_prob) as avg_model_prob,
+            AVG(clv_delta) as avg_clv_delta,
+            SUM(CASE WHEN clv_delta > 0 THEN 1 ELSE 0 END) * 1.0 / 
+                NULLIF(SUM(CASE WHEN clv_delta IS NOT NULL THEN 1 ELSE 0 END), 0) as clv_beat_rate
+        FROM prop_picks
+        WHERE paper = 0 AND result IN ('win', 'loss')
+        GROUP BY sport, market
+        """,
+        
+        # CLV breakdown by market type
+        """
+        CREATE VIEW IF NOT EXISTS v_clv_breakdown AS
+        SELECT 
+            sport,
+            market,
+            AVG(clv_delta) as avg_clv_delta,
+            MIN(clv_delta) as min_clv_delta,
+            MAX(clv_delta) as max_clv_delta,
+            SUM(CASE WHEN clv_delta > 0 THEN 1 ELSE 0 END) * 1.0 / 
+                NULLIF(SUM(CASE WHEN clv_delta IS NOT NULL THEN 1 ELSE 0 END), 0) as clv_beat_rate,
+            COUNT(*) as total_graded
+        FROM picks
+        WHERE paper = 0 AND result IN ('win', 'loss', 'push') AND clv_delta IS NOT NULL
+        GROUP BY sport, market
+        """
+    ]
+    
+    for view_sql in views:
+        try:
+            db.execute(view_sql)
+        except sqlite3.OperationalError as e:
+            print(f"[db] View creation skipped: {e}")
+    
     db.commit()
