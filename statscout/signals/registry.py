@@ -1011,6 +1011,176 @@ class WatchlistSignal(Signal):
         return None
 
 
+# ============================================================
+# REFEREE / UMPIRE / OFFICIAL SIGNALS (Free Sources)
+# ============================================================
+
+class NBA_Referee_Crew_Tendencies_Signal(Signal):
+    """NBA referee crew tendencies from free public data (DunkAPI, WhistleBets, RefMetrics)."""
+    
+    name = "nba_referee_crew_tendencies"
+    sports = ["basketball_nba"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["nba_referee_crew_tendencies"]
+    weight = 0.12
+    category = "context"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        data = ctx.get("nba_referee_crew_tendencies", {})
+        if not data:
+            return None
+        
+        crew_id = game.get("referee_crew_id")
+        if crew_id and crew_id in data:
+            crew = data[crew_id]
+            bias = crew.get("home_bias", 0)
+            return SignalResult(
+                name=self.name,
+                value=bias * 0.5,  # Scale to probability impact
+                metadata={"crew_id": crew_id, "home_bias": crew.get("home_bias"), "fouls_per_game": crew.get("fouls_per_game"), "reason": "referee_crew_tendency"}
+            )
+        return None
+
+
+class NFL_Referee_Bias_Signal(Signal):
+    """NFL referee bias from nflverse (free, CC BY 4.0)."""
+    
+    name = "nfl_referee_bias"
+    sports = ["americanfootball_nfl"]
+    markets = ["spreads", "h2h", "totals", "player_props"]
+    required_data = ["nfl_referee_bias"]
+    weight = 0.15
+    category = "context"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        data = ctx.get("nfl_referee_bias", {})
+        if not data:
+            return None
+        
+        ref = game.get("referee")
+        if ref and ref in data:
+            ref_data = data[ref]
+            bias = ref_data.get("home_bias", 0)
+            return SignalResult(
+                name=self.name,
+                value=bias * 0.4,
+                metadata={"referee": ref, "home_bias": ref_data.get("home_bias"), "penalties_per_game": ref_data.get("penalties_per_game"), "reason": "nfl_referee_bias"}
+            )
+        return None
+
+
+class MLB_Umpire_Bias_Detailed_Signal(Signal):
+    """MLB umpire bias from Baseball Savant/Statcast."""
+    
+    name = "mlb_umpire_bias_detailed"
+    sports = ["baseball_mlb"]
+    markets = ["totals", "player_props", "h2h"]
+    required_data = ["mlb_umpire_bias_detailed"]
+    weight = 0.12
+    category = "context"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        data = ctx.get("mlb_umpire_bias_detailed", {})
+        if not data:
+            return None
+        
+        umpire = game.get("umpire")
+        if umpire and umpire in data:
+            ump_data = data[umpire]
+            bias = ump_data.get("strike_zone_bias", 0)
+            return SignalResult(
+                name=self.name,
+                value=bias * 0.5,
+                metadata={"umpire": umpire, "strike_zone_bias": ump_data.get("strike_zone_bias"), "k_rate": ump_data.get("k_rate"), "reason": "mlb_umpire_bias"}
+            )
+        return None
+
+
+class Soccer_Referee_Card_Rate_Detailed_Signal(Signal):
+    """Soccer referee card rate from Football-Data.co.uk (free CSV)."""
+    
+    name = "soccer_referee_card_rate_detailed"
+    sports = ["soccer_epl", "soccer_uefa_champs_league", "soccer_uefa_europa_league", 
+              "soccer_spain_la_liga", "soccer_germany_bundesliga", "soccer_italy_serie_a",
+              "soccer_france_ligue_one", "soccer_usa_mls"]
+    markets = ["totals", "player_props", "h2h"]
+    required_data = ["soccer_referee_card_rate_detailed"]
+    weight = 0.12
+    category = "context"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        data = ctx.get("soccer_referee_card_rate_detailed", {})
+        if not data:
+            return None
+        
+        ref = game.get("referee")
+        if ref and ref in data:
+            ref_data = data[ref]
+            cards = ref_data.get("cards_per_game", 0)
+            league_avg = 3.5  # typical league average
+            bias = (cards - league_avg) / league_avg * 0.05
+            return SignalResult(
+                name=self.name,
+                value=bias,
+                metadata={"referee": ref, "cards_per_game": cards, "league_avg": league_avg, "home_bias": ref_data.get("home_bias"), "reason": "referee_card_tendency"}
+            )
+        return None
+
+
+class NHL_Referee_Bias_Signal(Signal):
+    """NHL referee/linesmen bias from NHL.com stats API."""
+    
+    name = "nhl_referee_bias"
+    sports = ["icehockey_nhl"]
+    markets = ["spreads", "totals", "h2h", "player_props"]
+    required_data = ["nhl_referee_bias"]
+    weight = 0.12
+    category = "context"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        data = ctx.get("nhl_referee_bias", {})
+        if not data:
+            return None
+        
+        ref = game.get("referee")
+        if ref and ref in data:
+            ref_data = data[ref]
+            bias = ref_data.get("home_bias", 0)
+            return SignalResult(
+                name=self.name,
+                value=bias * 0.4,
+                metadata={"referee": ref, "home_bias": ref_data.get("home_bias"), "penalties_per_game": ref_data.get("penalties_per_game"), "reason": "nhl_referee_bias"}
+            )
+        return None
+
+
+class CFBD_Referee_Bias_Signal(Signal):
+    """College football referee bias from CFBD (free with API key)."""
+    
+    name = "cfbd_referee_bias"
+    sports = ["americanfootball_ncaaf"]
+    markets = ["spreads", "h2h", "totals"]
+    required_data = ["cfbd_referee_bias"]
+    weight = 0.12
+    category = "context"
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        data = ctx.get("cfbd_referee_bias", {})
+        if not data:
+            return None
+        
+        ref = game.get("referee")
+        if ref and ref in data:
+            ref_data = data[ref]
+            bias = ref_data.get("home_bias", 0)
+            return SignalResult(
+                name=self.name,
+                value=bias * 0.4,
+                metadata={"referee": ref, "home_bias": ref_data.get("home_bias"), "penalties_per_game": ref_data.get("penalties_per_game"), "reason": "cfbd_referee_bias"}
+            )
+        return None
+
+
 # Prop-specific signals
 class PlayerFormSignal(Signal):
     """Recent form (player_last5)."""
@@ -6494,6 +6664,14 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(UmpireStrikeZoneSignal())
     SIGNAL_REGISTRY.register(RefereeCardRateSignal())
     SIGNAL_REGISTRY.register(CrewTendencySignal())
+    
+    # NEW: Referee / Umpire / Official Signals (from free sources)
+    SIGNAL_REGISTRY.register(NBA_Referee_Crew_Tendencies_Signal())
+    SIGNAL_REGISTRY.register(NFL_Referee_Bias_Signal())
+    SIGNAL_REGISTRY.register(MLB_Umpire_Bias_Detailed_Signal())
+    SIGNAL_REGISTRY.register(Soccer_Referee_Card_Rate_Detailed_Signal())
+    SIGNAL_REGISTRY.register(NHL_Referee_Bias_Signal())
+    SIGNAL_REGISTRY.register(CFBD_Referee_Bias_Signal())
 
     # Derivatives / Props signals
     SIGNAL_REGISTRY.register(PlayerPropVsGameLineSignal())
