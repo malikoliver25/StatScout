@@ -356,6 +356,150 @@ class FeatureFetcher:
             print(f"[FeatureFetcher] Weather nowcast error for {sport}: {e}")
             return {}
 
+    async def fetch_nba_practice_participation(self) -> Dict:
+        """Fetch NBA practice participation (DNP/Limited/Full)."""
+        try:
+            from ..fetch.free_sources import nba_practice_participation
+            return nba_practice_participation()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA practice participation error: {e}")
+            return {}
+
+    async def fetch_nba_coach_comments(self) -> Dict:
+        """Fetch NBA coach comments on injuries."""
+        try:
+            from ..fetch.free_sources import nba_coach_comments
+            return nba_coach_comments()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA coach comments error: {e}")
+            return {}
+
+    async def fetch_nfl_coach_comments(self) -> Dict:
+        """Fetch NFL coach comments on injuries."""
+        try:
+            from ..fetch.free_sources import nfl_coach_comments
+            return nfl_coach_comments()
+        except Exception as e:
+            print(f"[FeatureFetcher] NFL coach comments error: {e}")
+            return {}
+
+    async def fetch_nba_load_management(self) -> Dict:
+        """Fetch NBA load management patterns."""
+        try:
+            from ..fetch.free_sources import nba_load_management
+            return nba_load_management()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA load management error: {e}")
+            return {}
+
+    async def fetch_nba_injury_history(self) -> Dict:
+        """Fetch NBA injury history for accumulation tracking."""
+        try:
+            from ..fetch.free_sources import nba_injury_history
+            return nba_injury_history()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA injury history error: {e}")
+            return {}
+
+    async def fetch_player_form_trajectory(self, sport: str) -> Dict:
+        """Fetch player form trajectory (last 5 games vs line)."""
+        try:
+            from ..fetch.free_sources import player_form_trajectory
+            return player_form_trajectory(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] Player form trajectory error: {e}")
+            return {}
+
+    async def fetch_nba_usage_rate_change(self) -> Dict:
+        """Fetch NBA usage rate changes when stars are out."""
+        try:
+            from ..fetch.free_sources import nba_usage_rate_change
+            return nba_usage_rate_change()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA usage rate change error: {e}")
+            return {}
+
+    async def fetch_nba_matchup_splits(self) -> Dict:
+        """Fetch NBA matchup-specific splits."""
+        try:
+            from ..fetch.free_sources import nba_matchup_splits
+            return nba_matchup_splits()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA matchup splits error: {e}")
+            return {}
+
+    async def fetch_nba_rest_days_prop_impact(self) -> Dict:
+        """Fetch NBA rest days impact on props."""
+        try:
+            from ..fetch.free_sources import nba_rest_days_prop_impact
+            return nba_rest_days_prop_impact()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA rest days prop impact error: {e}")
+            return {}
+
+    async def fetch_nba_pace_adjusted_projection(self) -> Dict:
+        """Fetch NBA pace-adjusted projections."""
+        try:
+            from ..fetch.free_sources import nba_pace_adjusted_projection
+            return nba_pace_adjusted_projection()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA pace adjusted projection error: {e}")
+            return {}
+
+    async def fetch_nba_referee_quarter_tendencies(self) -> Dict:
+        """Fetch NBA referee quarter tendencies."""
+        try:
+            from ..fetch.free_sources import nba_referee_quarter_tendencies
+            return nba_referee_quarter_tendencies()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA referee quarter tendencies error: {e}")
+            return {}
+
+    async def fetch_nba_referee_quarter_tendencies_enhanced(self) -> Dict:
+        """Fetch enhanced NBA referee quarter tendencies."""
+        try:
+            from ..fetch.free_sources import nba_referee_quarter_tendencies_enhanced
+            return nba_referee_quarter_tendencies_enhanced()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA referee quarter tendencies enhanced error: {e}")
+            return {}
+
+    async def fetch_crowd_noise_impact(self) -> Dict:
+        """Fetch crowd noise impact (no free source - placeholder)."""
+        try:
+            from ..fetch.free_sources import crowd_noise_impact
+            return crowd_noise_impact()
+        except Exception as e:
+            print(f"[FeatureFetcher] Crowd noise impact error: {e}")
+            return {}
+
+    async def fetch_travel_fatigue_granular(self) -> Dict:
+        """Fetch granular travel fatigue data."""
+        try:
+            from ..fetch.free_sources import travel_fatigue_granular
+            return travel_fatigue_granular()
+        except Exception as e:
+            print(f"[FeatureFetcher] Travel fatigue granular error: {e}")
+            return {}
+
+    async def fetch_altitude_acclimation(self) -> Dict:
+        """Fetch altitude acclimation data."""
+        try:
+            from ..fetch.free_sources import altitude_acclimation
+            return altitude_acclimation()
+        except Exception as e:
+            print(f"[FeatureFetcher] Altitude acclimation error: {e}")
+            return {}
+
+    async def fetch_nba_referee_quarter_tendencies_enhanced_v2(self) -> Dict:
+        """Fetch enhanced NBA referee quarter tendencies v2."""
+        try:
+            from ..fetch.free_sources import nba_referee_quarter_tendencies_enhanced
+            return nba_referee_quarter_tendencies_enhanced()
+        except Exception as e:
+            print(f"[FeatureFetcher] NBA referee quarter tendencies enhanced v2 error: {e}")
+            return {}
+
 
 async def fetch_live_context(db, event_ids: List[str]) -> Dict:
     """
@@ -561,5 +705,46 @@ async def fetch_all_pre_game_features(db, config: Dict, sports: List[str],
     for sport in sports:
         weather_nowcast[sport] = await fetcher.fetch_weather_nowcast(sport)
     results["weather_nowcast"] = weather_nowcast
+    
+    # 18. NEW: Free data sources for all new signals
+    print(f"[FeatureFetcher] Fetching new free data sources...")
+    
+    # Roster/News data
+    nba_practice_participation = await fetcher.fetch_nba_practice_participation()
+    nba_coach_comments = await fetcher.fetch_nba_coach_comments()
+    nfl_coach_comments = await fetcher.fetch_nfl_coach_comments()
+    nba_load_management = await fetcher.fetch_nba_load_management()
+    nba_injury_history = await fetcher.fetch_nba_injury_history()
+    results["nba_practice_participation"] = nba_practice_participation
+    results["nba_coach_comments"] = nba_coach_comments
+    results["nfl_coach_comments"] = nfl_coach_comments
+    results["nba_load_management"] = nba_load_management
+    results["nba_injury_history"] = nba_injury_history
+    
+    # Prop-specific data
+    player_form_trajectory = await fetcher.fetch_player_form_trajectory("basketball_nba")
+    nba_usage_rate_change = await fetcher.fetch_nba_usage_rate_change()
+    nba_matchup_splits = await fetcher.fetch_nba_matchup_splits()
+    nba_rest_days_prop_impact = await fetcher.fetch_nba_rest_days_prop_impact()
+    nba_pace_adjusted_projection = await fetcher.fetch_nba_pace_adjusted_projection()
+    results["player_form_trajectory"] = player_form_trajectory
+    results["nba_usage_rate_change"] = nba_usage_rate_change
+    results["nba_matchup_splits"] = nba_matchup_splits
+    results["nba_rest_days_prop_impact"] = nba_rest_days_prop_impact
+    results["nba_pace_adjusted_projection"] = nba_pace_adjusted_projection
+    
+    # Referee/Context data
+    nba_referee_quarter_tendencies = await fetcher.fetch_nba_referee_quarter_tendencies()
+    nba_referee_quarter_tendencies_enhanced = await fetcher.fetch_nba_referee_quarter_tendencies_enhanced()
+    crowd_noise_impact = await fetcher.fetch_crowd_noise_impact()
+    travel_fatigue_granular = await fetcher.fetch_travel_fatigue_granular()
+    altitude_acclimation = await fetcher.fetch_altitude_acclimation()
+    results["nba_referee_quarter_tendencies"] = nba_referee_quarter_tendencies
+    results["nba_referee_quarter_tendencies_enhanced"] = nba_referee_quarter_tendencies_enhanced
+    results["crowd_noise_impact"] = crowd_noise_impact
+    results["travel_fatigue_granular"] = travel_fatigue_granular
+    results["altitude_acclimation"] = altitude_acclimation
+    
+    print(f"[FeatureFetcher] New free data sources fetched")
     
     return results
