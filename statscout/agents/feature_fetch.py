@@ -500,6 +500,78 @@ class FeatureFetcher:
             print(f"[FeatureFetcher] NBA referee quarter tendencies enhanced v2 error: {e}")
             return {}
 
+    async def fetch_leo_nfl(self) -> Dict:
+        """Fetch Leo Open Sports Data Feed - NFL."""
+        try:
+            from ..fetch.free_sources import leo_nfl_data
+            return leo_nfl_data()
+        except Exception as e:
+            print(f"[FeatureFetcher] Leo NFL error: {e}")
+            return {}
+
+    async def fetch_leo_nba(self) -> Dict:
+        """Fetch Leo Open Sports Data Feed - NBA."""
+        try:
+            from ..fetch.free_sources import leo_nba_data
+            return leo_nba_data()
+        except Exception as e:
+            print(f"[FeatureFetcher] Leo NBA error: {e}")
+            return {}
+
+    async def fetch_leo_mlb(self) -> Dict:
+        """Fetch Leo Open Sports Data Feed - MLB."""
+        try:
+            from ..fetch.free_sources import leo_mlb_data
+            return leo_mlb_data()
+        except Exception as e:
+            print(f"[FeatureFetcher] Leo MLB error: {e}")
+            return {}
+
+    async def fetch_captracker_live(self, sport: str) -> Dict:
+        """Fetch CAPTRACKER free live signals."""
+        try:
+            from ..fetch.free_sources import captracker_live_signals
+            return captracker_live_signals(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] CAPTRACKER {sport} error: {e}")
+            return {}
+
+    async def fetch_prizepicks(self, sport: str) -> Dict:
+        """Fetch PrizePicks live player props."""
+        try:
+            from ..fetch.free_sources import prizepicks_props
+            return prizepicks_props(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] PrizePicks {sport} error: {e}")
+            return {}
+
+    async def fetch_backedbystats(self, sport: str) -> Dict:
+        """Fetch BackedByStats free player props."""
+        try:
+            from ..fetch.free_sources import backedbystats_props
+            return backedbystats_props(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] BackedByStats {sport} error: {e}")
+            return {}
+
+    async def fetch_allsportdata(self, sport: str) -> Dict:
+        """Fetch AllSportData free signals."""
+        try:
+            from ..fetch.free_sources import allsportdata_signals
+            return allsportdata_signals(sport)
+        except Exception as e:
+            print(f"[FeatureFetcher] AllSportData {sport} error: {e}")
+            return {}
+
+    async def fetch_nfl_game_script_enhanced(self) -> Dict:
+        """Fetch enhanced NFL game script from nflverse."""
+        try:
+            from ..fetch.free_sources import nfl_game_script_enhanced
+            return nfl_game_script_enhanced()
+        except Exception as e:
+            print(f"[FeatureFetcher] NFL game script enhanced error: {e}")
+            return {}
+
 
 async def fetch_live_context(db, event_ids: List[str]) -> Dict:
     """
@@ -746,5 +818,56 @@ async def fetch_all_pre_game_features(db, config: Dict, sports: List[str],
     results["altitude_acclimation"] = altitude_acclimation
     
     print(f"[FeatureFetcher] New free data sources fetched")
+    
+    # 19. NEW FREE SOURCES FROM WEB SEARCH
+    print(f"[FeatureFetcher] Fetching additional free data sources (Leo, CAPTRACKER, PrizePicks, BackedByStats, AllSportData)...")
+    
+    # Leo Open Sports Data Feed
+    leo_nfl = await fetcher.fetch_leo_nfl()
+    leo_nba = await fetcher.fetch_leo_nba()
+    leo_mlb = await fetcher.fetch_leo_mlb()
+    results["leo_nfl"] = leo_nfl
+    results["leo_nba"] = leo_nba
+    results["leo_mlb"] = leo_mlb
+    
+    # CAPTRACKER Free Live Signals
+    captracker_soccer = await fetcher.fetch_captracker_live("soccer")
+    captracker_wnba = await fetcher.fetch_captracker_live("wnba")
+    captracker_mlb = await fetcher.fetch_captracker_live("mlb")
+    results["captracker_live_soccer"] = captracker_soccer
+    results["captracker_live_wnba"] = captracker_wnba
+    results["captracker_live_mlb"] = captracker_mlb
+    
+    # PrizePicks Live Props
+    prizepicks_nba = await fetcher.fetch_prizepicks("nba")
+    prizepicks_nfl = await fetcher.fetch_prizepicks("nfl")
+    prizepicks_mlb = await fetcher.fetch_prizepicks("mlb")
+    prizepicks_nhl = await fetcher.fetch_prizepicks("nhl")
+    results["prizepicks_nba"] = prizepicks_nba
+    results["prizepicks_nfl"] = prizepicks_nfl
+    results["prizepicks_mlb"] = prizepicks_mlb
+    results["prizepicks_nhl"] = prizepicks_nhl
+    
+    # BackedByStats Props
+    backedbystats_nba = await fetcher.fetch_backedbystats("nba")
+    backedbystats_nfl = await fetcher.fetch_backedbystats("nfl")
+    backedbystats_mlb = await fetcher.fetch_backedbystats("mlb")
+    results["backedbystats_nba"] = backedbystats_nba
+    results["backedbystats_nfl"] = backedbystats_nfl
+    results["backedbystats_mlb"] = backedbystats_mlb
+    
+    # AllSportData Signals
+    allsportdata_nfl = await fetcher.fetch_allsportdata("nfl")
+    allsportdata_nhl = await fetcher.fetch_allsportdata("nhl")
+    allsportdata_nba = await fetcher.fetch_allsportdata("nba")
+    results["allsportdata_nfl"] = allsportdata_nfl
+    results["allsportdata_nhl"] = allsportdata_nhl
+    results["allsportdata_nba"] = allsportdata_nba
+    
+    # NFL Game Script Enhanced
+    nfl_game_script_enhanced = await fetcher.fetch_nfl_game_script_enhanced()
+    results["nfl_game_script_enhanced"] = nfl_game_script_enhanced
+    
+    print(f"[FeatureFetcher] Additional free data sources fetched")
     
     return results

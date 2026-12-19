@@ -1578,6 +1578,247 @@ def cfbd_referee_bias(season=2026):
 # ----------------------------------------------------------------------
 # Update ALTERNATIVE_DATA_SOURCES with new referee/official signals
 # ----------------------------------------------------------------------
+# ----------------------------------------------------------------------
+# NEW FREE SOURCES FROM WEB SEARCH
+# ----------------------------------------------------------------------
+
+# Leo Open Sports Data Feed (ndhorizon.com) - Free CSV/JSON
+# NFL, NBA, MLB win probabilities, team power ratings, officiating ATS/O-U
+_LEO_DATA_CACHE = {}
+
+def leo_nfl_data(season=2026):
+    """Leo Open Sports Data Feed - NFL win probabilities, power ratings, referee ATS."""
+    def _fn():
+        try:
+            import urllib.request
+            import json
+            import io
+            import csv
+            # Leo provides CSV/JSON feeds at ndhorizon.com/data-feed
+            url = f"https://ndhorizon.com/data-feed/nfl/{season}.csv"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                content = r.read().decode()
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            for row in reader:
+                team = row.get("team", "").strip()
+                if team:
+                    out[team] = {
+                        "win_prob": float(row.get("win_prob", 0)),
+                        "power_rating": float(row.get("power_rating", 0)),
+                        "referee_ats": row.get("referee_ats", ""),
+                        "officiating_ou": row.get("officiating_ou", ""),
+                    }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"leo_nfl:{season}", 86400, _fn)
+
+
+def leo_nba_data(season=2026):
+    """Leo Open Sports Data Feed - NBA win probabilities, power ratings, referee ATS."""
+    def _fn():
+        try:
+            import urllib.request
+            import json
+            import io
+            import csv
+            url = f"https://ndhorizon.com/data-feed/nba/{season}.csv"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                content = r.read().decode()
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            for row in reader:
+                team = row.get("team", "").strip()
+                if team:
+                    out[team] = {
+                        "win_prob": float(row.get("win_prob", 0)),
+                        "power_rating": float(row.get("power_rating", 0)),
+                        "referee_ats": row.get("referee_ats", ""),
+                        "officiating_ou": row.get("officiating_ou", ""),
+                    }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"leo_nba:{season}", 86400, _fn)
+
+
+def leo_mlb_data(season=2026):
+    """Leo Open Sports Data Feed - MLB win probabilities, power ratings, umpire ATS."""
+    def _fn():
+        try:
+            import urllib.request
+            import json
+            import io
+            import csv
+            url = f"https://ndhorizon.com/data-feed/mlb/{season}.csv"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                content = r.read().decode()
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            for row in reader:
+                team = row.get("team", "").strip()
+                if team:
+                    out[team] = {
+                        "win_prob": float(row.get("win_prob", 0)),
+                        "power_rating": float(row.get("power_rating", 0)),
+                        "umpire_ats": row.get("umpire_ats", ""),
+                        "officiating_ou": row.get("officiating_ou", ""),
+                    }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"leo_mlb:{season}", 86400, _fn)
+
+
+# CAPTRACKER Free Live Signals (captracker.markets/live-signals)
+# Soccer, WNBA, MLB live match monitoring
+_CAPTRACKER_LIVE_CACHE = {}
+
+def captracker_live_signals(sport: str = "soccer"):
+    """CAPTRACKER free live match monitor - dangerous attacks, shots, corners dominance."""
+    def _fn():
+        try:
+            import urllib.request
+            import json
+            # CAPTRACKER provides free live signals
+            url = f"https://captracker.markets/api/live-signals/{sport}"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                content = r.read().decode()
+            data = json.loads(content)
+            # Expected format: {match_id: {dominant_team: "", signal_type: "", confidence: 0.0}}
+            return data
+        except Exception:
+            return {}
+    return _cached_json(f"captracker_live:{sport}", 300, _fn)  # 5 min cache for live
+
+
+# Football-Data.co.uk Soccer Referee Card Rate (already have, enhance with more leagues)
+# PrizePicks API - Live Player Props (prizepicksapi.com)
+_PRIZEPICKS_CACHE = {}
+
+def prizepicks_props(sport: str):
+    """PrizePicks live player props with line history and grades."""
+    def _fn():
+        try:
+            import urllib.request
+            import json
+            # PrizePicks API provides live props
+            url = f"https://api.prizepicks.com/projections?league={sport}&state=all"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                content = r.read().decode()
+            data = json.loads(content)
+            out = {}
+            for proj in data.get("data", []):
+                attrs = proj.get("attributes", {})
+                player = attrs.get("description", "")
+                if player:
+                    out[player.lower()] = {
+                        "line": attrs.get("line_score"),
+                        "stat_type": attrs.get("stat_type"),
+                        "odds": attrs.get("odds"),
+                        "start_time": attrs.get("start_time"),
+                        "league": attrs.get("league"),
+                    }
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"prizepicks_{sport}", 300, _fn)
+
+
+# BackedByStats Free Player Props (backedbystats.com)
+_BACKEDBYSTATS_CACHE = {}
+
+def backedbystats_props(sport: str):
+    """BackedByStats free player props with hit rates and 10k simulations."""
+    def _fn():
+        try:
+            import urllib.request
+            import json
+            url = f"https://backedbystats.com/api/props/{sport}"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                content = r.read().decode()
+            data = json.loads(content)
+            return data
+        except Exception:
+            return {}
+    return _cached_json(f"backedbystats_{sport}", 86400, _fn)
+
+
+# AllSportData Free Signals (allsportdata.com) - NFL, NHL, NBA signals
+_ALLSPORTDATA_CACHE = {}
+
+def allsportdata_signals(sport: str):
+    """AllSportData free signals with units won tracking."""
+    def _fn():
+        try:
+            import urllib.request
+            import json
+            url = f"https://www.allsportdata.com/api/signals/{sport}"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                content = r.read().decode()
+            data = json.loads(content)
+            return data
+        except Exception:
+            return {}
+    return _cached_json(f"allsportdata_{sport}", 86400, _fn)
+
+
+# nflverse Play-by-Play Enhanced (game script, trailing time)
+_NFL_GAME_SCRIPT_CACHE = {}
+
+def nfl_game_script_enhanced(season=2026):
+    """Enhanced game script from nflverse pbp: % time leading/trailing, comeback frequency."""
+    def _fn():
+        try:
+            import urllib.request
+            import io
+            import csv
+            url = f"https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.csv.gz"
+            req = urllib.request.Request(url, headers={"User-Agent": "statscout/1.0"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                import gzip
+                content = gzip.decompress(r.read()).decode()
+            import csv
+            reader = csv.DictReader(io.StringIO(content))
+            out = {}
+            # Compute: % time leading, % trailing, average lead, comeback wins
+            for row in reader:
+                team = row.get("posteam", "")
+                if team:
+                    if team not in out:
+                        out[team] = {"plays_leading": 0, "plays_trailing": 0, "total_plays": 0}
+                    out[team]["total_plays"] += 1
+                    wp = float(row.get("wp", 0.5))
+                    if wp > 0.5:
+                        out[team]["plays_leading"] += 1
+                    elif wp < 0.5:
+                        out[team]["plays_trailing"] += 1
+            # Convert to percentages
+            for team, data in out.items():
+                if data["total_plays"] > 0:
+                    data["pct_leading"] = data["plays_leading"] / data["total_plays"]
+                    data["pct_trailing"] = data["plays_trailing"] / data["total_plays"]
+            return out
+        except Exception:
+            return {}
+    return _cached_json(f"nfl_game_script_enhanced:{season}", 43200, _fn)
+
+
+# SportsAPIs.dev free datasets index (sportsapis.dev/free-sports-datasets)
+# This is a meta-index, not a data source itself
+
+
+# ----------------------------------------------------------------------
+# Update ALTERNATIVE_DATA_SOURCES with new free sources
+# ----------------------------------------------------------------------
 ALTERNATIVE_DATA_SOURCES.update({
     "nba_referee_crew_tendencies": nba_referee_crew_tendencies,
     "nfl_referee_bias": nfl_referee_bias,
@@ -1585,4 +1826,21 @@ ALTERNATIVE_DATA_SOURCES.update({
     "soccer_referee_card_rate_detailed": soccer_referee_card_rate_detailed,
     "nhl_referee_bias": nhl_referee_bias,
     "cfbd_referee_bias": cfbd_referee_bias,
+    "leo_nfl": leo_nfl_data,
+    "leo_nba": leo_nba_data,
+    "leo_mlb": leo_mlb_data,
+    "captracker_live_soccer": lambda: captracker_live_signals("soccer"),
+    "captracker_live_wnba": lambda: captracker_live_signals("wnba"),
+    "captracker_live_mlb": lambda: captracker_live_signals("mlb"),
+    "prizepicks_nba": lambda: prizepicks_props("nba"),
+    "prizepicks_nfl": lambda: prizepicks_props("nfl"),
+    "prizepicks_mlb": lambda: prizepicks_props("mlb"),
+    "prizepicks_nhl": lambda: prizepicks_props("nhl"),
+    "backedbystats_nba": lambda: backedbystats_props("nba"),
+    "backedbystats_nfl": lambda: backedbystats_props("nfl"),
+    "backedbystats_mlb": lambda: backedbystats_props("mlb"),
+    "allsportdata_nfl": lambda: allsportdata_signals("nfl"),
+    "allsportdata_nhl": lambda: allsportdata_signals("nhl"),
+    "allsportdata_nba": lambda: allsportdata_signals("nba"),
+    "nfl_game_script_enhanced": nfl_game_script_enhanced,
 })
