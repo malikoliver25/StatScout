@@ -228,8 +228,8 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _pp = str(game.get("prop_player") or "")  # prop_player as str; game picks -> "" so .lower() never crashes
     # player props: baseline = player's season average vs the prop line — the only real
     # signal available for props (watchlist game dicts carry no matchup/context data)
-    if side.get("prop_player"):  # watchlist props AND live in-play player props
-        pstats = (game.get("player_stats") or {}).get(str(side.get("prop_player")).lower()) or {}
+    if game.get("prop_player"):  # watchlist props AND live in-play player props
+        pstats = (game.get("player_stats") or {}).get(str(game.get("prop_player")).lower()) or {}
         mkt = side.get("market_key") or side.get("market", "")
         base_mkt = mkt.replace("prop_", "player_")  # prop_assists (ESPN fallback) -> player_assists
         stat_key = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST",
