@@ -3008,6 +3008,117 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as _e:
         print(f"[KeyNumberMiddles] failed: {_e}", flush=True)
     cands.extend(_middles)
+    # --- #8: Cross-book middles (free-only, uses existing multi-book odds_snapshots) ---
+    # When Fanduel has -3 and DraftKings has -3.5 on the same side, bet both —
+    # guaranteed middle zone where both win if it lands between the lines.
+    _cb_middles = []
+    try:
+        if cands:
+            _mkt_sides = {}
+            for c in cands:
+                if c.get("market") not in ("spreads", "totals"):
+                    continue
+                _eid = c.get("event_id"); _side = c.get("side")
+                _mkt = c.get("market")
+                if not _eid or not _side:
+                    continue
+                _mkt_sides.setdefault((_eid, _mkt, _side), c)
+            # gather latest prices across books per event/market/side
+            for (_eid, _mkt, _side), _c in _mkt_sides.items():
+                rows = db.execute("""SELECT book, price, point FROM odds_snapshots o
+                                     WHERE event_id=? AND market=? AND outcome=?
+                                     AND ts IN (SELECT MAX(ts) FROM odds_snapshots i
+                                                WHERE i.event_id=o.event_id AND i.market=o.market AND i.outcome=o.outcome
+                                                GROUP BY i.book)""", (_eid, _mkt, _side))
+                _book_prices = {r["book"]: r["price"] for r in rows}
+                _book_points = {r["book"]: r["point"] for r in rows}
+                if len(_book_prices) < 2:
+                    continue
+                _sorted = sorted(_book_points.items(), key=lambda kv: kv[1])
+                for i in range(len(_sorted)):
+                    for j in range(i+1, len(_sorted)):
+                        _b1, _p1 = _sorted[i]; _b2, _p2 = _sorted[j]
+                        if _p1 == _p2:
+                            continue
+                        _lo, _hi = (_p1, _p2) if _p1 < _p2 else (_p2, _p1)
+                        # middle exists if any integer key number lies strictly between
+                        _kn = _pk.key_numbers_for(_c.get("sport", ""))
+                        _mid_keys = [float(k) for k in _kn if _lo < k < _hi]
+                        if _mid_keys:
+                            _cb_middles.append({
+                                "event_id": _eid,
+                                "sport": _c.get("sport", ""),
+                                "market": _mkt,
+                                "side": _side,
+                                "point": _p1,
+                                "price": _book_prices[_b1],
+                                "model_prob": _c.get("model_prob", 0.5),
+                                "implied": _c.get("implied", 0.5),
+                                "edge": 0.0,
+                                "ev": 0.0,
+                                "cross_book_middle": True,
+                                "middle_book1": _b1,
+                                "middle_book1_price": _book_prices[_b1],
+                                "middle_book1_point": _p1,
+                                "middle_book2": _b2,
+                                "middle_book2_price": _book_prices[_b2],
+                                "middle_book2_point": _p2,
+                                "middle_keys": _mid_keys,
+                                "event_label": _c.get("event_label") or f"{_c.get('home_team','')} vs {_c.get('away_team','')}",
+                                "live": _c.get("live", False),
+                                "_live_prop": False,
+                            })
+                        break  # one middle per side
+        if _cb_middles:
+            print(f"[CrossBookMiddles] {len(_cb_middles)} cross-book middles", flush=True)
+    except Exception as _e:
+        print(f"[CrossBookMiddles] failed: {_e}", flush=True)
+    cands.extend(_cb_middles)
+    # --- #9: Teaser key-number screening (free-only, uses existing picks) ---
+    # NFL teasers moving lines through key numbers 3 and 7 are the most valuable
+    # teaser in the market. Screen existing picks for teaser-eligible lines.
+    _teasers = []
+    try:
+        if cands:
+            _kn = _pk.key_numbers_for(cands[0].get("sport", "")) if cands else []
+            _teaser_pts = float(cfg.get("teaser_points", 6))  # default NFL 6-point teaser
+            for c in cands:
+                if c.get("market") != "spreads":
+                    continue
+                _eid = c.get("event_id"); _side = c.get("side")
+                _pt = c.get("point")
+                if not _eid or _pt is None:
+                    continue
+                # Teaser moves line _teaser_pts in bettor's favor:
+                # favorite (-7.5 -> -1.5) and underdog (+1.5 -> +7.5) both add points
+                _teased_pt = _pt + _teaser_pts
+                # Count key numbers crossed between original and teased line
+                _crossed = [float(k) for k in _kn if (_pt - k) * (_teased_pt - k) < 0]
+                if len(_crossed) >= 1:
+                    _teasers.append({
+                        "event_id": _eid,
+                        "sport": c.get("sport", ""),
+                        "market": "spreads_teaser",
+                        "side": _side,
+                        "point": _pt,
+                        "teased_point": _teased_pt,
+                        "teaser_points": _teaser_pts,
+                        "price": c.get("price"),
+                        "model_prob": c.get("model_prob", 0.5),
+                        "implied": c.get("implied", 0.5),
+                        "edge": 0.0,
+                        "ev": 0.0,
+                        "teaser_keys_crossed": _crossed,
+                        "teaser_eligible": True,
+                        "event_label": c.get("event_label") or f"{c.get('home_team','')} vs {c.get('away_team','')}",
+                        "live": c.get("live", False),
+                        "_live_prop": False,
+                    })
+        if _teasers:
+            print(f"[TeaserScreen] {len(_teasers)} teaser-eligible picks crossing key numbers {sorted(_kn)}", flush=True)
+    except Exception as _e:
+        print(f"[TeaserScreen] failed: {_e}", flush=True)
+    cands.extend(_teasers)
     # --- #1 Agents: RegimeDetection + SharpMoneyTracker (free-only) ---
     # RegimeDetection adjusts gate params this run based on CLV/win-rate/volatility indicators.
     _regime_override = None
