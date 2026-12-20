@@ -1571,6 +1571,53 @@ class CombatSportsPropSignal(Signal):
         return None
 
 
+class SoccerPenaltySetPieceSignal(Signal):
+    """Soccer penalty taker / set-piece responsibility signal.
+    
+    Research-validated edge: penalty takers and set-piece specialists
+    have predictable volume regardless of match flow. A player who takes
+    penalties and set-piece crosses/shots has inflated shots/SOT props
+    even on bad teams.
+    """
+    
+    name = "soccer_penalty_setpiece"
+    sports = ["soccer_epl", "soccer_uefa_champs_league", "soccer_uefa_europa_league", 
+              "soccer_spain_la_liga", "soccer_germany_bundesliga", "soccer_italy_serie_a", 
+              "soccer_france_ligue_one", "soccer_usa_mls"]
+    markets = ["player_shots", "player_shots_on_target", "player_fouls", "player_saves", 
+               "player_anytime_goal", "player_first_goal_scorer"]
+    required_data = ["player_stats"]
+    weight = 0.12
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        player_stats = game.get("player_stats") or {}
+        
+        takes_penalties = player_stats.get("takes_penalties") or game.get("takes_penalties", False)
+        takes_setpieces = player_stats.get("takes_setpieces") or game.get("takes_setpieces", False)
+        setpiece_crosses = player_stats.get("setpiece_crosses", 0)
+        
+        impact = 0.0
+        reasons = []
+        
+        if takes_penalties:
+            impact += 0.04
+            reasons.append("penalty_taker")
+        if takes_setpieces:
+            impact += 0.03
+            reasons.append("setpiece_taker")
+        if isinstance(setpiece_crosses, (int, float)) and setpiece_crosses >= 3:
+            impact += 0.02
+            reasons.append("high_setpiece_volume")
+        
+        if impact > 0:
+            return SignalResult(
+                name=self.name,
+                value=impact,
+                metadata={"reasons": reasons, "reason": "penalty_setpiece_responsibility"}
+            )
+        return None
+
+
 # ============================================================
 # PROP-SPECIFIC SIGNALS (Missing from audit)
 # ============================================================
