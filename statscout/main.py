@@ -1434,6 +1434,34 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     }
     # default ctx for props before any slate league runs (never unbound)
     ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {}, "public_betting_pct": {}}
+    # --- #7: Breaking-news injury detection (free-only: Reddit JSON + Google News RSS, no auth) ---
+    # Runs once per daily slot — not continuous — so it never burns GitHub Actions minutes.
+    # Flags fresh injury/suspension news (<6h) per league; boosts props on affected players.
+    _breaking_news = []
+    try:
+        from ..fetch.context import league_rss_headlines
+        _bn_kw = ("injured", "injury", "out", "suspended", "questionable", "doubtful",
+                  "surgery", "rest", "inactive", "scratch", "day-to-day", "out for the season",
+                  "placed on", "rule out", "will not play", "sidelined", "out indefinitely")
+        _active_sports = set()
+        for c in cands:
+            _s = c.get("sport")
+            if _s:
+                _active_sports.add(_s)
+        for _sp in _active_sports:
+            _hits = []
+            for _h in (league_rss_headlines(_sp, limit=20) or []):
+                _t = (_h.get("title") or "").lower()
+                if any(_k in _t for _k in _bn_kw):
+                    _hits.append(_h.get("title") or "")
+            if _hits:
+                _breaking_news.append({"sport": _sp, "headlines": _hits[:5]})
+                ctx.setdefault("injury_flags", []).extend(_hits[:5])
+                print(f"[BreakingNews] {_sp}: {len(_hits)} fresh injury headlines", flush=True)
+        if _breaking_news:
+            print(f"[BreakingNews] {len(_breaking_news)} leagues with breaking injury news", flush=True)
+    except Exception as _e:
+        print(f"[BreakingNews] failed: {_e}", flush=True)
     # Get pure adaptive weights (no blending with tuned)
     adaptive_prop_weights = compute_prop_weights(sample_game, ctx)
     
@@ -2924,6 +2952,62 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         except Exception:
             return True
     cands = [c for c in cands if _in_window(c)]
+    # --- #6: Key-number middles (free-only, uses existing odds_snapshots history) ---
+    # When an event's line moves across a key number (NFL 3/7/10, totals 3/4/7), bet both
+    # sides and win both if it lands on the key. Pure line-movement capture, no model needed.
+    _middles = []
+    try:
+        from .engine import picks as _pk
+        _kn = _pk.key_numbers_for(cands[0].get("sport", "")) if cands else []
+        if _kn:
+            for c in cands:
+                if c.get("market") not in ("spreads", "totals"):
+                    continue
+                _eid = c.get("event_id"); _side = c.get("side")
+                _mkt = c.get("market")
+                if not _eid or not _side:
+                    continue
+                _open = dbmod.open_line_snapshot(db, _eid, _mkt, _side)
+                if not _open:
+                    continue
+                _open_point = _open.get("point"); _cur_point = c.get("point")
+                if _open_point is None or _cur_point is None:
+                    continue
+                for _k in _kn:
+                    # crossed the key number between open and current
+                    if (_open_point - _k) * (_cur_point - _k) < 0:
+                        # build the opposite-side candidate for the middle
+                        _opp_side = "UNDER" if _side == "OVER" else "OVER" if _side in ("OVER","UNDER") else ("away" if _side == "home" else "home")
+                        _opp = dbmod.opening_snapshot(db, _eid, _mkt, _opp_side)
+                        _opp_price = (_opp.get("price") if _opp else None)
+                        _opp_point = (_opp.get("point") if _opp else None)
+                        _middles.append({
+                            "event_id": _eid,
+                            "sport": c.get("sport", ""),
+                            "market": _mkt,
+                            "side": _side,
+                            "point": _cur_point,
+                            "price": c.get("price"),
+                            "model_prob": c.get("model_prob", 0.5),
+                            "implied": c.get("implied", 0.5),
+                            "edge": 0.0,
+                            "ev": 0.0,
+                            "key_number_middle": True,
+                            "middle_key": float(_k),
+                            "middle_open_point": float(_open_point),
+                            "middle_cur_point": float(_cur_point),
+                            "middle_opp_price": _opp_price,
+                            "middle_opp_point": _opp_point,
+                            "event_label": c.get("event_label") or f"{c.get('home_team','')} vs {c.get('away_team','')}",
+                            "live": c.get("live", False),
+                            "_live_prop": False,
+                        })
+                        break
+        if _middles:
+            print(f"[KeyNumberMiddles] {len(_middles)} middles across key numbers {sorted(_kn)}", flush=True)
+    except Exception as _e:
+        print(f"[KeyNumberMiddles] failed: {_e}", flush=True)
+    cands.extend(_middles)
     # --- #1 Agents: RegimeDetection + SharpMoneyTracker (free-only) ---
     # RegimeDetection adjusts gate params this run based on CLV/win-rate/volatility indicators.
     _regime_override = None
