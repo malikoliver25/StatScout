@@ -1618,6 +1618,131 @@ class SoccerPenaltySetPieceSignal(Signal):
         return None
 
 
+class NHLPowerPlayGoalieSignal(Signal):
+    """NHL player props: power play deployment + opposing goalie GSAx.
+    
+    Research-validated: goalscorer props driven by power play deployment
+    and opposing goalie quality (GSAx). Top PP unit players score much more
+    on the man advantage; weak opposing goalies inflate anytime scorer odds.
+    """
+    
+    name = "nhl_power_play_goalie"
+    sports = ["icehockey_nhl"]
+    markets = ["player_goals", "player_assists", "player_points", "player_shots_on_goal"]
+    required_data = ["power_play_unit", "opposing_goalie_gsax"]
+    weight = 0.14
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        pp_unit = game.get("power_play_unit", 0)
+        gsax = game.get("opposing_goalie_gsax", 0)
+        position = game.get("position", "")
+        
+        impact = 0.0
+        reasons = []
+        
+        if pp_unit == 1:
+            impact += 0.04
+            reasons.append("top_power_play_unit")
+        elif pp_unit == 2:
+            impact += 0.015
+            reasons.append("second_power_play_unit")
+        
+        try:
+            gsax_f = float(gsax) if gsax is not None else 0.0
+        except (TypeError, ValueError):
+            gsax_f = 0.0
+        
+        if gsax_f < -0.05:
+            impact += 0.03
+            reasons.append(f"weak_opposing_goalie: {gsax_f:+.2f}")
+        elif gsax_f > 0.05:
+            impact -= 0.02
+            reasons.append(f"strong_opposing_goalie: {gsax_f:+.2f}")
+        
+        if position in ("C", "LW", "RW") and pp_unit == 1:
+            impact += 0.02
+            reasons.append("forward_top_pp")
+        
+        if impact > 0:
+            return SignalResult(
+                name=self.name,
+                value=min(0.08, impact),
+                metadata={"reasons": reasons, "reason": "power_play_goalie_matchup"}
+            )
+        return None
+
+
+class SoccerXGMinutesSignal(Signal):
+    """Soccer player props: expected goals (xG) per 90 + minutes played.
+    
+    Research-validated: xG/90 + minutes played predict anytime scorer and
+    shots props better than raw averages. Poisson pricing on small
+    probabilities leaves wide margins.
+    """
+    
+    name = "soccer_xg_minutes"
+    sports = ["soccer_epl", "soccer_uefa_champs_league", "soccer_uefa_europa_league",
+              "soccer_spain_la_liga", "soccer_germany_bundesliga", "soccer_italy_serie_a",
+              "soccer_france_ligue_one", "soccer_usa_mls"]
+    markets = ["player_shots", "player_shots_on_target", "player_anytime_goal",
+               "player_first_goal_scorer", "player_fouls"]
+    required_data = ["xg_per_90", "minutes_played"]
+    weight = 0.14
+    
+    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
+        xg_per_90 = game.get("xg_per_90", 0)
+        minutes = game.get("minutes_played", 0)
+        position = game.get("position", "")
+        
+        try:
+            xg_f = float(xg_per_90) if xg_per_90 is not None else 0.0
+        except (TypeError, ValueError):
+            xg_f = 0.0
+        
+        try:
+            min_f = float(minutes) if minutes is not None else 0.0
+        except (TypeError, ValueError):
+            min_f = 0.0
+        
+        impact = 0.0
+        reasons = []
+        
+        if xg_f >= 0.30:
+            impact += 0.04
+            reasons.append(f"elite_xg_per_90: {xg_f:.2f}")
+        elif xg_f >= 0.20:
+            impact += 0.02
+            reasons.append(f"strong_xg_per_90: {xg_f:.2f}")
+        elif xg_f <= 0.05:
+            impact -= 0.02
+            reasons.append(f"minimal_xg_per_90: {xg_f:.2f}")
+        
+        if min_f >= 85:
+            impact += 0.03
+            reasons.append("full_90_minutes")
+        elif min_f >= 60:
+            impact += 0.015
+            reasons.append("60_plus_minutes")
+        elif min_f <= 45:
+            impact -= 0.02
+            reasons.append(f"limited_minutes: {min_f:.0f}")
+        
+        if position in ("FW", "ST", "CF") and xg_f >= 0.20:
+            impact += 0.02
+            reasons.append("forward_with_xg")
+        elif position in ("MF", "AM", "CAM") and xg_f >= 0.25:
+            impact += 0.015
+            reasons.append("midfielder_high_xg")
+        
+        if impact != 0:
+            return SignalResult(
+                name=self.name,
+                value=max(-0.06, min(0.09, impact)),
+                metadata={"reasons": reasons, "reason": "xg_minutes_projection"}
+            )
+        return None
+
+
 # ============================================================
 # PROP-SPECIFIC SIGNALS (Missing from audit)
 # ============================================================
@@ -6694,6 +6819,9 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(LiveHedgeSignal())
     SIGNAL_REGISTRY.register(SoccerPlayerPropSignal())
     SIGNAL_REGISTRY.register(CombatSportsPropSignal())
+    SIGNAL_REGISTRY.register(SoccerPenaltySetPieceSignal())
+    SIGNAL_REGISTRY.register(NHLPowerPlayGoalieSignal())
+    SIGNAL_REGISTRY.register(SoccerXGMinutesSignal())
 
     # Fatigue / Load Management signals
     SIGNAL_REGISTRY.register(RestAsymmetrySignal())
