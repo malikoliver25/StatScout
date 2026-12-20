@@ -310,10 +310,10 @@ min_cover_prob_dog: 0.7
 min_edge_to_pick: 0.05
 max_edge_to_pick: 0.20
 dynamic_edge: true
-min_model_prob: 0.55
+min_model_prob: 0.50
 max_model_prob: 0.88
-min_model_prob_totals: 0.57
-min_model_prob_spreads: 0.56
+min_model_prob_totals: 0.50
+min_model_prob_spreads: 0.50
 max_model_prob_spreads: 0.80
 off_markets:
 - basketball_ncaab:totals
