@@ -365,86 +365,95 @@ def player_season_stats(league_key):
         import concurrent.futures as _cf  # 2026-12-20 FIX: _cf was only imported in player_last5; player_season_stats used it without import -> NameError -> 0 players
         with ThreadPoolExecutor(max_workers=8) as ex:
             futs = {ex.submit(_fetch_stats, item): item for item in players}
-            for fut in _cf.as_completed(futs, timeout=120):
-                if _deadline2 and _t.time() > _deadline2:
-                    for _f in futs: _f.cancel()
-                    break
-                try:
-                    name, per, pos = fut.result()
-                except Exception:
-                    continue
-                if per:
-                    out[name] = {
-                        "PTS": per.get("avgPoints"),
-                        "REB": per.get("avgRebounds"),
-                        "AST": per.get("avgAssists"),
-                        # football baselines — NFL watchlist props (receptions, anytime TD)
-                        "REC": per.get("avgReceptions"),
-                        "TD": per.get("avgTouchdowns"),
-                        "RUSH_YDS": per.get("avgRushingYards"),
-                        "REC_YDS": per.get("avgReceivingYards"),
-                        # hockey / NBA / MLB extras (ESPN core names differ per league)
-                        "GOALS": per.get("avgGoals"),
-                        "SHOTS": per.get("avgShots") or per.get("avgShotsOnGoal"),
-                        "SAVES": per.get("avgSaves"),
-                        "SV_PCT": per.get("avgSavePct") or per.get("savePct"),
-                        "3PM": per.get("avgThreePointFieldGoalsMade") or per.get("avgThreesMade"),
-                        # 2026-12-09 (swarm #1): 3PA per game — volume drives 3PM, market prices makes
-                        "FG3A": per.get("avgThreePointFieldGoalsAttempted") or per.get("avgThreesAttempted") or per.get("avgThreePointAttempts"),
-                        "FG3_PCT": per.get("threePointFieldGoalPct") or per.get("avgThreePointPct") or per.get("threePointPct"),
-                        "STL": per.get("avgSteals"),
-                        "BLK": per.get("avgBlocks"),
-                        "MIN": per.get("avgMinutes"),
-                        "HITS": per.get("avgHits"),
-                        "TB": per.get("avgTotalBases"),
-                        "HR": per.get("avgHomeRuns"),
-                        "RBI": per.get("avgRunsBattedIn"),
-                        "K": per.get("avgStrikeouts"),
-                        # soccer (ESPN core avg names): goals/shots/xG per game
-                        "SOCCER_GOALS": per.get("avgGoals"),
-                        "SOCCER_SHOTS": per.get("avgShots") or per.get("avgShotsOnGoal"),
-                        "XG": per.get("avgExpectedGoals") or per.get("avgXg") or per.get("avgxG"),
-                        # 2026-12-11: NBA usage rate (offensive load %) for usage-cliff signal
-                        "USAGE": per.get("usageRate"),
-                    }
-                    # 2026-12-03: soccer core stats arrive as SEASON TOTALS (totalGoals, shotAssists,
-                    # appearances), not avg* — derive per-game rates here. shotAssists is ESPN's
-                    # assist proxy (goalAssists only exists per-game in boxscores). Without this,
-                    # soccer player_stats was {} and every soccer prop shipped at flat 0.518.
-                    _tot = per.get("_tot") or {}
-                    _apps = _tot.get("appearances") or per.get("avgAppearances")
-                    if _tot and _apps:
-                        _gp = float(_apps)
-                        out[name]["SOCCER_GOALS"] = (_tot.get("totalGoals") or 0) / _gp
-                        out[name]["GOALS"] = out[name]["SOCCER_GOALS"]
-                        out[name]["AST"] = (_tot.get("shotAssists") or 0) / _gp * 0.15  # core has no goalAssists; shotAssists overstates true assists ~6x (McGinn 1.20->0.18 vs ledger-true 0.31). Last-5 boxscore goalAssists remains the sharper per-game source.
-                        out[name]["SHOTS"] = sum((_tot.get(k) or 0) for k in ("shotsOnTarget", "shotsOffTarget", "blockedShots", "leftFootedShots", "rightFootedShots", "shotsHeaded", "freeKickShots", "shotsOnPost")) / _gp
-                        out[name]["SOT"] = (_tot.get("shotsOnTarget") or 0) / _gp  # on-target only; SHOTS above is total attempts
-                        # 2026-12-03: fouls/cards per game for the player_fouls / player_to_receive_card
-                        # markets. CARDS weights a red 2x (a red guarantees the booking market hits).
-                        out[name]["FOULS"] = (_tot.get("foulsCommitted") or 0) / _gp
-                        out[name]["CARDS"] = ((_tot.get("yellowCards") or 0) + 2 * (_tot.get("redCards") or 0)) / _gp
-                        if pos in ("G", "GK") and _tot.get("saves"):
-                            out[name]["SAVES"] = _tot["saves"] / _gp
-                        _mins = (_tot.get("timeEnded") or 0) - (_tot.get("timeStarted") or 0)
-                        if _mins > 0:
-                            out[name]["MIN"] = round((_mins / 60.0) / _gp, 1)
-                    # combo props (PRA/PR/PA) = sums of components; compute so score.py's
-                    # prop baseline finds them instead of None
-                    def _f(x):
-                        try:
-                            return float(x)
-                        except (TypeError, ValueError):
-                            return None
-                    _p, _r, _a = _f(out[name].get("PTS")), _f(out[name].get("REB")), _f(out[name].get("AST"))
-                    if None not in (_p, _r, _a):
-                        out[name]["PRA"] = round(_p + _r + _a, 2)
-                    if None not in (_p, _r):
-                        out[name]["PR"] = round(_p + _r, 2)
-                    if None not in (_p, _a):
-                        out[name]["PA"] = round(_p + _a, 2)
-                    if pos:
-                        out[name]["_pos"] = pos  # 2026-12-03: per-position DvP key
+            _pending = set(futs)
+            _started = {f: _t.time() for f in _pending}
+            from concurrent.futures import wait, FIRST_COMPLETED as _FC
+            while _pending:
+                _done, _pending = wait(_pending, timeout=30, return_when=_FC)
+                _now = _t.time()
+                _to_cancel = [f for f in _pending if _now - _started[f] > 120]
+                for _f in _to_cancel:
+                    _item = futs[_f]
+                    print(f"[espn] athlete {_item[0]} hung (>120s) — cancelling", flush=True)
+                    _f.cancel()
+                    _pending.discard(_f)
+                for fut in _done:
+                    try:
+                        name, per, pos = fut.result()
+                    except Exception:
+                        continue
+                    if per:
+                        out[name] = {
+                            "PTS": per.get("avgPoints"),
+                            "REB": per.get("avgRebounds"),
+                            "AST": per.get("avgAssists"),
+                            # football baselines — NFL watchlist props (receptions, anytime TD)
+                            "REC": per.get("avgReceptions"),
+                            "TD": per.get("avgTouchdowns"),
+                            "RUSH_YDS": per.get("avgRushingYards"),
+                            "REC_YDS": per.get("avgReceivingYards"),
+                            # hockey / NBA / MLB extras (ESPN core names differ per league)
+                            "GOALS": per.get("avgGoals"),
+                            "SHOTS": per.get("avgShots") or per.get("avgShotsOnGoal"),
+                            "SAVES": per.get("avgSaves"),
+                            "SV_PCT": per.get("avgSavePct") or per.get("savePct"),
+                            "3PM": per.get("avgThreePointFieldGoalsMade") or per.get("avgThreesMade"),
+                            # 2026-12-09 (swarm #1): 3PA per game — volume drives 3PM, market prices makes
+                            "FG3A": per.get("avgThreePointFieldGoalsAttempted") or per.get("avgThreesAttempted") or per.get("avgThreePointAttempts"),
+                            "FG3_PCT": per.get("threePointFieldGoalPct") or per.get("avgThreePointPct") or per.get("threePointPct"),
+                            "STL": per.get("avgSteals"),
+                            "BLK": per.get("avgBlocks"),
+                            "MIN": per.get("avgMinutes"),
+                            "HITS": per.get("avgHits"),
+                            "TB": per.get("avgTotalBases"),
+                            "HR": per.get("avgHomeRuns"),
+                            "RBI": per.get("avgRunsBattedIn"),
+                            "K": per.get("avgStrikeouts"),
+                            # soccer (ESPN core avg names): goals/shots/xG per game
+                            "SOCCER_GOALS": per.get("avgGoals"),
+                            "SOCCER_SHOTS": per.get("avgShots") or per.get("avgShotsOnGoal"),
+                            "XG": per.get("avgExpectedGoals") or per.get("avgXg") or per.get("avgxG"),
+                            # 2026-12-11: NBA usage rate (offensive load %) for usage-cliff signal
+                            "USAGE": per.get("usageRate"),
+                        }
+                        # 2026-12-03: soccer core stats arrive as SEASON TOTALS (totalGoals, shotAssists,
+                        # appearances), not avg* — derive per-game rates here. shotAssists is ESPN's
+                        # assist proxy (goalAssists only exists per-game in boxscores). Without this,
+                        # soccer player_stats was {} and every soccer prop shipped at flat 0.518.
+                        _tot = per.get("_tot") or {}
+                        _apps = _tot.get("appearances") or per.get("avgAppearances")
+                        if _tot and _apps:
+                            _gp = float(_apps)
+                            out[name]["SOCCER_GOALS"] = (_tot.get("totalGoals") or 0) / _gp
+                            out[name]["GOALS"] = out[name]["SOCCER_GOALS"]
+                            out[name]["AST"] = (_tot.get("shotAssists") or 0) / _gp * 0.15  # core has no goalAssists; shotAssists overstates true assists ~6x (McGinn 1.20->0.18 vs ledger-true 0.31). Last-5 boxscore goalAssists remains the sharper per-game source.
+                            out[name]["SHOTS"] = sum((_tot.get(k) or 0) for k in ("shotsOnTarget", "shotsOffTarget", "blockedShots", "leftFootedShots", "rightFootedShots", "shotsHeaded", "freeKickShots", "shotsOnPost")) / _gp
+                            out[name]["SOT"] = (_tot.get("shotsOnTarget") or 0) / _gp  # on-target only; SHOTS above is total attempts
+                            # 2026-12-03: fouls/cards per game for the player_fouls / player_to_receive_card
+                            # markets. CARDS weights a red 2x (a red guarantees the booking market hits).
+                            out[name]["FOULS"] = (_tot.get("foulsCommitted") or 0) / _gp
+                            out[name]["CARDS"] = ((_tot.get("yellowCards") or 0) + 2 * (_tot.get("redCards") or 0)) / _gp
+                            if pos in ("G", "GK") and _tot.get("saves"):
+                                out[name]["SAVES"] = _tot["saves"] / _gp
+                            _mins = (_tot.get("timeEnded") or 0) - (_tot.get("timeStarted") or 0)
+                            if _mins > 0:
+                                out[name]["MIN"] = round((_mins / 60.0) / _gp, 1)
+                        # combo props (PRA/PR/PA) = sums of components; compute so score.py's
+                        # prop baseline finds them instead of None
+                        def _f(x):
+                            try:
+                                return float(x)
+                            except (TypeError, ValueError):
+                                return None
+                        _p, _r, _a = _f(out[name].get("PTS")), _f(out[name].get("REB")), _f(out[name].get("AST"))
+                        if None not in (_p, _r, _a):
+                            out[name]["PRA"] = round(_p + _r + _a, 2)
+                        if None not in (_p, _r):
+                            out[name]["PR"] = round(_p + _r, 2)
+                        if None not in (_p, _a):
+                            out[name]["PA"] = round(_p + _a, 2)
+                        if pos:
+                            out[name]["_pos"] = pos  # 2026-12-03: per-position DvP key
     except Exception as e:
         print(f"player_season_stats {league_key} failed: {type(e).__name__}")  # no raw exception text (keeps logs uniform with _redact)
     _PLAYER_STATS_CACHE[league_key] = (_t.time(), out)
