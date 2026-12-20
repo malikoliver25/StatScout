@@ -1338,14 +1338,18 @@ class GameTotalSignal(Signal):
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         gt = game.get("game_total", 0)
-        if gt:
-            if gt > 230:  # NBA high pace
+        try:
+            gt_f = float(gt) if gt is not None else None
+        except (TypeError, ValueError):
+            gt_f = None
+        if gt_f is not None:
+            if gt_f > 230:  # NBA high pace
                 return SignalResult(
                     name=self.name,
                     value=0.03,
                     metadata={"game_total": gt, "reason": "high_pace_funnel"}
                 )
-            elif gt < 205:  # NBA low pace
+            elif gt_f < 205:  # NBA low pace
                 return SignalResult(
                     name=self.name,
                     value=-0.03,
@@ -3148,9 +3152,13 @@ class PlayerPropVsGameLineSignal(Signal):
         gtotal = game.get("game_total", 0)
         pline = game.get("prop_line", 0)
         pmarket = game.get("prop_market", "")
-        if gtotal and pline:
+        try:
+            gtotal_f = float(gtotal) if gtotal is not None else None
+        except (TypeError, ValueError):
+            gtotal_f = None
+        if gtotal_f is not None and pline:
             if "over" in str(game.get("prop_side", "")).lower():
-                if gtotal >= 230 and "nba" in game.get("sport", ""):
+                if gtotal_f >= 230 and "nba" in game.get("sport", ""):
                     return SignalResult(
                         name=self.name,
                         value=0.04,
@@ -4624,8 +4632,14 @@ class GameScriptSignal(Signal):
         return {"type": "neutral", "pace_adjustment": 1.0}
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        spread = game.get("spread", 0) or game.get("game_spread", 0)
-        total = game.get("total", 0) or game.get("game_total", 0)
+        try:
+            spread = float(game.get("spread", 0) or game.get("game_spread", 0) or 0)
+        except (TypeError, ValueError):
+            spread = 0.0
+        try:
+            total = float(game.get("total", 0) or game.get("game_total", 0) or 0)
+        except (TypeError, ValueError):
+            total = 0.0
         quarter = game.get("quarter", 1)
         score_diff = game.get("score_diff", 0)
         time_remaining = game.get("time_remaining", 0)
