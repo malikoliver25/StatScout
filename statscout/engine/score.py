@@ -314,49 +314,56 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # counting-stat overs; a low-total game suppresses them. game_total is attached at
         # main.py:1876 but was never read here.
         _gt = game.get("game_total")
-        if _gt and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS", "PASS_YDS"):
-            base += 0.05 * max(-1.0, min(1.0, (float(_gt) - 220.0) / 20.0)) * (1 if side == "over" else -1)  # 240 total -> +0.05 over, 200 -> -0.05
+        try:
+            _gt_f = float(_gt) if _gt is not None else None
+        except (TypeError, ValueError):
+            _gt_f = None
+        if _gt_f is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS", "PASS_YDS"):
+            base += 0.05 * max(-1.0, min(1.0, (_gt_f - 220.0) / 20.0)) * (1 if side == "over" else -1)  # 240 total -> +0.05 over, 200 -> -0.05
         # 2026-12-03: pregame blowout/game-script for NBA (the Dec 2 Bridges loss: -12 favorite's
         # starter sat in Q4 of a 116-101 game). Big favorite -> expected garbage-time minutes ->
         # haircut overs on high-minute starters; big dog -> chase script -> bump overs.
         if sport == "basketball_nba" or sport == "basketball_wnba" or sport == "basketball_ncaab":
             _gs2 = game.get("game_spread")
             if _gs2 is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
+                try:
+                    _fav = float(_gs2)  # negative = home favored
+                except (TypeError, ValueError):
+                    _fav = 0.0
                 _pt2 = _normalize_team(game.get("prop_team") or "")
                 _home_n = _normalize_team(str(game.get("home_team") or ""))
-                _fav = float(_gs2)  # negative = home favored
-                _team_fav = (_fav if _pt2 == _home_n else -_fav)  # this prop's team spread (neg = fav)
-                if _team_fav <= -10:  # big favorite: garbage-time minutes risk in Q4
-                    # 2026-12-09: gate on minutes, matching the bench scaling at :128-140 — role
-                    # players (<20 MIN) sit in blowouts, starters keep Q4 minutes. Unknown pmin
-                    # gets NO haircut (pmin==0/None is falsy; assuming 30 would shave real starters).
-                    _sev = max(0.0, min(1.0, (-_team_fav - 10) / 8.0))
-                    if pmin is not None and pmin < 20:
-                        base -= 0.075 * _sev * (1 if side == "over" else -1)  # role player in a blowout
-                    elif pmin is not None and pmin >= 30:
-                        base -= 0.04 * _sev * (1 if side == "over" else -1)  # starter: mild shave
-                # 2026-12-09 (#8): bench redistribution — in a blowout, if a high-usage teammate is
-                # OUT, the remaining rotation absorbs his minutes/usage. Bump this prop's over when
-                # the prop's team is a big favorite AND a teammate is out (from inactives/news).
-                _team_outs = [f for f in (ctx.get("injury_flags") or []) if _pt2 and _pt2 in _normalize_team(str(f))]
-                if _team_fav <= -10 and _team_outs and pmin is not None and 20 <= pmin < 30:
-                    base += 0.03 * _sev * (1 if side == "over" else -1)  # mid-rotation absorbs the out starter's usage
-                elif _team_fav >= 10:  # big dog: chase script, more possessions/usage
-                    base += 0.04 * max(0.0, min(1.0, (_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
-                # 2026-12-10 (swarm #3, ASYMMETRIC per advisory): blowout margin >=15 shrinks
-                # projected MINUTES on BOTH sides (regulars lose ~3.8 min in 20+ games either
-                # way), but the POINTS collapse is only on the projected-LOSER side (-4.3 vs -0.4
-                # on big wins; hit-own-avg 25.0% vs 45.1%). Single-season source, disclaims
-                # causality -> variance widen (shrink toward line) on losers, not a mean shift.
-                # NBA/WNBA/NCAAB constants only — do NOT reuse for NBL or other leagues.
-                if abs(_team_fav) >= 15:
-                    _blow_sev = max(0.0, min(1.0, (abs(_team_fav) - 15) / 10.0))
-                    if pmin is not None and pmin >= 20 and stat_key in ("PTS", "REB", "AST", "REC"):
-                        # minutes: both directions lose minutes in blowouts
-                        base -= 0.03 * _blow_sev * (1 if side == "over" else -1) * (1.0 if stat_key != "PTS" else 0.5)
-                    if _team_fav >= 15 and stat_key == "PTS" and side == "over":
-                        # projected big LOSER: points overs bust (25% reach own avg in 20+ losses)
-                        base -= 0.08 * _blow_sev
+            _team_fav = (_fav if _pt2 == _home_n else -_fav)  # this prop's team spread (neg = fav)
+            if _team_fav <= -10:  # big favorite: garbage-time minutes risk in Q4
+                # 2026-12-09: gate on minutes, matching the bench scaling at :128-140 — role
+                # players (<20 MIN) sit in blowouts, starters keep Q4 minutes. Unknown pmin
+                # gets NO haircut (pmin==0/None is falsy; assuming 30 would shave real starters).
+                _sev = max(0.0, min(1.0, (-_team_fav - 10) / 8.0))
+                if pmin is not None and pmin < 20:
+                    base -= 0.075 * _sev * (1 if side == "over" else -1)  # role player in a blowout
+                elif pmin is not None and pmin >= 30:
+                    base -= 0.04 * _sev * (1 if side == "over" else -1)  # starter: mild shave
+            # 2026-12-09 (#8): bench redistribution — in a blowout, if a high-usage teammate is
+            # OUT, the remaining rotation absorbs his minutes/usage. Bump this prop's over when
+            # the prop's team is a big favorite AND a teammate is out (from inactives/news).
+            _team_outs = [f for f in (ctx.get("injury_flags") or []) if _pt2 and _pt2 in _normalize_team(str(f))]
+            if _team_fav <= -10 and _team_outs and pmin is not None and 20 <= pmin < 30:
+                base += 0.03 * _sev * (1 if side == "over" else -1)  # mid-rotation absorbs the out starter's usage
+            elif _team_fav >= 10:  # big dog: chase script, more possessions/usage
+                base += 0.04 * max(0.0, min(1.0, (_team_fav - 10) / 8.0)) * (1 if side == "over" else -1)
+            # 2026-12-10 (swarm #3, ASYMMETRIC per advisory): blowout margin >=15 shrinks
+            # projected MINUTES on BOTH sides (regulars lose ~3.8 min in 20+ games either
+            # way), but the POINTS collapse is only on the projected-LOSER side (-4.3 vs -0.4
+            # on big wins; hit-own-avg 25.0% vs 45.1%). Single-season source, disclaims
+            # causality -> variance widen (shrink toward line) on losers, not a mean shift.
+            # NBA/WNBA/NCAAB constants only — do NOT reuse for NBL or other leagues.
+            if abs(_team_fav) >= 15:
+                _blow_sev = max(0.0, min(1.0, (abs(_team_fav) - 15) / 10.0))
+                if pmin is not None and pmin >= 20 and stat_key in ("PTS", "REB", "AST", "REC"):
+                    # minutes: both directions lose minutes in blowouts
+                    base -= 0.03 * _blow_sev * (1 if side == "over" else -1) * (1.0 if stat_key != "PTS" else 0.5)
+                if _team_fav >= 15 and stat_key == "PTS" and side == "over":
+                    # projected big LOSER: points overs bust (25% reach own avg in 20+ losses)
+                    base -= 0.08 * _blow_sev
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
         _usg = pstats.get("usage")
         if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):

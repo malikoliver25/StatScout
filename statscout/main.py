@@ -1878,7 +1878,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         # MoneyPuck 5v5 xG differential, keyed by 3-letter code — map ESPN
                         # displayName -> abbr via espn.teams, then normalize for lookup
                         from statscout.fetch import espn as _e_abbr
-                        abbr_by_norm = {_normalize_team((t.get("team") or {}).get("displayName", "")): (t.get("team") or {}).get("abbreviation", "") for t in (_e_abbr.teams(sport, limit=50) or [])}
+                        abbr_by_norm = {_normalize_team((t.get("team") or {}).get("displayName", "")): (t.get("team") or {}).get("abbreviation", "") for t in (_e_abbr.teams(sport, limit=50) or []) if t}
                         mp = _la_ext.moneypuck_team_xg(2026)
                         _ext_def = {}
                         for t in slate_teams or []:
