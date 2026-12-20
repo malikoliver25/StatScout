@@ -2,7 +2,6 @@
 Shared utility functions to break circular imports between calibrate, schedule, and other modules.
 """
 
-import datetime
 import re
 import unicodedata
 from functools import lru_cache
@@ -225,17 +224,17 @@ def _is_season_week(date_str: str, sport: str) -> Tuple[int, bool]:
 
 
 # Time utilities
-def _parse_game_time(time_str: str) -> Optional[datetime.datetime]:
+def _parse_game_time(time_str: str) -> Optional[datetime]:
     """Parse game time string to datetime."""
     if not time_str:
         return None
     try:
-        return datetime.datetime.fromisoformat(time_str.replace("Z", "+00:00"))
+        return datetime.fromisoformat(time_str.replace("Z", "+00:00"))
     except ValueError:
         return None
 
 
-def _format_game_time(dt: datetime.datetime) -> str:
+def _format_game_time(dt: datetime) -> str:
     """Format datetime for display."""
     return dt.strftime("%Y-%m-%d %H:%M UTC")
 
