@@ -84,13 +84,20 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           python3 -c "
-          import sqlite3, time, os
+          import sqlite3, time, os, datetime
           if os.environ.get('DRY_RUN') == '1':
               print('liveness check skipped: dry_run=1')
               raise SystemExit(0)
           db = sqlite3.connect('statscout.db')
           row = db.execute('SELECT MAX(ts) FROM (SELECT MAX(ts) ts FROM picks UNION ALL SELECT MAX(ts) ts FROM prop_picks UNION ALL SELECT MAX(ts) ts FROM credit_log UNION ALL SELECT MAX(ts) ts FROM odds_snapshots)').fetchone()
-          newest = row[0] or 0
+          newest_raw = row[0] or 0
+          try:
+              newest = float(newest_raw)
+          except (ValueError, TypeError):
+              try:
+                  newest = datetime.datetime.fromisoformat(str(newest_raw).replace('Z', '+00:00')).timestamp()
+              except Exception:
+                  newest = 0.0
           age_h = (time.time() - newest) / 3600
           print(f'newest ledger row: {age_h:.1f}h old')
           if age_h > 26:
