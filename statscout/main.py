@@ -1079,6 +1079,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _fname == "pos_defense" and not sport.startswith("basketball"):
             return _fname, sport, None
         _t0 = _t.monotonic()
+        print(f"[main] {_fname} {sport} start", flush=True)
         try:
             out = _fn(sport)
             print(f"[main] {_fname} {sport} done in {_t.monotonic()-_t0:.1f}s players={len(out or {})}", flush=True)
@@ -1094,29 +1095,38 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             print(f"[main] fetch deadline hit before {_fname} — degrading rest of setup to neutral baselines", flush=True)
             break
         print(f"[main] fetching {_fname} for {len(_watchlist_sports)} sports in parallel", flush=True)
+        import sys as _sys2
+        _sys2.stdout.flush()
+        from concurrent.futures import wait, FIRST_COMPLETED
         with ThreadPoolExecutor(max_workers=min(8, max(1, len(_watchlist_sports)))) as _ex:
             _futs = {_ex.submit(_fetch_one, s, _fname, _fn): s for s in _watchlist_sports}
-            for _f in as_completed(_futs):
-                _sport = _futs[_f]
-                try:
-                    _fname_r, _s, _out = _f.result()
-                except Exception as e:
-                    print(f"[main] {_fname} {_sport} future error: {type(e).__name__}", flush=True)
-                    continue
-                if _out is None:
-                    continue
-                if _fname_r == "player_stats":
-                    _stats_by_sport[_sport] = _out
-                elif _fname_r == "player_last5":
-                    _last5_by_sport[_sport] = _out
-                elif _fname_r == "player_gamelog":
-                    _gamelog_by_sport[_sport] = _out
-                elif _fname_r == "player_h2h":
-                    _h2h_by_sport[_sport] = _out
-                elif _fname_r == "teammate_absence_delta":
-                    _absence_by_sport[_sport] = _out
-                elif _fname_r == "pos_defense":
-                    _posdef_by_sport[_sport] = _out
+            _pending = set(_futs)
+            while _pending:
+                _done, _pending = wait(_pending, timeout=60, return_when=FIRST_COMPLETED)
+                for _f in _done:
+                    _sport = _futs[_f]
+                    try:
+                        _fname_r, _s, _out = _f.result()
+                    except Exception as e:
+                        print(f"[main] {_fname} {_sport} future error: {type(e).__name__}", flush=True)
+                        continue
+                    if _out is None:
+                        continue
+                    if _fname_r == "player_stats":
+                        _stats_by_sport[_sport] = _out
+                    elif _fname_r == "player_last5":
+                        _last5_by_sport[_sport] = _out
+                    elif _fname_r == "player_gamelog":
+                        _gamelog_by_sport[_sport] = _out
+                    elif _fname_r == "player_h2h":
+                        _h2h_by_sport[_sport] = _out
+                    elif _fname_r == "teammate_absence_delta":
+                        _absence_by_sport[_sport] = _out
+                    elif _fname_r == "pos_defense":
+                        _posdef_by_sport[_sport] = _out
+            # Cancel any futures that never completed within per-iteration timeouts
+            for _f in _pending:
+                _f.cancel()
     # per-sport ctx: the slate loop overwrites `ctx` per league; keep each league's fully-fetched
     # ctx (injuries/news/weather/team_history) so the watchlist prop loop scores props with the
     # RIGHT league's context instead of whichever sport ran last.
