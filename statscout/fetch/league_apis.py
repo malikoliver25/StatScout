@@ -1,6 +1,7 @@
 """League-specific free APIs: MLB statsapi, NHL api-web, CFBD, nflverse, moneypuck, torvik, savant, statcast."""
 import json
 import urllib.request
+from typing import Dict, Optional
 
 
 def _get(url, headers=None, timeout=20):

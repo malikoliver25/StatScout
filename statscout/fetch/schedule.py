@@ -7,7 +7,7 @@ import json
 import os
 import urllib.parse
 import urllib.request
-from typing import Dict, Tuple, Optional
+from typing import Dict, List, Tuple, Optional
 
 from statscout.secrets import odds_api_keys
 from statscout.fetch import odds as _odds

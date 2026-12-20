@@ -3,6 +3,7 @@ Picks without a Pinnacle close are flagged clv_excluded and excluded from CLV%.
 Also: CLV delta in half-points (spreads/totals) or cents (ML), rolling CLV%, CLV volatility per league.
 """
 from . import odds_math as om
+from typing import Dict
 
 REF_BOOK = "pinnacle"
 

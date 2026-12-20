@@ -5,6 +5,7 @@ NBAstuffer publishes per-crew avg points/game vs league average; a crew avg > le
 """
 from .. import db as dbmod
 import re, urllib.request
+from typing import Dict
 
 
 def _fetch_referee_crew_totals():
