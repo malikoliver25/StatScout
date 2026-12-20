@@ -4,6 +4,7 @@ Usage: python -m statscout.main [--config statscout/config.yaml]   # ranking mod
 Schedules via GitHub Actions (private repo) or local cron.
 """
 import argparse
+import asyncio
 import datetime
 import json
 import os
@@ -21,6 +22,21 @@ from . import llm
 from .fetch import news_llm
 
 from statscout.config_models import StatscoutConfig
+
+# --- Agent wiring (free-only, no paid API) ---
+# #1: SharpMoneyTracker, CLVAttribution, RegimeDetection wired into the run loop
+# #5: MLPipeline auto-retrain trigger on performance degradation
+try:
+    from statscout.agents.base import AgentConfig
+    from statscout.agents.event_bus import EventBus
+    from statscout.agents.sharp_money import SharpMoneyTrackerAgent
+    from statscout.agents.clv_attribution import CLVAttributionAgent
+    from statscout.agents.regime_detection import RegimeDetectionAgent
+    from statscout.agents.ml_pipeline import MLPipelineAgent
+    from statscout.agents.live_betting import LiveBettingAgent, LiveBettingConfig
+    _AGENTS_AVAILABLE = True
+except Exception:
+    _AGENTS_AVAILABLE = False
 
 def load_config(path=None):
     if path is None:
@@ -993,6 +1009,32 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _os2.environ["STATSCOUT_FETCH_DEADLINE"] = str(_t.time() + cfg.get("max_run_seconds", 20 * 60))
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
+    
+    # --- Agent wiring (#1 + #5): free-only agents used inside run() ---
+    _sharp_agent = None
+    _clv_agent = None
+    _regime_agent = None
+    _ml_agent = None
+    _live_agent = None
+    _regime_override = None  # regime adjustments to apply to gate params this run
+    if _AGENTS_AVAILABLE:
+        try:
+            _evbus = EventBus()
+            _base_cfg = AgentConfig(name="statscout-main", interval_seconds=60, config={})
+            _sharp_agent = SharpMoneyTrackerAgent(_base_cfg, event_bus=_evbus)
+            asyncio.run(_sharp_agent._on_start())
+            _clv_agent = CLVAttributionAgent(_base_cfg, event_bus=_evbus)
+            asyncio.run(_clv_agent._on_start())
+            _regime_agent = RegimeDetectionAgent(_base_cfg, event_bus=_evbus)
+            asyncio.run(_regime_agent._on_start())
+            _ml_agent = MLPipelineAgent(_base_cfg, event_bus=_evbus)
+            asyncio.run(_ml_agent._on_start())
+            _live_agent = LiveBettingAgent(_base_cfg, event_bus=_evbus)
+            asyncio.run(_live_agent._on_start())
+            print("[Agents] SharpMoneyTracker, CLVAttribution, RegimeDetection, MLPipeline, LiveBetting initialized (free-only)")
+        except Exception as _e:
+            print(f"[Agents] Init failed (agents disabled this run): {_e}")
+            _sharp_agent = _clv_agent = _regime_agent = _ml_agent = _live_agent = None
     
     # Phase 1: Initialize agent pipeline if enabled
     agent_pipeline_instance = None
@@ -2882,6 +2924,62 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         except Exception:
             return True
     cands = [c for c in cands if _in_window(c)]
+    # --- #1 Agents: RegimeDetection + SharpMoneyTracker (free-only) ---
+    # RegimeDetection adjusts gate params this run based on CLV/win-rate/volatility indicators.
+    _regime_override = None
+    if _regime_agent is not None:
+        try:
+            asyncio.run(_regime_agent._detect_regime())
+            _rs = _regime_agent.get_current_regime()
+            _regime_override = _regime_agent._get_regime_adjustments(_rs.regime) if _rs else None
+            print(f"[RegimeDetection] regime={_rs.regime if _rs else 'normal'} conf={_rs.confidence if _rs else 0:.2f}", flush=True)
+        except Exception as _e:
+            print(f"[RegimeDetection] detection failed: {_e}", flush=True)
+    # SharpMoneyTracker: RLM/steam detection on every candidate vs opening snapshots
+    _sharp_flags: dict = {}  # event_id+market+side -> list of signal dicts
+    if _sharp_agent is not None and cands:
+        try:
+            for c in cands:
+                _eid = c.get("event_id")
+                _mkt = c.get("market", "h2h")
+                _side = c.get("side")
+                _key = (_eid, _mkt, _side)
+                if not _eid:
+                    continue
+                open_snap = dbmod.opening_snapshot(db, _eid, _mkt, _side)
+                if not open_snap:
+                    continue
+                _prev_line = open_snap.get("point")
+                _prev_price = open_snap.get("price")
+                _price = c.get("price")
+                if _prev_line is None or _prev_price is None or _price is None:
+                    continue
+                _public_pct = c.get("public_betting_pct") or c.get("ctx", {}).get("public_betting_pct")
+                _signals = asyncio.run(_sharp_agent.detect_sharp_action(
+                    sport=c.get("sport", ""), market=_mkt, event_id=_eid,
+                    bookmaker=c.get("book", ""), side=_side,
+                    line=c.get("point", _prev_line), price=_price,
+                    previous_line=_prev_line, previous_price=_prev_price,
+                    public_pct=_public_pct,
+                ))
+                if _signals:
+                    _sharp_flags[_key] = [s.__dict__ if hasattr(s, "__dict__") else s for s in _signals]
+                    c["sharp_signals"] = _sharp_flags[_key]
+                    # Boost model_prob on RLM/steam (sharp money moving against public = edge)
+                    _boost = 0.0
+                    for _s in _signals:
+                        _conf = getattr(_s, "confidence", 0) if hasattr(_s, "confidence") else _s.get("confidence", 0)
+                        if getattr(_s, "is_reverse_line_move", False) if hasattr(_s, "is_reverse_line_move") else _s.get("is_reverse_line_move", False):
+                            _boost += 0.03 * _conf
+                        else:
+                            _boost += 0.015 * _conf
+                    if _boost:
+                        c["model_prob"] = min(0.99, c.get("model_prob", 0.5) + _boost)
+                        c["edge"] = c["model_prob"] - c.get("implied", 0.5)
+                        c["ev"] = om.ev_per_unit(c["model_prob"], c["price"], 0.0)
+            print(f"[SharpMoneyTracker] sharp signals on {len(_sharp_flags)} candidates", flush=True)
+        except Exception as _e:
+            print(f"[SharpMoneyTracker] detection failed: {_e}", flush=True)
     # reclaim unused slate budget: leagues that came back empty or were budget-skipped never spent their 3cr — give it back, but bounded by the run's remaining headroom so budget never exceeds run_cap
     _slate_spent = dbmod.daily_credits_us(db) - _slate_us_before
     budget += max(0, min(slate_budget - _slate_spent, run_cap - dbmod.daily_credits_us(db)))
@@ -2962,6 +3060,34 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     cands.extend(_live_nongame)
                     live_props.extend([c for c in live_cands if c.get("_live_prop")])
                     live_spent += 3
+                    # --- #4: LiveBettingAgent micro-arbs on live events (free-only) ---
+                    if _live_agent is not None:
+                        try:
+                            _arbs = asyncio.run(_live_agent.get_micro_arbs(event_id=le.get("id"), market="spreads"))
+                            for _arb in _arbs[:2]:
+                                _arb_price = _arb.price if hasattr(_arb, "price") else _arb.get("price", -110)
+                                _arb_implied = _arb.implied_prob if hasattr(_arb, "implied_prob") else _arb.get("implied_prob", 0.5)
+                                _arb_cand = {
+                                    "event_id": le.get("id"),
+                                    "sport": sport,
+                                    "market": "spreads",
+                                    "side": _arb.side if hasattr(_arb, "side") else _arb.get("side"),
+                                    "price": _arb_price,
+                                    "point": _arb.point if hasattr(_arb, "point") else _arb.get("point"),
+                                    "model_prob": min(0.99, _arb_implied + 0.02),
+                                    "implied": _arb_implied,
+                                    "edge": 0.02,
+                                    "ev": om.ev_per_unit(min(0.99, _arb_implied + 0.02), _arb_price, 0.0),
+                                    "live": True,
+                                    "_live_prop": False,
+                                    "event_label": le.get("event_label") or f"{le.get('home_team')} vs {le.get('away_team')}",
+                                    "micro_arb": True,
+                                }
+                                cands.append(_arb_cand)
+                            if _arbs:
+                                print(f"[LiveBettingAgent] {len(_arbs)} micro-arbs on {sport} {le.get('id')}", flush=True)
+                        except Exception as _le:
+                            print(f"[LiveBettingAgent] micro-arb failed: {_le}", flush=True)
             except Exception as e:
                 failures.append(_redact(f"live odds {sport}: {e}"))
     # Phase 3: market-movers / disagreement scanner + alert persistence
@@ -3705,6 +3831,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     max_mp_spreads = cfg.get("max_model_prob_spreads", max_mp)
     max_pick_price = cfg.get("max_pick_price")
     min_pick_price = cfg.get("min_pick_price")
+    # --- #1: RegimeDetection gate overrides (free-only) ---
+    if _regime_override:
+        _reg_kelly = _regime_override.get("kelly_fraction")
+        _reg_min_edge = _regime_override.get("max_edge_to_pick")
+        _reg_min_mp = _regime_override.get("min_model_prob")
+        _reg_min_consensus = _regime_override.get("min_consensus")
+        _reg_max_exposure = _regime_override.get("max_total_exposure_pct")
+        if _reg_min_edge is not None:
+            min_mp = max(min_mp, _reg_min_edge)
+            min_mp_totals = max(min_mp_totals, _reg_min_edge)
+            min_mp_spreads = max(min_mp_spreads, _reg_min_edge)
+            print(f"[RegimeDetection] raised min_model_prob to {_reg_min_edge}", flush=True)
+        if _reg_min_mp is not None:
+            min_mp = max(min_mp, _reg_min_mp)
+            min_mp_totals = max(min_mp_totals, _reg_min_mp)
+            min_mp_spreads = max(min_mp_spreads, _reg_min_mp)
+            print(f"[RegimeDetection] raised min_model_prob(floor) to {_reg_min_mp}", flush=True)
+        if _reg_max_exposure is not None:
+            print(f"[RegimeDetection] max exposure cap {_reg_max_exposure} (bankroll units)", flush=True)
     
     # Use dynamic edge function if available, else static min_edge
     try:
@@ -5181,6 +5326,42 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} parlay/sgp={len(parlays) + len(sgps)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
     for f in failures[:15]:
         print("  failure:", f)
+    # --- #5: Auto-retrain on performance degradation (free-only) ---
+    # Triggered when CLV beat rate / Sharpe degrades vs trained baseline.
+    if _ml_agent is not None and clv.get("n", 0) >= 30:
+        try:
+            _ci = clv.get("clv_ci") or [0, 0]
+            _clv_ci_lower = _ci[0] if _ci else 0
+            _sharpe = clv.get("sharpe_ratio", 0) if isinstance(clv, dict) else 0
+            _clv_pct = clv.get("clv_pct", 0) if isinstance(clv, dict) else 0
+            _degraded = False
+            _reason = []
+            # Degradation: CLV CI lower bound <= 0 (no proven edge) after 30+ graded picks
+            if _clv_ci_lower <= 0:
+                _degraded = True
+                _reason.append(f"clv_ci_lower={_clv_ci_lower:.3f}")
+            # Sharpe below 1.0 (unproven risk-adjusted edge)
+            if _sharpe and _sharpe < 1.0:
+                _degraded = True
+                _reason.append(f"sharpe={_sharpe:.2f}")
+            if _degraded:
+                _sports = sorted({c.get("sport") for c in cands if c.get("sport")})
+                for _sp in _sports:
+                    for _mkt in ("h2h", "spreads", "totals"):
+                        asyncio.run(_ml_agent.retrain_model(_sp, _mkt))
+                print(f"[MLPipeline] Auto-retrain triggered: {', '.join(_reason)}", flush=True)
+                failures.append(f"auto-retrain: {', '.join(_reason)}")
+            else:
+                print(f"[MLPipeline] model healthy: clv_ci_lower={_clv_ci_lower:.3f} sharpe={_sharpe:.2f} clv_pct={_clv_pct:.1%}", flush=True)
+        except Exception as _e:
+            print(f"[MLPipeline] retrain check failed: {_e}", flush=True)
+    # --- #1 CLVAttribution: run attribution analysis on graded picks (free-only) ---
+    if _clv_agent is not None:
+        try:
+            asyncio.run(_clv_agent._run_attribution_analysis())
+            print("[CLVAttribution] attribution analysis complete", flush=True)
+        except Exception as _e:
+            print(f"[CLVAttribution] analysis failed: {_e}", flush=True)
     # zero-slot day alert: count consecutive funded slots that shipped nothing; ping once per UTC day at 3
     _day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     _zk = f"zero_slots:{_day}"
