@@ -1,7 +1,8 @@
 name: daily
 on:
   # schedule removed — external cron (cron-job.org / Cloudflare Worker) fires workflow_dispatch
-  # at 15:30Z / 19:00Z / 00:30Z. schedule re-registration is a manual toggle in the repo UI.
+  # at 00:30Z / 13:00Z / 15:30Z / 19:00Z (7:30pm / 8am / 10:30am / 2:00pm ET). schedule re-registration
+  # is a manual toggle in the repo UI. Add 13:00Z to your external cron for the new 8am ET run.
   workflow_dispatch:
     inputs:
       pace_override:
