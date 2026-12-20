@@ -347,28 +347,28 @@ min_pick_price_by_market:
 market_gates:
   # Main markets - tightest thresholds (most efficient)
   h2h:
-    min_model_prob: 0.58        # ML needs higher prob due to variable juice
+    min_model_prob: 0.52        # ML needs higher prob due to variable juice
     max_model_prob: 0.85
     min_edge: 0.05
     max_price: -130
     min_price: 180
     require_sharp_consensus: true
   spreads:
-    min_model_prob: 0.56        # Most efficient market
+    min_model_prob: 0.50        # Most efficient market
     max_model_prob: 0.80
     min_edge: 0.04
     max_price: -120
     min_price: 220
     require_sharp_consensus: true
   totals:
-    min_model_prob: 0.57
+    min_model_prob: 0.50
     max_model_prob: 0.80
     min_edge: 0.04
     max_price: -120
     min_price: 220
     require_sharp_consensus: true
   team_totals:
-    min_model_prob: 0.58        # Moderate efficiency
+    min_model_prob: 0.52        # Moderate efficiency
     max_model_prob: 0.80
     min_edge: 0.05
     max_price: -125
