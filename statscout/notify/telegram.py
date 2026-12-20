@@ -232,7 +232,15 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
         # Juice
         juice = p.get("_overround_pct")
         juice_txt = f" | juice {juice * 100:.1f}%" if (juice is not None and juice <= 1.0) else (f" | juice {juice:.1f}%" if juice is not None else "")
-        lines.append(f"{p['side']} {label}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | model {p['model_prob']:.0%} vs market {mktpct} | edge {_edge:+.1%} {_ebar}{juice_txt}{live_tag}")
+        _prop_side = str(p.get("side", "")).lower()
+        _prop_mkt = p.get("market", "")
+        if _prop_mkt.startswith("player_") or _prop_mkt in ("totals", "team_totals"):
+            _prop_label = "under" if _prop_side in ("under", "u") else "over"
+        elif "spread" in _prop_mkt:
+            _prop_label = "cover"
+        else:
+            _prop_label = "win"
+        lines.append(f"{p['side']} {label}{line}{evtxt} @ {(p.get('best_price') or p['price']):+.0f} | {_prop_label} {p['model_prob']:.0%} vs market {mktpct} | edge {_edge:+.1%} {_ebar}{juice_txt}{live_tag}")
         # Model info
         _model = p.get("model_version") or p.get("model_name")
         if _model:
