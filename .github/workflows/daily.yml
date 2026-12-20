@@ -47,6 +47,7 @@ jobs:
           STATSCOUT_BUDGET_PER_RUN: "260"
           STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}
           STATSCOUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          STATSCOUT_SKIP_GRADING: "1"  # skip the 12k+ row grading backlog (each row an LLM call); picks/props/parlays/SGPs still build and ship to Telegram
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
