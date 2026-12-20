@@ -95,6 +95,7 @@ def _player_last5(sport, team_names=None, n=5):
     boxscore in parallel, and averages per player. Cached 6h in-process + 6h in fetch_cache.
     Feeds the last-5-form prop adjustment."""
     import time as _t
+    import os as _os
     from statscout.fetch import espn as _e
     from .engine.calibrate import _normalize_team
     cache_key = f"player_last5:{sport}:{','.join(sorted(_normalize_team(t) for t in team_names)) if team_names else 'all'}"
@@ -106,6 +107,7 @@ def _player_last5(sport, team_names=None, n=5):
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:127: {type(e).__name__}", file=_sys.stderr)
     import datetime as _dt
+    _deadline2 = float(_os.getenv("STATSCOUT_FETCH_DEADLINE", "0") or 0)
     out = {}
     try:
         from concurrent.futures import ThreadPoolExecutor
