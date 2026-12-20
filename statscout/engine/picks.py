@@ -131,6 +131,10 @@ def key_number_picks(cands: list[dict], sport: str = "", n: int = 5) -> list[dic
         pt = c.get("point")
         if pt is None:
             return 0.0
+        try:
+            pt = float(pt)
+        except (TypeError, ValueError):
+            return 0.0  # non-numeric point (e.g. string from fallback source) — not key-number eligible
         # 2026-12-11: totals use the TOTALS_KEYS ladder (NFL 51/37..., soccer 2.5/3.5), NOT the
         # spread-margin KEY_NUMBERS — a total of 44.5 can never be near margin 3/7, so the old
         # code silently scored every totals candidate 0. Branch on market.
@@ -153,16 +157,23 @@ def key_number_alt_lines(cands: list[dict], alt_lines: list[dict], sport: str) -
     # 2026-12-10 (trap): alt-line juice trap — buying hooks is systematically overpriced.
     # Only keep alts on main lines / half-points that ALSO cross a key number (the one
     # exception with measured CLV value); everything else is dropped.
-    base_pts = {abs(float(c.get("point"))) for c in cands if c.get("point") is not None}
+    def _pt_float(pt):
+        try:
+            return float(pt)
+        except (TypeError, ValueError):
+            return None
+    base_pts = {abs(_pt_float(c.get("point"))) for c in cands if _pt_float(c.get("point")) is not None}
     def _main_or_half(pt):
-        ap = abs(float(pt))
+        ap = _pt_float(pt)
+        if ap is None:
+            return False
         return any(abs(ap - b) < 0.01 for b in base_pts) or (ap * 2) == int(ap * 2)  # half-point grid
-    alt_lines = [a for a in alt_lines if a.get("point") is not None and _main_or_half(a["point"])]
+    alt_lines = [a for a in alt_lines if _pt_float(a.get("point")) is not None and _main_or_half(a["point"])]
     if not keys:
         return []
     matches = []
     for alt in alt_lines:
-        pt = alt.get("point")
+        pt = _pt_float(alt.get("point"))
         if pt is None:
             continue
         # find closest key number
