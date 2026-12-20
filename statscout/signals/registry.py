@@ -1389,7 +1389,7 @@ class PropSideSignal(Signal):
     weight = 0.05
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        ps = game.get("prop_side", "").lower()
+        ps = str(game.get("prop_side", "")).lower()
         if ps == "over":
             return SignalResult(
                 name=self.name,
@@ -1759,7 +1759,7 @@ class PlayerFormTrajectorySignal(Signal):
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         last5 = game.get("player_last5", [])
         line = game.get("player_line", 0)
-        side = game.get("prop_side", "").lower()
+        side = str(game.get("prop_side", "")).lower()
         
         if not last5 or not line:
             return None
@@ -1921,7 +1921,7 @@ class RestDaysPropImpactSignal(Signal):
                 )
         
         # Extended rest bonus
-        elif game.get("rest_days", 1) >= 3:
+        elif ((game.get("rest_days") or 0) >= 3):
             return SignalResult(
                 name=self.name,
                 value=0.02,
@@ -1944,7 +1944,7 @@ class PaceAdjustedProjectionSignal(Signal):
         pace = game.get("pace", 100)  # NBA ~100, NFL ~65, MLB ~variable
         usage = game.get("usage_rate", 0)
         line = game.get("player_line", 0)
-        side = game.get("prop_side", "").lower()
+        side = str(game.get("prop_side", "")).lower()
         
         if not pace or not usage or not line:
             return None
@@ -2597,7 +2597,7 @@ class PropVsGameLineAtomicSignal(Signal):
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         gtotal = game.get("game_total", 0)
         pline = game.get("prop_line", 0)
-        side = game.get("prop_side", "").lower()
+        side = str(game.get("prop_side", "")).lower()
         
         if gtotal and game.get("prop_line"):
             if "over" in side and gtotal >= 230:
@@ -2680,7 +2680,7 @@ class PropVsGameLineAtomicSignal(Signal):
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         gtotal = game.get("game_total", 0)
         pline = game.get("prop_line", 0)
-        side = game.get("prop_side", "").lower()
+        side = str(game.get("prop_side", "")).lower()
         
         if gtotal and game.get("prop_line"):
             if "over" in side and gtotal >= 230:
