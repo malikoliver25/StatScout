@@ -91,8 +91,14 @@ def event_summary(cand: dict, ctx: dict) -> str:
         sents.append("; ".join(_inj_bits) + ".")
     elif news:
         sents.append(f"Latest on this matchup: {news[0].get('headline') or news[0].get('title','')[:110]}.")
-    if cand.get("point") is not None:
-        sents.append(f"Taking {st} {cand.get('market')} {cand['point']:+.1f} at {cand['price']:+.0f}: model win {cand['model_prob']:.0%} vs market {cand['implied']:.0%}, edge {cand['edge']:+.1%}.")
+    _pt = cand.get("point")
+    if _pt is not None:
+        try:
+            _pt = float(_pt)
+        except (TypeError, ValueError):
+            _pt = None
+    if _pt is not None:
+        sents.append(f"Taking {st} {cand.get('market')} {_pt:+.1f} at {cand['price']:+.0f}: model win {cand['model_prob']:.0%} vs market {cand['implied']:.0%}, edge {cand['edge']:+.1%}.")
     else:
         sents.append(f"Taking {st} ML at {cand['price']:+.0f}: model win {cand['model_prob']:.0%} vs market {cand['implied']:.0%}, edge {cand['edge']:+.1%}.")
     if not sents:
