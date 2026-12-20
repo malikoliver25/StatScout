@@ -1,0 +1,102 @@
+name: daily
+on:
+  # schedule removed — external cron (cron-job.org / Cloudflare Worker) fires workflow_dispatch
+  # at 15:30Z / 19:00Z / 00:30Z. schedule re-registration is a manual toggle in the repo UI.
+  workflow_dispatch:
+    inputs:
+      pace_override:
+        description: "'1' = one-shot manual full-slate run: ignore the day-pace cap."
+        required: false
+        default: ""
+      dry_run:
+        description: "'1' = verification run with ZERO Odds-API spend."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run:
+    concurrency:
+      group: daily-run
+      cancel-in-progress: false
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            statscout.db
+            statscout.db-wal
+            statscout.db-shm
+          key: statscout-db-latest
+          restore-keys: |
+            statscout-db-latest
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      # Main scheduled run - uses the local entry point (python -m statscout.main) so it matches
+      # exactly what runs on a developer's Mac: paid Odds API first, free TheRundown/GetOdds
+      # fallback when quota is exhausted, picks/props/parlays/SGPs to Telegram.
+      - run: python -m statscout.main
+        env:
+          STATSCOUT_BUDGET_PER_RUN: "260"
+          STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}
+          STATSCOUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
+          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+          BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - run: python -m statscout.cli ledger
+      - name: Durable DB backup (VACUUM INTO, committed as artifact)
+        run: |
+          python3 -c "
+          import sqlite3, datetime
+          src = sqlite3.connect('statscout.db')
+          out = f'statscout-backup-{datetime.date.today().isoformat()}.db'
+          src.execute('VACUUM INTO ?', (out,))
+          src.close()
+          print('backed up to', out)
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: statscout-db-backup-${{ github.run_id }}
+          path: statscout-backup-*.db
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: statscout-db-latest-artifact
+          path: statscout-backup-*.db
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Liveness check — fail + Telegram alert if no DB write in 26h
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          python3 -c "
+          import sqlite3, time, os
+          if os.environ.get('DRY_RUN') == '1':
+              print('liveness check skipped: dry_run=1')
+              raise SystemExit(0)
+          db = sqlite3.connect('statscout.db')
+          row = db.execute('SELECT MAX(ts) FROM (SELECT MAX(ts) ts FROM picks UNION ALL SELECT MAX(ts) ts FROM prop_picks UNION ALL SELECT MAX(ts) ts FROM credit_log UNION ALL SELECT MAX(ts) ts FROM odds_snapshots)').fetchone()
+          newest = row[0] or 0
+          age_h = (time.time() - newest) / 3600
+          print(f'newest ledger row: {age_h:.1f}h old')
+          if age_h > 26:
+              try:
+                  from statscout.notify import telegram
+                  telegram.push('StatScout: no run in 26h', f'Ledger stale {age_h:.1f}h — scheduled workflow may be disabled or failing.', priority=5, tags='warning')
+              except Exception as e:
+                  print('telegram alert failed:', e)
+              raise SystemExit(f'LEDGER STALE: newest row {age_h:.1f}h > 26h')
+          "

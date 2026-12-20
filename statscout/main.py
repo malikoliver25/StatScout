@@ -4415,7 +4415,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 st = leg.get("prop_player") or leg.get("side_team") or leg.get("side") or ""
                 opp = leg.get("opponent") or ""
                 facts += [f for f in pctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f) or (ev_teams and any(t in f for t in ev_teams))][:4]
-                leg_facts.append(f"{st} {leg.get('market','')} {leg.get('point','') or ''} @ {leg.get('best_price', leg.get('price')):+.0f}")
+                _lp = leg.get('best_price') or leg.get('price') or 0
+                leg_facts.append(f"{st} {leg.get('market','')} {leg.get('point','') or ''} @ {_lp:+.0f}")
             facts.extend(leg_facts[:10])  # Limit total facts
             # Add parlay-level facts
             facts.append(f"Parlay: {len(p.get('legs', []))} legs | Win prob {p.get('model_prob', 0):.1%} | EV {p.get('ev', 0)*100:+.1f}% | Payout {p.get('payout_decimal', 0):.2f}x")
@@ -4432,7 +4433,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if "summary" not in p or not p.get("summary"):
             leg_strs = []
             for leg in p.get("legs", []):
-                leg_strs.append(f"{leg.get('side','')} {leg.get('market','')} {leg.get('point','') or ''} @ {leg.get('best_price', leg.get('price')):+.0f}")
+                _lp = leg.get('best_price') or leg.get('price') or 0
+                leg_strs.append(f"{leg.get('side','')} {leg.get('market','')} {leg.get('point','') or ''} @ {_lp:+.0f}")
             p["summary"] = f"{len(p.get('legs', []))}-leg parlay: {' + '.join(leg_strs)} | Win {p.get('model_prob', 0):.1%} | EV {p.get('ev', 0)*100:+.1f}% | Payout {p.get('payout_decimal', 0):.2f}x"
 
     # Alternate prop lines for the top DFS props: the /events/{id}/odds endpoint with the prop's
@@ -4549,7 +4551,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 st = leg.get("prop_player") or leg.get("side_team") or leg.get("side") or ""
                 opp = leg.get("opponent") or ""
                 facts += [f for f in pctx.get("injury_flags", []) if (st and st in f) or (opp and opp in f) or (ev_teams and any(t in f for t in ev_teams))][:4]
-                leg_facts.append(f"{st} {leg.get('market','')} {leg.get('point','') or ''} @ {leg.get('best_price', leg.get('price')):+.0f}")
+                _lp = leg.get('best_price') or leg.get('price') or 0
+                leg_facts.append(f"{st} {leg.get('market','')} {leg.get('point','') or ''} @ {_lp:+.0f}")
             facts.extend(leg_facts[:10])  # Limit total facts
             # Add parlay-level facts
             facts.append(f"Parlay: {len(p.get('legs', []))} legs | Win prob {p.get('model_prob', 0):.1%} | EV {p.get('ev', 0)*100:+.1f}% | Payout {p.get('payout_decimal', 0):.2f}x")
@@ -4566,7 +4569,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if "summary" not in p or not p.get("summary"):
             leg_strs = []
             for leg in p.get("legs", []):
-                leg_strs.append(f"{leg.get('side','')} {leg.get('market','')} {leg.get('point','') or ''} @ {leg.get('best_price', leg.get('price')):+.0f}")
+                _lp = leg.get('best_price') or leg.get('price') or 0
+                leg_strs.append(f"{leg.get('side','')} {leg.get('market','')} {leg.get('point','') or ''} @ {_lp:+.0f}")
             p["summary"] = f"{len(p.get('legs', []))}-leg parlay: {' + '.join(leg_strs)} | Win {p.get('model_prob', 0):.1%} | EV {p.get('ev', 0)*100:+.1f}% | Payout {p.get('payout_decimal', 0):.2f}x"
 
     # Wong teaser: when >=4 same-football-sport spread picks exist and every leg's 6pt tease crosses 3 and 7 (wong_tease_ok), build one
