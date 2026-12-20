@@ -801,7 +801,7 @@ sport_overrides:
       totals: -120
 
 # Props need higher threshold due to 5-8% vig:
-props_min_model_prob: 0.60
+props_min_model_prob: 0.50
 props_max_model_prob: 0.85
 
 min_prop_price_by_market:
