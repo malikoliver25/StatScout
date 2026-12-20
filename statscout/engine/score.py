@@ -2944,7 +2944,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             # espn.prop_bets — blend 50/50 with the model so a moved line shifts but never dominates.
             _ep = side.get("_espn_prob")
             if _ep is not None:
-                mp = 0.5 * mp + 0.5 * _ep
+                mp = 0.9 * mp + 0.1 * _ep
             market = side.get("market", "h2h")
             point = side.get("point")
             # 2026-12-04: the totals anchor_line below reads open_point but it was never defined in
