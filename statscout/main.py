@@ -1098,27 +1098,27 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         import sys as _sys2
         _sys2.stdout.flush()
         from concurrent.futures import wait, FIRST_COMPLETED
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(_watchlist_sports)))) as _ex:
-            _futs = {_ex.submit(_fetch_one, s, _fname, _fn): s for s in _watchlist_sports}
-            _pending = set(_futs)
-            _started = {f: _t.monotonic() for f in _pending}
-            while _pending:
-                _done, _pending = wait(_pending, timeout=30, return_when=FIRST_COMPLETED)
-                # cancel any sport still running beyond per-sport cap (120s)
-                _now = _t.monotonic()
-                _to_cancel = [f for f in _pending if _now - _started[f] > 120]
-                for _f in _to_cancel:
-                    _sport = _futs[_f]
-                    print(f"[main] {_fname} {_sport} hung (>120s) — cancelling", flush=True)
-                    _f.cancel()
-                    _pending.discard(_f)
-                for _f in _done:
-                    _sport = _futs[_f]
-                    try:
-                        _fname_r, _s, _out = _f.result()
-                    except Exception as e:
-                        print(f"[main] {_fname} {_sport} future error: {type(e).__name__}", flush=True)
-                        continue
+        _ex = ThreadPoolExecutor(max_workers=min(8, max(1, len(_watchlist_sports))))
+        _futs = {_ex.submit(_fetch_one, s, _fname, _fn): s for s in _watchlist_sports}
+        _pending = set(_futs)
+        _started = {f: _t.monotonic() for f in _pending}
+        while _pending:
+            _done, _pending = wait(_pending, timeout=30, return_when=FIRST_COMPLETED)
+            # cancel any sport still running beyond per-sport cap (120s)
+            _now = _t.monotonic()
+            _to_cancel = [f for f in _pending if _now - _started[f] > 120]
+            for _f in _to_cancel:
+                _sport = _futs[_f]
+                print(f"[main] {_fname} {_sport} hung (>120s) — cancelling", flush=True)
+                _f.cancel()
+                _pending.discard(_f)
+            for _f in _done:
+                _sport = _futs[_f]
+                try:
+                    _fname_r, _s, _out = _f.result()
+                except Exception as e:
+                    print(f"[main] {_fname} {_sport} future error: {type(e).__name__}", flush=True)
+                    continue
                     if _out is None:
                         continue
                     if _fname_r == "player_stats":
@@ -1133,6 +1133,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         _absence_by_sport[_sport] = _out
                     elif _fname_r == "pos_defense":
                         _posdef_by_sport[_sport] = _out
+        _ex.shutdown(wait=False, cancel_futures=True)
     # per-sport ctx: the slate loop overwrites `ctx` per league; keep each league's fully-fetched
     # ctx (injuries/news/weather/team_history) so the watchlist prop loop scores props with the
     # RIGHT league's context instead of whichever sport ran last.
