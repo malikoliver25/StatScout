@@ -127,8 +127,27 @@ def _player_last5(sport, team_names=None, n=5):
                 break
         def _box(eid):
             return _e.boxscore_player_stats(sport, eid) or {}
+        _b0 = _t.time()
         with ThreadPoolExecutor(max_workers=8) as ex:
-            boxes = list(ex.map(_box, ev_ids[:60]))
+            _bfuts = {ex.submit(_box, eid): eid for eid in ev_ids[:60]}
+            _bpending = set(_bfuts)
+            _bstarted = {f: _t.time() for f in _bpending}
+            from concurrent.futures import wait, FIRST_COMPLETED as _BFC
+            _boxes = {}
+            while _bpending:
+                if _deadline2 and _t.time() > _deadline2:
+                    break
+                _bdone, _bpending = wait(_bpending, timeout=30, return_when=_BFC)
+                _bnow = _t.time()
+                for _bf in [f for f in _bpending if _bnow - _bstarted[f] > 120]:
+                    _bf.cancel()
+                    _bpending.discard(_bf)
+                for f in _bdone:
+                    try:
+                        _boxes[_bfuts[f]] = f.result() or {}
+                    except Exception:
+                        _boxes[_bfuts[f]] = {}
+            boxes = [_boxes.get(eid, {}) for eid in ev_ids[:60]]
         # average per player over the most recent n games that player appears in
         games_seen = {}
         for box in boxes:
@@ -180,6 +199,8 @@ def _player_gamelog(sport, n=10):
     team games, plus stddev per stat. Free (boxscore endpoint, 24h cached). Feeds the prop
     variance signal (high-CV scorers make unders riskier)."""
     import math as _m
+    import time as _t
+    import os as _os
     from statscout.fetch import espn as _e
     from .engine.calibrate import _normalize_team
     cache_key = f"player_gamelog:{sport}:{n}:v2"  # v2: 2026-12-04 added dnp_streak_before; old cached payloads lack it
@@ -190,6 +211,7 @@ def _player_gamelog(sport, n=10):
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:187: {type(e).__name__}", file=_sys.stderr)
     import datetime as _dt
+    _deadline2 = float(_os.getenv("STATSCOUT_FETCH_DEADLINE", "0") or 0)
     out = {}
     try:
         from concurrent.futures import ThreadPoolExecutor
@@ -205,7 +227,25 @@ def _player_gamelog(sport, n=10):
             if len(ev_ids) >= 40:
                 break
         with ThreadPoolExecutor(max_workers=8) as ex:
-            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, ev_ids[:40]))
+            _bfuts = {ex.submit(lambda e=eid: _e.boxscore_player_stats(sport, e) or {}, eid): eid for eid in ev_ids[:40]}
+            _bpending = set(_bfuts)
+            _bstarted = {f: _t.time() for f in _bpending}
+            from concurrent.futures import wait, FIRST_COMPLETED as _BFC
+            _boxes = {}
+            while _bpending:
+                if _deadline2 and _t.time() > _deadline2:
+                    break
+                _bdone, _bpending = wait(_bpending, timeout=30, return_when=_BFC)
+                _bnow = _t.time()
+                for _bf in [f for f in _bpending if _bnow - _bstarted[f] > 120]:
+                    _bf.cancel()
+                    _bpending.discard(_bf)
+                for f in _bdone:
+                    try:
+                        _boxes[_bfuts[f]] = f.result() or {}
+                    except Exception:
+                        _boxes[_bfuts[f]] = {}
+            boxes = [_boxes.get(eid, {}) for eid in ev_ids[:40]]
         seen = {}
         dnp_head = {}   # running consecutive _dnp count, newest-first
         ret_streak = {} # streak captured at the player's most recent played game = return-from-injury signal
@@ -861,10 +901,32 @@ def _player_h2h(sport, n=25):
                     evs.append((ev.get("id"), abbr_map, norms[0], norms[1]))
             if len(evs) >= 60:
                 break
+        import time as _t_h2h
+        import os as _os_h2h
+        _deadline_h2h = float(_os_h2h.getenv("STATSCOUT_FETCH_DEADLINE", "0") or 0)
+        _h0 = _t_h2h.time()
         with ThreadPoolExecutor(max_workers=8) as ex:
             # 2026-12-10: cap at 20 boxscores — 60 x 8s timeouts / 8 workers can stall the run for
             # minutes when ESPN is slow; 20 finished games is plenty for vs-opponent splits.
-            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, [e[0] for e in evs[:20]]))
+            _bfuts = {ex.submit(lambda e=eid: _e.boxscore_player_stats(sport, e) or {}, e[0]): e[0] for e in evs[:20]}
+            _bpending = set(_bfuts)
+            _bstarted = {f: _t_h2h.time() for f in _bpending}
+            from concurrent.futures import wait, FIRST_COMPLETED as _BFC
+            _boxes = {}
+            while _bpending:
+                if _deadline_h2h and _t_h2h.time() > _deadline_h2h:
+                    break
+                _bdone, _bpending = wait(_bpending, timeout=30, return_when=_BFC)
+                _bnow = _t_h2h.time()
+                for _bf in [f for f in _bpending if _bnow - _bstarted[f] > 120]:
+                    _bf.cancel()
+                    _bpending.discard(_bf)
+                for f in _bdone:
+                    try:
+                        _boxes[_bfuts[f]] = f.result() or {}
+                    except Exception:
+                        _boxes[_bfuts[f]] = {}
+            boxes = [_boxes.get(e[0], {}) for e in evs[:20]]
         _box_by_id = {e[0]: b for e, b in zip(evs[:20], boxes)}
         for (eid, abbr_map, home, away) in evs[:20]:
             box = _box_by_id.get(eid, {})
@@ -936,13 +998,51 @@ def _pos_defense(sport, n=10):
                     evs.append((ev.get("id"), teams[:2]))
             if len(evs) >= 40:
                 break
+        import time as _t_pos
+        import os as _os_pos
+        _deadline_pos = float(_os_pos.getenv("STATSCOUT_FETCH_DEADLINE", "0") or 0)
+        _p0 = _t_pos.time()
         with ThreadPoolExecutor(max_workers=8) as ex:
-            boxes = list(ex.map(lambda eid: _e.boxscore_player_stats(sport, eid) or {}, [e[0] for e in evs[:40]]))
+            _bfuts = {ex.submit(lambda e=eid: _e.boxscore_player_stats(sport, e) or {}, e[0]): e[0] for e in evs[:40]}
+            _bpending = set(_bfuts)
+            _bstarted = {f: _t_pos.time() for f in _bpending}
+            from concurrent.futures import wait, FIRST_COMPLETED as _BFC
+            _boxes = {}
+            while _bpending:
+                if _deadline_pos and _t_pos.time() > _deadline_pos:
+                    break
+                _bdone, _bpending = wait(_bpending, timeout=30, return_when=_BFC)
+                _bnow = _t_pos.time()
+                for _bf in [f for f in _bpending if _bnow - _bstarted[f] > 120]:
+                    _bf.cancel()
+                    _bpending.discard(_bf)
+                for f in _bdone:
+                    try:
+                        _boxes[_bfuts[f]] = f.result() or {}
+                    except Exception:
+                        _boxes[_bfuts[f]] = {}
+            boxes = [_boxes.get(e[0], {}) for e in evs[:40]]
         # boxscore_player_stats is keyed by player only — need team attribution, so re-fetch raw summary per event is too costly;
         # instead use the team blocks: we lost team mapping above, so rebuild per-event team->players via scoreboard competitors order
         # ponytail: boxscore_player_stats flattens teams; for per-TEAM defense we need the opponent side. Use a light raw fetch of summary per event ONLY for team blocks.
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            raws = list(ex.map(lambda eid: _e._safe(_e._get, f"{_e.WEB}/{_e.SPORT_MAP[sport][0]}/{_e.SPORT_MAP[sport][1]}/summary?event={eid}") or {}, [e[0] for e in evs[:40]]))
+        _rfuts = {ex.submit(lambda e=eid: _e._safe(_e._get, f"{_e.WEB}/{_e.SPORT_MAP[sport][0]}/{_e.SPORT_MAP[sport][1]}/summary?event={e}") or {}, e[0]): e[0] for e in evs[:40]}
+        _rpending = set(_rfuts)
+        _rstarted = {f: _t_pos.time() for f in _rpending}
+        _raws = {}
+        while _rpending:
+            if _deadline_pos and _t_pos.time() > _deadline_pos:
+                break
+            _rdone, _rpending = wait(_rpending, timeout=30, return_when=_BFC)
+            _rnow = _t_pos.time()
+            for _rf in [f for f in _rpending if _rnow - _rstarted[f] > 120]:
+                _rf.cancel()
+                _rpending.discard(_rf)
+            for f in _rdone:
+                try:
+                    _raws[_rfuts[f]] = f.result() or {}
+                except Exception:
+                    _raws[_rfuts[f]] = {}
+        raws = [_raws.get(e[0], {}) for e in evs[:40]]
         for (eid, teams), raw in zip(evs[:40], raws):
             blocks = (raw.get("boxscore", {}).get("players") or [])
             if len(blocks) < 2 or len(teams) < 2:
