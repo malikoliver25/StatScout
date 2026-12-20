@@ -10,6 +10,9 @@ import json
 import os
 import time
 from datetime import date, timedelta
+# Ensure ESPN athlete fetches bail after 30 min so GitHub Actions runners don't hang forever.
+# fetchers read this at call time with default "0" (disabled); set early before any fetch module imports.
+os.environ.setdefault("STATSCOUT_FETCH_DEADLINE", str(float(time.time()) + 30 * 60))
 import yaml
 from . import db as dbmod
 from .fetch import odds as odds_api
