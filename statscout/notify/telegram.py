@@ -74,13 +74,18 @@ def fmt_pick(p: dict) -> str:
     """Full detailed block: team/player + market(+line), win%, edge bar, all context tags,
     followed by a 2-3 sentence summary on a new line."""
     mkt = _mkt_label(p.get("market", "h2h"))
-    pt = p.get("point")
-    if pt is None:
+    _pt = p.get("point")
+    if _pt is not None:
+        try:
+            _pt = float(_pt)
+        except (TypeError, ValueError):
+            _pt = None
+    if _pt is None:
         line = ""
     elif "spread" in p.get("market", ""):
-        line = f" {pt:+.1f}"  # signed: +10.5 vs -10.5 are different bets
+        line = f" {_pt:+.1f}"  # signed: +10.5 vs -10.5 are different bets
     else:
-        line = f" {format(pt, '.1f').rstrip('0').rstrip('.')}"  # totals have no sign
+        line = f" {format(_pt, '.1f').rstrip('0').rstrip('.')}"  # totals have no sign
     # Show ALL fired context reasons (split by " | "), no truncation
     why = " | ".join((p.get("reason") or "model vs market").split(" | "))
     ev = p.get("event_label") or p.get("_teams") or ""
