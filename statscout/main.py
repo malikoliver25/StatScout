@@ -1101,8 +1101,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         with ThreadPoolExecutor(max_workers=min(8, max(1, len(_watchlist_sports)))) as _ex:
             _futs = {_ex.submit(_fetch_one, s, _fname, _fn): s for s in _watchlist_sports}
             _pending = set(_futs)
+            _started = {f: _t.monotonic() for f in _pending}
             while _pending:
-                _done, _pending = wait(_pending, timeout=60, return_when=FIRST_COMPLETED)
+                _done, _pending = wait(_pending, timeout=30, return_when=FIRST_COMPLETED)
+                # cancel any sport still running beyond per-sport cap (120s)
+                _now = _t.monotonic()
+                _to_cancel = [f for f in _pending if _now - _started[f] > 120]
+                for _f in _to_cancel:
+                    _sport = _futs[_f]
+                    print(f"[main] {_fname} {_sport} hung (>120s) — cancelling", flush=True)
+                    _f.cancel()
+                    _pending.discard(_f)
                 for _f in _done:
                     _sport = _futs[_f]
                     try:
@@ -1124,9 +1133,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         _absence_by_sport[_sport] = _out
                     elif _fname_r == "pos_defense":
                         _posdef_by_sport[_sport] = _out
-            # Cancel any futures that never completed within per-iteration timeouts
-            for _f in _pending:
-                _f.cancel()
     # per-sport ctx: the slate loop overwrites `ctx` per league; keep each league's fully-fetched
     # ctx (injuries/news/weather/team_history) so the watchlist prop loop scores props with the
     # RIGHT league's context instead of whichever sport ran last.
