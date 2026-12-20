@@ -5,6 +5,7 @@ sports.core.api.espn.com/v2/sports/<sport>/leagues/<league>/...
 """
 import json
 import urllib.request
+from typing import Dict
 
 SITE = "https://site.api.espn.com/apis/site/v2/sports"
 CORE = "https://sports.core.api.espn.com/v2/sports"
