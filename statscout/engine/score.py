@@ -325,6 +325,9 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # haircut overs on high-minute starters; big dog -> chase script -> bump overs.
         if sport == "basketball_nba" or sport == "basketball_wnba" or sport == "basketball_ncaab":
             _gs2 = game.get("game_spread")
+            _fav = 0.0
+            _pt2 = ""
+            _home_n = ""
             if _gs2 is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS"):
                 try:
                     _fav = float(_gs2)  # negative = home favored
