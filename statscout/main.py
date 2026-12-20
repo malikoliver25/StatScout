@@ -3294,7 +3294,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Cross-validation: compare Odds API implied prob vs ESPN's price for the
     # same side; disagreeing sources lower consensus. Picks below min_consensus
     # are dropped so nothing ships on a single divergent source.
-    if cfg.get("cross_check", {}).get("enabled", True):
+    # Skip when quota_out: Odds API data is stale vs ESPN, so all picks would
+    # fail cross_check and nothing ships.
+    _quota_out = bool(cfg.get("quota_out", False)) or quota_out
+    if cfg.get("cross_check", {}).get("enabled", True) and not _quota_out:
         from statscout.engine.calibrate import _normalize_team as _nrm
         # 2026-12-09: pair each candidate's side against ESPN's own homeAway designation (not the
         # Odds nominal home) so neutral/tournament games can't manufacture a false disagreement.
