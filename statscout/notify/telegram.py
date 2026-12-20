@@ -1,3 +1,4 @@
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -370,6 +371,9 @@ def send_agent_alert(agent_name: str, event_type: str, message: str,
                      priority: int = 3, details: dict = None) -> bool:
     """Send an agent-specific alert.
     
+    Opt-in via STATSCOUT_AGENT_ALERTS=1; otherwise silent so daily runs
+    don't spam Telegram with agent startup chatter.
+    
     Args:
         agent_name: Name of the agent (e.g., "PortfolioManager", "LineWatcher")
         event_type: Type of event (started, stopped, error, alert, milestone)
@@ -377,6 +381,8 @@ def send_agent_alert(agent_name: str, event_type: str, message: str,
         priority: 1=low, 2=normal, 3=high, 4=urgent
         details: Optional dict of additional details
     """
+    if os.getenv("STATSCOUT_AGENT_ALERTS") != "1":
+        return False
     event_emoji = {
         "started": "🟢",
         "stopped": "🔴", 
