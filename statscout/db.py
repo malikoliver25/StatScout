@@ -1395,6 +1395,43 @@ def open_line_snapshot(db, event_id: str, market: str, outcome: str) -> dict | N
     return None
 
 
+def book_lag_minutes(db, event_id: str, market: str, outcome: str, books=None) -> float | None:
+    """Max spread (in minutes) between the latest snapshot timestamps across books
+    for the same event/market/outcome. Used to detect a slow book whose price is
+    hours old relative to the others — that line isn't tradable.
+
+    Returns None when fewer than 2 books have snapshots, or None when books
+    filter leaves <2. books: optional list of book keys to restrict to.
+    """
+    import datetime as _dt
+    rows = db.execute(
+        """SELECT book, last_update
+           FROM odds_snapshots
+           WHERE event_id = ? AND market = ? AND outcome = ?
+           ORDER BY ts DESC""",
+        (event_id, market, outcome)
+    ).fetchall()
+    if not rows:
+        return None
+    if books:
+        books = {str(b).lower() for b in books}
+        rows = [r for r in rows if (r["book"] or "").lower() in books]
+    if len(rows) < 2:
+        return None
+    stamps = []
+    for r in rows:
+        lu = r["last_update"]
+        if not lu:
+            continue
+        try:
+            stamps.append(_dt.datetime.fromisoformat(str(lu).replace("Z", "+00:00")).timestamp())
+        except Exception:
+            continue
+    if len(stamps) < 2:
+        return None
+    return (max(stamps) - min(stamps)) / 60.0
+
+
 def ensure_game_results_table(db) -> None:
     """Ensure the game_results table exists."""
     db.execute("""
