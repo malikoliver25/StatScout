@@ -223,6 +223,10 @@ def get_push_prob(sport: str, market: str, point: float | None) -> float:
         return 0.0
     
     # Find closest key number
+    try:
+        point = float(point)
+    except (TypeError, ValueError):
+        return 0.0  # non-numeric point (e.g. string from fallback source)
     for key, rate in rates.items():
         if abs(point - key) <= 0.5:
             return rate
