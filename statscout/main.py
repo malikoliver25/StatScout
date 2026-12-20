@@ -1880,7 +1880,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         from statscout.fetch import espn as _e_abbr
                         abbr_by_norm = {_normalize_team((t.get("team") or {}).get("displayName", "")): (t.get("team") or {}).get("abbreviation", "") for t in (_e_abbr.teams(sport, limit=50) or [])}
                         mp = _la_ext.moneypuck_team_xg(2026)
-                        _ext_def = {_normalize_team(t): mp[abbr_by_norm[_normalize_team(t)]] for t in slate_teams if _normalize_team(t) in abbr_by_norm and abbr_by_norm[_normalize_team(t)] in mp}
+                        _ext_def = {}
+                        for t in slate_teams or []:
+                            if not t:
+                                continue
+                            _nt = _normalize_team(t)
+                            if _nt in abbr_by_norm:
+                                _ab = abbr_by_norm[_nt]
+                                if _ab in mp:
+                                    _ext_def[_nt] = mp[_ab]
                         _ext_src = "moneypuck_xg"
                         # secondary NHL signal: top line-combo xG% (moneypuck lines.csv) — attach
                         # as team_strength-style context so score.py can read it per team
