@@ -4209,12 +4209,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     rank_by = cfg.get("rank_by", "win_prob")
     def _kn_boost(c):
         pt = c.get("point")
-        if pt is None:
+        try:
+            pt_f = float(pt) if pt is not None else None
+        except (TypeError, ValueError):
+            pt_f = None
+        if pt_f is None:
             return 0.0
         keys = picks_mod.key_numbers_for(c.get("sport", ""))
         if not keys:
             return 0.0
-        return 0.02 if min(abs(abs(pt) - k) for k in keys) <= 0.5 else 0.0
+        return 0.02 if min(abs(abs(pt_f) - k) for k in keys) <= 0.5 else 0.0
     if rank_by == "edge":
         final = sorted(eligible, key=lambda c: (c["edge"] + _kn_boost(c), c["model_prob"]), reverse=True)
     elif rank_by == "win_prob_edge":
