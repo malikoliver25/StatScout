@@ -370,6 +370,10 @@ def player_season_stats(league_key):
             _started = {f: _t.time() for f in _pending}
             from concurrent.futures import wait, FIRST_COMPLETED as _FC
             while _pending:
+                # overall deadline: if wall-clock pressure kills the fan-out,
+                # bail entirely and degrade to neutral baselines
+                if _deadline2 and _t.time() > _deadline2:
+                    break
                 _done, _pending = wait(_pending, timeout=30, return_when=_FC)
                 _now = _t.time()
                 _to_cancel = [f for f in _pending if _now - _started[f] > 120]
