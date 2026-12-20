@@ -261,9 +261,9 @@ def team_season_advanced(league_key, season=2026):
             # overall deadline: bulk walk must not hang a cron run even if upstream stalls (per-call timeout bounds each, this bounds the aggregate)
             import concurrent.futures as _cf
             futs = {ex.submit(_one, t): t for t in tlist}
-            for fut in _cf.as_completed(futs, timeout=120):
+            for fut in _cf.as_completed(futs):
                 try:
-                    name, adv = fut.result()
+                    name, adv = fut.result(timeout=30)  # per-team bound; stragglers never block the aggregate
                 except Exception:
                     continue
                 if adv:

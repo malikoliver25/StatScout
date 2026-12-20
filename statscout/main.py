@@ -1073,33 +1073,50 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         s = w0.get("sport")
         if s and s not in _watchlist_sports:
             _watchlist_sports.append(s)
-    for sport in _watchlist_sports:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _fetch_one(sport: str, _fname: str, _fn):
+        if _fname == "pos_defense" and not sport.startswith("basketball"):
+            return _fname, sport, None
+        _t0 = _t.monotonic()
+        try:
+            out = _fn(sport)
+            print(f"[main] {_fname} {sport} done in {_t.monotonic()-_t0:.1f}s players={len(out or {})}", flush=True)
+            return _fname, sport, out
+        except Exception as e:
+            print(f"[main] {_fname} {sport} error: {type(e).__name__}", flush=True)
+            return _fname, sport, None
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    for _fname, _fn in _sport_fetches:
         if _run_deadline and _t.monotonic() > _run_deadline:
-            print(f"[main] fetch deadline hit before {sport} — degrading rest of setup to neutral baselines", flush=True)
+            print(f"[main] fetch deadline hit before {_fname} — degrading rest of setup to neutral baselines", flush=True)
             break
-        for _fname, _fn in _sport_fetches:
-            if _fname == "pos_defense" and not sport.startswith("basketball"):
-                continue
-            print(f"[main] fetching {_fname} for {sport}", flush=True)
-            _t0 = _t.monotonic()
-            try:
-                out = _fn(sport) if _fname != "pos_defense" else _fn(sport)
-                _stats_by_sport[sport] = out if _fname == "player_stats" else _stats_by_sport.get(sport, {})
-                print(f"[main] {_fname} {sport} done in {_t.monotonic()-_t0:.1f}s players={len(out)}", flush=True)
-            except Exception as e:
-                print(f"[main] {_fname} {sport} error: {type(e).__name__}", flush=True)
-            if _fname == "player_stats":
-                _stats_by_sport[sport] = out
-            elif _fname == "player_last5":
-                _last5_by_sport[sport] = out
-            elif _fname == "player_gamelog":
-                _gamelog_by_sport[sport] = out
-            elif _fname == "player_h2h":
-                _h2h_by_sport[sport] = out
-            elif _fname == "teammate_absence_delta":
-                _absence_by_sport[sport] = out
-            elif _fname == "pos_defense":
-                _posdef_by_sport[sport] = out
+        print(f"[main] fetching {_fname} for {len(_watchlist_sports)} sports in parallel", flush=True)
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(_watchlist_sports)))) as _ex:
+            _futs = {_ex.submit(_fetch_one, s, _fname, _fn): s for s in _watchlist_sports}
+            for _f in as_completed(_futs):
+                _sport = _futs[_f]
+                try:
+                    _fname_r, _s, _out = _f.result()
+                except Exception as e:
+                    print(f"[main] {_fname} {_sport} future error: {type(e).__name__}", flush=True)
+                    continue
+                if _out is None:
+                    continue
+                if _fname_r == "player_stats":
+                    _stats_by_sport[_sport] = _out
+                elif _fname_r == "player_last5":
+                    _last5_by_sport[_sport] = _out
+                elif _fname_r == "player_gamelog":
+                    _gamelog_by_sport[_sport] = _out
+                elif _fname_r == "player_h2h":
+                    _h2h_by_sport[_sport] = _out
+                elif _fname_r == "teammate_absence_delta":
+                    _absence_by_sport[_sport] = _out
+                elif _fname_r == "pos_defense":
+                    _posdef_by_sport[_sport] = _out
     # per-sport ctx: the slate loop overwrites `ctx` per league; keep each league's fully-fetched
     # ctx (injuries/news/weather/team_history) so the watchlist prop loop scores props with the
     # RIGHT league's context instead of whichever sport ran last.
