@@ -176,12 +176,13 @@ def _mkt_label(mkt: str) -> str:
     }.get(mkt, mkt)
 
 
-def digest(picks: list[dict]) -> bool:
+def digest(picks: list[dict], fallback: bool = False) -> bool:
     if not picks:
         return True   # nothing to send: not a failure
     # repeated league headers IN RANK ORDER: a header prints every time the league changes, so
     # top-to-bottom reading follows config rank_by (default: win_prob then edge)
-    parts = ["StatScout picks (ranked by win%, then edge):"]
+    _hdr = "StatScout picks (FALLBACK — free odds source, ranked by win%, then edge):" if fallback else "StatScout picks (ranked by win%, then edge):"
+    parts = [_hdr]
     _last_sport = None
     for p in picks:
         s = (p.get("sport") or "other").replace("_", " ").upper()
@@ -195,7 +196,7 @@ def digest(picks: list[dict]) -> bool:
     return push("StatScout picks", _text)
 
 
-def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str = "win_prob") -> bool:
+def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str = "win_prob", fallback: bool = False) -> bool:
     """DFS section: player props ranked by edge or model_prob per rank_by config, each followed by its event's context note.
     Full detailed format: edge bar, model vs market, CLV, line move, public %, steam lag, key number, alt lines, top books, summary on new line."""
     if not props:
@@ -203,7 +204,8 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
     # rank_by can be "edge", "win_prob", or "win_prob_edge" (default)
     _is_edge = rank_by == "edge"
     _rank_label = "edge" if _is_edge else "win%"
-    lines = [f"StatScout Player Props (ranked by {_rank_label}, then {'win%' if _is_edge else 'edge'}):"]
+    _fb = "FALLBACK — free odds source, " if fallback else ""
+    lines = [f"StatScout Player Props ({_fb}ranked by {_rank_label}, then {'win%' if _is_edge else 'edge'}):"]
     _last_sport = None
     for p in props:
         s = (p.get("sport") or "other").replace("_", " ").upper()
@@ -294,13 +296,14 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
     return push("StatScout Player Props", _text)
 
 
-def parlay_digest(parlays: list[dict], teaser: dict | None = None) -> bool:
+def parlay_digest(parlays: list[dict], teaser: dict | None = None, fallback: bool = False) -> bool:
     """Parlays section: ranked by win% then EV. SGP legs flagged + haircut shown.
     Full detailed format: each parlay has legs + summary on new line.
     Wong teaser (6pt, crosses 3 and 7 on every leg) appended when present."""
     if not parlays and not teaser:
         return True
-    lines = ["StatScout Parlays (ranked by win%, then EV, SGP legs haircut):"]
+    _fb = "FALLBACK — free odds source, " if fallback else ""
+    lines = [f"StatScout Parlays ({_fb}ranked by win%, then EV, SGP legs haircut):"]
     for p in parlays:
         tag = " [SGP haircut]" if p.get("same_game") else ""
         _leagues = "+".join(s.replace("_", " ").upper() for s in p.get("sports") or [])

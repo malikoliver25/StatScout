@@ -335,14 +335,18 @@ def player_season_stats(league_key):
                 if name and aid and name not in seen:
                     seen.add(name)
                     players.append((name, aid, ((a.get("position") or {}).get("abbreviation") or "")))  # 2026-12-03: keep _pos for per-position DvP
+        import os as _os2
+        _deadline2 = float(_os2.getenv("STATSCOUT_FETCH_DEADLINE", "0") or 0)
+        _t02 = _t.time()
+
         def _fetch_stats(item):
             name, aid, pos = item
             det = _safe(_get, f"{CORE}/{sport}/leagues/{lg}/athletes/{aid}") or {}
             sref = (det.get("statistics") or {}).get("$ref")
+            # 2026-12-03: the athlete $ref pins to seasons/2026/types/1, which for current
+            # players returns only ~4 appearances (wrong season/type). The un-pinned
+            # league-level statistics/0 returns the real current-season totals.
             if sport == "soccer" and sref:
-                # 2026-12-03: the athlete $ref pins to seasons/2026/types/1, which for current
-                # players returns only ~4 appearances (wrong season/type). The un-pinned
-                # league-level statistics/0 returns the real current-season totals.
                 sref = f"{CORE}/{sport}/leagues/{lg}/athletes/{aid}/statistics/0"
             if not sref or not _safe_url(sref):
                 return name, None, pos
@@ -357,8 +361,18 @@ def player_season_stats(league_key):
                         else:
                             per.setdefault("_tot", {})[nm] = val  # 2026-12-03: soccer core stats carry totals, not avg*
             return name, per, pos
+
+        import concurrent.futures as _cf  # 2026-12-20 FIX: _cf was only imported in player_last5; player_season_stats used it without import -> NameError -> 0 players
         with ThreadPoolExecutor(max_workers=8) as ex:
-            for name, per, pos in ex.map(_fetch_stats, players):
+            futs = {ex.submit(_fetch_stats, item): item for item in players}
+            for fut in _cf.as_completed(futs, timeout=120):
+                if _deadline2 and _t.time() > _deadline2:
+                    for _f in futs: _f.cancel()
+                    break
+                try:
+                    name, per, pos = fut.result()
+                except Exception:
+                    continue
                 if per:
                     out[name] = {
                         "PTS": per.get("avgPoints"),
