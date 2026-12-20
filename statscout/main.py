@@ -1108,7 +1108,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # time.time() (wall clock, ~1.7 billion). Publishing monotonic made the deadline ALWAYS
     # exceeded -> roster fan-out instantly degraded to 0 players -> props got no baselines.
     # Now publish wall-clock for espn.py; main.py's internal loop keeps using monotonic _DEADLINE.
-    _os2.environ["STATSCOUT_FETCH_DEADLINE"] = str(_t.time() + cfg.get("max_run_seconds", 20 * 60))
+    _os2.environ["STATSCOUT_FETCH_DEADLINE"] = str(_t.time() + cfg.get("max_run_seconds", 30 * 60))
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
     
