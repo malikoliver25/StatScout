@@ -283,7 +283,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 # high-minute players on counting stats
                 if pmin >= 32 and pt and pt >= 15 and stat_key == "PTS":
                     diff = diff * 1.0 + max(0.0, (pmin - 32.0) / 32.0) * 3.0  # +up to +3 PTS-equivalent at 64 MIN
-            base += 0.15 * max(-1.0, min(1.0, diff / 3.0)) * sign
+            base += 0.30 * max(-1.0, min(1.0, diff / 1.5)) * sign
             # 2026-12-05: prop tail shrink — graded prop ledger shows model_prob >= 0.66 buckets
             # underperform vs the <0.60 bucket on small n; until the prop ledger clears MIN_LEDGER
             # and calibrate() kicks in, pull overconfident prop bases back toward the mean a bit.
@@ -571,7 +571,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     if l5 is not None and avg is not None and pt is not None and side in ("over", "under") and last5.get("games", 0) >= 3:
         blended = 0.6 * avg + 0.4 * l5
         diff = blended - pt
-        base += 0.10 * max(-1.0, min(1.0, diff / 3.0)) * (1 if side == "over" else -1)
+        base += 0.20 * max(-1.0, min(1.0, diff / 1.5)) * (1 if side == "over" else -1)
     # 2026-12-03: minutes/role trend — last-5 MIN vs season MIN. A usage jump (trade, teammate
     # out, coach change) lifts counting-stat overs; a role cut suppresses them. Data already in
     # player_last5, previously unused for MIN.
