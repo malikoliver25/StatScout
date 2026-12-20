@@ -141,6 +141,18 @@ def fetch_sport_props(sport: str, use_cache: bool = True) -> List[dict]:
     return props
 
 
+def match_props_for_event(props: List[dict], home_team: str = "", away_team: str = "") -> List[dict]:
+    """Filter GetOdds props to one game by team names in the `event` string
+    (e.g. "Los Angeles Lakers @ Boston Celtics"). A prop matches when ANY of the
+    game's teams appears in its event string — one team name is enough to
+    attribute the prop to this game. Returns [] when no teams are given (caller
+    decides the fallback) or nothing matches."""
+    teams = [t.strip() for t in (home_team or "", away_team or "") if t and t.strip()]
+    if not teams or not props:
+        return []
+    return [p for p in props if any(t in (p.get("event") or "") for t in teams)]
+
+
 def write_props_to_db(db, props: List[dict]) -> int:
     """Write GetOdds props to odds_snapshots table in statscout format.
 

@@ -1090,6 +1090,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
+    # Warm free-odds caches (TheRundown slate + GetOdds props) concurrently with the ESPN
+    # prefetch below, so fallback fetches are cache hits by the time the slate/props loops
+    # run — fallback latency then matches the paid path instead of stacking behind ~2.5min
+    # of stats fan-out. Raw fetch only (no DB writes); free endpoints, zero Odds-API quota.
+    # Fire-and-forget: shutdown(wait=False) lets in-flight GETs finish into the module caches;
+    # a still-running warm fetch just means the slate loop makes its own call (correct, not deduped).
+    try:
+        from statscout.fetch import therundown as _tr_warm
+        from statscout.fetch import getodds_props as _go_warm
+        _warm_ex = ThreadPoolExecutor(max_workers=8)
+        for _ws in rot:
+            if _ws in _tr_warm.SPORT_TO_ID:
+                _warm_ex.submit(lambda s=_ws: _tr_warm.fetch_sport_events(s))
+        for _ws in {s for s in _watchlist_sports if s in _go_warm.SPORT_MAP}:
+            _warm_ex.submit(lambda s=_ws: _go_warm.fetch_sport_props(s))
+        _warm_ex.shutdown(wait=False)
+    except Exception as _warm_e:
+        print(f"[main] free-odds warm-up skipped: {type(_warm_e).__name__}", flush=True)
+
     for _fname, _fn in _sport_fetches:
         if _run_deadline and _t.monotonic() > _run_deadline:
             print(f"[main] fetch deadline hit before {_fname} — degrading rest of setup to neutral baselines", flush=True)
@@ -1119,20 +1138,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 except Exception as e:
                     print(f"[main] {_fname} {_sport} future error: {type(e).__name__}", flush=True)
                     continue
-                    if _out is None:
-                        continue
-                    if _fname_r == "player_stats":
-                        _stats_by_sport[_sport] = _out
-                    elif _fname_r == "player_last5":
-                        _last5_by_sport[_sport] = _out
-                    elif _fname_r == "player_gamelog":
-                        _gamelog_by_sport[_sport] = _out
-                    elif _fname_r == "player_h2h":
-                        _h2h_by_sport[_sport] = _out
-                    elif _fname_r == "teammate_absence_delta":
-                        _absence_by_sport[_sport] = _out
-                    elif _fname_r == "pos_defense":
-                        _posdef_by_sport[_sport] = _out
+                if _out is None:
+                    continue
+                if _fname_r == "player_stats":
+                    _stats_by_sport[_sport] = _out
+                elif _fname_r == "player_last5":
+                    _last5_by_sport[_sport] = _out
+                elif _fname_r == "player_gamelog":
+                    _gamelog_by_sport[_sport] = _out
+                elif _fname_r == "player_h2h":
+                    _h2h_by_sport[_sport] = _out
+                elif _fname_r == "teammate_absence_delta":
+                    _absence_by_sport[_sport] = _out
+                elif _fname_r == "pos_defense":
+                    _posdef_by_sport[_sport] = _out
         _ex.shutdown(wait=False, cancel_futures=True)
     # per-sport ctx: the slate loop overwrites `ctx` per league; keep each league's fully-fetched
     # ctx (injuries/news/weather/team_history) so the watchlist prop loop scores props with the
@@ -1402,8 +1421,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         failures.append(_redact(f"model compare error: {e}"))
     if quota_out and not _fallback_odds:
         failures.append("odds-api quota exhausted (x-requests-remaining=0) — no picks today; resets 1st of month")
-    elif quota_out and _fallback_odds:
-        failures.append("odds-api quota exhausted — falling back to TheRundown free odds (DK/FD/MGM, 10-min delay)")
+    elif _fallback_odds:
+        failures.append("odds-api quota exhausted/unavailable — falling back to TheRundown free odds (DK/FD/MGM, 10-min delay) + GetOdds free props")
     day = datetime.datetime.now(datetime.timezone.utc).date().toordinal()
     rot = cfg["leagues"]["rotation"]
     active = scheduler_mod._active_leagues_today(rot)
@@ -2899,7 +2918,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             try:
                 # inPlay rejects player_* markets (422) — team markets only; live props come from
                 # the watchlist's per-event call on in-play events instead
-                if _live_fallback and quota_out:
+                if _live_fallback:
                     # TheRundown free live odds (in-play markets, no quota)
                     from statscout.fetch import therundown as _tr_live
                     live = _tr_live.fetch_live_events_compatible(db, sport, bookmakers=cfg["bookmakers"], markets=("spreads",), budget=budget - live_spent, credits=min(3, live_cap - live_spent))
@@ -3086,7 +3105,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # as book="{book}:open" and opening_snapshot() reads them for line-movement CLV.
     hist_cap = min(cfg.get("odds_history_cap", 30), max(0, budget - dbmod.daily_credits_us(db)))
     hist_spent = 0
-    if hist_cap > 0 and not quota_out:
+    if hist_cap > 0 and not _fallback_odds:
         # rotate the starting event across runs (persisted offset, same pattern as pinnacle_offset)
         # so "every event once per run" doesn't become 10cr x N events x 3 runs/day
         hist_off = int(dbmod.meta_get(db, "hist_offset") or 0)
@@ -3221,7 +3240,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             try:
                 cost = len(w["markets"].split(",")) if w.get("markets") else 0
                 if cost == 0:
-                    # no Odds-API prop keys configured — fall straight through to ESPN propBets
+                    # no Odds-API prop keys configured — fall straight through to GetOdds fallback
+                    data = None
+                elif _fallback_odds:
+                    # Fallback path: skip the paid call entirely. event_odds under an exhausted
+                    # pool rotates through every key (21 HTTP 401s) before BudgetExceeded —
+                    # that burn is exactly the latency the fallback must not pay per event.
                     data = None
                 elif wl_credits + cost > wl_cap:
                     failures.append(f"watchlist {w.get('label')}: skipped, watchlist cap {wl_cap}")
@@ -3233,7 +3257,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         failures.append(f"watchlist {w.get('label')}: budget-skip (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap, cost {cost}) — no paid prop call made")
                     wl_credits += cost
             except odds_api.BudgetExceeded:
-                # all keys exhausted — fall through to ESPN propBets fallback below
+                # all keys exhausted — fall through to GetOdds free props fallback below
                 data = None
             except Exception as e:
                 failures.append(_redact(f"watchlist {w.get('label')}: {e}"))
@@ -3246,18 +3270,28 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 go_props = _gop.fetch_sport_props(w["sport"], use_cache=True)
                 if not go_props:
                     continue
-                # Filter to this watchlist event (match by team names in event string)
-                _wlabel = w.get("label", "")
-                _wteams = _wlabel.split(" vs ") if " vs " in _wlabel else [_wlabel]
-                ev_props = [p for p in go_props if any(t in p.get("event", "") for t in _wteams if t)]
+                # Filter to this watchlist event by the CANDIDATE's teams ("A vs B" label) —
+                # the watchlist label is just the league name ("NBA"), which matches nothing.
+                _wlabel = (_cev or {}).get("event_label") or w.get("label", "")
+                _wteams = [t.strip() for t in _wlabel.replace(" @ ", " vs ").split(" vs ") if t.strip()]
+                ev_props = _gop.match_props_for_event(go_props, _wteams[0] if _wteams else "", _wteams[1] if len(_wteams) > 1 else "")
                 if not ev_props:
-                    # No event match — use all props for this sport (better than nothing)
+                    # No event match (no candidate teams, or GetOdds event string differs) —
+                    # use a capped slice of the sport's props rather than shipping nothing.
+                    failures.append(f"watchlist {w.get('label')}: GetOdds props unmatched to event '{_wlabel}' — using first 20 for {w['sport']}")
                     ev_props = go_props[:20]  # cap at 20 to avoid overload
                 ev = {"id": w.get("event", ""), "sport": w["sport"], "label": _wlabel,
                       "game": {"roster": 0.5, "teams": _wlabel, "watchlist": True,
                                "player_stats": _stats_by_sport.get(w["sport"], {}),
-                               "player_last5": _last5_by_sport.get(w["sport"], {})},
+                               "player_last5": _last5_by_sport.get(w["sport"], {}),
+                               "player_gamelog": _gamelog_by_sport.get(w["sport"], {}),
+                               "absence_delta": _absence_by_sport.get(w["sport"], {}),
+                               "team_history": _team_history(w["sport"]),
+                               "pos_def": _posdef_by_sport.get(w["sport"], {})},
                       "sides": []}
+                if len(_wteams) >= 2:
+                    ev["home_team"], ev["away_team"] = _wteams[0], _wteams[1]
+                    ev["game"]["home_team"], ev["game"]["away_team"] = _wteams[0], _wteams[1]
                 for p in ev_props:
                     # GetOdds props have proper Over/Under sides — create two sides per prop
                     player = p["player"]
@@ -3281,42 +3315,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         "opponent": _wlabel,
                         "source": "getodds",
                     })
-                sc = score.score_slate([ev], _ctx_by_sport.get(w["sport"], ctx), prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
-            # Enrich event with historical prop data BEFORE scoring
-            try:
-                from statscout.fetch import prop_history
-                player_name = ev.get("prop_player", "") or ev.get("prop_side", "")
-                if player_name and ev.get("sport") and ev.get("market"):
-                    hist_data = prop_history.fetch_historical_props(
-                        sport=ev.get("sport", ""),
-                        player_name=player_name,
-                        season="2024",
-                        market=ev.get("market", ""),
-                        db=db
-                    )
-                    if hist_data:
-                        ev["historical_props"] = hist_data
-                        # Also compute CLV vs sharp books for edge adjustment
-                        clv_result = prop_history.compute_clv_vs_sharp_books(
-                            sport=ev.get("sport", ""),
-                            player_name=ev.get("prop_player", ""),
-                            season="2024",
-                            market=ev.get("market", ""),
-                            our_line=ev.get("point", 0),
-                            our_odds=ev.get("price", -110),
-                            db=db
-                        )
-                        if "error" not in clv_result:
-                            ev["clv_sharp"] = clv_result
-            except Exception as e:
-                print(f"Warning: Failed to enrich event {ev.get('event_id')} with historical data: {e}")
-
-
+                _fctx = _ctx_by_sport.get(w["sport"], ctx)
+                sc = score.score_slate([ev], _fctx, prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
+                # Stamp exactly like the paid branch (espn_event_id so grading can boxscore these).
+                # This extend MUST run unconditionally — previously it sat inside an except
+                # handler that never fired, silently dropping every fallback prop.
                 for c in sc:
                     c["side_team"] = c.get("prop_player", "")
-                    c["opponent"] = w.get("label", "")
-                    c["ctx"] = ctx
-                    c["source"] = "espn"
+                    c["espn_event_id"] = w_espn_id or ""
+                    c["opponent"] = next((t for t in _wteams if t and t != c["side_team"]), w.get("label", ""))
+                    c["ctx"] = _fctx
+                    c["source"] = "getodds"
                 prop_cands.extend(sc)
                 continue
             ev = {"id": w["event"], "sport": w["sport"], "label": w.get("label", ""), "game": {"roster": 0.5, "teams": (_cev or {}).get("event_label") or w.get("label", ""), "watchlist": True, "player_stats": _stats_by_sport.get(w["sport"], {}), "player_last5": _last5_by_sport.get(w["sport"], {}), "player_gamelog": _gamelog_by_sport.get(w["sport"], {}), "absence_delta": _absence_by_sport.get(w["sport"], {}), "team_history": _team_history(w["sport"]), "pos_def": _posdef_by_sport.get(w["sport"], {})}, "sides": []}
@@ -5022,7 +5031,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             failures.append("Telegram warnings push failed (see telegram: log line above for HTTP status/body)")
     if notify and quota_out:
         if _fallback_odds:
-            telegram.push("StatScout: Odds API quota exhausted — using free fallback", f"As of {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}: all {len(odds_api._KEYS)} keys at x-requests-remaining=0 (pool remaining={remaining}). Auto-falling back to TheRundown free odds (DraftKings/FanDuel/BetMGM, 10-min delay, no props). Picks/parlays/SGPs will use free lines. Props require ESPN propBets fallback. Resets 1st of the month.", priority=4, tags="warning")
+            telegram.push("StatScout: Odds API quota exhausted — using free fallback", f"As of {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}: all {len(odds_api._KEYS)} keys at x-requests-remaining=0 (pool remaining={remaining}). Auto-falling back to TheRundown free odds (DraftKings/FanDuel/BetMGM, 10-min delay) for picks/parlays/SGPs and GetOdds free props (proper Over/Under sides; data: getoddsapi.com). Resets 1st of the month.", priority=4, tags="warning")
         else:
             telegram.push("StatScout: Odds API quota exhausted", f"As of {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}: all {len(odds_api._KEYS)} keys at x-requests-remaining=0 (pool remaining={remaining}) — no picks this run (no fallback lines by design). Resets 1st of the month; add another ODDS_API_KEYS entry for headroom.", priority=5, tags="warning")
     

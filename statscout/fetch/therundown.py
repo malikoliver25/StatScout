@@ -290,8 +290,11 @@ def fetch_live_events_compatible(db, sport: str, bookmakers: str = "", markets: 
     if not sport_id:
         return []
 
-    raw_events = fetch_sport(sport_id, use_cache=False)  # no cache for live — need fresh
+    # Honor the 5-min cache: the slate fetch seconds/minutes earlier already pulled this
+    # sport's payload (which includes in-play markets), so a fresh GET here is pure latency.
+    raw_events = fetch_sport(sport_id, use_cache=True)
     compatible = []
+    parsed_live = []
 
     for ev in raw_events:
         # Filter to in-play games only
@@ -307,6 +310,7 @@ def fetch_live_events_compatible(db, sport: str, bookmakers: str = "", markets: 
         # Mark as live
         parsed["live"] = True
         parsed["_from_live_call"] = True
+        parsed_live.append(parsed)
 
         # Build Odds API compatible format
         bookmakers_list = []
@@ -352,13 +356,10 @@ def fetch_live_events_compatible(db, sport: str, bookmakers: str = "", markets: 
             "_from_live_call": True,
         })
 
-    # Write to DB for snapshot tracking
+    # Write to DB for snapshot tracking — reuse the already-parsed live events
+    # (write_to_db expects {mkt: {outcome: [books]}}; re-parsing here doubled the work).
     if compatible:
-        # Convert back to parsed format for write_to_db
-        # (write_to_db expects the parsed format with markets as {mkt: {outcome: [books]}})
-        write_to_db(db, sport, [parsed for ev in raw_events
-                                if ev.get("score", {}).get("event_status") in ("STATUS_IN_PROGRESS", "STATUS_END_PERIOD")
-                                and (parsed := parse_event(ev, sport))])
+        write_to_db(db, sport, parsed_live)
 
     return compatible
 
@@ -389,11 +390,11 @@ def fetch_events_compatible(db, sport: str, bookmakers: str = "", markets: tuple
         List of event dicts in Odds API format:
         [{id, home_team, away_team, commence_time, bookmakers: [{key, markets: [...]}]}]
     """
-    # Fetch and write to DB
-    write_count = fetch_and_write(db, sport)
-
-    # Fetch parsed events for return
+    # Single fetch: parse once, write snapshots from that parse, convert from the same
+    # list. (Previously fetch_and_write + a second fetch_sport_events re-fetched/re-parsed.)
     events = fetch_sport_events(sport)
+    if events:
+        write_to_db(db, sport, events)
 
     # Convert to Odds API compatible format
     compatible = []

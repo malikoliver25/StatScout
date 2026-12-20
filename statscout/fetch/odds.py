@@ -157,20 +157,34 @@ def quota_remaining():
     ok = 0
     keys = _KEYS or [ODDS_API_KEY]
     per_key = []
-    for key in keys:
+
+    def _probe(key):
+        # One key's quota headers. Returns (ok, remaining, used); ok=False on any failure.
+        # ex.map preserves input order, so per_key stays index-aligned with _KEYS.
         try:
             p = {"apiKey": key}
             url = f"{BASE}/sports/?{urllib.parse.urlencode(p)}"
             _body, remaining, used = _get_retry(url, timeout=30)
-            ok += 1
-            per_key.append(int(remaining) if remaining is not None else None)
-            if remaining is not None:
-                total += int(remaining)
-            if used is not None:
-                used_total += int(used)
+            return True, remaining, used
         except Exception:
+            return False, None, None
+
+    # Parallel probe: with 21 keys the sequential loop cost ~1 HTTP call each before the
+    # run could even decide paid-vs-fallback. Both paths pay this probe, so parallelizing
+    # it is what keeps fallback startup at paid-path speed.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(keys))) as _ex:
+        _results = list(_ex.map(_probe, keys))
+    for _ok, remaining, used in _results:
+        if not _ok:
             per_key.append(None)
             continue
+        ok += 1
+        per_key.append(int(remaining) if remaining is not None else None)
+        if remaining is not None:
+            total += int(remaining)
+        if used is not None:
+            used_total += int(used)
     if keys:
         _REMAINING_POOL[0] = total
         _USED_POOL[0] = used_total
