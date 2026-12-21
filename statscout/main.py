@@ -23,6 +23,7 @@ from .engine import odds_math as om
 from .notify import telegram
 from . import llm
 from .fetch import news_llm
+from .fetch import odds as odds_api
 
 from statscout.config_models import StatscoutConfig
 from .winrate_dashboard import generate as winrate_report
@@ -41,6 +42,29 @@ try:
     _AGENTS_AVAILABLE = True
 except Exception:
     _AGENTS_AVAILABLE = False
+
+def has_upcoming_games(db, sport="americanfootball_nfl", hours_ahead=4, market="h2h", bookmakers=None):
+    """Return True if any game starts within hours_ahead. Used by smart scheduler."""
+    try:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        horizon = now + datetime.timedelta(hours=hours_ahead)
+        books = bookmakers or cfg.get("my_books", ["espn"])
+        events = odds_api.events(db, sport, books, markets=(market,), date_from=now.strftime("%Y-%m-%d"), budget=15)
+        for ev in events:
+            commence = ev.get("commence_time")
+            if not commence:
+                continue
+            try:
+                commence_dt = datetime.datetime.fromisoformat(commence.replace("Z", "+00:00"))
+            except Exception:
+                continue
+            if now <= commence_dt <= horizon:
+                return True
+    except Exception as e:
+        print(f"[smart-schedule] skip: {e}", flush=True)
+        return True  # if API fails, run anyway to be safe
+    return False
+
 
 def load_config(path=None):
     if path is None:
@@ -5882,8 +5906,22 @@ def main():
                     help="Enable Phase 3 Hybrid: main.py delegates gates to GateAgent")
     ap.add_argument("--auto-promote", action="store_true",
                     help="Run auto-promote/demote based on paper ledger (no picks)")
+    ap.add_argument("--schedule-ahead", type=int, default=0,
+                    help="Smart scheduler: only run if games start within N hours (default 0 = run always)")
     args = ap.parse_args()
     cfg = load_config(args.config)
+    
+    # Smart scheduler: only run if games are starting within N hours
+    if args.schedule_ahead > 0:
+        try:
+            _db = dbmod.connect()
+            if not has_upcoming_games(_db, hours_ahead=args.schedule_ahead, bookmakers=cfg.get("my_books")):
+                print(f"[smart-schedule] No games starting within {args.schedule_ahead}h — skipping run.", flush=True)
+                _db.close()
+                return
+            _db.close()
+        except Exception as _e:
+            print(f"[smart-schedule] error: {_e} — running anyway.", flush=True)
     
     if args.auto_promote:
         # Run auto-promote/demote and exit

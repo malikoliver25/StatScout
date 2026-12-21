@@ -1,8 +1,14 @@
 name: daily
 on:
-  # schedule removed — external cron (cron-job.org / Cloudflare Worker) fires workflow_dispatch
-  # at 00:30Z / 13:00Z / 15:30Z / 19:00Z (7:30pm / 8am / 10:30am / 2:00pm ET). schedule re-registration
-  # is a manual toggle in the repo UI. Add 13:00Z to your external cron for the new 8am ET run.
+  schedule:
+    - cron: '30 0 * * *'   # 00:30Z (7:30pm ET) — late NBA/NHL
+    - cron: '0 9 * * *'    # 09:00Z (4:00am ET) — early European soccer
+    - cron: '0 13 * * *'   # 13:00Z (8:00am ET) — morning
+    - cron: '30 15 * * *'  # 15:30Z (10:30am ET) — late morning
+    - cron: '30 16 * * *'  # 16:30Z (11:30am ET) — NEW: NFL/CFB pre-game
+    - cron: '0 19 * * *'   # 19:00Z (2:00pm ET) — early afternoon
+    - cron: '0 21 * * *'   # 21:00Z (4:00pm ET) — NEW: NBA/NHL pre-game
+    - cron: '30 23 * * *'  # 23:30Z (6:30pm ET) — late NBA/West Coast
   workflow_dispatch:
     inputs:
       pace_override:
