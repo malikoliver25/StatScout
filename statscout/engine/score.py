@@ -8,7 +8,7 @@ import math
 
 from . import odds_math as om
 from .. import db as dbmod
-from .calibrate import _normalize_team
+from .calibrate import _normalize_team, calibrate
 
 def load_team_ratings(csv_path="data/raptor.csv"):
     """Team ratings from the cached 538 player-level RAPTOR CSV: mean raptor_total per team,
