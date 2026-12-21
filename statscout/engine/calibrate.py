@@ -645,7 +645,10 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     role = side_role or _resolve_role(outcome, teams)
                     if role in ("home", "away"):
                         result = "win" if role == winner_side else "loss"
-                    elif len(teams) == 2:
+                    elif len(teams) == 2 and outcome.strip():
+                        # 2026-12-21: guard — empty outcome rows have no side; grading them
+                        # via decide('') always yields "loss" (decide returns win only on
+                        # exact name match). Skip instead; they are ungradeable data, not picks.
                         winner_name = teams[0] if winner_side == "home" else teams[1]
                         result = decide(outcome, winner_name)
                     else:
