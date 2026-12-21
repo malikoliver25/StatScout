@@ -4268,7 +4268,31 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _my_imp > _cur_imp + 0.02:
             return False
         return True
-    
+
+    # Item 6: Bet closer to game time - skip games starting too soon or too far out
+    def _timing_window_ok(c):
+        if not _bw_enabled:
+            return True
+        ct = c.get("commence_time") or ""
+        if not ct:
+            return True
+        try:
+            _ev_dt = datetime.datetime.fromisoformat(str(ct).replace("Z", "+00:00"))
+            _now = datetime.datetime.now(datetime.timezone.utc)
+            _minutes_until = (_ev_dt - _now).total_seconds() / 60.0
+            if _minutes_until < 0:
+                return False  # game already started
+            if _minutes_until < _bw_min:
+                return False  # too close to start
+            if _minutes_until > _bw_max:
+                return False  # too far out
+            return True
+        except Exception:
+            return True
+
+    def _not_final(c):
+        return not c.get("final", False)
+
     def _implied_prob_ok(c):
         ip = c.get("implied_prob", 0)
         if ip is None:
@@ -4335,6 +4359,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         and _implied_prob_ok(c)
         and _clv_prebet_ok(c)  # Item 1: CLV pre-bet gate
         and _timing_gate_ok(c)   # Item 6: Timing gate - skip if line moved against us
+        and _timing_window_ok(c)  # Item 6: Bet closer to game time
+        and _not_final(c)  # Skip already-final games
     ]
     _paper_kills = [c for c in cands if c not in eligible]
     

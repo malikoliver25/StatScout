@@ -314,6 +314,15 @@ max_edge_to_pick: 0.20
 max_odds: -250       # don't bet huge favorites (low ROI, high risk)
 min_odds: -140       # don't bet huge dogs (low win rate)
 unders_bias: 0.015   # unders +1.5%, overs -1.5% (structural public bias)
+
+# Item 6: Betting timing gate - bet closer to game time for better info
+betting_window:
+  enabled: true
+  min_minutes_before_start: 30   # don't bet more than 30 min before start (wait for lineups)
+  max_minutes_before_start: 180  # don't bet more than 3 hours before start (too early)
+  prefer_minutes_before_start: 60  # ideal: bet 1 hour before game time
+  # If a game starts within min_minutes, still allow it (last-minute edge)
+  allow_within_minutes: 15
 min_parlay_prob: 0.60
 max_parlay_edge: 0.04
 min_parlay_leg_prob: 0.60
@@ -375,9 +384,6 @@ market_gates:
     min_price: 180
     require_sharp_consensus: true
     efficiency_tier: high       # Item 2: Sharp money moves NFL/NBA sides in minutes
-    max_price: -130
-    min_price: 180
-    require_sharp_consensus: true
   spreads:
     min_model_prob: 0.53        # Most efficient market
     max_model_prob: 0.80
@@ -402,6 +408,67 @@ market_gates:
     min_price: 250
     require_sharp_consensus: false
     efficiency_tier: medium     # Item 2: Team totals decay moderately
+  # Sport-specific gates by league
+  americanfootball_nfl:h2h:
+    min_model_prob: 0.53        # NFL sides: 52-54% sharp win rate
+    max_model_prob: 0.85
+    min_edge: 0.08              # Slightly looser for NFL
+    max_price: -130
+    min_price: 180
+  americanfootball_nfl:spreads:
+    min_model_prob: 0.52        # NFL spreads: 52-54%
+    max_model_prob: 0.80
+    min_edge: 0.07
+    max_price: -120
+    min_price: 220
+  americanfootball_nfl:totals:
+    min_model_prob: 0.52        # NFL totals: 51-53%
+    max_model_prob: 0.80
+    min_edge: 0.07
+    max_price: -120
+    min_price: 220
+  basketball_nba:h2h:
+    min_model_prob: 0.53        # NBA sides: 51-53%
+    max_model_prob: 0.85
+    min_edge: 0.08
+    max_price: -130
+    min_price: 180
+  basketball_nba:spreads:
+    min_model_prob: 0.52        # NBA spreads: 51-53%
+    max_model_prob: 0.80
+    min_edge: 0.07
+    max_price: -120
+    min_price: 220
+  basketball_nba:totals:
+    min_model_prob: 0.52        # NBA totals: 51-53%
+    max_model_prob: 0.80
+    min_edge: 0.07
+    max_price: -120
+    min_price: 220
+  icehockey_nhl:h2h:
+    min_model_prob: 0.52        # NHL sides: 51-53%
+    max_model_prob: 0.85
+    min_edge: 0.07
+    max_price: -130
+    min_price: 180
+  baseball_mlb:h2h:
+    min_model_prob: 0.51        # MLB moneyline: 50-52%
+    max_model_prob: 0.85
+    min_edge: 0.06              # MLB has higher variance
+    max_price: -130
+    min_price: 180
+  americanfootball_ncaaf:h2h:
+    min_model_prob: 0.55        # NCAAF sides: wider variance
+    max_model_prob: 0.85
+    min_edge: 0.09              # Higher edge needed for college
+    max_price: -130
+    min_price: 180
+  basketball_ncaab:h2h:
+    min_model_prob: 0.53        # NCAAB sides: 51-53%
+    max_model_prob: 0.85
+    min_edge: 0.08
+    max_price: -130
+    min_price: 180
   # Half/quarter markets
   "1h_spreads":
     min_model_prob: 0.58
