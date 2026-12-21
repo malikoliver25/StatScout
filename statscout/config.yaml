@@ -301,14 +301,24 @@ leagues:
   - boxing_boxing
 live_odds_cap: 9
 llm_summarize: true
-max_parlay_legs: 3
 max_pick_price: -130
 max_prop_price: 180
 min_prop_price: -150
-min_consensus: 0.4
+min_consensus: 0.5
 min_cover_prob_dog: 0.7
-min_edge_to_pick: 0.08
+# Win-rate-first gate (public-facing pick quality)
+# Primary filter: win probability, edge is secondary
+min_win_prob: 0.58   # only ship picks model says win 58%+
+min_edge: 0.06       # still need edge, but secondary
 max_edge_to_pick: 0.20
+max_odds: -250       # don't bet huge favorites (low ROI, high risk)
+min_odds: -140       # don't bet huge dogs (low win rate)
+unders_bias: 0.015   # unders +1.5%, overs -1.5% (structural public bias)
+min_parlay_prob: 0.60
+max_parlay_edge: 0.04
+min_parlay_leg_prob: 0.60
+max_parlay_leg_prob: 0.75
+max_parlay_legs: 0   # Item 5: Remove parlays/SGPs from public feed - singles only
 # Implied probability sanity floors (prevent extreme vig/noise prices)
 # Edge is primary gate; this is secondary sanity check
 min_implied_prob_game: 0.10   # don't bet markets where implied < 10% (too much vig)
@@ -353,9 +363,9 @@ min_pick_price_by_market:
 market_gates:
   # Main markets - tightest thresholds (most efficient)
   h2h:
-    min_model_prob: 0.55        # ML needs higher prob due to variable juice
+    min_model_prob: 0.55        # Win-rate-first: higher bar for ML
     max_model_prob: 0.85
-    min_edge: 0.12              # Item 2: High efficiency - edge decays fast
+    min_edge: 0.10              # Item 2: High efficiency - edge decays fast
     max_price: -130
     min_price: 180
     require_sharp_consensus: true
@@ -435,33 +445,35 @@ market_gates:
 # Higher thresholds needed; line shopping critical
 # ============================================================
 prop_gates:
+  # Win-rate-first prop gates - higher prob bars
+  _win_rate_first: true
   # NBA Props (hold 6.3-6.4%, best savings on line shopping)
   basketball_nba:player_points:
-    min_model_prob: 0.62
+    min_model_prob: 0.65
     max_model_prob: 0.85
-    min_edge: 0.07
+    min_edge: 0.08
     max_price: 150
     min_price: -130
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_rebounds:
-    min_model_prob: 0.62
+    min_model_prob: 0.65
+    max_model_prob: 0.85
+    min_edge: 0.08
+    max_price: 150
+    min_price: -130
+    require_line_shopping: true
+    min_books: 3
+  basketball_nba:player_assists:
+    min_model_prob: 0.63
     max_model_prob: 0.85
     min_edge: 0.07
     max_price: 150
     min_price: -130
     require_line_shopping: true
     min_books: 3
-  basketball_nba:player_assists:
-    min_model_prob: 0.60
-    max_model_prob: 0.85
-    min_edge: 0.06
-    max_price: 150
-    min_price: -130
-    require_line_shopping: true
-    min_books: 3
   basketball_nba:player_points_rebounds:
-    min_model_prob: 0.62
+    min_model_prob: 0.64
     max_model_prob: 0.85
     min_edge: 0.07
     max_price: 150
@@ -469,7 +481,7 @@ prop_gates:
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_points_rebounds_assists:
-    min_model_prob: 0.62
+    min_model_prob: 0.64
     max_model_prob: 0.85
     min_edge: 0.07
     max_price: 150
@@ -477,15 +489,15 @@ prop_gates:
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_threes:
-    min_model_prob: 0.60
+    min_model_prob: 0.62
     max_model_prob: 0.85
-    min_edge: 0.06
+    min_edge: 0.07
     max_price: 180
     min_price: -130
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_steals:
-    min_model_prob: 0.65
+    min_model_prob: 0.66
     max_model_prob: 0.85
     min_edge: 0.08
     max_price: 180
@@ -493,7 +505,7 @@ prop_gates:
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_blocks:
-    min_model_prob: 0.65
+    min_model_prob: 0.66
     max_model_prob: 0.85
     min_edge: 0.08
     max_price: 180
@@ -501,7 +513,7 @@ prop_gates:
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_turnovers:
-    min_model_prob: 0.62
+    min_model_prob: 0.63
     max_model_prob: 0.85
     min_edge: 0.07
     max_price: 180
@@ -510,15 +522,15 @@ prop_gates:
     min_books: 3
   # NFL Props (hold 6.3-6.5%, best savings on receptions 4.2%)
   americanfootball_nfl:player_pass_yds:
-    min_model_prob: 0.60
+    min_model_prob: 0.62
     max_model_prob: 0.85
-    min_edge: 0.06
+    min_edge: 0.07
     max_price: 150
     min_price: -130
     require_line_shopping: true
     min_books: 3
   americanfootball_nfl:player_pass_tds:
-    min_model_prob: 0.62
+    min_model_prob: 0.63
     max_model_prob: 0.85
     min_edge: 0.07
     max_price: 180

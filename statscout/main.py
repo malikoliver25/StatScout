@@ -4239,6 +4239,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     def _is_prop_market(c):
         mkt = c.get("market", "")
         return "player_" in mkt or mkt.startswith("player_")
+
+    # Win-rate-first gate (Item 1): only ship picks model says win >= min_win_prob
+    _min_win_prob = cfg.get("min_win_prob", 0.58)
+
+    def _win_prob_ok(c):
+        return c.get("model_prob", 0) >= _min_win_prob
+
+    # Timing gate (Item 6): skip picks where the line moved against us
+    # (model implied prob > current implied prob by 2pp means sharp money moved against us)
+    def _timing_gate_ok(c):
+        price = c.get("best_price") or c.get("price", 0)
+        if price is None or price == 0:
+            return True
+        _my_imp = om.breakeven_pct(price)  # my implied prob
+        _cur_imp = c.get("implied", _my_imp)  # market implied prob
+        # Skip if line moved against us by more than 2pp
+        if _my_imp > _cur_imp + 0.02:
+            return False
+        return True
     
     def _implied_prob_ok(c):
         ip = c.get("implied_prob", 0)
@@ -4300,10 +4319,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if c.get("edge", 0) >= _get_dyn_min_edge(c)
         and c.get("model_prob", 0) >= _min_mp_for(c)
         and c.get("model_prob", 1.0) <= _max_mp_for(c)
+        and c.get("model_prob", 0) >= _min_win_prob   # Item 1: Win-rate-first gate
         and (_max_price_for(c) is None or (c.get("best_price") or c.get("price", 0)) >= _max_price_for(c))
         and (_min_price_for(c) is None or (c.get("best_price") or c.get("price", 0)) <= _min_price_for(c))
         and _implied_prob_ok(c)
         and _clv_prebet_ok(c)  # Item 1: CLV pre-bet gate
+        and _timing_gate_ok(c)   # Item 6: Timing gate - skip if line moved against us
     ]
     _paper_kills = [c for c in cands if c not in eligible]
     
