@@ -3476,14 +3476,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         else:
             _w16 = 0.5
         for _c16 in _calibrated:
-            _mkt16 = _c16.get("implied")
-            if _mkt16 is not None:
-                _p16 = _w16 * _c16["model_prob"] + (1 - _w16) * float(_mkt16)
-                _c16["model_prob"] = _p16
-                # 2026-12-10: edge stays the CALIBRATED model edge vs market (the pre-blend value),
-                # not the blended edge — recomputing edge from the blend would shrink it toward 0
-                # by construction and silently drop floor-near candidates at min_edge.
-                _c16["ev"] = om.ev_per_unit(_p16, _c16["price"], 0.0)
+            # Calibrated model_prob IS the calibrated probability vs market implied.
+            # Do NOT blend it back toward market implied prob — that re-dilutes
+            # the calibration correction and silently drops floor-near candidates at min_edge.
+            _c16["ev"] = om.ev_per_unit(_c16["model_prob"], _c16["price"], 0.0)
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:2754: {type(e).__name__}", file=_sys.stderr)
     cands = _calibrated
