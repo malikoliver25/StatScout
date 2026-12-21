@@ -21,6 +21,7 @@ from .fetch import schedule as schedule_mod
 from .engine import score, picks as picks_mod, clv as clv_mod, validate, calibrate, glicko2, game_results
 from .engine import odds_math as om
 from .notify import telegram
+from .kelly_sizing import kelly_fraction, decimal_odds_from_american, size_bet
 from . import llm
 from .fetch import news_llm
 from .fetch import odds as odds_api
@@ -5772,6 +5773,37 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # 2026-12-20: fallback picks get a "FALLBACK" label in the digest header so the user
         # knows these came from the free odds source (TheRundown), not the paid Odds API.
         _fb_label = _fallback_odds and os.getenv("STATSCOUT_NO_FALLBACK") != "1"
+        # Item 1: Kelly criterion bet sizing - size each pick by edge confidence
+        _kelly_fraction = float(cfg.get("kelly_fraction", 0.25))
+        _kelly_max = float(cfg.get("kelly_max_fraction", 0.05))
+        for _c in final:
+            _price = _c.get("price") or _c.get("best_price") or 0
+            _mp = _c.get("model_prob", 0)
+            _kelly = size_bet(_mp, _price, kelly_fraction=_kelly_fraction, max_fraction=_kelly_max)
+            _c["kelly_fraction"] = round(_kelly, 4)
+            _c["kelly_units"] = round(_kelly * 100, 1)  # percent of bankroll
+        # Item 2: Correlation filter - prevent correlated picks from same game/player
+        _corr_cfg = cfg.get("correlation", {})
+        _max_props_per_game = int(_corr_cfg.get("max_props_per_game", 2))
+        _max_props_per_player = int(_corr_cfg.get("max_props_per_player", 1))
+        _deduped_corr = []
+        _used_players = set()
+        _used_games = set()
+        for _c in final:
+            _player = _c.get("player_id") or _c.get("player_name")
+            _game = _c.get("event_id") or _c.get("game_id")
+            _skip = False
+            if _player and _player in _used_players:
+                _skip = True
+            if _game and _game in _used_games:
+                _skip = True
+            if not _skip:
+                _deduped_corr.append(_c)
+                if _player:
+                    _used_players.add(_player)
+                if _game:
+                    _used_games.add(_game)
+        final = _deduped_corr
         if not telegram.digest(final, fallback=_fb_label):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label):

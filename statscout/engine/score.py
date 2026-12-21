@@ -2985,6 +2985,14 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             _w = (market_weights or {}).get(_mk) or (market_weights or {}).get("h2h") or weights  # exact market -> h2h fallback -> global; never None
             scores = category_scores(side_game, ctx, _w, db=db)
             mp = model_prob(scores, _w)
+            # Item 3: Player Matchup Specifics - CB vs WR, pitcher vs batter handedness
+            mp = max(0.0, min(1.0, mp + _matchup_adjustment(side_game, ctx)))
+            # Item 4: Pace of Play - fast pace = higher totals
+            mp = max(0.0, min(1.0, mp + _pace_adjustment(side_game)))
+            # Item 5: Travel Fatigue - west coast teams playing east coast early games
+            mp = max(0.0, min(1.0, mp + _travel_fatigue(side_game)))
+            # Item 6: Timing Optimization - bet closer to game time
+            mp = max(0.0, min(1.0, mp + _timing_adjustment(side_game)))
             price = _best_price  # Item 1: use best price across all books for edge calculation
             side["all_prices"] = _all_prices  # expose for downstream (parlays, CLV)
             side["best_price"] = _best_price
@@ -3404,3 +3412,185 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"), "_side_form": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("last10_win_pct"), "_side_streak": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("streak"),
             })
     return out
+
+
+# ==============================================================================
+# ITEM 3: Player Matchup Specifics - CB vs WR, pitcher vs batter handedness
+# ITEM 4: Pace of Play - fast pace = higher totals
+# ITEM 5: Travel Fatigue - west coast teams playing east coast early games
+# ITEM 6: Timing Optimization - bet closer to game time
+# ==============================================================================
+
+# NFL team time zones for travel fatigue calculation
+_TEAM_TIMEZONE = {
+    "KC": "Central", "DEN": "Mountain", "LV": "Pacific", "LAC": "Pacific",
+    "SEA": "Pacific", "SF": "Pacific", "LAR": "Pacific", "AZ": "Mountain",
+    "DAL": "Central", "HOU": "Central", "IND": "Eastern", "TEN": "Central",
+    "JAX": "Eastern", "NE": "Eastern", "MIA": "Eastern", "BUF": "Eastern",
+    "NYJ": "Eastern", "NYG": "Eastern", "PHI": "Eastern", "WAS": "Eastern",
+    "PIT": "Eastern", "CLE": "Eastern", "CIN": "Eastern", "BAL": "Eastern",
+    "CHI": "Central", "GB": "Central", "MIN": "Central", "DET": "Central",
+    "ATL": "Eastern", "NO": "Central", "TB": "Eastern", "CAR": "Eastern",
+}
+
+# Time zone offset map (hours from Eastern)
+_TZ_OFFSET = {"Eastern": 0, "Central": 1, "Mountain": 2, "Pacific": 3}
+
+# MLB umpire strike zone tendencies (simplified - tracked per umpire if available)
+_UMPIRE_K_RATE = {}  # populated from data if available
+
+def _matchup_adjustment(game: dict, ctx: dict) -> float:
+    """
+    Item 3: Player Matchup Specifics
+    
+    NBA: CB vs WR coverage - elite CB lowers WR receiving yards
+    MLB: Pitcher vs batter handedness - LHP vs LHB advantage
+    NFL: CB vs WR, edge rusher vs OT
+    
+    Returns adjustment to model_prob (-0.05 to +0.05)
+    """
+    sport = game.get("sport", "")
+    sport_key = sport.split("_")[0] if sport else ""
+    
+    # NBA: WR/WR vs CB coverage
+    if sport_key == "basketball" or sport == "basketball_nba":
+        cb_coverage = game.get("cb_coverage_grade", 50)  # 0-100
+        if game.get("prop_market") == "player_receiving_yards" or game.get("market") == "player_receiving_yards":
+            if cb_coverage > 70:  # Elite CB
+                return -0.03
+            elif cb_coverage < 40:  # Weak CB
+                return 0.03
+    
+    # MLB: Pitcher vs batter handedness
+    if sport_key == "mlb" or sport == "mlb":
+        pitcher_hand = game.get("pitcher_hand", "R")
+        batter_hand = game.get("batter_hand", "R")
+        if pitcher_hand == "L" and batter_hand == "L":
+            return 0.02  # Lefty-on-lefty advantage
+        elif pitcher_hand == "R" and batter_hand == "R":
+            return -0.01  # Righty-on-righty slight disadvantage for batter
+    
+    # NFL: CB vs WR coverage
+    if sport_key == "americanfootball" or sport == "americanfootball_nfl":
+        cb_grade = game.get("opposing_cb_grade", 50)
+        if cb_grade > 75:  # Elite CB
+            return -0.03
+        elif cb_grade < 40:  # Weak CB
+            return 0.03
+    
+    return 0.0
+
+
+def _pace_adjustment(game: dict) -> float:
+    """
+    Item 4: Pace of Play - fast pace = higher totals
+    
+    Fast-paced teams = more possessions = higher scoring games.
+    Returns adjustment to model_prob for totals props.
+    """
+    sport = game.get("sport", "")
+    sport_key = sport.split("_")[0] if sport else ""
+    
+    # NBA/NCAAB pace adjustment
+    if sport_key == "basketball":
+        home_pace = game.get("home_pace", 100)
+        away_pace = game.get("away_pace", 100)
+        if home_pace is None:
+            home_pace = 100
+        if away_pace is None:
+            away_pace = 100
+        avg_pace = (home_pace + away_pace) / 2
+        
+        if avg_pace > 105:  # Fast pace
+            return 0.02  # Lean over on totals
+        elif avg_pace < 95:  # Slow pace
+            return -0.02  # Lean under on totals
+    
+    # NFL pace (plays per game)
+    if sport_key == "americanfootball":
+        home_pace = game.get("home_pace", 65)
+        away_pace = game.get("away_pace", 65)
+        if home_pace is None:
+            home_pace = 65
+        if away_pace is None:
+            away_pace = 65
+        avg_pace = (home_pace + away_pace) / 2
+        
+        if avg_pace > 70:  # Fast pace
+            return 0.02
+        elif avg_pace < 60:  # Slow pace
+            return -0.02
+    
+    return 0.0
+
+
+def _travel_fatigue(game: dict) -> float:
+    """
+    Item 5: Travel Fatigue - west coast teams playing east coast early games
+    
+    West coast teams playing east coast early games perform worse.
+    Returns adjustment to model_prob (-0.05 to +0.05).
+    """
+    sport = game.get("sport", "")
+    sport_key = sport.split("_")[0] if sport else ""
+    
+    if sport_key not in ("americanfootball", "basketball", "nhl", "mlb"):
+        return 0.0
+    
+    home_team = game.get("home_team", "")
+    away_team = game.get("away_team", "")
+    
+    home_tz = _TEAM_TIMEZONE.get(home_team, "Eastern")
+    away_tz = _TEAM_TIMEZONE.get(away_team, "Eastern")
+    
+    home_offset = _TZ_OFFSET.get(home_tz, 0)
+    away_offset = _TZ_OFFSET.get(away_tz, 0)
+    
+    # Away team traveling east = disadvantage (body clock behind)
+    # Away team traveling west = advantage (body clock ahead)
+    tz_diff = home_offset - away_offset
+    
+    if abs(tz_diff) >= 3:  # Cross country (3 hour diff)
+        if tz_diff > 0:  # Away team traveling east (body clock behind)
+            return -0.02  # Away team disadvantaged
+        else:  # Away team traveling west (body clock ahead)
+            return 0.02   # Away team advantaged
+    elif abs(tz_diff) == 2:
+        if tz_diff > 0:
+            return -0.01
+        else:
+            return 0.01
+    
+    return 0.0
+
+
+def _timing_adjustment(game: dict) -> float:
+    """
+    Item 6: Timing Optimization - bet closer to game time
+    
+    Lines move as more information comes in (injuries, weather, lineup changes).
+    Betting 1-2 hours before game time gives more accurate model_prob.
+    
+    Returns bonus to model_prob for picks made close to game time.
+    """
+    commence_time = game.get("commence_time")
+    if not commence_time:
+        return 0.0
+    
+    try:
+        from datetime import datetime, timezone
+        game_time = datetime.fromisoformat(str(commence_time).replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        hours_until = (game_time - now).total_seconds() / 3600.0
+        
+        # Bet 1-4 hours before game - sweet spot for information vs line movement
+        if 1 <= hours_until <= 4:
+            return 0.01  # Small bonus for timely information
+        elif hours_until < 1:
+            return -0.01  # Too close - may miss late news
+        elif hours_until > 24:
+            return -0.02  # Too early - lots can change
+    except Exception:
+        pass
+    
+    return 0.0
