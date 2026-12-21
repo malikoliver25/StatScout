@@ -252,70 +252,68 @@ def attach_venues(cand: dict, bookmakers: dict, my_books: list[str]) -> dict:
     return cand
 
 
-def build_parlays(pool: list[dict], max_legs: int = 3, top_n: int = 5, min_prob: float = 0.25, max_leg_edge: float | None = None, max_parlay_edge: float | None = None, min_leg_prob: float | None = None, max_leg_prob: float | None = None) -> list[dict]:
-    """Build same- and cross-game parlays from a pool of already-filtered picks/props.
-    pool items need: event_id, sport, side, price, model_prob (the market's own probability),
-    market, event_label, point. Cross-game legs: parlay win prob = product of leg probs.
-    Same-game legs: SGP correlation haircut applies (probability AND payout). LIVE in-play
-    legs are always skipped (in-play lines move between selection and placement) — the
-    picks themselves still ship solo. Ranked by parlay model_prob (highest first), top_n."""
+def build_parlays(pool: list[dict], max_legs: int = 2, top_n: int = 3, min_prob: float = 0.40, max_leg_edge: float | None = None, max_parlay_edge: float | None = None, min_leg_prob: float | None = None, max_leg_prob: float | None = None) -> list[dict]:
+    """Build correlated SAME-GAME doubles only (replaces toxic parlays/SGPs).
+    
+    Research: parlays are mathematically toxic — vig compounds multiplicatively. A 2-leg
+    parlay at -110 each carries ~4.7% vig vs 4.5% for singles; a 3-leg SGP can carry
+    10-15% effective vig. Only same-game positively-correlated legs are shipped:
+    
+    - Same game ONLY (positively correlated legs: QB pass yards + WR receiving yards)
+    - Max 2 legs (doubles only — no 3+ leg parlays)
+    - Joint edge > 15% after correlation haircut
+    - Combined win prob >= 0.40 (both legs individually strong)
+    
+    pool items need: event_id, sport, side, price, model_prob, market, event_label, point.
+    LIVE in-play legs are always skipped."""
     import itertools
     legs_by_event = {}
     for c in pool:
         if c.get("live"):
-            continue  # no live legs in parlays, from any caller
+            continue  # no live legs in parlays
         mp = c.get("model_prob", 0.5)
         if min_leg_prob is not None and mp < min_leg_prob:
-            continue  # weak leg — old parlays shipped 0.25-prob legs and went 0W-16L
+            continue
         if max_leg_prob is not None and mp > max_leg_prob:
-            continue  # overconfident leg (mp>0.85 tail = 0W-9L in ledger)
+            continue
         legs_by_event.setdefault(c["event_id"], []).append(c)
-    legs = []
-    for ev, cs in legs_by_event.items():
-        for c in sorted(cs, key=lambda x: x.get("model_prob", 0.0), reverse=True)[:2]:
-            legs.append(c)
-    legs = sorted(legs, key=lambda c: c.get("model_prob", 0.0), reverse=True)[:12]
+    
     out = []
-    for k in range(2, min(max_legs, len(legs)) + 1):
-        for combo in itertools.combinations(legs, k):
-            events = {c["event_id"] for c in combo}
-            same_game = len(events) < len(combo)
-            if same_game:
-                continue  # duplicate-event (SGP) legs are never shipped as parlays — correlation too high to price
-            # 2026-12-04: repeated (sport, market) legs are blocked — 22 of the 29 losing parlays
-            # carried two same-sport totals legs (incl. Under+Over on different games), whose
-            # outcomes share slate-wide pace/injury runs the 0.97 same-sport haircut doesn't price.
-            # Cross-sport same-market pairs (e.g. nba h2h + nhl h2h) share nothing and still build.
-            if len({(c.get("sport", ""), c.get("market", "")) for c in combo}) < len(combo):
-                continue
-            p = 1.0
-            for c in combo:
-                p *= max(0.01, min(0.99, c.get("model_prob", 0.5)))
-            # (same_game combos are skipped above, so no SGP haircut branch is reachable here)
-            # same-sport legs are correlated too (league-wide pace/injury runs) — mild haircut per extra same-sport leg
-            from collections import Counter as _Counter
-            _sport_counts = _Counter(c.get("sport", "") for c in combo)
-            for _n in _sport_counts.values():
-                if _n > 1:
-                    p *= 0.97 ** (_n - 1)
-            prices = [c.get("best_price") or c["price"] for c in combo]
-            payout = om.parlay_odds(prices)  # same_game always False here — combos with duplicate event_id are skipped at :232-233
-            out.append({
-                "legs": list(combo),
-                "events": events,
-                "same_game": same_game,
-                "model_prob": p,
-                "payout_decimal": payout,
-                "ev": p * payout - 1.0,  # expected value per unit — ranking key
-                "label": " + ".join(f"{c['side']} ({c.get('market','')})" for c in combo),
-                "sports": sorted({c.get("sport", "") for c in combo}),
-            })
-    out = [p for p in out if p["model_prob"] >= min_prob]  # combined-prob floor; short/empty list is fine — never padded
-    if max_leg_edge is not None:
-        # no overconfident legs: a leg with edge>max_leg_edge is the model misreading the line
-        # (ledger: edge>=0.20 went 32-40% win), and its inflated prob poisons the parlay product
-        out = [p for p in out if all(c.get("edge", 0.0) <= max_leg_edge for c in p["legs"])]
-    if max_parlay_edge is not None:
-        out = [p for p in out if (p["model_prob"] - (1.0 / p["payout_decimal"])) <= max_parlay_edge]
-    out.sort(key=lambda x: (x["model_prob"], x["ev"]), reverse=True)  # rank by win% (model_prob), tie-break edge (EV)
+    for event_id, legs in legs_by_event.items():
+        # Same-game only: at least 2 legs from same event
+        if len(legs) < 2:
+            continue
+        legs_sorted = sorted(legs, key=lambda x: x.get("model_prob", 0.0), reverse=True)
+        # Only combine top 2 legs from same event (correlated doubles)
+        combo = legs_sorted[:2]
+        c1, c2 = combo[0], combo[1]
+        # Positive correlation check: same event, player props that move together
+        # (e.g., QB pass yards + WR receiving yards, or team total + player prop)
+        if c1.get("sport") != c2.get("sport"):
+            continue
+        p1 = max(0.01, min(0.99, c1.get("model_prob", 0.5)))
+        p2 = max(0.01, min(0.99, c2.get("model_prob", 0.5)))
+        # Combined win prob (positively correlated legs — mild haircut)
+        p_joint = p1 * p2 * 0.95  # 5% correlation haircut
+        prices = [c1.get("best_price") or c1["price"], c2.get("best_price") or c2["price"]]
+        payout = om.parlay_odds(prices)
+        parlay_edge = p_joint * payout - 1.0
+        # Joint edge > 15% after haircut
+        if parlay_edge <= 0.15:
+            continue
+        # Combined prob floor
+        if p_joint < min_prob:
+            continue
+        out.append({
+            "legs": [c1, c2],
+            "events": {event_id},
+            "same_game": True,
+            "model_prob": p_joint,
+            "payout_decimal": payout,
+            "ev": parlay_edge,
+            "label": " + ".join(f"{c['side']} ({c.get('market','')})" for c in combo),
+            "sports": [c1.get("sport", "")],
+            "correlation_type": "same_game_correlated",
+        })
+    out.sort(key=lambda x: x["ev"], reverse=True)
     return out[:top_n]

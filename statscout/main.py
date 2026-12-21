@@ -3973,6 +3973,47 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if prop_grading["graded"]:
             failures.append(f"prop grading: {prop_grading['graded']} graded, {prop_grading['skipped']} skipped, {prop_grading['errors']} errors")
 
+    # Item 3: Market-specific halt rules — track daily P&L per sport×market
+    # Halt any market down 2+ units today; skip all candidates in that market
+    _market_daily_pl = {}
+    _halted_markets = set()
+    if grading and grading.get("graded"):
+        try:
+            _today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+            for r in db.execute(
+                "SELECT market, units FROM picks WHERE result IS NOT NULL AND result != 'void' "
+                "AND date(ts,'unixepoch') = ?",
+                (_today,),
+            ).fetchall():
+                _mk = r["market"] if isinstance(r, dict) else r[0]
+                _units = r["units"] if isinstance(r, dict) else r[1]
+                if _mk and _units is not None:
+                    _market_daily_pl[_mk] = _market_daily_pl.get(_mk, 0.0) + float(_units)
+        except Exception as _e:
+            import sys as _sys; print(f"WARN swallowed market daily P&L: {_e}", file=_sys.stderr)
+        for _mk, _pl in _market_daily_pl.items():
+            if _pl <= -2.0:
+                _halted_markets.add(_mk)
+                print(f"[HALT] Market {_mk} down {_pl:+.1f}u today — halted for remainder of day", flush=True)
+    # Also halt prop markets down 2+ units today
+    try:
+        _today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        for r in db.execute(
+            "SELECT market, units FROM prop_picks WHERE result IS NOT NULL AND result != 'void' "
+            "AND date(ts,'unixepoch') = ?",
+            (_today,),
+        ).fetchall():
+            _mk = r["market"] if isinstance(r, dict) else r[0]
+            _units = r["units"] if isinstance(r, dict) else r[1]
+            if _mk and _units is not None:
+                _market_daily_pl[_mk] = _market_daily_pl.get(_mk, 0.0) + float(_units)
+        for _mk, _pl in _market_daily_pl.items():
+            if _pl <= -2.0:
+                _halted_markets.add(_mk)
+                print(f"[HALT] Prop market {_mk} down {_pl:+.1f}u today — halted for remainder of day", flush=True)
+    except Exception as _e:
+        import sys as _sys; print(f"WARN swallowed prop daily P&L: {_e}", file=_sys.stderr)
+
     # Update Glicko2 ratings from full game results (unbiased)
     game_results.update_glicko2_from_game_results(db)
     for c in cands:
@@ -3999,6 +4040,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         except Exception as e:
             import sys as _sys; print(f"WARN swallowed at main.py:1883: {type(e).__name__}", file=_sys.stderr)
         picks_mod.attach_reason(c, c.get("ctx", {}))
+
+    # Item 3: Apply market halt filter — skip candidates in halted markets
+    eligible = [c for c in eligible if c.get("market", "h2h") not in _halted_markets]
+    if _halted_markets:
+        _before = len(eligible)
+        eligible = [c for c in eligible if c.get("market", "h2h") not in _halted_markets]
+        print(f"[HALT] {_before - len(eligible)} candidates filtered out by halted markets", flush=True)
+
+    # Item 4: Skip candidates in CLV-paused markets
+    _clv_paused_str = dbmod.meta_get(db, "clv_paused_markets") or ""
+    _clv_paused_set = set(x.strip() for x in _clv_paused_str.split(",") if x.strip())
+    if _clv_paused_set:
+        _before = len(eligible)
+        eligible = [c for c in eligible if c.get("market", "h2h") not in _clv_paused_set]
+        print(f"[CLV-PAUSE] {_before - len(eligible)} candidates filtered by CLV-paused markets", flush=True)
 
     min_edge = cfg.get("min_edge_to_pick", 0.0)
     # 2026-12-11: dynamic EV threshold based on probability uncertainty (mlb-kalshi-bot style)
@@ -5690,6 +5746,37 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 print(f"[MLPipeline] model healthy: clv_ci_lower={_clv_ci_lower:.3f} sharpe={_sharpe:.2f} clv_pct={_clv_pct:.1%}", flush=True)
         except Exception as _e:
             print(f"[MLPipeline] retrain check failed: {_e}", flush=True)
+
+    # Item 4: CLV dashboard per market per week — pause markets with negative CLV for 5+ days
+    try:
+        _today = datetime.datetime.now(datetime.timezone.utc)
+        _day7 = (_today - datetime.timedelta(days=7)).strftime("%Y-%m-%d")
+        _today_str = _today.strftime("%Y-%m-%d")
+        _clv_paused = set()
+        for _ledger in ("picks", "prop_picks"):
+            try:
+                rows = db.execute(
+                    f"SELECT market, COUNT(*) as n, AVG(clv_delta) as avg_clv "
+                    f"FROM {_ledger} "
+                    f"WHERE clv_delta IS NOT NULL AND date(ts,'unixepoch') >= ? "
+                    f"GROUP BY market",
+                    (_day7,),
+                ).fetchall()
+                for r in rows:
+                    _mk = r["market"] if isinstance(r, dict) else r[0]
+                    _n = r["n"] if isinstance(r, dict) else r[1]
+                    _avg_clv = r["avg_clv"] if isinstance(r, dict) else r[2]
+                    if _n >= 5 and _avg_clv is not None and _avg_clv < 0:
+                        _clv_paused.add(_mk)
+                        print(f"[CLV-PAUSE] {_ledger}:{_mk} avg CLV {_avg_clv:+.3f} over {_n} picks (7d) — paused", flush=True)
+            except Exception as _e:
+                import sys as _sys; print(f"WARN swallowed CLV pause for {_ledger}: {_e}", file=_sys.stderr)
+
+        # Store paused markets in DB meta for cross-run persistence
+        dbmod.meta_set(db, "clv_paused_markets", ",".join(sorted(_clv_paused)))
+    except Exception as _e:
+        import sys as _sys; print(f"WARN swallowed CLV dashboard: {_e}", file=_sys.stderr)
+
     # --- #1 CLVAttribution: run attribution analysis on graded picks (free-only) ---
     if _clv_agent is not None:
         try:

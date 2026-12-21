@@ -3271,7 +3271,20 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 if _cats and all(float(v) <= 0.5 for v in _cats.values()):
                     mp = 0.5
 
-            e = mp - implied
+            # Item 2: Edge confidence — shrink edge by uncertainty before gating
+            # Prop markets have thinner data -> wider SE; game markets get tighter SE
+            _mkt = side.get("market", "h2h")
+            if _mkt.startswith("player_"):
+                _se = max(0.02, 0.06 - min(0.04, (_cats.get("matchup", 0.5) - 0.5) * 0.2))
+            else:
+                _se = max(0.015, 0.03 - min(0.025, abs(_cats.get("matchup", 0.5) - 0.5) * 0.2))
+            # Shrink edge toward 0 by uncertainty: a 0.08 edge with SE=0.04 shrinks to ~0.04
+            _raw_edge = mp - implied
+            _edge_se = _se
+            if _se > 0:
+                _edge = _raw_edge * min(1.0, _raw_edge / (_raw_edge + 1.96 * _se)) if _raw_edge > 0 else _raw_edge
+            else:
+                _edge = _raw_edge
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
                 "all_prices": side.get("all_prices", []), "best_price": _best_price,
@@ -3280,7 +3293,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 "_teams": ev.get("_teams") or ev.get("game", {}).get("teams") or "",
                 "market": market, "point": point,
                 "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"), "live": bool(ev.get("live")) or bool(side.get("live")),
-                "model_prob": mp, "win_prob": _win_prob, "_has_rdiff": _rdiff is not None, "implied": implied, "implied_raw": cand_raw, "edge": e,
+                "model_prob": mp, "win_prob": _win_prob, "_has_rdiff": _rdiff is not None, "implied": implied, "implied_raw": cand_raw, "edge": _edge,
+                "edge_raw": _raw_edge, "edge_se": _edge_se,
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
                 "model_no_vig": mp, "market_no_vig": implied,
                 "fair_line": om.decimal_to_american(1.0 / max(mp, 1e-6)) if 0.0 < mp < 1.0 else None,
