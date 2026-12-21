@@ -25,6 +25,7 @@ from . import llm
 from .fetch import news_llm
 
 from statscout.config_models import StatscoutConfig
+from .winrate_dashboard import generate as winrate_report
 
 # --- Agent wiring (free-only, no paid API) ---
 # #1: SharpMoneyTracker, CLVAttribution, RegimeDetection wired into the run loop
@@ -3972,6 +3973,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         prop_grading = calibrate.grade_prop_picks(db)
         if prop_grading["graded"]:
             failures.append(f"prop grading: {prop_grading['graded']} graded, {prop_grading['skipped']} skipped, {prop_grading['errors']} errors")
+
+    # Item 4: Win-rate dashboard — print per-market win rate + paused markets after grading
+    try:
+        _wr = winrate_report(db)
+        print(_wr, flush=True)
+        if notify:
+            telegram.push("StatScout Win-Rate Dashboard", _wr, priority=3)
+    except Exception as _e:
+        import sys as _sys; print(f"WARN swallowed win-rate dashboard: {_e}", file=_sys.stderr)
 
     # Item 3: Market-specific halt rules — track daily P&L per sport×market
     # Halt any market down 2+ units today; skip all candidates in that market
