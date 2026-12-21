@@ -3366,6 +3366,24 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     mp -= 0.01    # overs are overpriced on game totals
                     _edge -= 0.01
 
+            # Item: Mainline favorite/underdog bias — public overbets favorites (action bias)
+            # h2h: price < 0 = favorite, price > 0 = underdog
+            # spreads: point < 0 = favorite (giving points), point > 0 = underdog (getting points)
+            if market == "h2h":
+                if price < 0:
+                    mp -= 0.015   # favorites are overbet, shade model_prob down
+                    _edge -= 0.015
+                elif price > 0:
+                    mp += 0.015   # underdogs are underbet, shade model_prob up
+                    _edge += 0.015
+            elif market == "spreads":
+                if point < 0:
+                    mp -= 0.015   # favorite covering is overbet
+                    _edge -= 0.015
+                elif point > 0:
+                    mp += 0.015   # underdog covering is underbet
+                    _edge += 0.015
+
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
                 "all_prices": side.get("all_prices", []), "best_price": _best_price,
