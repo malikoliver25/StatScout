@@ -355,56 +355,67 @@ market_gates:
   h2h:
     min_model_prob: 0.55        # ML needs higher prob due to variable juice
     max_model_prob: 0.85
-    min_edge: 0.10
+    min_edge: 0.12              # Item 2: High efficiency - edge decays fast
+    max_price: -130
+    min_price: 180
+    require_sharp_consensus: true
+    efficiency_tier: high       # Item 2: Sharp money moves NFL/NBA sides in minutes
     max_price: -130
     min_price: 180
     require_sharp_consensus: true
   spreads:
     min_model_prob: 0.53        # Most efficient market
     max_model_prob: 0.80
-    min_edge: 0.08
+    min_edge: 0.10              # Item 2: High efficiency - edge decays fast
     max_price: -120
     min_price: 220
     require_sharp_consensus: true
+    efficiency_tier: high       # Item 2: Sharp money moves spreads in minutes
   totals:
     min_model_prob: 0.53
     max_model_prob: 0.80
-    min_edge: 0.08
+    min_edge: 0.10              # Item 2: High efficiency - edge decays fast
     max_price: -120
     min_price: 220
     require_sharp_consensus: true
+    efficiency_tier: high       # Item 2: Sharp money moves totals in minutes
   team_totals:
     min_model_prob: 0.52        # Moderate efficiency
     max_model_prob: 0.80
-    min_edge: 0.05
+    min_edge: 0.07              # Item 2: Medium-high efficiency
     max_price: -125
     min_price: 250
     require_sharp_consensus: false
+    efficiency_tier: medium     # Item 2: Team totals decay moderately
   # Half/quarter markets
   "1h_spreads":
     min_model_prob: 0.58
     max_model_prob: 0.80
-    min_edge: 0.05
+    min_edge: 0.08              # Item 2: Half lines decay fast
     max_price: -115
     min_price: 220
+    efficiency_tier: high       # Item 2: Half lines move fast
   "1h_totals":
     min_model_prob: 0.58
     max_model_prob: 0.80
-    min_edge: 0.05
+    min_edge: 0.08              # Item 2: Half lines decay fast
     max_price: -115
     min_price: 220
+    efficiency_tier: high       # Item 2: Half lines move fast
   "2h_spreads":
     min_model_prob: 0.58
     max_model_prob: 0.80
-    min_edge: 0.05
+    min_edge: 0.08              # Item 2: Half lines decay fast
     max_price: -115
     min_price: 220
+    efficiency_tier: high       # Item 2: Half lines move fast
   "2h_totals":
     min_model_prob: 0.58
     max_model_prob: 0.80
-    min_edge: 0.05
+    min_edge: 0.08              # Item 2: Half lines decay fast
     max_price: -115
     min_price: 220
+    efficiency_tier: high       # Item 2: Half lines move fast
   # Alternate lines - higher hold
   alt_spreads:
     min_model_prob: 0.60

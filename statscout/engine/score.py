@@ -3285,6 +3285,20 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 _edge = _raw_edge * min(1.0, _raw_edge / (_raw_edge + 1.96 * _se)) if _raw_edge > 0 else _raw_edge
             else:
                 _edge = _raw_edge
+
+            # Item 3: Unders structural bias — unders hit 51.3% vs overs 48.7%
+            # Props: unders bias +0.015; Game totals: +0.01 (smaller, still game total efficiency)
+            if _mkt.startswith("player_"):
+                if side.get("side", "").lower() in ("under", "u"):
+                    _edge += 0.015  # unders hit more often on props
+                elif side.get("side", "").lower() in ("over", "o"):
+                    _edge -= 0.015  # overs are overpriced on props
+            elif market in ("totals", "team_totals"):
+                if side.get("side", "").lower() in ("under", "u"):
+                    _edge += 0.01   # unders hit more often on game totals
+                elif side.get("side", "").lower() in ("over", "o"):
+                    _edge -= 0.01   # overs are overpriced on game totals
+
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
                 "all_prices": side.get("all_prices", []), "best_price": _best_price,

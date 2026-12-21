@@ -4248,6 +4248,27 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             return _min_ip_prop <= ip <= _max_ip_prop
         else:
             return _min_ip_game <= ip <= _max_ip_game
+
+    # Item 1: CLV pre-bet gate - skip if we're not getting better price than sharp close
+    def _clv_prebet_ok(c):
+        _close_price = c.get("_close_price")
+        _my_price = c.get("best_price") or c.get("price")
+        if _close_price is None or _my_price is None:
+            return True  # no close data available, don't block
+        _my_imp = om.breakeven_pct(_my_price)  # my implied prob
+        _close_imp = om.breakeven_pct(_close_price)  # sharp close implied prob
+        # We need to be getting at least 2% better price than sharp close
+        # For favorites (negative price): my price must be >= close * 0.98 (less negative = better)
+        # For underdogs (positive price): my price must be >= close * 1.02 (more positive = better)
+        if _my_price > 0 and _close_price > 0:  # both underdogs
+            return _my_price >= _close_price * 1.02
+        elif _my_price < 0 and _close_price < 0:  # both favorites
+            return _my_price >= _close_price * 0.98  # -110 vs -112: -110 >= -109.76 true
+        elif _my_price > 0 and _close_price < 0:  # I'm dog, sharp is fav - huge edge
+            return True
+        elif _my_price < 0 and _close_price > 0:  # I'm fav, sharp is dog - weird
+            return False
+        return True
     
     def _max_price_for(c):
         mkt = c.get("market", "")
@@ -4282,6 +4303,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         and (_max_price_for(c) is None or (c.get("best_price") or c.get("price", 0)) >= _max_price_for(c))
         and (_min_price_for(c) is None or (c.get("best_price") or c.get("price", 0)) <= _min_price_for(c))
         and _implied_prob_ok(c)
+        and _clv_prebet_ok(c)  # Item 1: CLV pre-bet gate
     ]
     _paper_kills = [c for c in cands if c not in eligible]
     
