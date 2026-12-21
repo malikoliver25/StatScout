@@ -307,13 +307,13 @@ max_prop_price: 180
 min_prop_price: -150
 min_consensus: 0.4
 min_cover_prob_dog: 0.7
-min_edge_to_pick: 0.05
+min_edge_to_pick: 0.08
 max_edge_to_pick: 0.20
 dynamic_edge: true
-min_model_prob: 0.50
+min_model_prob: 0.53
 max_model_prob: 0.88
-min_model_prob_totals: 0.50
-min_model_prob_spreads: 0.50
+min_model_prob_totals: 0.53
+min_model_prob_spreads: 0.53
 max_model_prob_spreads: 0.80
 off_markets:
 - basketball_ncaab:totals
@@ -347,23 +347,23 @@ min_pick_price_by_market:
 market_gates:
   # Main markets - tightest thresholds (most efficient)
   h2h:
-    min_model_prob: 0.52        # ML needs higher prob due to variable juice
+    min_model_prob: 0.55        # ML needs higher prob due to variable juice
     max_model_prob: 0.85
-    min_edge: 0.05
+    min_edge: 0.10
     max_price: -130
     min_price: 180
     require_sharp_consensus: true
   spreads:
-    min_model_prob: 0.50        # Most efficient market
+    min_model_prob: 0.53        # Most efficient market
     max_model_prob: 0.80
-    min_edge: 0.04
+    min_edge: 0.08
     max_price: -120
     min_price: 220
     require_sharp_consensus: true
   totals:
-    min_model_prob: 0.50
+    min_model_prob: 0.53
     max_model_prob: 0.80
-    min_edge: 0.04
+    min_edge: 0.08
     max_price: -120
     min_price: 220
     require_sharp_consensus: true
