@@ -1005,3 +1005,36 @@ def get_consensus_line(
         "books_used": list(my_filtered.keys()),
         "stale_books": list(stale.keys())
     }
+
+
+def kelly_fraction(model_prob: float, price: float, max_kelly: float = 0.25) -> float:
+    """Kelly Criterion fraction of bankroll to wager.
+    
+    f* = (b * p - q) / b
+    where b = net odds (decimal - 1), p = win probability, q = 1 - p
+    
+    Capped at max_kelly (default 25%) for risk management.
+    Returns 0 if edge is negative (no bet).
+    
+    Args:
+        model_prob: Our model's win probability (0-1)
+        price: American odds (e.g., -110, +150)
+        max_kelly: Maximum fraction cap
+        
+    Returns:
+        Fraction of bankroll to wager (0 to max_kelly)
+    """
+    if model_prob <= 0 or model_prob >= 1:
+        return 0.0
+    
+    decimal = american_to_decimal(price)
+    b = decimal - 1  # net odds
+    p = model_prob
+    q = 1 - p
+    
+    edge = b * p - q
+    if edge <= 0:
+        return 0.0
+    
+    f = edge / b
+    return max(0.0, min(max_kelly, f))

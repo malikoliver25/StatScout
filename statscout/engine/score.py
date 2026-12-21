@@ -2865,8 +2865,37 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 if _money_pct is not None:
                     side_game["handle_pct"] = float(_money_pct) * 100
             
+            # Item 1: Line shopping across books — collect all book prices per side,
+            # use best price for edge calculation
+            _all_prices = []
+            _side_book_prices = side.get("book_prices") or side.get("all_prices") or {}
+            if isinstance(_side_book_prices, dict):
+                for _bk, _bp in _side_book_prices.items():
+                    if _bp is not None:
+                        try:
+                            _all_prices.append(float(_bp))
+                        except (TypeError, ValueError):
+                            pass
+            # Also include the side's own price if not already present
+            _sp = side.get("price")
+            if _sp is not None:
+                try:
+                    _spf = float(_sp)
+                    if _spf not in _all_prices:
+                        _all_prices.append(_spf)
+                except (TypeError, ValueError):
+                    pass
+            # Best price for underdogs (higher = better), worst price for favorites (lower = better)
+            # For h2h/spreads/totals: if price > 0 (underdog), best = max; if price < 0 (favorite), best = min (closer to 0)
+            if _all_prices:
+                if _sp is not None and _sp > 0:
+                    _best_price = max(_all_prices)
+                else:
+                    _best_price = min(_all_prices) if _all_prices else _best
+            else:
+                _best_price = _best
             # line_change: open_price vs best_price (use opening snapshot since _open_price not on side)
-            _best = side.get("best_price") or side.get("price")
+            _best = _best_price
             if _best is not None and db is not None:
                 _open_snap = dbmod.open_line_snapshot(db, ev.get("id", ""), side.get("market", ""), side.get("name", ""))
                 if _open_snap and _open_snap.get("price") is not None:
@@ -2938,7 +2967,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             _w = (market_weights or {}).get(_mk) or (market_weights or {}).get("h2h") or weights  # exact market -> h2h fallback -> global; never None
             scores = category_scores(side_game, ctx, _w, db=db)
             mp = model_prob(scores, _w)
-            price = side["price"]
+            price = _best_price  # Item 1: use best price across all books for edge calculation
+            side["all_prices"] = _all_prices  # expose for downstream (parlays, CLV)
+            side["best_price"] = _best_price
             # 2026-12-03: ESPN propBets open-vs-current line movement (free steam proxy; Odds-API
             # /historical/ 402s on the free tier). The side carries _espn_prob = 0.5 + 0.05*move from
             # espn.prop_bets — blend 50/50 with the model so a moved line shifts but never dominates.
@@ -3243,6 +3274,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             e = mp - implied
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
+                "all_prices": side.get("all_prices", []), "best_price": _best_price,
                 "_overround_pct": (ev.get("_overround") or {}).get(market if market != "team_totals" else (market, str(side.get("side_team") or ""))),  # team_totals juice is per (market, team)
                 "event_label": ev.get("game", {}).get("teams") or ev.get("label") or ((ev.get("home_team") or "") + " vs " + (ev.get("away_team") or "")).strip(" vs"),
                 "_teams": ev.get("_teams") or ev.get("game", {}).get("teams") or "",
