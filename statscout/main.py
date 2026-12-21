@@ -4174,6 +4174,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _default_max_price = cfg.get("max_pick_price")
     _default_min_price = cfg.get("min_pick_price")
     
+    # Implied probability sanity floors (prevent extreme vig/noise prices)
+    _min_ip_game = cfg.get("min_implied_prob_game", 0.10)
+    _max_ip_game = cfg.get("max_implied_prob_game", 0.90)
+    _min_ip_prop = cfg.get("min_implied_prob_prop", 0.15)
+    _max_ip_prop = cfg.get("max_implied_prob_prop", 0.85)
+    
+    def _is_prop_market(c):
+        mkt = c.get("market", "")
+        return "player_" in mkt or mkt.startswith("player_")
+    
+    def _implied_prob_ok(c):
+        ip = c.get("implied_prob", 0)
+        if ip is None:
+            return True  # can't check if we don't know
+        if _is_prop_market(c):
+            return _min_ip_prop <= ip <= _max_ip_prop
+        else:
+            return _min_ip_game <= ip <= _max_ip_game
+    
     def _max_price_for(c):
         mkt = c.get("market", "")
         return _max_price_by_market.get(mkt, _default_max_price)
@@ -4206,6 +4225,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         and c.get("model_prob", 1.0) <= _max_mp_for(c)
         and (_max_price_for(c) is None or (c.get("best_price") or c.get("price", 0)) >= _max_price_for(c))
         and (_min_price_for(c) is None or (c.get("best_price") or c.get("price", 0)) <= _min_price_for(c))
+        and _implied_prob_ok(c)
     ]
     _paper_kills = [c for c in cands if c not in eligible]
     

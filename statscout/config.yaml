@@ -309,6 +309,12 @@ min_consensus: 0.4
 min_cover_prob_dog: 0.7
 min_edge_to_pick: 0.08
 max_edge_to_pick: 0.20
+# Implied probability sanity floors (prevent extreme vig/noise prices)
+# Edge is primary gate; this is secondary sanity check
+min_implied_prob_game: 0.10   # don't bet markets where implied < 10% (too much vig)
+max_implied_prob_game: 0.90   # don't bet markets where implied > 90%
+min_implied_prob_prop: 0.15   # props have wider lines; wider band ok
+max_implied_prob_prop: 0.85
 dynamic_edge: true
 min_model_prob: 0.53
 max_model_prob: 0.88
