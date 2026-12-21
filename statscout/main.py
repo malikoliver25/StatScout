@@ -4289,6 +4289,52 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             return False
         return True
 
+    # --- Market-specific gates from config.yaml ---
+    _market_gates_cfg = cfg.get("market_gates", {})
+
+    def _mp_gate(c):
+        """Return min_model_prob for a candidate, using market-specific gates if defined."""
+        sport = c.get("sport", "")
+        mkt = c.get("market", "")
+        key = f"{sport}:{mkt}"
+        mg = _market_gates_cfg.get(key, {})
+        if mg:
+            mp = mg.get("min_model_prob")
+            if mp is not None:
+                return mp
+        if "total" in mkt:
+            return min_mp_totals
+        elif "spread" in mkt:
+            return min_mp_spreads
+        return min_mp
+
+    def _max_mp_gate(c):
+        """Return max_model_prob for a candidate, using market-specific gates if defined."""
+        sport = c.get("sport", "")
+        mkt = c.get("market", "")
+        key = f"{sport}:{mkt}"
+        mg = _market_gates_cfg.get(key, {})
+        if mg:
+            mp = mg.get("max_model_prob")
+            if mp is not None:
+                return mp
+        if "spread" in mkt:
+            return max_mp_spreads
+        return max_mp
+
+    def _min_edge_gate(c):
+        """Return min_edge for a candidate, using market-specific gates if defined."""
+        sport = c.get("sport", "")
+        mkt = c.get("market", "")
+        key = f"{sport}:{mkt}"
+        mg = _market_gates_cfg.get(key, {})
+        if mg:
+            edge = mg.get("min_edge")
+            if edge is not None:
+                return edge
+        return _get_dyn_min_edge(c)
+
+
     # Item 6: Bet closer to game time - skip games starting too soon or too far out
     def _timing_window_ok(c):
         if not _bw_enabled:
@@ -4370,7 +4416,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     
     eligible = [
         c for c in eligible
-        if c.get("edge", 0) >= _get_dyn_min_edge(c)
+        if c.get("edge", 0) >= _min_edge_gate(c)
         and c.get("model_prob", 0) >= _min_mp_for(c)
         and c.get("model_prob", 1.0) <= _max_mp_for(c)
         and c.get("model_prob", 0) >= _min_win_prob   # Item 1: Win-rate-first gate
