@@ -325,12 +325,12 @@ min_implied_prob_game: 0.10   # don't bet markets where implied < 10% (too much 
 max_implied_prob_game: 0.90   # don't bet markets where implied > 90%
 min_implied_prob_prop: 0.15   # props have wider lines; wider band ok
 max_implied_prob_prop: 0.85
-+# Item 1: Line movement timing bonus
-+# If sharp money moved the line toward our view (opening -> current), boost model_prob
-+line_favor_bonus: 0.02
-+# Max line move against us before skipping
-+line_move_against_max: 0.02
- dynamic_edge: true
+# Item 1: Line movement timing bonus
+# If sharp money moved the line toward our view (opening -> current), boost model_prob
+line_favor_bonus: 0.02
+# Max line move against us before skipping
+line_move_against_max: 0.02
+dynamic_edge: true
 min_model_prob: 0.53
 max_model_prob: 0.88
 min_model_prob_totals: 0.53
@@ -454,63 +454,63 @@ prop_gates:
   _win_rate_first: true
   # NBA Props (hold 6.3-6.4%, best savings on line shopping)
   basketball_nba:player_points:
-    min_model_prob: 0.65
-    max_model_prob: 0.85
-    min_edge: 0.08
+    min_model_prob: 0.55
+    max_model_prob: 0.80
+    min_edge: 0.06
     max_price: 150
     min_price: -130
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_rebounds:
-    min_model_prob: 0.65
-    max_model_prob: 0.85
-    min_edge: 0.08
+    min_model_prob: 0.55
+    max_model_prob: 0.80
+    min_edge: 0.06
     max_price: 150
     min_price: -130
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_assists:
-    min_model_prob: 0.63
-    max_model_prob: 0.85
-    min_edge: 0.07
+    min_model_prob: 0.55
+    max_model_prob: 0.80
+    min_edge: 0.05
     max_price: 150
     min_price: -130
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_points_rebounds:
-    min_model_prob: 0.64
+    min_model_prob: 0.56
     max_model_prob: 0.85
-    min_edge: 0.07
+    min_edge: 0.06
     max_price: 150
     min_price: -130
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_points_rebounds_assists:
-    min_model_prob: 0.64
+    min_model_prob: 0.56
     max_model_prob: 0.85
-    min_edge: 0.07
+    min_edge: 0.06
     max_price: 150
     min_price: -130
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_threes:
-    min_model_prob: 0.62
+    min_model_prob: 0.57
     max_model_prob: 0.85
-    min_edge: 0.07
+    min_edge: 0.06
     max_price: 180
     min_price: -130
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_steals:
-    min_model_prob: 0.66
+    min_model_prob: 0.58
     max_model_prob: 0.85
-    min_edge: 0.08
+    min_edge: 0.06
     max_price: 180
     min_price: 120
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_blocks:
-    min_model_prob: 0.66
+    min_model_prob: 0.58
     max_model_prob: 0.85
     min_edge: 0.08
     max_price: 180
@@ -518,7 +518,7 @@ prop_gates:
     require_line_shopping: true
     min_books: 3
   basketball_nba:player_turnovers:
-    min_model_prob: 0.63
+    min_model_prob: 0.58
     max_model_prob: 0.85
     min_edge: 0.07
     max_price: 180
@@ -527,7 +527,7 @@ prop_gates:
     min_books: 3
   # NFL Props (hold 6.3-6.5%, best savings on receptions 4.2%)
   americanfootball_nfl:player_pass_yds:
-    min_model_prob: 0.62
+    min_model_prob: 0.58
     max_model_prob: 0.85
     min_edge: 0.07
     max_price: 150
@@ -535,7 +535,7 @@ prop_gates:
     require_line_shopping: true
     min_books: 3
   americanfootball_nfl:player_pass_tds:
-    min_model_prob: 0.63
+    min_model_prob: 0.58
     max_model_prob: 0.85
     min_edge: 0.07
     max_price: 180
@@ -543,7 +543,7 @@ prop_gates:
     require_line_shopping: true
     min_books: 3
   americanfootball_nfl:player_rush_yds:
-    min_model_prob: 0.60
+    min_model_prob: 0.57
     max_model_prob: 0.85
     min_edge: 0.06
     max_price: 150
@@ -551,7 +551,7 @@ prop_gates:
     require_line_shopping: true
     min_books: 3
   americanfootball_nfl:player_rush_tds:
-    min_model_prob: 0.62
+    min_model_prob: 0.58
     max_model_prob: 0.85
     min_edge: 0.07
     max_price: 180
