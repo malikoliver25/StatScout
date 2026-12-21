@@ -325,7 +325,12 @@ min_implied_prob_game: 0.10   # don't bet markets where implied < 10% (too much 
 max_implied_prob_game: 0.90   # don't bet markets where implied > 90%
 min_implied_prob_prop: 0.15   # props have wider lines; wider band ok
 max_implied_prob_prop: 0.85
-dynamic_edge: true
++# Item 1: Line movement timing bonus
++# If sharp money moved the line toward our view (opening -> current), boost model_prob
++line_favor_bonus: 0.02
++# Max line move against us before skipping
++line_move_against_max: 0.02
+ dynamic_edge: true
 min_model_prob: 0.53
 max_model_prob: 0.88
 min_model_prob_totals: 0.53

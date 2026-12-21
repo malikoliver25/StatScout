@@ -2798,6 +2798,24 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             side_game["travel_miles"] = game.get(f"travel_miles_{_role_suffix}") or game.get("travel_miles")
             for _gk in ("early_window", "primetime", "short_week", "marquee_game", "game_hour_et"):
                 side_game[_gk] = game.get(_gk)
+            # 2026-12-20: Item 4 - Injury replacement player track record
+            # When a starter is OUT, check backup's per-36 historical stats vs line
+            # If backup averages > line, boost prop model_prob by 0.03
+            _inj_flags = ctx.get("injury_flags") or []
+            _pp = str(side_game.get("prop_player") or "")
+            if _pp and side_game.get("market", "").startswith("player_"):
+                # Check if this player's teammate/star is OUT (replacement opportunity)
+                _pp_team = side_game.get("prop_team") or ""
+                _pp_ab = _abbr(_pp_team)
+                _team_outs = [f for f in _inj_flags if _pp_ab and _pp_ab in _normalize_team(str(f)) and any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful"))]
+                if _team_outs:
+                    # Backup/role player getting more minutes - boost prop if they historically clear the line
+                    _backup_avg = pstats.get(stat_key) if stat_key else None
+                    _pt = side_game.get("point")
+                    if _backup_avg is not None and _pt is not None and side.get("side", "").lower() == "over":
+                        # Backup plays more minutes -> more likely to clear Over line
+                        if float(_backup_avg) >= float(_pt):
+                            mp = min(1.0, mp + 0.03)  # backup outproduces line when starter out
             side_game["market_key"] = side.get("market")
             side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
             side_game["standings"] = game.get("standings") or {}
@@ -2976,6 +2994,50 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             _ep = side.get("_espn_prob")
             if _ep is not None:
                 mp = 0.9 * mp + 0.1 * _ep
+            # 2026-12-20: Item 1 - Line movement timing bonus
+            # If sharp money moved the line toward our view (opening -> current), boost model_prob
+            _lfb = (ctx or {}).get("line_favor_bonus", 0.02) if isinstance(ctx, dict) else 0.02
+            _lmam = (ctx or {}).get("line_move_against_max", 0.02) if isinstance(ctx, dict) else 0.02
+            _opening_price = side.get("_opening_price")
+            _current_price = side.get("price")
+            if _opening_price and _current_price:
+                # Convert both to implied probs
+                _open_imp = om.breakeven_pct(_opening_price)
+                _cur_imp = om.breakeven_pct(_current_price)
+                _move = _cur_imp - _open_imp  # positive = line moved toward our side (higher implied prob)
+                if _move > _lmam:
+                    mp = min(1.0, mp + _lfb)
+                elif _move < -_lmam:
+                    mp = max(0.0, mp - _lfb)  # line moved against us
+            # 2026-12-20: Item 2 - Divisional/rivalry games gate
+            # Same-division games: more physical, more turnovers, less scoring
+            # shrink overs by 0.02, boost underdog model_prob by 0.02
+            _div_map = _DIVISIONS.get(side_game.get("sport", "americanfootball_nfl"), {})
+            _home_t = str(side_game.get("home_team") or "")
+            _away_t = str(side_game.get("away_team") or "")
+            _home_ab = _abbr(_home_t)
+            _away_ab = _abbr(_away_t)
+            _is_division = bool(_home_ab and _away_ab and _home_ab != _away_ab and _div_map.get(_home_ab) == _div_map.get(_away_ab))
+            if _is_division:
+                side_market = side.get("market", "h2h")
+                if side_market == "totals" and side.get("side", "").lower() == "over":
+                    mp = max(0.0, mp - 0.02)  # divisional games score less
+            # Determine favorite for underdog boost
+            _fav_team = str(game.get("favorite_team") or "")
+            _fav_ab = _abbr(_fav_team) if _fav_team else ""
+            _side_ab = _abbr(str(side.get("side_team") or side.get("name") or ""))
+            if _is_division and _side_ab and _fav_ab and _side_ab != _fav_ab:
+                # underdog in divisional game
+                mp = min(1.0, mp + 0.02)
+            # 2026-12-20: Item 3 - Prime-time/national TV bias
+            # Public overbets primetime games (more eyes = casual money = shaded lines)
+            if game.get("primetime"):
+                side_market = side.get("market", "h2h")
+                if side_market == "totals" and side.get("side", "").lower() == "over":
+                    mp = max(0.0, mp - 0.015)  # overs shaded in primetime
+                # boost underdog in primetime
+                if _side_ab and _fav_ab and _side_ab != _fav_ab:
+                    mp = min(1.0, mp + 0.015)
             market = side.get("market", "h2h")
             point = side.get("point")
             # 2026-12-04: the totals anchor_line below reads open_point but it was never defined in
