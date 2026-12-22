@@ -5789,6 +5789,7 @@ class DerivativeConsistencySignal(Signal):
                     WHERE event_id = ? AND market = 'h2h' AND book = ?
                 """, (event_id, book)).fetchall()
                 
+                fav_implied = None
                 if len(h2h_prices) >= 2:
                     implied_sum = sum(american_to_implied(r["price"]) for r in h2h_prices)
                     # Total implied prob should be ~1 + hold; spread+total shouldn't contradict
