@@ -293,10 +293,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 # circuit breaker: PrizePicks is DataDome-gated in some environments — after the
                 # first failure this run, stop retrying (a 20s timeout per prop is worse than
                 # no signal at all).
+                _PP_LEAGUE = {"basketball_nba": "nba", "americanfootball_nfl": "nfl", "baseball_mlb": "mlb", "icehockey_nhl": "nhl"}
                 _pp_cb = globals().setdefault("_PRIZEPICKS_OK", {})
-                if _pp_cb.get(sport, True):
+                _pp_lg = _PP_LEAGUE.get(sport, "")
+                if _pp_lg and _pp_cb.get(sport, True):
                     from ..fetch.free_sources import prizepicks_props as _ppx
-                    _pp_j = _ppx(sport) or {}
+                    _pp_j = _ppx(_pp_lg) or {}
                     if not _pp_j:
                         _pp_cb[sport] = False
                 else:
