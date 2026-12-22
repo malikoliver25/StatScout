@@ -439,8 +439,19 @@ def final_scores(sport, event_id, db=None, budget=None, days_from=3):
     erases the event. Per-sport response cached for the process (grading N picks in one
     sport costs 1 call). Budget-guarded when db+budget are passed; spend logged on the
     caller's db handle (db=None probes skip logging). Returns (home, away, completed) or
-    None. Keyed by the same hex event_id as picks."""
+    None. Keyed by the same hex event_id as picks. Checks the local games table FIRST —
+    scores already backfilled there (by a previous run or grade script) cost zero credits."""
     import json
+    if db is not None:
+        try:
+            row = db.execute(
+                "SELECT home_score, away_score, is_final FROM games WHERE event_id=? AND home_score IS NOT NULL AND is_final=1",
+                (event_id,),
+            ).fetchone()
+            if row is not None:
+                return float(row[0]), float(row[1]), True
+        except Exception:
+            pass
     cached = _SCORES_CACHE.get(sport)
     if cached is None:
         cost = 2 if days_from else 1

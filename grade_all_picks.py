@@ -1,196 +1,147 @@
-"""
-Grade all picks and props by fetching final scores from ESPN API.
-"""
+#!/usr/bin/env python3
+"""Grade all unsettled picks using game results from the database."""
 import sqlite3
-import json
-import urllib.request
-import datetime
 import time
-from datetime import datetime, timedelta
 
-ESPORT_MAP = {
-    'americanfootball_nfl': ('americanfootball', 'nfl'),
-    'basketball_nba': ('basketball', 'nba'),
-    'icehockey_nhl': ('hockey', 'nhl'),
-    'basketball_ncaab': ('basketball', 'mens-college-basketball'),
-    'americanfootball_ncaaf': ('americanfootball', 'college-football'),
-    'baseball_mlb': ('baseball', 'mlb'),
-    'basketball_wnba': ('basketball', 'wnba'),
-    'soccer_epl': ('soccer', 'eng.1'),
-    'soccer_spain_la_liga': ('soccer', 'esp.1'),
-    'soccer_germany_bundesliga': ('soccer', 'ger.1'),
-    'soccer_italy_serie_a': ('soccer', 'ita.1'),
-    'soccer_france_ligue_one': ('soccer', 'fra.1'),
-    'soccer_usa_mls': ('soccer', 'usa.1'),
-    'soccer_uefa_champs_league': ('soccer', 'uefa.champions'),
-    'mma_mixed_martial_arts': ('mma', 'mma'),
-    'boxing_boxing': ('boxing', 'boxing'),
-}
+DB_PATH = 'statscout.db'
 
-def fetch_espn_scores(sport_key, league_key, date_str):
-    """Fetch scores from ESPN API for a given date."""
-    url = f"https://site.api.espn.com/apis/site/v2/sports/{sport_key}/{league_key}/scoreboard?dates={date_str}"
-    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode())
-    except Exception as e:
-        print(f"  Error fetching {sport_key}/{league_key} {date_str}: {e}")
-        return None
-
-def update_game_scores(db):
-    """Fetch scores from ESPN and update games table."""
-    print("Fetching game scores from ESPN...")
-    
-    # Get all unique dates from games table
-    dates = db.execute("SELECT DISTINCT date(substr(commence_time,1,10)) as d FROM games ORDER BY d").fetchall()
-    
-    total_updated = 0
-    total_errors = 0
-    
-    for row in dates:
-        date_str = row['d'].replace('-', '')
-        print(f"\nFetching scores for {row['d']}...")
-        
-        # Get unique sports for this date
-        sports = db.execute('''
-            SELECT DISTINCT sport FROM games 
-            WHERE date(substr(commence_time,1,10)) = ?
-        ''', (row['d'],)).fetchall()
-        
-        for sport_row in sports:
-            sport = sport_row['sport']
-            sport_info = ESPORT_MAP.get(sport)
-            if not sport_info:
-                continue
-            
-            sport_key, league_key = sport_info
-            data = fetch_espn_scores(sport_key, league_key, date_str)
-            
-            if not data:
-                continue
-            
-            events = data.get('events', [])
-            updated_today = 0
-            
-            for event in events:
-                event_id = event.get('id')
-                competitions = event.get('competitions', [])
-                
-                for comp in competitions:
-                    competitors = comp.get('competitors', [])
-                    home_score = None
-                    away_score = None
-                    is_final = 0
-                    
-                    for comp_team in competitors:
-                        team = comp_team.get('team', {})
-                        team_name = team.get('displayName', team.get('shortName', team.get('name', '')))
-                        score = comp_team.get('score')
-                        home_away = comp_team.get('homeAway', '')
-                        
-                        if score is not None:
-                            try:
-                                score_val = int(score)
-                            except (ValueError, TypeError):
-                                score_val = None
-                            
-                            if home_away == 'home':
-                                home_score = score_val
-                            elif home_away == 'away':
-                                away_score = score_val
-                    
-                    status = comp.get('status', {})
-                    status_type = status.get('type', {})
-                    if status_type.get('completed'):
-                        is_final = 1
-                    
-                    if home_score is not None and away_score is not None:
-                        db.execute(
-                            "UPDATE games SET home_score = ?, away_score = ?, is_final = ? WHERE event_id = ?",
-                            (home_score, away_score, is_final, event_id)
-                        )
-                        updated_today += 1
-                        total_updated += 1
-            
-            db.commit()
-        
-        print(f"  {row['d']}: updated games")
-    
-    print(f"\nTotal games updated with scores: {total_updated}")
-    return total_updated
-
-def grade_all_picks(db):
-    """Grade all picks and props using calibrate module."""
-    from statscout.engine import calibrate
-    
-    print("\n=== GRADING PICKS ===")
-    result = calibrate.grade_unsettled_picks(db)
-    print(f"Picks graded: {result.get('graded', 0)}, skipped: {result.get('skipped', 0)}, errors: {result.get('errors', 0)}")
-    
-    print("\n=== GRADING PROPS ===")
-    result = calibrate.grade_prop_picks(db)
-    print(f"Props graded: {result.get('graded', 0)}, skipped: {result.get('skipped', 0)}, errors: {result.get('errors', 0)}")
-
-def print_win_rate_report(db):
-    """Print win rate by market."""
-    print("\n" + "="*60)
-    print("WIN RATE REPORT")
-    print("="*60)
-    
-    print("\n--- PICKS BY MARKET ---")
-    for row in db.execute('''
-        SELECT market, COUNT(*) as n,
-               SUM(CASE WHEN result = 'win' THEN 1 ELSE 0 END) as wins,
-           SUM(CASE WHEN result = 'loss' THEN 1 ELSE 0 END) as losses,
-           SUM(CASE WHEN result = 'push' THEN 1 ELSE 0 END) as pushes,
-           ROUND(SUM(CASE WHEN result = 'win' THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 1) as win_rate,
-           ROUND(AVG(clv_delta), 3) as avg_clv
-        FROM picks 
-        WHERE result IS NOT NULL
-        GROUP BY market
-        ORDER BY win_rate DESC
-    ''').fetchall():
-        print(f"  {row['market']}: {row['wins']}-{row['losses']}-{row['pushes']} ({row['win_rate']}%), CLV={row['avg_clv']}")
-
-    print("\n--- PROPS BY MARKET ---")
-    for row in db.execute('''
-        SELECT market, COUNT(*) as n,
-           SUM(CASE WHEN result = 'win' THEN 1 ELSE 0 END) as wins,
-           SUM(CASE WHEN result = 'loss' THEN 1 ELSE 0 END) as losses,
-           SUM(CASE WHEN result = 'push' THEN 1 ELSE 0 END) as pushes,
-           ROUND(SUM(CASE WHEN result = 'win' THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 1) as win_rate,
-           ROUND(AVG(clv_delta), 3) as avg_clv
-        FROM prop_picks 
-        WHERE result IS NOT NULL
-        GROUP BY market
-        ORDER BY win_rate DESC
-    ''').fetchall():
-        print(f"  {row['market']}: {row['wins']}-{row['losses']}-{row['pushes']} ({row['win_rate']}%), CLV={row['avg_clv']}")
-
-def main():
-    db = sqlite3.connect('statscout.db')
+def grade_picks():
+    db = sqlite3.connect(DB_PATH)
     db.row_factory = sqlite3.Row
     
-    print("="*60)
-    print("STEP 1: Fetch game scores from ESPN")
-    print("="*60)
-    updated = update_game_scores(db)
-    db.commit()
+    rows = db.execute("""
+        SELECT p.id, p.market, p.outcome, p.entry_point,
+               g.home_team, g.away_team, g.home_score, g.away_score
+        FROM picks p
+        INNER JOIN games g ON p.event_id = g.event_id
+        WHERE p.result IS NULL
+        AND g.home_score IS NOT NULL
+        AND g.away_score IS NOT NULL
+    """).fetchall()
     
-    print(f"\n{'='*60}")
-    print("STEP 2: Grade all picks and props")
-    print("="*60)
-    grade_all_picks(db)
-    db.commit()
+    print(f"Picks to grade: {len(rows)}")
     
-    print("\n" + "="*60)
-    print("STEP 3: Win Rate Report")
-    print("="*60)
-    print_win_rate_report(db)
+    graded = 0
+    wins = 0
+    losses = 0
+    pushes = 0
+    
+    for pick in rows:
+        home_score = pick['home_score']
+        away_score = pick['away_score']
+        market = pick['market']
+        outcome_raw = str(pick['outcome']) if pick['outcome'] else ''
+        point = pick['entry_point'] or 0
+        
+        result = None
+        
+        # Parse outcome string like '[+42.5]' or '+42.5' or '-42.5' or '[ 147.5]'
+        try:
+            s = outcome_raw.strip()
+            if s.startswith('[') and s.endswith(']'):
+                s = s[1:-1]
+            outcome_val = float(s)
+        except (ValueError, TypeError):
+            continue
+        
+        if market == 'h2h':
+            home_team = pick['home_team'] or ''
+            away_team = pick['away_team'] or ''
+            
+            if home_score > away_score:
+                winner = 'home'
+            elif away_score > home_score:
+                winner = 'away'
+            else:
+                winner = 'TIE'
+            
+            picked_home = False
+            picked_away = False
+            
+            if outcome_raw:
+                outcome_lower = outcome_raw.lower().strip()
+                if home_team and outcome_lower in home_team.lower():
+                    picked_home = True
+                elif away_team and outcome_lower in away_team.lower():
+                    picked_away = True
+                else:
+                    home_abbr = home_team.split()[-1].upper() if home_team else ''
+                    away_abbr = away_team.split()[-1].upper() if away_team else ''
+                    if outcome_raw and home_abbr and home_abbr in outcome_raw.upper():
+                        picked_home = True
+                    elif outcome_raw and away_abbr and away_abbr in outcome_raw.upper():
+                        picked_away = True
+            
+            if winner == 'TIE':
+                result = 'push'
+            elif (picked_home and winner == 'home') or (picked_away and winner == 'away'):
+                result = 'win'
+            else:
+                result = 'loss'
+        
+        elif market == 'spreads':
+            margin = home_score - away_score
+            
+            if outcome_val > 0:
+                # Home is underdog getting points
+                if margin > -point:
+                    result = 'win'
+                elif margin < -point:
+                    result = 'loss'
+                else:
+                    result = 'push'
+            else:
+                # Home is favorite laying points
+                if margin > abs(point):
+                    result = 'win'
+                elif margin < abs(point):
+                    result = 'loss'
+                else:
+                    result = 'push'
+            
+        elif market == 'totals':
+            combined = home_score + away_score
+            
+            if outcome_raw and 'over' in outcome_raw.lower():
+                if combined > point:
+                    result = 'win'
+                elif combined < point:
+                    result = 'loss'
+                else:
+                    result = 'push'
+            elif outcome_raw and 'under' in outcome_raw.lower():
+                if combined < point:
+                    result = 'win'
+                elif combined > point:
+                    result = 'loss'
+                else:
+                    result = 'push'
+            else:
+                continue
+        else:
+            continue
+        
+        if result:
+            db.execute(
+                "UPDATE picks SET result = ?, result_graded_ts = ? WHERE id = ?",
+                (result, int(time.time()), pick['id'])
+            )
+            
+            if result == 'win':
+                wins += 1
+            elif result == 'loss':
+                losses += 1
+            elif result == 'push':
+                pushes += 1
+            graded += 1
+    
+    db.commit()
+    print(f"Graded {graded} picks: {wins} wins, {losses} losses, {pushes} pushes")
+    if graded > 0:
+        print(f"Win rate: {wins/graded*100:.1f}%")
     
     db.close()
-    print("\nDone!")
+    return graded, wins, losses, pushes
 
 if __name__ == '__main__':
-    main()
+    grade_picks()
