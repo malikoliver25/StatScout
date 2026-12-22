@@ -3363,15 +3363,15 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
             # (no context/roster/market corroboration). A totals/spread mp with zero corroboration
             # is the ratings prior talking to itself -> neutral, let the pick floor block it.
             # Extended to spreads: same ratings-only shape as the documented totals losses.
-            if market in ("totals", "spreads") and point is not None and _rdiff is not None and abs(_rdiff) >= 1.0:
-                _cats = scores if isinstance(scores, dict) else {}
-                if _cats and all(float(v) <= 0.5 for v in _cats.values()):
-                    mp = 0.5
-
             # Item 2: Edge confidence — shrink edge by uncertainty before gating
             # Prop markets have thinner data -> wider SE; game markets get tighter SE
             _cats = scores if isinstance(scores, dict) else {}
             _mkt = side.get("market", "h2h")
+
+            if market in ("totals", "spreads") and point is not None and _rdiff is not None and abs(_rdiff) >= 1.0:
+                if _cats and all(float(v) <= 0.5 for v in _cats.values()):
+                    mp = 0.5
+
             if _mkt.startswith("player_"):
                 _se = max(0.02, 0.06 - min(0.04, (_cats.get("matchup", 0.5) - 0.5) * 0.2))
             else:
