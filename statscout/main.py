@@ -29,6 +29,7 @@ from .fetch import odds as odds_api
 from statscout.config_models import StatscoutConfig
 from .winrate_dashboard import generate as winrate_report
 from .research.game_postmortem import GamePostMortemAgent
+from statscout.agents.picks_agent import PicksAgent
 
 # --- Agent wiring (free-only, no paid API) ---
 # #1: SharpMoneyTracker, CLVAttribution, RegimeDetection wired into the run loop
@@ -1491,6 +1492,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         print(f"[Main] Odds API exhausted/unavailable (quota_out={quota_out}, remaining={remaining}) — auto-falling back to TheRundown free odds", flush=True)
     else:
         _fallback_odds = False  # paid path available, or fallback explicitly disabled
+    # Run is "funded" when we have budget or a free fallback path to ship picks.
+    _funded = bool(run_share > 0 or _fallback_odds or os.getenv("STATSCOUT_DRY_RUN") == "1")
+    # Halted when stop-loss/drawdown circuit breaker is active (persisted meta).
+    _halted_until = float(dbmod.meta_get(db, "halted_until") or 0)
+    halted = _halted_until > 0 and time.time() < _halted_until
     if run_share <= 0 and not quota_out and not _fallback_odds:
         failures.append(f"daily odds-api budget spent (credits today US {dbmod.daily_credits_us(db):.0f}, quota remaining {remaining}) — no fresh lines this run, leagues skipped")
     # sport backfill runs AFTER budget is computed, with the remaining allowance — it used to run
@@ -3916,6 +3922,95 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 c["ctx"] = ctx
             prop_cands.extend(sc)
 
+    # ================== PICKS / PROPS / PARLAYS / SGPs ASSEMBLY ==================
+    _run_id = f"run_{int(time.time())}"
+    _rank_by = cfg.get("rank_by", "win_prob")
+
+    # --- main picks: non-props from calibrated cands ---
+    main_cands = [c for c in cands if not c.get("market", "").startswith("player_")]
+    # --- props: player_* markets ---
+    prop_cands_all = [c for c in cands if c.get("market", "").startswith("player_")] + list(prop_cands)
+
+    # Apply market filters to main picks (PicksAgent gates)
+    picks_agent = PicksAgent(AgentConfig(
+        name="PicksAgent",
+        interval_seconds=0,
+        config={
+            "max_pick_price": -2000,
+            "min_pick_price": 200,
+            "max_pick_price_by_market": {"h2h": -2000, "spreads": -140, "totals": -140},
+            "min_pick_price_by_market": {"h2h": 200, "spreads": 250, "totals": 250},
+            "min_model_prob": 0.50,
+            "min_model_prob_totals": cfg.get("min_model_prob_totals", 0.62),
+            "min_model_prob_spreads": cfg.get("min_model_prob_spreads", 0.57),
+            "max_model_prob": 0.95,
+            "max_model_prob_spreads": 0.95,
+            "min_edge_to_pick": 0.003,
+            "max_picks": cfg.get("max_picks", 15),
+            "rank_by": _rank_by,
+        }
+    ), None)
+    eligible = picks_agent._apply_market_filters(main_cands)
+    ranked = picks_agent._rank_candidates(eligible)
+    deduped = picks_agent._deduplicate_picks(ranked)
+    max_picks = cfg.get("max_picks", 15)
+    final_picks = deduped[:max_picks]
+
+    # Format main picks (kelly sizing applied below)
+    formatted_picks = [picks_agent._format_pick(c, _run_id) for c in final_picks]
+
+    # Split props out of main picks (props never go in the main digest)
+    dfs = [c for c in prop_cands_all if c.get("edge", 0) > 0.003 and 0.45 <= c.get("model_prob", 0) <= 0.95]
+    # Attach event context to props for dfs_digest
+    for p in dfs:
+        p.setdefault("event_label", p.get("opponent", ""))
+        p.setdefault("implied", p.get("implied_prob", 0))
+
+    # Build parlays from main picks
+    parlays = []
+    if formatted_picks:
+        try:
+            parlays = picks_mod.build_parlays(
+                formatted_picks,
+                max_legs=3,
+                min_prob=0.25,
+                max_leg_edge=0.05,
+            )
+            for p in parlays:
+                p["event_id"] = f"parlay_{uuid.uuid4().hex[:8]}"
+                p["event_label"] = "Cross-game parlay"
+                p["sports"] = list(set(leg.get("sport", "") for leg in p.get("legs", [])))
+        except Exception as _e:
+            print(f"[Main] parlay build failed: {_e}")
+            parlays = []
+
+    # Build SGPs from main picks grouped by event
+    sgps = []
+    if formatted_picks:
+        from collections import defaultdict
+        by_event = defaultdict(list)
+        for c in formatted_picks:
+            by_event[c["event_id"]].append(c)
+        try:
+            from statscout.engine.sgp_engine import SGPEngine
+            _sgp_eng = SGPEngine(db=db, min_legs=2, max_legs=3)
+            for _eid, legs in by_event.items():
+                if len(legs) >= 2:
+                    _event_sgps = _sgp_eng.build_sgps_for_event(_eid, legs[0].get("sport", ""), legs, max_sgps=5)
+                    for s in _event_sgps:
+                        s["event_id"] = _eid
+                        s["event_label"] = legs[0].get("event_label", "")
+                        s["same_game"] = True
+                        sgps.append(s)
+        except Exception as _e:
+            print(f"[Main] SGP build failed: {_e}")
+            sgps = []
+
+    # _teaser placeholder (no teaser screen output this run)
+    _teaser = None
+    # event_notes placeholder (props carry their own summary lines)
+    event_notes = {}
+
     # backfill CLV for open picks (incl. manual 'took' entries) from the latest Pinnacle close snapshot
     for p in db.execute("SELECT id, event_id, market, outcome, entry_price, entry_point, clv_delta FROM picks WHERE clv_delta IS NULL AND result IS NULL"):
         close = dbmod.latest_snapshot(db, p["event_id"], p["market"], p["outcome"])
@@ -4019,40 +4114,49 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 telegram.push("StatScout settled CLV", "\n".join(_cl[:12]), priority=3)
         prop_grading = calibrate.grade_prop_picks(db)
         if prop_grading["graded"]:
-        # Phase 3: drain unsent line-move / disagreement alerts to Telegram before the digest
-        try:
-            _al = dbmod.get_unsent_alerts(db, limit=25)
-            if _al:
-                lines = []
-                for a in _al:
-                    lines.append(f"[{a['sport']}] {a['alert_type']} {a['side']} {a['price']:+.0f} (was {a['prev_price'] if a['prev_price'] is not None else '?'}) {a['move_bps']:+.1f}bps — {a['event_label'] or a['event_id'][:8]}")
-                if telegram.push("StatScout market movers", "\n".join(lines), priority=4, tags="chart"):
+            try:
+                from statscout.research.game_postmortem import GamePostMortemAgent
+                _gpa_agent = GamePostMortemAgent(_base_cfg, event_bus=_evbus)
+                asyncio.run(_gpa_agent._on_start())
+                graded_count = prop_grading.get("graded", 0)
+                print(f"[PostMortem] Analyzing {graded_count} graded picks/props", flush=True)
+                _gpa_agent.explain_batch(db)
+            except Exception as _e:
+                print(f"[PostMortem] Error: {_e}")
+            # Phase 3: drain unsent line-move / disagreement alerts to Telegram before the digest
+            try:
+                _al = dbmod.get_unsent_alerts(db, limit=25)
+                if _al:
+                    lines = []
                     for a in _al:
-                        dbmod.mark_alert_sent(db, a["id"])
-                else:
-                    failures.append("alert drain: telegram push failed")
-        except Exception as e:
-            failures.append(_redact(f"alert drain: {e}"))
+                        lines.append(f"[{a['sport']}] {a['alert_type']} {a['side']} {a['price']:+.0f} (was {a['prev_price'] if a['prev_price'] is not None else '?'}) {a['move_bps']:+.1f}bps — {a['event_label'] or a['event_id'][:8]}")
+                    if telegram.push("StatScout market movers", "\n".join(lines), priority=4, tags="chart"):
+                        for a in _al:
+                            dbmod.mark_alert_sent(db, a["id"])
+                    else:
+                        failures.append("alert drain: telegram push failed")
+            except Exception as e:
+                failures.append(_redact(f"alert drain: {e}"))
         # 2026-12-20: fallback picks get a "FALLBACK" label in the digest header so the user
         # knows these came from the free odds source (TheRundown), not the paid Odds API.
         _fb_label = _fallback_odds and os.getenv("STATSCOUT_NO_FALLBACK") != "1"
         # Item 1: Kelly criterion bet sizing - size each pick by edge confidence
         _kelly_fraction = float(cfg.get("kelly_fraction", 0.25))
         _kelly_max = float(cfg.get("kelly_max_fraction", 0.05))
-        for _c in final:
-            _price = _c.get("price") or _c.get("best_price") or 0
+        for _c in formatted_picks:
+            _price = _c.get("best_price") or 0
             _mp = _c.get("model_prob", 0)
             _kelly = size_bet(_mp, _price, kelly_fraction=_kelly_fraction, max_fraction=_kelly_max)
             _c["kelly_fraction"] = round(_kelly, 4)
             _c["kelly_units"] = round(_kelly * 100, 1)  # percent of bankroll
-        # Item 2: Correlation filter - prevent correlated picks from same game/player
+        # Correlation filter - prevent correlated picks from same game/player
         _corr_cfg = cfg.get("correlation", {})
         _max_props_per_game = int(_corr_cfg.get("max_props_per_game", 2))
         _max_props_per_player = int(_corr_cfg.get("max_props_per_player", 1))
-        _deduped_corr = []
         _used_players = set()
         _used_games = set()
-        for _c in final:
+        _final_picks = []
+        for _c in formatted_picks:
             _player = _c.get("player_id") or _c.get("player_name")
             _game = _c.get("event_id") or _c.get("game_id")
             _skip = False
@@ -4061,12 +4165,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _game and _game in _used_games:
                 _skip = True
             if not _skip:
-                _deduped_corr.append(_c)
+                _final_picks.append(_c)
                 if _player:
                     _used_players.add(_player)
                 if _game:
                     _used_games.add(_game)
-        final = _deduped_corr
+        formatted_picks = _final_picks
         # Item 7: Calibration-based market gating - Pause markets with poor calibration
         _cal_cfg = cfg.get("calibration_gating", {})
         if _cal_cfg.get("enabled", True):
@@ -4085,13 +4189,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 print(f"[CALIBRATION-PAUSE] Markets paused: {_cal_paused}", flush=True)
                 failures.append(f"Calibration-paused markets: {', '.join(sorted(_cal_paused))}")
             eligible = [c for c in eligible if c.get("market", "h2h") not in _cal_paused]
-        if not telegram.digest(final, fallback=_fb_label):
+        if not telegram.digest(formatted_picks, fallback=_fb_label):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label):
             failures.append("Telegram props digest push failed (see telegram: log line above for HTTP status/body)")
         if (parlays or _teaser) and not telegram.parlay_digest(parlays, teaser=_teaser, fallback=_fb_label):
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
-        if not final and not dfs and not quota_out and _funded:
+        if not formatted_picks and not dfs and not quota_out and _funded:
             if halted:
                 import datetime as _dt_h
                 _until = dbmod.meta_get(db, "halted_until") or ""
@@ -4106,7 +4210,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 ]
                 _quote = _rand.choice(_ZERO_QUOTES)
                 telegram.push("StatScout: no picks today", f"All candidates filtered out (edge floor / price caps / stop-loss / empty slate). Pipeline ran clean — this is a filter day, not a failure.\n\n\"{_quote}\"", priority=2)
-        if final == [] and dfs == [] and _funded and quota_out is False and cands:
+        if formatted_picks == [] and dfs == [] and _funded and quota_out is False and cands:
             # funded run that scored candidates but shipped none — louder than a filter day, so a silent bug doesn't hide behind "filter day"
             telegram.push("StatScout: funded run shipped 0 picks", f"run_share={run_share:.0f}, {len(cands)} candidates scored, 0 survived filters — check edge floor / price caps / stop-loss vs slate quality.", priority=5, tags="warning")
         # Yesterday's graded results + rolling CLV, so the ledger is visible in Telegram
@@ -4169,10 +4273,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     if failures and notify and _funded:
         ok = telegram.push("StatScout push failures", "\n".join(failures), priority=4, tags="warning")
     if notify and _funded:
-        ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(final)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
+        ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(formatted_picks)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
         if not ok:
             failures.append("Telegram self-test push failed (see telegram: log line above for HTTP status/body)")
-    print(f"STATSCOUT RESULT picks={len(final)} props={len(dfs)} parlay/sgp={len(parlays) + len(sgps)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
+    print(f"STATSCOUT RESULT picks={len(formatted_picks)} props={len(dfs)} parlay/sgp={len(parlays) + len(sgps)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
     for f in failures[:15]:
         print("  failure:", f)
     # --- #5: Auto-retrain on performance degradation (free-only) ---
