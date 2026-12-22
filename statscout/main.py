@@ -472,7 +472,7 @@ def _build_sides(ev, cfg):
                 elif m["key"].startswith("player_"):
                     role = _o.get("name", "")  # Over/Under for props
                 else:
-                    role = "home" if ev.get("home_team") and _o.get("name") == ev.get("home_team") else ("away" if ev.get("away_team") and _o.get("name") == ev.get("away_team") else _o.get("name", ""))
+                    role = "home" if ev.get("home_team") and _o.get("name") == ev.get("home_team") else ("away" if ev.get("away_team") and _o.get("name") == ev.get("away_team") else "")
                 
                 # Build side dict
                 side = {
@@ -5485,8 +5485,19 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _dd_left = dbmod.meta_get(db, "drawdown_bets_left")
         if _dd_left and float(_dd_left) > 0:
             dbmod.meta_set(db, "drawdown_bets_left", float(_dd_left) - 1)  # decrement per logged pick
+        # side_role sanitation: the grader needs home/away/over/under. If the pipeline
+        # stored a line value or raw name (old bug: role fell through to outcome name),
+        # re-derive it from the outcome string so grading works (2026-12-21).
+        _persist_role = p.get("side_role", "")
+        if _persist_role not in ("home", "away", "over", "under"):
+            _mkt = str(p.get("market", "h2h"))
+            _side = str(p.get("side", "")).lower()
+            if _mkt.startswith("player_") or _mkt in ("totals", "team_totals") or "total" in _mkt:
+                _persist_role = "over" if "over" in _side else ("under" if "under" in _side else "")
+            elif "spread" in _mkt or _mkt == "h2h" or _mkt.startswith("h2h_"):
+                _persist_role = "home" if "home" in _side else ("away" if "away" in _side else "")
         dbmod.log_pick(db, {
-            "ts": time.time(), "event_id": p["event_id"], "event_label": p.get("event_label", ""), "side_role": p.get("side_role", p.get("side", "")), "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"), "commence_time": p.get("commence_time", ""), "live": int(bool(p.get("live"))),
+            "ts": time.time(), "event_id": p["event_id"], "event_label": p.get("event_label", ""), "side_role": _persist_role, "market": p.get("market", "h2h"), "outcome": p["side"], "book": p.get("best_venue") or "", "entry_price": p.get("best_price") or p["price"], "entry_point": p.get("point"), "commence_time": p.get("commence_time", ""), "live": int(bool(p.get("live"))),
             "model_prob": p["model_prob"], "win_prob": p.get("win_prob"), "implied_prob": p["implied"], "fallback_no_edge": int(bool(p.get("fallback_no_edge"))),
             "edge": p["edge"], "ev_per_unit": p["ev"], "venues": str(p.get("venues", {})),
             "confidence": "A" if p["edge"] > 0.03 else "B", "kelly_frac": cfg["bankroll"]["kelly_fraction"],
@@ -5804,6 +5815,24 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 if _game:
                     _used_games.add(_game)
         final = _deduped_corr
+        # Item 7: Calibration-based market gating - Pause markets with poor calibration
+        _cal_cfg = cfg.get("calibration_gating", {})
+        if _cal_cfg.get("enabled", True):
+            _cal_min_n = int(_cal_cfg.get("min_n", 15))
+            _cal_max_brier = float(_cal_cfg.get("max_brier", 0.25))
+            _cal_paused = set()
+            try:
+                from statscout.engine.calibrate import prob_scores
+                for fam in ("h2h", "spreads", "totals", "props"):
+                    _sc = prob_scores(db, "picks", family=fam, limit=200)
+                    if _sc.get("n", 0) >= _cal_min_n and _sc.get("brier", 1.0) > _cal_max_brier:
+                        _cal_paused.add(fam)
+            except Exception:
+                pass
+            if _cal_paused:
+                print(f"[CALIBRATION-PAUSE] Markets paused: {_cal_paused}", flush=True)
+                failures.append(f"Calibration-paused markets: {', '.join(sorted(_cal_paused))}")
+            eligible = [c for c in eligible if c.get("market", "h2h") not in _cal_paused]
         if not telegram.digest(final, fallback=_fb_label):
             failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
         if not telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label):

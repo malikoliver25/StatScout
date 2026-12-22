@@ -761,17 +761,23 @@ def mkt_is_total_family(market: str) -> bool:
 def _final_scores(sport, event_id, event_label="", around=None, db=None, budget=None):
     """Return (home_score, away_score) as floats, or None if not found/final.
     Sources: Odds-API /scores/ first (authoritative, 1-2cr/sport/run, daysFrom=3 for backlog),
-    then ESPN scoreboard (basketball/football + soccer/mma/boxing), NHL api-web, MLB statsapi.
+    then local games table (free, scores cached by pipeline), ESPN scoreboard (basketball/football
+    + soccer/mma/boxing), NHL api-web, MLB statsapi, and Odds-API /scores/ LAST (1-2cr/sport/run).
     ESPN/NHL/MLB event IDs differ from Odds-API hex IDs, so those match by team names.
     `around` = the pick's commence_time: scan ±3 days around it FIRST, then wide fallback.
     db/budget make the /scores/ call budget-guarded and log its credit on the caller's handle."""
-    try:
-        from ..fetch import odds as _odds
-        got = _odds.final_scores(sport, event_id, db=db, budget=budget)
-        if got is not None:
-            return got
-    except Exception:
-        pass
+    # 1) local games table first — free, populated by pipeline score fetches; works when the
+    #    odds-api pool is empty so grading never stalls on paid quota
+    if db is not None:
+        try:
+            _g = db.execute(
+                "SELECT home_score, away_score FROM games WHERE event_id=? AND is_final=1 AND home_score IS NOT NULL AND away_score IS NOT NULL",
+                (event_id,),
+            ).fetchone()
+            if _g:
+                return float(_g["home_score"]), float(_g["away_score"])
+        except Exception:
+            pass
     if around:
         try:
             ct = datetime.fromisoformat(str(around).replace("Z", "+00:00"))
@@ -781,7 +787,19 @@ def _final_scores(sport, event_id, event_label="", around=None, db=None, budget=
                 return got
         except Exception:
             pass
-    return _final_scores_scan(sport, event_id, event_label, None)
+    got = _final_scores_scan(sport, event_id, event_label, None)
+    if got is not None:
+        return got
+    # 3) Odds-API /scores/ last — costs 1-2cr/sport/run; only reached when both the local
+    #    games table and all free ESPN/NHL/MLB scans missed the event
+    try:
+        from ..fetch import odds as _odds
+        got2 = _odds.final_scores(sport, event_id, db=db, budget=budget)
+        if got2 is not None:
+            return got2
+    except Exception:
+        pass
+    return None
 
 
 def _final_scores_scan(sport, event_id, event_label, days):
