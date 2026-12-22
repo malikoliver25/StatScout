@@ -3370,6 +3370,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
 
             # Item 2: Edge confidence — shrink edge by uncertainty before gating
             # Prop markets have thinner data -> wider SE; game markets get tighter SE
+            _cats = scores if isinstance(scores, dict) else {}
             _mkt = side.get("market", "h2h")
             if _mkt.startswith("player_"):
                 _se = max(0.02, 0.06 - min(0.04, (_cats.get("matchup", 0.5) - 0.5) * 0.2))

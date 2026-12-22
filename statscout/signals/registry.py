@@ -267,8 +267,8 @@ class TimezoneShiftSignal(Signal):
     weight = 0.08
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        tz = game.get("tz_shift", 0)
-        if tz >= 3:
+        tz = game.get("tz_shift")
+        if isinstance(tz, (int, float)) and tz >= 3:
             return SignalResult(
                 name=self.name,
                 value=-0.03,  # fade the team with shift

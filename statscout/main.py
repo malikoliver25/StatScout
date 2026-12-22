@@ -4018,6 +4018,18 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if prop_grading["graded"]:
             failures.append(f"prop grading: {prop_grading['graded']} graded, {prop_grading['skipped']} skipped, {prop_grading['errors']} errors")
 
+    # Item 1: Calibration-based market gating — pause markets with negative CLV
+    # walk_forward_cert + update_auto_kill_list identify markets with negative CLV
+    try:
+        kill_result = calibrate.update_auto_kill_list(db, ledger="picks", min_n_market=30, min_n_team=15, max_avg_delta=-0.005)
+        if kill_result.get("markets"):
+            print(f"[CLV-KILL] Auto-killed markets: {kill_result['markets']}", flush=True)
+            if notify:
+                telegram.push("StatScout CLV-Kill", "Auto-killed markets: " + ", ".join(kill_result["markets"]), priority=2)
+    except Exception as _e:
+        import sys as _sys
+        print(f"WARN swallowed calibration auto-kill: {_e}", file=_sys.stderr)
+
     # Item 4: Win-rate dashboard — print per-market win rate + paused markets after grading
     try:
         _wr = winrate_report(db)
