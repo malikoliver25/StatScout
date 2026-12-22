@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta
 
-from .. import db as dbmod
+from statscout import db as dbmod
 
 
 def win_rate_report(db, lookback_days: int = 30):

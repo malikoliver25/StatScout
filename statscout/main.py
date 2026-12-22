@@ -40,6 +40,7 @@ try:
     from statscout.agents.regime_detection import RegimeDetectionAgent
     from statscout.agents.ml_pipeline import MLPipelineAgent
     from statscout.agents.live_betting import LiveBettingAgent, LiveBettingConfig
+    from statscout.agents.news_sentiment import NewsSentimentAgent, NewsCategory
     _AGENTS_AVAILABLE = True
 except Exception:
     _AGENTS_AVAILABLE = False
@@ -1147,6 +1148,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _regime_agent = None
     _ml_agent = None
     _live_agent = None
+    _news_agent = None
     _regime_override = None  # regime adjustments to apply to gate params this run
     if _AGENTS_AVAILABLE:
         try:
@@ -1162,10 +1164,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             asyncio.run(_ml_agent._on_start())
             _live_agent = LiveBettingAgent(_base_cfg, event_bus=_evbus)
             asyncio.run(_live_agent._on_start())
-            print("[Agents] SharpMoneyTracker, CLVAttribution, RegimeDetection, MLPipeline, LiveBetting initialized (free-only)")
+            # NewsSentimentAgent: free RSS/Bluesky beat-reporter monitoring. With no sources
+            # configured its loops no-op, so _on_start is cheap; injury/lineup items it does
+            # collect feed the run-path sentiment nudge below.
+            _news_agent = NewsSentimentAgent(_base_cfg, event_bus=_evbus)
+            asyncio.run(_news_agent._on_start())
+            print("[Agents] SharpMoneyTracker, CLVAttribution, RegimeDetection, MLPipeline, LiveBetting, NewsSentiment initialized (free-only)")
         except Exception as _e:
             print(f"[Agents] Init failed (agents disabled this run): {_e}")
-            _sharp_agent = _clv_agent = _regime_agent = _ml_agent = _live_agent = None
+            _sharp_agent = _clv_agent = _regime_agent = _ml_agent = _live_agent = _news_agent = None
     
     # Phase 1: Initialize agent pipeline if enabled
     agent_pipeline_instance = None
@@ -1593,6 +1600,22 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             print(f"[BreakingNews] {len(_breaking_news)} leagues with breaking injury news", flush=True)
     except Exception as _e:
         print(f"[BreakingNews] failed: {_e}", flush=True)
+    # --- NewsSentimentAgent: agent-classified injury/lineup/suspension items -> injury_flags.
+    # The agent classifies RSS/Bluesky items into NewsCategory enums; only INJURY, LINEUP_CHANGE,
+    # and SUSPENSION categories nudge scoring (same channel as #7 above, better classified).
+    if _news_agent is not None:
+        try:
+            _ns_items = _news_agent.get_recent_news(hours=6) or []
+            _ns_flags = [
+                getattr(it, "title", "") or ""
+                for it in _ns_items
+                if getattr(it, "category", None) in (NewsCategory.INJURY, NewsCategory.LINEUP_CHANGE, NewsCategory.SUSPENSION)
+            ]
+            if _ns_flags:
+                ctx.setdefault("injury_flags", []).extend(_ns_flags[:5])
+                print(f"[NewsSentiment] {len(_ns_flags)} fresh injury/lineup/suspension items -> injury_flags", flush=True)
+        except Exception as _e:
+            print(f"[NewsSentiment] run-path feed failed: {_e}", flush=True)
     # Get pure adaptive weights (no blending with tuned)
     adaptive_prop_weights = compute_prop_weights(sample_game, ctx)
     
