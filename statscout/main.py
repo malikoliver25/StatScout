@@ -28,6 +28,7 @@ from .fetch import odds as odds_api
 
 from statscout.config_models import StatscoutConfig
 from .winrate_dashboard import generate as winrate_report
+from .research.game_postmortem import GamePostMortemAgent
 
 # --- Agent wiring (free-only, no paid API) ---
 # #1: SharpMoneyTracker, CLVAttribution, RegimeDetection wired into the run loop
@@ -1168,6 +1169,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # configured its loops no-op, so _on_start is cheap; injury/lineup items it does
             # collect feed the run-path sentiment nudge below.
             _news_agent = NewsSentimentAgent(_base_cfg, event_bus=_evbus)
+            asyncio.run(_postmortem_agent._on_start())
+            _postmortem_agent = GamePostMortemAgent(_base_cfg, event_bus=_evbus)
             asyncio.run(_news_agent._on_start())
             print("[Agents] SharpMoneyTracker, CLVAttribution, RegimeDetection, MLPipeline, LiveBetting, NewsSentiment initialized (free-only)")
         except Exception as _e:
@@ -4016,7 +4019,29 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 telegram.push("StatScout settled CLV", "\n".join(_cl[:12]), priority=3)
         prop_grading = calibrate.grade_prop_picks(db)
         if prop_grading["graded"]:
-            failures.append(f"prop grading: {prop_grading['graded']} graded, {prop_grading['skipped']} skipped, {prop_grading['errors']} errors")
+            failures.append(f"prop grading: {prop_grading["graded"]} graded, {prop_grading["skipped"]} skipped, {prop_grading["errors"]} errors")
+        if prop_grading["graded"]:
+            try:
+                from statscout.research.game_postmortem import GamePostMortemAgent
+                _gpa_agent = GamePostMortemAgent(_base_cfg, event_bus=_evbus)
+                asyncio.run(_gpa_agent._on_start())
+                graded_count = grading.get("graded", 0)
+                print(f"[PostMortem] Analyzing {graded_count} graded picks/props", flush=True)
+                _gpa_agent.explain_batch(db)
+            except Exception as _e:
+                print(f"[PostMortem] Error: {_e}")
+        # GamePostMortemAgent: analyze graded picks/props for root causes
+        if prop_grading["graded"]:
+            try:
+                from statscout.research.game_postmortem import GamePostMortemAgent
+                _gpa_agent = GamePostMortemAgent(_base_cfg, event_bus=_evbus)
+                asyncio.run(_gpa_agent._on_start())
+                graded = grading.get("graded", 0)
+                print(f"[PostMortem] Analyzing {graded} newly graded picks/props", flush=True)
+                _gpa_agent.explain_batch(db)
+            except Exception as _e:
+                print(f"[PostMortem] Error: {_e}")
+                    failures.append(f"prop grading: {prop_grading['graded']} graded, {prop_grading['skipped']} skipped, {prop_grading['errors']} errors")
 
     # Item 1: Calibration-based market gating — pause markets with negative CLV
     # walk_forward_cert + update_auto_kill_list identify markets with negative CLV
@@ -5776,7 +5801,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             agent_context = {
                 "slate": slate if 'slate' in locals() else [],
                 "injuries": last_ctx.get("injury_flags", []) if 'last_ctx' in locals() else [],
-                "weather": last_ctx.get("weather", {}) if 'last_ctx' in locals() else {},
+                failures.append(f"prop grading: {prop_grading["graded"]} graded, {prop_grading["skipped"]} skipped, {prop_grading["errors"]} errors")
             }
             agent_result = asyncio.run(run_agent_pipeline(db, cfg, budget, agent_context))
             
