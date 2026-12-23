@@ -4171,16 +4171,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _gate_counts["market_gate"] += 1
                 continue
             _mg_edge = _mg.get("min_edge")
-            if _mg_edge is not None:
-                _mg_edge_floor = float(_mg_edge)
-                # Dynamic edge: loosen floor for markets where ledger shows model beats close
-                if _dynamic_edge:
-                    _ledger_clv = c.get("_ledger_avg_clv")
-                    if _ledger_clv is not None and _ledger_clv > 0:
-                        _mg_edge_floor = max(0.03, _mg_edge_floor - 0.02)  # proven market -> easier bar
-                if _adj_edge < _mg_edge_floor:
-                    _gate_counts["market_gate"] += 1
-                    continue
+        if _mg_edge is not None and _settled_n_local >= 30:
+            _mg_edge_floor = float(_mg_edge)
+            # Dynamic edge: loosen floor for markets where ledger shows model beats close
+            if _dynamic_edge:
+                _ledger_clv = c.get("_ledger_avg_clv")
+                if _ledger_clv is not None and _ledger_clv > 0:
+                    _mg_edge_floor = max(0.03, _mg_edge_floor - 0.02)  # proven market -> easier bar
+            if _adj_edge < _mg_edge_floor:
+                _gate_counts["market_gate"] += 1
+                continue
             _mg_max_px = _mg.get("max_price")
             if _mg_max_px is not None and price < 0 and price < float(_mg_max_px):
                 _gate_counts["market_gate"] += 1
