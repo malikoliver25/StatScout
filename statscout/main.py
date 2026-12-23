@@ -1149,7 +1149,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Now publish wall-clock for espn.py; main.py's internal loop keeps using monotonic _DEADLINE.
     # Ponytail: cap ESPN stats fetch deadline at 90s wall-clock so a cold cache can't wedge
     # the run before odds/picks/Telegram delivery. Warm runs hit the 24h DB cache.
-    _os2.environ["STATSCOUT_FETCH_DEADLINE"] = str(_t.time() + min(cfg.get("max_run_seconds", 30 * 60), 90))
+    _os2.environ["STATSCOUT_FETCH_DEADLINE"] = str(_t.time() + min(cfg.get("max_run_seconds", 30 * 60), 30))
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
     

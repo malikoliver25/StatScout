@@ -47,7 +47,7 @@ def push(title: str, message: str, priority: int = 3, tags: str = "") -> bool:
                     if r.status == 200:
                         sent = True
                         break
-                    print(f"telegram: status {r.status} (attempt {attempt+1})")
+                    print(f"telegram: status {r.status} (attempt {attempt+1})", flush=True)
             except urllib.error.HTTPError as e:
                 body = e.read().decode()[:200]
                 from ..utils import redact as _red
