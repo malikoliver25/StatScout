@@ -1519,6 +1519,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         print(f"[Main] Odds API exhausted/unavailable (quota_out={quota_out}, remaining={remaining}) — auto-falling back to TheRundown free odds", flush=True)
     else:
         _fallback_odds = False  # paid path available, or fallback explicitly disabled
+        # Skip ESPN athlete stats when Odds API exhausted — player stats are neutral baselines
+        if _fallback_odds:
+            _watchlist_sports = []
+            print("[main] Odds API exhausted — skipping ESPN athlete stats", flush=True)
     # Run is "funded" when we have budget or a free fallback path to ship picks.
     _funded = bool(run_share > 0 or _fallback_odds or os.getenv("STATSCOUT_DRY_RUN") == "1")
     # Halted when stop-loss/drawdown circuit breaker is active (persisted meta).
