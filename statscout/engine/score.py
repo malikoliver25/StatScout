@@ -3433,7 +3433,6 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
                 "model_no_vig": mp, "market_no_vig": implied,
                 "fair_line": om.decimal_to_american(1.0 / max(mp, 1e-6)) if 0.0 < mp < 1.0 else None,
-                "ev_gap": e,
                 "single_book_fallback": bool(ev.get("single_book_fallback")),
                 "category_scores": scores,
                 "neutral_site": bool(ev.get("neutral_site") or (ev.get("game") or {}).get("neutral_site")),
