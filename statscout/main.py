@@ -2585,8 +2585,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 except Exception as e:
                     import sys as _sys; print(f"WARN swallowed opener detect: {type(e).__name__}", file=_sys.stderr)
                 # 2026-12-04: venue surface (grass) + HP umpire name from ESPN summary (free)
+                import time as _uv_t
+                _uv0 = _uv_t.time()
                 for ev in events:
-                    _ed = _event_details_batch.get(ev.get("id")) or (_e.event_details(sport, ev.get("id")) if ev.get("id") else {})
+                    if _uv_t.time() - _uv0 > 20:
+                        break
+                    _ed = _event_details_batch.get(ev.get("id")) or {}
                     if _ed:
                         ev.setdefault("game", {})["surface_grass"] = _ed.get("grass")
                         if _ed.get("umpire_hp"):
