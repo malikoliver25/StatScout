@@ -3,7 +3,7 @@ ML Pipeline Agent - Auto-tune gate params with Optuna/MLflow.
 """
 from typing import Dict, List, Optional, Any, Tuple, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from collections import defaultdict
 from enum import Enum
 import asyncio
