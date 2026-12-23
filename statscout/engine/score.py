@@ -3413,10 +3413,14 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     mp += 0.015   # underdogs are underbet, shade model_prob up
                     _edge += 0.015
             elif market == "spreads":
-                if point < 0:
+                try:
+                    _pt = float(point)
+                except (TypeError, ValueError):
+                    _pt = 0.0
+                if _pt < 0:
                     mp -= 0.015   # favorite covering is overbet
                     _edge -= 0.015
-                elif point > 0:
+                elif _pt > 0:
                     mp += 0.015   # underdog covering is underbet
                     _edge += 0.015
 
