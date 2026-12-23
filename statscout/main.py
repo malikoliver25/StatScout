@@ -4218,72 +4218,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     for c in final_picks:
         picks_mod.attach_reason(c, c.get("ctx", {}) or {})
 
-    # LLM prose summaries: original 2-3 sentence reasoning from ESPN + signals + context.
-    # Flag-gated (llm_summarize), cached in SQLite, fallback = event_summary template.
-    if cfg.get("llm_summarize", False):
-        _llm_mod = __import__("statscout.llm", fromlist=["summarize_facts"])
-        _inj = [f for f in ctx.get("injury_flags", [])]
-        _news = [n.get("title", "") or n.get("headline", "") for n in (ctx.get("event_news") or [])]
-        for c in final_picks:
-            ck = f"llm:{c['event_id']}:{c.get('side') or c.get('outcome', '')}"
-            row = db.execute("SELECT headline FROM seen_news WHERE h=?", (ck,)).fetchone()
-            if row:
-                c["summary"] = row["headline"]
-                continue
-            facts = []
-            ev_teams = (c.get("event_label") or c.get("_teams") or "").split(" vs ")
-            facts += [f for f in _inj if any(t in f for t in ev_teams)][:4]
-            facts += [n for n in _news if any(t in n for t in ev_teams)][:3]
-            if c.get("model_prob") is not None and c.get("implied") is not None:
-                facts.append(f"model win {c['model_prob']:.0%} vs market {c['implied']:.0%}, edge {c['edge']:+.1%}")
-            if c.get("rest_days") is not None:
-                facts.append(f"rest: {c['rest_days']} days")
-            if c.get("streak") is not None and c.get("streak") != 0:
-                facts.append(f"streak: {'W' if c['streak'] > 0 else 'L'}{abs(c['streak'])}")
-            if c.get("form") is not None:
-                facts.append(f"last 10: {c['form']:.0%}")
-            if c.get("density") is not None:
-                facts.append(f"pace/density: {c['density']:.1f}")
-            w = c.get("weather") or {}
-            if w.get("temp_f") is not None:
-                facts.append(f"weather: {w['temp_f']}F, wind {w.get('wind_mph','?')}mph")
-            _pp = c.get("prop_player")
-            if _pp:
-                _avg = c.get("_pp_avg"); _pt = c.get("point"); _usg = c.get("_pp_usage"); _mins = c.get("_pp_min")
-                _l5 = c.get("_pp_last5") or {}
-                _sk = c.get("_pp_stat_key") or ""
-                bits = [f"player: {_pp}"]
-                if _avg is not None and _pt is not None:
-                    bits.append(f"season avg {_avg:.1f} vs {_pt:g} line")
-                if _usg is not None:
-                    bits.append(f"usage {_usg:.0%}")
-                if _mins is not None:
-                    bits.append(f"{_mins:.0f} min/g")
-                if _l5 and _sk:
-                    _l5g = _l5.get("games")
-                    _l5v = _l5.get(_sk)
-                    if _l5g and _l5v is not None:
-                        bits.append(f"last {_l5g} games: {_l5v:.1f} {_sk}/g")
-                facts.append("; ".join(bits))
-            _odr = c.get("_opp_def_rating")
-            if _odr is not None:
-                facts.append(f"opponent defense rating: {_odr:.2f}")
-            _lc = c.get("_line_change")
-            if _lc is not None:
-                facts.append(f"line move since open: {_lc:+.1f}")
-            _tp = c.get("_ticket_pct"); _hp = c.get("_handle_pct")
-            if _tp is not None and _hp is not None:
-                facts.append(f"public: {_tp:.0f}% tickets / {_hp:.0f}% handle")
-            fb = picks_mod.event_summary(c, c.get("ctx", {}) or {})
-            try:
-                txt = _llm_mod.summarize_facts(c.get("event_label", ""), facts, fb)
-            except Exception:
-                txt = fb
-            if not txt:
-                txt = fb
-            db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
-            dbmod.commit(db)
-            c["summary"] = txt
+    # Data-driven plain-language summaries: injuries, rest, weather, opponent defense,
+    # player stats, public betting, line movement, model-vs-market gap. Written for
+    # someone who knows sports but not betting shorthand.
+    for c in final_picks:
+        c["summary"] = picks_mod.event_summary(c, c.get("ctx", {}) or {})
 
     # Format main picks (kelly sizing applied below)
     formatted_picks = [
