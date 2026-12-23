@@ -3991,6 +3991,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if pt is None:
             return 0.0
         try:
+            pt = float(pt)
+        except (TypeError, ValueError):
+            return 0.0
+        try:
             keys = picks_mod.key_numbers_for(c.get("sport", ""))
         except Exception:
             keys = []
