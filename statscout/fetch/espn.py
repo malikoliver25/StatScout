@@ -5,6 +5,7 @@ sports.core.api.espn.com/v2/sports/<sport>/leagues/<league>/...
 """
 import json
 import urllib.request
+import socket
 from typing import Dict
 
 SITE = "https://site.api.espn.com/apis/site/v2/sports"
@@ -29,6 +30,9 @@ SPORT_MAP = {
     "soccer_usa_mls": ("soccer", "usa.1"),
     "soccer_uefa_champs_league": ("soccer", "uefa.champions"),
 }
+
+# Hard global socket timeout so DNS resolution and connect cannot hang
+socket.setdefaulttimeout(5)
 
 
 def _get(url, timeout=8):
