@@ -4011,6 +4011,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if mp < _mp_floor(c) or mp > _mp_ceil(c):
             continue
         price = c.get("best_price") or c.get("price", 0)
+        # Cap extreme longshots (lottery tickets) and extreme favorites — no bet beyond these
+        if price > 500 or price < -1500:
+            continue
         mx, mn = _price_band(c)
         if mx is not None:
             if (price < 0 and mx < 0 and price < mx) or (price > 0 and mx > 0 and price > mx):
