@@ -17,6 +17,8 @@ bankroll:
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
 credit_budget_per_day: 4000  # Monthly key rotation (20 keys x 200 credits)
 watchlist_credit_cap: 45
+budget_pacing:
+  budget: 260  # per-run Odds-API credit allowance, matches STATSCOUT_BUDGET_PER_RUN default
 
 # Live in-play odds (adds live picks/props to scheduled runs)
 live_odds:
