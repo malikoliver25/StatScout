@@ -1011,10 +1011,8 @@ class ResearchAgent:
         try:
             _clv = rolling_clv(db, limit=2000)
             _by_market = _clv.get("by_market") or {}
-            _clv_pct = _clv.get("clv_pct", 0.0) or 0.0
         except Exception:
             _by_market = {}
-            _clv_pct = 0.0
 
         # Check live game pick markets
         live_picks = db.execute("""

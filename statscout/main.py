@@ -4128,6 +4128,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             "best_price": c["best_price"],
             "implied": c.get("implied") or c.get("implied_prob", 0),
             "point": c.get("point"),
+            "book": c.get("book") or c.get("bookmaker") or "",
             "live": c.get("live", False),
             "category_scores": c.get("category_scores"),
             "model_name": c.get("model_name", ""),
