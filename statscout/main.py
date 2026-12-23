@@ -4056,6 +4056,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             "model_name": c.get("model_name", ""),
             "run_id": _run_id,
             "stake": c.get("stake"),
+            "summary": c.get("summary") or c.get("reason") or "model vs market",
+            "_teams": c.get("_teams") or c.get("event_label") or "",
         }
         for c in final_picks
     ]
