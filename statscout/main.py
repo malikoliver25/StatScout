@@ -29,7 +29,6 @@ from .fetch import odds as odds_api
 from statscout.config_models import StatscoutConfig
 from .winrate_dashboard import generate as winrate_report
 from .research.game_postmortem import GamePostMortemAgent
-from statscout.agents.picks_agent import PicksAgent
 
 # --- Agent wiring (free-only, no paid API) ---
 # #1: SharpMoneyTracker, CLVAttribution, RegimeDetection wired into the run loop
@@ -3945,33 +3944,112 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # --- props: player_* markets ---
     prop_cands_all = [c for c in cands if c.get("market", "").startswith("player_")] + list(prop_cands)
 
-    # Apply market filters to main picks (PicksAgent gates)
-    picks_agent = PicksAgent(AgentConfig(
-        name="PicksAgent",
-        interval_seconds=0,
-        config={
-            "max_pick_price": -2000,
-            "min_pick_price": 200,
-            "max_pick_price_by_market": {"h2h": -2000, "spreads": -140, "totals": -140},
-            "min_pick_price_by_market": {"h2h": 200, "spreads": 250, "totals": 250},
-            "min_model_prob": 0.50,
-            "min_model_prob_totals": cfg.get("min_model_prob_totals", 0.62),
-            "min_model_prob_spreads": cfg.get("min_model_prob_spreads", 0.57),
-            "max_model_prob": 0.95,
-            "max_model_prob_spreads": 0.95,
-            "min_edge_to_pick": 0.003,
-            "max_picks": cfg.get("max_picks", 15),
-            "rank_by": _rank_by,
-        }
-    ), None)
-    eligible = picks_agent._apply_market_filters(main_cands)
-    ranked = picks_agent._rank_candidates(eligible)
-    deduped = picks_agent._deduplicate_picks(ranked)
-    max_picks = cfg.get("max_picks", 15)
+    # Inline pick generation (replaces PicksAgent — avoids importing broken agents package)
+    _picks_cfg = {
+        "max_pick_price": -2000,
+        "min_pick_price": 200,
+        "max_pick_price_by_market": {"h2h": -2000, "spreads": -140, "totals": -140},
+        "min_pick_price_by_market": {"h2h": 200, "spreads": 250, "totals": 250},
+        "min_model_prob": 0.50,
+        "min_model_prob_totals": cfg.get("min_model_prob_totals", 0.62),
+        "min_model_prob_spreads": cfg.get("min_model_prob_spreads", 0.57),
+        "max_model_prob": 0.95,
+        "max_model_prob_spreads": 0.95,
+        "min_edge_to_pick": 0.003,
+        "max_picks": cfg.get("max_picks", 15),
+        "rank_by": _rank_by,
+    }
+    _min_mp = _picks_cfg["min_model_prob"]
+    _min_mp_totals = _picks_cfg["min_model_prob_totals"]
+    _min_mp_spreads = _picks_cfg["min_model_prob_spreads"]
+    _max_mp = _picks_cfg["max_model_prob"]
+    _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
+    _min_edge = _picks_cfg["min_edge_to_pick"]
+
+    def _mp_floor(c):
+        mkt = c.get("market", "")
+        if "total" in mkt:
+            return _min_mp_totals
+        if "spread" in mkt:
+            return _min_mp_spreads
+        return _min_mp
+
+    def _mp_ceil(c):
+        mkt = c.get("market", "")
+        if "spread" in mkt:
+            return _max_mp_spreads
+        return _max_mp
+
+    def _price_band(c):
+        mkt = c.get("market", "")
+        mx = _picks_cfg["max_pick_price_by_market"].get(mkt, _picks_cfg["max_pick_price"])
+        mn = _picks_cfg["min_pick_price_by_market"].get(mkt, _picks_cfg["min_pick_price"])
+        return mx, mn
+
+    def _key_num_boost(c):
+        pt = c.get("point")
+        if pt is None:
+            return 0.0
+        try:
+            keys = picks_mod.key_numbers_for(c.get("sport", ""))
+        except Exception:
+            keys = []
+        if not keys:
+            return 0.0
+        return 0.02 if min(abs(abs(pt) - k) for k in keys) <= 0.5 else 0.0
+
+    eligible = []
+    for c in main_cands:
+        if c.get("edge", 0) < _min_edge:
+            continue
+        mp = c.get("model_prob", 0)
+        if mp < _mp_floor(c) or mp > _mp_ceil(c):
+            continue
+        price = c.get("best_price") or c.get("price", 0)
+        mx, mn = _price_band(c)
+        if mx is not None:
+            if (price < 0 and mx < 0 and price < mx) or (price > 0 and mx > 0 and price > mx):
+                continue
+        if mn is not None:
+            if (price > 0 and mn > 0 and price < mn) or (price < 0 and mn < 0 and price < mn):
+                continue
+        eligible.append(c)
+
+    ranked = sorted(eligible, key=lambda c: (c.get("model_prob", 0) + _key_num_boost(c), c.get("edge", 0)), reverse=True)
+    deduped = {}
+    for c in ranked:
+        key = (c["event_id"], c.get("side") or c.get("outcome") or "", c.get("market", "h2h"))
+        cur = deduped.get(key)
+        if cur is None or c.get("model_prob", 0) > cur.get("model_prob", 0):
+            deduped[key] = c
+    best_by_event = {}
+    for c in deduped.values():
+        cur = best_by_event.get(c["event_id"])
+        if cur is None or c.get("model_prob", 0) > cur.get("model_prob", 0):
+            best_by_event[c["event_id"]] = c
+    deduped = sorted(best_by_event.values(), key=lambda c: (bool(c.get("live")), c.get("model_prob", 0)), reverse=True)
+    max_picks = _picks_cfg["max_picks"]
     final_picks = deduped[:max_picks]
 
     # Format main picks (kelly sizing applied below)
-    formatted_picks = [picks_agent._format_pick(c, _run_id) for c in final_picks]
+    formatted_picks = [
+        {
+            "event_id": c["event_id"],
+            "sport": c["sport"],
+            "market": c["market"],
+            "side": c.get("side", c.get("outcome", "")),
+            "model_prob": c["model_prob"],
+            "edge": c["edge"],
+            "best_price": c["best_price"],
+            "point": c.get("point"),
+            "live": c.get("live", False),
+            "category_scores": c.get("category_scores"),
+            "model_name": c.get("model_name", ""),
+            "run_id": _run_id,
+            "stake": c.get("stake"),
+        }
+        for c in final_picks
+    ]
 
     # Split props out of main picks (props never go in the main digest)
     dfs = [c for c in prop_cands_all if c.get("edge", 0) > 0.003 and 0.45 <= c.get("model_prob", 0) <= 0.95]
