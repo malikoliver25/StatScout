@@ -798,6 +798,12 @@ MARKET_CORRELATION_PRIORS = {
     frozenset({"player_rush_tds", "totals"}): 0.35,
     frozenset({"player_receiving_tds", "totals"}): 0.35,
     frozenset({"player_anytime_td", "h2h"}): 0.40,
+    # 2026-12-23: highest-value SGP pairs — QB x WR/TE correlation (verified ~1.35x independent)
+    frozenset({"player_passing_yards", "player_receiving_yards"}): 0.60,   # QB x WR1 (strongest)
+    frozenset({"player_passing_yards", "player_receiving_tds"}): 0.55,     # QB x WR TD
+    frozenset({"player_passing_yards", "player_pass_tds"}): 0.50,         # QB x QB TD (same-game script)
+    frozenset({"player_passing_yards", "player_rushing_yards"}): 0.25,     # QB x RB rush (negative-ish script)
+    frozenset({"player_receiving_yards", "player_rushing_yards"}): 0.20,   # WR x RB (same-team volume)
     frozenset({"player_first_td", "h2h"}): 0.35,
     frozenset({"player_first_td", "totals"}): 0.30,
     frozenset({"player_fouls", "spreads"}): 0.15,

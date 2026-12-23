@@ -19,6 +19,7 @@ from .adjustments import AdjustmentEngine, ResearchFinding, ModelAdjustment, Adj
 from statscout import db as dbmod
 from statscout import db as db_module
 from statscout.db import save_research_adjustment
+from statscout.engine.clv import rolling_clv
 class ResearchPhase(Enum):
     """Phases of the research process."""
     IDLE = "idle"
@@ -1006,6 +1007,15 @@ class ResearchAgent:
                     print(f"[PROMOTE paper->active] {sport} (all props): {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")
         
         # --- 6. DEMOTE LOSING LIVE MARKETS -> STANDBY POOL ---
+        # Precompute per-sport CLV from rolling ledger (beats-the-close signal)
+        try:
+            _clv = rolling_clv(db, limit=2000)
+            _by_market = _clv.get("by_market") or {}
+            _clv_pct = _clv.get("clv_pct", 0.0) or 0.0
+        except Exception:
+            _by_market = {}
+            _clv_pct = 0.0
+
         # Check live game pick markets
         live_picks = db.execute("""
             SELECT sport, market, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w,
@@ -1016,22 +1026,26 @@ class ResearchAgent:
             GROUP BY sport, market
             HAVING COUNT(*) >= ?
         """, (min_live_trades,)).fetchall()
-        
+
         for row in live_picks:
             sport, market = row['sport'], row['market']
             market_key = f"{sport}:{market}"
             win_rate = row['w'] / row['n'] if row['n'] > 0 else 0
             units = row['units'] or 0
-            
-            if units <= cut_threshold and market_key not in off_markets:
+
+            # CLV-based cut: override unit threshold when CLV is clearly negative
+            mkt_clv = _by_market.get(market, {}) if isinstance(_by_market, dict) else {}
+            mkt_clv_val = mkt_clv.get("clv_pct", 0.0) if isinstance(mkt_clv, dict) else 0.0
+            clv_cut = mkt_clv_val < -0.01  # market CLV worse than -1%
+
+            if (units <= cut_threshold or clv_cut) and market_key not in off_markets:
                 # DEMOTE: add to off_markets, and if prop, add to standby_pool
                 off_markets.add(market_key)
                 changes_made = True
                 print(f"[DEMOTE active->paper] {market_key}: {row['n']} live trades, {units:+.2f}u, {win_rate:.1%} WR")
-                
                 # If it's a prop market, also add to standby_pool for continued paper tracking
                 # (Note: picks table is for game picks, prop_picks for props)
-        
+
         # Check live prop markets
         live_props = db.execute("""
             SELECT sport, market, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w,
@@ -1042,27 +1056,29 @@ class ResearchAgent:
             GROUP BY sport, market
             HAVING COUNT(*) >= ?
         """, (min_live_trades,)).fetchall()
-        
+
         for row in live_props:
             sport, market = row['sport'], row['market']
             market_key = f"{sport}:{market}"
             win_rate = row['w'] / row['n'] if row['n'] > 0 else 0
             units = row['units'] or 0
-            
-            if units <= cut_threshold and market_key not in props_off_markets:
+
+            mkt_clv = _by_market.get(market, {}) if isinstance(_by_market, dict) else {}
+            mkt_clv_val = mkt_clv.get("clv_pct", 0.0) if isinstance(mkt_clv, dict) else 0.0
+            clv_cut = mkt_clv_val < -0.01
+
+            if (units <= cut_threshold or clv_cut) and market_key not in props_off_markets:
                 # DEMOTE: add to props_off_markets AND standby_pool
                 props_off_markets.add(market_key)
-                
+
                 # Add to standby_pool for continued paper tracking
                 if sport not in standby_pool:
                     standby_pool[sport] = []
                 if market not in standby_pool[sport]:
                     standby_pool[sport].append(market)
-                
+
                 changes_made = True
                 print(f"[DEMOTE active->standby] {market_key}: {row['n']} live trades, {units:+.2f}u, {win_rate:.1%} WR")
-        
-        # --- 7. WRITE CONFIG BACK IF CHANGES ---
         if changes_made:
             cfg['off_markets'] = sorted(off_markets)
             cfg['props_off_markets'] = sorted(props_off_markets)

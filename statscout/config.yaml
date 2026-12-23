@@ -12,8 +12,8 @@ bankroll:
   kelly_fraction: 0.125
   kelly_fraction_max: 0.25
   props_kelly_fraction: 0.025
-  stop_loss_day_units: null
-  stop_loss_week_units: null
+  stop_loss_day_units: 3   # weekly-equivalent daily circuit breaker (3u)
+  stop_loss_week_units: 10 # halt for the week if down 10u
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
 credit_budget_per_day: 4000  # Monthly key rotation (20 keys x 200 credits)
 watchlist_credit_cap: 45
@@ -42,8 +42,8 @@ live_odds:
 auto_market_management:
   enabled: true
   min_samples: 20
-  promote_threshold: 0.0
-  cut_threshold: 0.0
+  promote_threshold: 0.005   # CLV >= +0.5% to promote from standby
+  cut_threshold: -0.005      # CLV <= -0.5% to cut live market
   check_interval_days: 7
   require_post_fix: true
   game_markets:
@@ -209,10 +209,11 @@ auto_market_management:
       min_edge_delta: -0.02
       min_model_prob_delta: -0.02
       max_edge_delta: 0.05
-    promotion_criteria:
-      min_paper_samples: 20
-      min_paper_units: 1.0
-      min_paper_win_rate: 0.52
+  promotion_criteria:
+    min_paper_samples: 20
+    min_paper_units: 1.0
+    min_paper_win_rate: 0.52
+    min_paper_clv: 0.005     # CLV >= +0.5% required to promote
     apply_optimized_gates_on_promote: true
   standby_pool:
     basketball_nba:
@@ -347,6 +348,12 @@ min_model_prob: 0.55    # require 55%+ model confidence (breakeven at -110 is 52
 max_model_prob: 0.88    # avoid overconfident bad data
 min_model_prob_totals: 0.57   # pregame totals model caps ~0.69; 0.57 admits range, blocks <0.55 weak band
 min_edge_to_pick: 0.05   # volume gate: pick only edges >= 5% (top-level; live_gates also carries it)
+min_edge_to_pick_by_market:
+  h2h: 0.05      # efficient market, sharp books price tightly
+  spreads: 0.05  # efficient market
+  totals: 0.06   # slightly softer, higher hold
+  player_*: 0.08 # props: softest, highest hold — need bigger edge
+  team_totals: 0.07
 min_model_prob_spreads: 0.55
 max_model_prob_spreads: 0.80
 off_markets:

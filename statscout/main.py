@@ -3975,12 +3975,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         "min_pick_price": 200,
         "max_pick_price_by_market": {"h2h": -2000, "spreads": -140, "totals": -140},
         "min_pick_price_by_market": {"h2h": 200, "spreads": 250, "totals": 250},
-        "min_model_prob": 0.50,
-        "min_model_prob_totals": cfg.get("min_model_prob_totals", 0.62),
-        "min_model_prob_spreads": cfg.get("min_model_prob_spreads", 0.57),
-        "max_model_prob": 0.95,
-        "max_model_prob_spreads": 0.95,
-        "min_edge_to_pick": 0.003,
+        "min_model_prob": cfg.get("min_model_prob", 0.55),
+        "min_model_prob_totals": cfg.get("min_model_prob_totals", 0.57),
+        "min_model_prob_spreads": cfg.get("min_model_prob_spreads", 0.55),
+        "max_model_prob": cfg.get("max_model_prob", 0.88),
+        "max_model_prob_spreads": cfg.get("max_model_prob_spreads", 0.80),
+        "min_edge_to_pick": cfg.get("min_edge_to_pick", 0.05),
+        "min_edge_to_pick_by_market": cfg.get("min_edge_to_pick_by_market", {}),
         "max_picks": cfg.get("max_picks", 15),
         "rank_by": _rank_by,
     }
@@ -3990,6 +3991,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _max_mp = _picks_cfg["max_model_prob"]
     _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
     _min_edge = _picks_cfg["min_edge_to_pick"]
+
+    def _mkt_edge_floor(c):
+        mkt = c.get("market", "")
+        by_mkt = _picks_cfg.get("min_edge_to_pick_by_market") or {}
+        for prefix, val in by_mkt.items():
+            if prefix.endswith("*") and mkt.startswith(prefix[:-1]):
+                return float(val)
+            if prefix == mkt:
+                return float(val)
+        return float(_picks_cfg.get("min_edge_to_pick", 0.05))
 
     def _mp_floor(c):
         mkt = c.get("market", "")
@@ -4029,7 +4040,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
     eligible = []
     for c in main_cands:
-        if c.get("edge", 0) < _min_edge:
+        if c.get("edge", 0) < _mkt_edge_floor(c):
             continue
         mp = c.get("model_prob", 0)
         if mp < _mp_floor(c) or mp > _mp_ceil(c):
