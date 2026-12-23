@@ -4046,6 +4046,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             "model_prob": c["model_prob"],
             "edge": c["edge"],
             "best_price": c["best_price"],
+            "implied": c.get("implied") or c.get("implied_prob", 0),
             "point": c.get("point"),
             "live": c.get("live", False),
             "category_scores": c.get("category_scores"),
