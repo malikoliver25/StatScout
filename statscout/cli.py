@@ -407,6 +407,11 @@ def main():
         from .engine import clv as clv_mod
         res = clv_mod.rolling_clv(db)
         print(f"CLV: {res}")
+        books = clv_mod.per_book_clv(db)
+        if books:
+            print("Per-book CLV (route more volume to positive CLV books):")
+            for book, b in books.items():
+                print(f"  {book:16s} n={b['n']:4d} beat={b['clv_pct']:.1%} avg_delta={b['avg_delta']:+.3f} vol={b['vol']:.3f}")
     
     elif args.cmd == "health":
         db = dbmod.connect()

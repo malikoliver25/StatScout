@@ -483,6 +483,7 @@ def _build_sides(ev, cfg):
                     "market": m["key"],
                     "point": point,
                     "side_role": role,
+                    "book": bkey,  # book that offered this price — used for line shopping + per-book CLV
                 }
                 
                 # Handle team_totals
@@ -4128,7 +4129,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             "best_price": c["best_price"],
             "implied": c.get("implied") or c.get("implied_prob", 0),
             "point": c.get("point"),
-            "book": c.get("book") or c.get("bookmaker") or "",
+            "book": c.get("best_price_book") or c.get("book") or c.get("bookmaker") or "",
             "live": c.get("live", False),
             "category_scores": c.get("category_scores"),
             "model_name": c.get("model_name", ""),

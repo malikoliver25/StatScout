@@ -92,8 +92,9 @@ def fmt_pick(p: dict) -> str:
     evtxt = f" [{ev}]" if ev else ""
     # Handle both 'implied' (legacy) and 'implied_prob' (DB column) keys
     implied_val = p.get("implied") if p.get("implied") is not None else p.get("implied_prob", 0)
-    mktpct = f"{implied_val:.0%} (devigged)" if not p.get("implied_raw") else f"{implied_val:.0%} (raw, single-sided)"
     from ..engine.odds_math import breakeven_pct as _be
+    mktpct = f"{implied_val:.0%} (devigged)" if not p.get("implied_raw") else f"{implied_val:.0%} (raw, single-sided)"
+    # _entry is defined below; compute juice from it first
     juice = p.get("_overround_pct")  # stored as percent (score.py:714 multiplies by 100); guard against a raw fraction leaking in
     juice_txt = f" | juice {juice * 100:.1f}%" if (juice is not None and juice <= 1.0) else (f" | juice {juice:.1f}%" if juice is not None else "")
     # spreads: model_prob is P(cover); totals: P(over) for Over sides, P(under)=1-P(over) for Under; else P(win)
@@ -106,7 +107,8 @@ def fmt_pick(p: dict) -> str:
     _entry = p.get("best_price") or p.get("entry_price") or p.get("price", 0)
     _edge = max(0.0, min(1.0, p.get('edge', 0)))
     _ebar = "🟩" * int(round(_edge * 10))
-    out = f"{p['side']} — {mkt}{line}{evtxt} @ {_entry:+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} | edge {p['edge']:+.1%} {_ebar}{juice_txt}. {why}."
+    _be_pct = _be(_entry) if _entry else 0.0  # break-even win% at this price
+    out = f"{p['side']} — {mkt}{line}{evtxt} @ {_entry:+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} (be {_be_pct:.0%}) | edge {p['edge']:+.1%} {_ebar}{juice_txt}. {why}."
     # Model info
     _model = p.get("model_version") or p.get("model_name")
     if _model:

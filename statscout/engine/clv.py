@@ -106,6 +106,32 @@ def per_sport_clv(db) -> dict:
     return out
 
 
+def per_book_clv(db, min_n=5) -> dict:
+    """CLV by bookmaker (from picks.book). Surfaces which books consistently give better
+    closing lines. min_n filters noise. Returns {book: {"n", "clv_pct", "avg_delta", "vol"}}
+    sorted best-first — route more volume to books with positive CLV."""
+    rows = db.execute(
+        "SELECT book, clv_delta FROM picks WHERE clv_delta IS NOT NULL AND clv_excluded=0 "
+        "AND book IS NOT NULL AND book != ''" + not_paper(db, "picks")
+    ).fetchall()
+    from collections import defaultdict
+    by = defaultdict(list)
+    for r in rows:
+        by[r["book"]].append(r["clv_delta"])
+    out = {}
+    for book, ds in by.items():
+        if len(ds) < min_n:
+            continue
+        n = len(ds)
+        mean = sum(ds) / n
+        out[book] = {
+            "n": n,
+            "clv_pct": sum(1 for d in ds if d > 0) / n,
+            "avg_delta": mean,
+            "vol": (sum((d - mean) ** 2 for d in ds) / n) ** 0.5,
+        }
+    return dict(sorted(out.items(), key=lambda kv: kv[1]["avg_delta"], reverse=True))
+
 def per_team_clv(db, min_n=5) -> dict:
     """CLV by team (from picks.outcome for team markets). Surfaces always-fade leaks:
     teams where we consistently lose CLV. min_n filters noise. Returns

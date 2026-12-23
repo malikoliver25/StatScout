@@ -2741,7 +2741,34 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 side = name.rsplit(" ", 1)[1]
                 by_mkt.setdefault((mkt, player), {})[side] = group[0]["price"]
             else:
-                by_mkt.setdefault(mkt, {})[name] = group[0]["price"]  # first book's price per outcome
+                # Line shopping: keep the best price per outcome (book that offers it)
+                _best_side = None
+                _best_price_val = None
+                for _s in group:
+                    _p = _s.get("price")
+                    if _p is None:
+                        continue
+                    try:
+                        _pf = float(_p)
+                    except (TypeError, ValueError):
+                        continue
+                    if _best_price_val is None:
+                        _best_price_val = _pf
+                        _best_side = _s
+                        continue
+                    # underdog (price > 0): higher is better; favorite (price < 0): lower (closer to 0) is better
+                    if _pf > 0:
+                        if _pf > _best_price_val:
+                            _best_price_val = _pf
+                            _best_side = _s
+                    else:
+                        if _pf < _best_price_val:
+                            _best_price_val = _pf
+                            _best_side = _s
+                by_mkt.setdefault(mkt, {})[name] = _best_price_val if _best_price_val is not None else group[0]["price"]
+                # attach book to the side object for downstream CLV-by-book tracking
+                if _best_side is not None:
+                    side["best_price_book"] = _best_side.get("book")
         for mkt_key, outcomes in by_mkt.items():
             # mkt_key is either a market string or a (market, team) tuple for team_totals
             mkt = mkt_key[0] if isinstance(mkt_key, tuple) else mkt_key
@@ -3426,7 +3453,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
 
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
-                "all_prices": side.get("all_prices", []), "best_price": _best_price,
+                "all_prices": side.get("all_prices", []), "best_price": _best_price, "best_price_book": side.get("best_price_book") or side.get("book") or "",
                 "_overround_pct": (ev.get("_overround") or {}).get(market if market != "team_totals" else (market, str(side.get("side_team") or ""))),  # team_totals juice is per (market, team)
                 "event_label": ev.get("game", {}).get("teams") or ev.get("label") or ((ev.get("home_team") or "") + " vs " + (ev.get("away_team") or "")).strip(" vs"),
                 "_teams": ev.get("_teams") or ev.get("game", {}).get("teams") or "",
@@ -3434,10 +3461,12 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"), "live": bool(ev.get("live")) or bool(side.get("live")),
                 "model_prob": mp, "win_prob": _win_prob, "_has_rdiff": _rdiff is not None, "implied": implied, "implied_raw": cand_raw, "edge": _edge,
                 "edge_raw": _raw_edge, "edge_se": _edge_se,
-                "ev": om.ev_per_unit(mp, price), "sport": ev.get("sport") or ev.get("sport_key"),
+                "ev": om.ev_per_unit(mp, price),
+                "sport": ev.get("sport") or ev.get("sport_key"),
                 "model_no_vig": mp, "market_no_vig": implied,
                 "fair_line": om.decimal_to_american(1.0 / max(mp, 1e-6)) if 0.0 < mp < 1.0 else None,
                 "single_book_fallback": bool(ev.get("single_book_fallback")),
+                "best_price_book": side.get("best_price_book") or side.get("book") or "",
                 "category_scores": scores,
                 "neutral_site": bool(ev.get("neutral_site") or (ev.get("game") or {}).get("neutral_site")),
                 "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"), "_side_form": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("last10_win_pct"), "_side_streak": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("streak"),
