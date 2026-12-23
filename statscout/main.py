@@ -4052,6 +4052,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _unders_bias = float(cfg.get("unders_bias", 0.015))
     _lmam = float(cfg.get("line_move_against_max", 0.02))
     _min_cover_dog = float(cfg.get("min_cover_prob_dog", 0.7))
+    _dynamic_edge = bool(cfg.get("dynamic_edge", True))
+    _market_gates = cfg.get("market_gates", {}) or {}
 
     eligible = []
     for c in main_cands:
@@ -4118,6 +4120,40 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Dogs need 70%+ cover probability — dogs cover more often than they win outright.
         if price > 0 and mp < _min_cover_dog:
             continue
+
+        # --- Gate 5: market-specific gates (config: market_gates) ---
+        # Per-market min_edge / min_model_prob / max_model_prob / price bands.
+        # Spreads/totals are most efficient -> highest edge floors; props softest.
+        _mg_key = f"{c.get('sport', '')}:{c.get('market', 'h2h')}"
+        _mg = _market_gates.get(_mg_key) or _market_gates.get(c.get("market", "h2h"), {})
+        if _mg:
+            _mg_min_mp = _mg.get("min_model_prob")
+            if _mg_min_mp is not None and mp < float(_mg_min_mp):
+                continue
+            _mg_max_mp = _mg.get("max_model_prob")
+            if _mg_max_mp is not None and mp > float(_mg_max_mp):
+                continue
+            _mg_edge = _mg.get("min_edge")
+            if _mg_edge is not None:
+                _mg_edge_floor = float(_mg_edge)
+                # Dynamic edge: loosen floor for markets where ledger shows model beats close
+                if _dynamic_edge:
+                    _ledger_clv = c.get("_ledger_avg_clv")
+                    if _ledger_clv is not None and _ledger_clv > 0:
+                        _mg_edge_floor = max(0.03, _mg_edge_floor - 0.02)  # proven market -> easier bar
+                if _adj_edge < _mg_edge_floor:
+                    continue
+            _mg_max_px = _mg.get("max_price")
+            if _mg_max_px is not None and price < 0 and price < float(_mg_max_px):
+                continue
+            _mg_min_px = _mg.get("min_price")
+            if _mg_min_px is not None and price > 0 and price > float(_mg_min_px):
+                continue
+            _mg_sharp = _mg.get("require_sharp_consensus", False)
+            if _mg_sharp:
+                _cons = c.get("consensus", 0.5)
+                if _cons is not None and _cons < 0.5:
+                    continue  # sources disagree -> skip
 
         eligible.append(c)
 
