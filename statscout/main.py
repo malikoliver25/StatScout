@@ -4312,9 +4312,19 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 print(f"[CALIBRATION-PAUSE] Markets paused: {_cal_paused}", flush=True)
                 failures.append(f"Calibration-paused markets: {', '.join(sorted(_cal_paused))}")
             eligible = [c for c in eligible if c.get("market", "h2h") not in _cal_paused]
-        if not telegram.digest(formatted_picks, fallback=_fb_label):
-            failures.append("Telegram digest push failed (see telegram: log line above for HTTP status/body)")
-        if not telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label):
+        _ok_digest = telegram.digest(formatted_picks, fallback=_fb_label)
+        print(f"[Telegram] picks digest: {'OK' if _ok_digest else 'FAILED'} ({len(formatted_picks)} picks)", flush=True)
+        if not _ok_digest:
+            failures.append("Telegram digest push failed")
+        _ok_dfs = telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label)
+        print(f"[Telegram] props digest: {'OK' if _ok_dfs else 'FAILED'} ({len(dfs)} props)", flush=True)
+        if not _ok_dfs:
+            failures.append("Telegram props digest push failed")
+        if (parlays or _teaser):
+            _ok_parlay = telegram.parlay_digest(parlays, teaser=_teaser, fallback=_fb_label)
+            print(f"[Telegram] parlay/sgp digest: {'OK' if _ok_parlay else 'FAILED'} ({len(parlays) + len(sgps)} parlay/sgp)", flush=True)
+            if not _ok_parlay:
+                failures.append("Telegram parlays digest push failed")
             failures.append("Telegram props digest push failed (see telegram: log line above for HTTP status/body)")
         if (parlays or _teaser) and not telegram.parlay_digest(parlays, teaser=_teaser, fallback=_fb_label):
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
