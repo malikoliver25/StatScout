@@ -46,10 +46,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      # Main scheduled run - uses the local entry point (python -m statscout.main --agent-pipeline) so it matches
+      # Main scheduled run - uses the local entry point (python -m statscout.main ) so it matches
       # exactly what runs on a developer's Mac: paid Odds API first, free TheRundown/GetOdds
       # fallback when quota is exhausted, picks/props/parlays/SGPs to Telegram.
-      - run: python -m statscout.main --agent-pipeline
+      - run: python -m statscout.main
         env:
           STATSCOUT_BUDGET_PER_RUN: "260"
           STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}
