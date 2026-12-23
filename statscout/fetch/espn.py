@@ -388,7 +388,7 @@ def player_season_stats(league_key):
                     _pending.discard(_f)
                 for fut in _done:
                     try:
-                        name, per, pos = fut.result()
+                        name, per, pos = fut.result(timeout=5)
                     except Exception:
                         continue
                     if per:
