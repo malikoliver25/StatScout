@@ -3943,6 +3943,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     main_cands = [c for c in cands if not c.get("market", "").startswith("player_")]
     # --- props: player_* markets ---
     prop_cands_all = [c for c in cands if c.get("market", "").startswith("player_")] + list(prop_cands)
+    prop_cands_before_filter = len(prop_cands_all)
 
     # Inline pick generation (replaces PicksAgent — avoids importing broken agents package)
     _picks_cfg = {
