@@ -287,8 +287,8 @@ class RestAdvantageSignal(Signal):
     weight = 0.12
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        rd = game.get("rest_days", 1)
-        ord_ = game.get("opp_rest_days", 1)
+        rd = game.get("rest_days", 1) or 1
+        ord_ = game.get("opp_rest_days", 1) or 1
         diff = rd - ord_
         if diff >= 2:
             return SignalResult(
@@ -402,7 +402,8 @@ class BlowoutHangoverSignal(Signal):
     weight = 0.06
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        pm = abs(game.get("prev_margin", 0))
+        pm = game.get("prev_margin", 0) or 0
+        pm = abs(pm)
         if pm >= 20:
             return SignalResult(
                 name=self.name,
@@ -1296,8 +1297,8 @@ class RestDaysPropSignal(Signal):
     weight = 0.08
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        rd = game.get("rest_days", 1)
-        ord_ = game.get("opp_rest_days", 1)
+        rd = game.get("rest_days", 1) or 1
+        ord_ = game.get("opp_rest_days", 1) or 1
         if rd >= 2 and ord_ <= 1:
             return SignalResult(
                 name=self.name,
@@ -1897,7 +1898,7 @@ class RestDaysPropImpactSignal(Signal):
     weight = 0.12
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        rd = game.get("rest_days", 1)
+        rd = game.get("rest_days", 1) or 1
         market = game.get("market", "")
         position = game.get("position", "")
         
@@ -2759,8 +2760,8 @@ class RestAsymmetrySignal(Signal):
     weight = 0.10
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        rd = game.get("rest_days", 1)
-        ord_ = game.get("opp_rest_days", 1)
+        rd = game.get("rest_days", 1) or 1
+        ord_ = game.get("opp_rest_days", 1) or 1
         diff = rd - ord_
         if diff >= 2:
             return SignalResult(
@@ -2816,9 +2817,9 @@ class BackToBackSignal(Signal):
     weight = 0.12
     
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        rd = game.get("rest_days", 1)
+        rd = game.get("rest_days", 1) or 1
         if rd == 0:
-            ord_ = game.get("opp_rest_days", 1)
+            ord_ = game.get("opp_rest_days", 1) or 1
             if ord_ > 0:
                 return SignalResult(
                     name=self.name,
@@ -5800,7 +5801,7 @@ class DerivativeConsistencySignal(Signal):
                     # Spread implies win prob ~50% + spread/points_per_win
                     # Total implies scoring environment
                     # This is a rough check - flag if things are way off
-                    if fav_implied > 0.75 and abs(spread_row["point"]) > 10:
+                    if fav_implied > 0.75 and abs(float(spread_row["point"] or 0)) > 10:
                         consistency_issues += 1
         
         stale_count = len(stale_books)

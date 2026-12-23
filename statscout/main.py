@@ -4055,31 +4055,42 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _dynamic_edge = bool(cfg.get("dynamic_edge", True))
     _market_gates = cfg.get("market_gates", {}) or {}
 
+    # Diagnostics: count which gate eliminates each candidate
+    _gate_counts = {"mp_floor": 0, "price_cap": 0, "price_band": 0, "price_config": 0,
+                    "clv_confirm": 0, "edge_cap": 0, "edge_floor": 0, "line_against": 0,
+                    "dog_cover": 0, "market_gate": 0}
+
     eligible = []
     for c in main_cands:
         edge = c.get("edge", 0)
         mp = c.get("model_prob", 0)
         if mp < _mp_floor(c) or mp > _mp_ceil(c):
+            _gate_counts["mp_floor"] += 1
             continue
         price = c.get("best_price") or c.get("price", 0)
         # Cap extreme longshots (lottery tickets) and extreme favorites — no bet beyond these
         if price > 500 or price < -1500:
+            _gate_counts["price_cap"] += 1
             continue
         mx, mn = _price_band(c)
         if mx is not None:
             if (price < 0 and mx < 0 and price < mx) or (price > 0 and mx > 0 and price > mx):
+                _gate_counts["price_band"] += 1
                 continue
         if mn is not None:
             if (price > 0 and mn > 0 and price < mn) or (price < 0 and mn < 0 and price < mn):
+                _gate_counts["price_band"] += 1
                 continue
         # Enforce config price bands: max_odds (no favorites beyond this) / min_odds (no dogs beyond this)
         if price < 0:
             mx = _picks_cfg["max_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["max_pick_price"])
             if price < mx:   # more negative than max_odds (-250) -> huge favorite, skip
+                _gate_counts["price_config"] += 1
                 continue
         else:
             mn = _picks_cfg["min_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["min_pick_price"])
             if mn > 0 and price > mn:   # more positive than min_dog_odds -> huge dog, skip
+                _gate_counts["price_config"] += 1
                 continue
 
         # --- Gate 1: CLV confirm (config: clv_confirm) ---
@@ -4090,6 +4101,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _entry_be = om.breakeven_pct(price)
                 _close_be = om.breakeven_pct(_close)
                 if _entry_be - _close < 0:  # didn't beat the sharp close -> negative CLV
+                    _gate_counts["clv_confirm"] += 1
                     continue
 
         # --- Gate 2: unders bias (config: unders_bias) ---
@@ -4105,8 +4117,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _adj_edge = mp - _adj_implied
         # Cap outlier/bad-data picks: edge above max_edge_to_pick is unreliable (15% config default)
         if _adj_edge > _max_edge:
+            _gate_counts["edge_cap"] += 1
             continue
         if _adj_edge < _mkt_edge_floor(c):
+            _gate_counts["edge_floor"] += 1
             continue
 
         # --- Gate 3: line moved against us (config: line_move_against_max) ---
@@ -4114,11 +4128,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _lc is not None:
             # line_change = best - open; negative means line moved against our side
             if _lc < -1.0:  # moved against us by >=1 point (spreads/totals) or cent equivalent
+                _gate_counts["line_against"] += 1
                 continue
 
         # --- Gate 4: dog cover probability (config: min_cover_prob_dog) ---
         # Dogs need 70%+ cover probability — dogs cover more often than they win outright.
         if price > 0 and mp < _min_cover_dog:
+            _gate_counts["dog_cover"] += 1
             continue
 
         # --- Gate 5: market-specific gates (config: market_gates) ---
@@ -4129,9 +4145,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _mg:
             _mg_min_mp = _mg.get("min_model_prob")
             if _mg_min_mp is not None and mp < float(_mg_min_mp):
+                _gate_counts["market_gate"] += 1
                 continue
             _mg_max_mp = _mg.get("max_model_prob")
             if _mg_max_mp is not None and mp > float(_mg_max_mp):
+                _gate_counts["market_gate"] += 1
                 continue
             _mg_edge = _mg.get("min_edge")
             if _mg_edge is not None:
@@ -4142,20 +4160,26 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     if _ledger_clv is not None and _ledger_clv > 0:
                         _mg_edge_floor = max(0.03, _mg_edge_floor - 0.02)  # proven market -> easier bar
                 if _adj_edge < _mg_edge_floor:
+                    _gate_counts["market_gate"] += 1
                     continue
             _mg_max_px = _mg.get("max_price")
             if _mg_max_px is not None and price < 0 and price < float(_mg_max_px):
+                _gate_counts["market_gate"] += 1
                 continue
             _mg_min_px = _mg.get("min_price")
             if _mg_min_px is not None and price > 0 and price > float(_mg_min_px):
+                _gate_counts["market_gate"] += 1
                 continue
             _mg_sharp = _mg.get("require_sharp_consensus", False)
             if _mg_sharp:
                 _cons = c.get("consensus", 0.5)
                 if _cons is not None and _cons < 0.5:
+                    _gate_counts["market_gate"] += 1
                     continue  # sources disagree -> skip
 
         eligible.append(c)
+
+    print(f"[DIAG] gate counts: {_gate_counts} eligible={len(eligible)} total={len(main_cands)}")
 
     # Rank eligible picks by model_prob + edge boost
     ranked = sorted(eligible, key=lambda c: (c.get("model_prob", 0) + _key_num_boost(c), c.get("edge", 0)), reverse=True)
