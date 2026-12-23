@@ -378,7 +378,7 @@ def player_season_stats(league_key):
                 # bail entirely and degrade to neutral baselines
                 if _deadline2 and _t.time() > _deadline2:
                     break
-                _done, _pending = wait(_pending, timeout=30, return_when=_FC)
+                _done, _pending = wait(_pending, timeout=2, return_when=_FC)
                 _now = _t.time()
                 _to_cancel = [f for f in _pending if _now - _started[f] > 120]
                 for _f in _to_cancel:
