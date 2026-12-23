@@ -4157,6 +4157,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
         eligible.append(c)
 
+    # Rank eligible picks by model_prob + edge boost
+    ranked = sorted(eligible, key=lambda c: (c.get("model_prob", 0) + _key_num_boost(c), c.get("edge", 0)), reverse=True)
+
     # Deduplicate: keep highest model_prob per (event, side, market), then one pick per event
     deduped = {}
     for c in ranked:
