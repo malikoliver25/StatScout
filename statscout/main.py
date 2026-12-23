@@ -4065,6 +4065,50 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     for c in final_picks:
         picks_mod.attach_reason(c, c.get("ctx", {}) or {})
 
+    # LLM prose summaries: original 2-3 sentence reasoning from ESPN + signals + context.
+    # Flag-gated (llm_summarize), cached in SQLite, fallback = event_summary template.
+    if cfg.get("llm_summarize", False):
+        _llm_mod = __import__("statscout.llm", fromlist=["summarize_facts"])
+        _inj = [f for f in ctx.get("injury_flags", [])]
+        _news = [n.get("title", "") or n.get("headline", "") for n in (ctx.get("event_news") or [])]
+        print(f"[LLM] summarize block entered: {len(final_picks)} picks, providers={_llm_mod._providers()}", flush=True)
+        for c in final_picks:
+            ck = f"llm:{c['event_id']}:{c.get('side') or c.get('outcome', '')}"
+            row = db.execute("SELECT headline FROM seen_news WHERE h=?", (ck,)).fetchone()
+            if row:
+                c["summary"] = row["headline"]
+                print(f"[LLM] cache hit for {ck}: {c['summary'][:80]}", flush=True)
+                continue
+            facts = []
+            ev_teams = (c.get("event_label") or c.get("_teams") or "").split(" vs ")
+            facts += [f for f in _inj if any(t in f for t in ev_teams)][:4]
+            facts += [n for n in _news if any(t in n for t in ev_teams)][:3]
+            if c.get("model_prob") is not None and c.get("implied") is not None:
+                facts.append(f"model win {c['model_prob']:.0%} vs market {c['implied']:.0%}, edge {c['edge']:+.1%}")
+            if c.get("rest_days") is not None:
+                facts.append(f"rest: {c['rest_days']} days")
+            if c.get("streak") is not None and c.get("streak") != 0:
+                facts.append(f"streak: {'W' if c['streak'] > 0 else 'L'}{abs(c['streak'])}")
+            if c.get("form") is not None:
+                facts.append(f"last 10: {c['form']:.0%}")
+            if c.get("density") is not None:
+                facts.append(f"pace/density: {c['density']:.1f}")
+            w = c.get("weather") or {}
+            if w.get("temp_f") is not None:
+                facts.append(f"weather: {w['temp_f']}F, wind {w.get('wind_mph','?')}mph")
+            fb = picks_mod.event_summary(c, c.get("ctx", {}) or {})
+            try:
+                txt = _llm_mod.summarize_facts(c.get("event_label", ""), facts, fb)
+            except Exception as _e:
+                print(f"[LLM] error for {ck}: {_e}", flush=True)
+                txt = fb
+            print(f"[LLM] result for {ck}: facts={len(facts)} txt={txt[:100] if txt else 'EMPTY'}", flush=True)
+            if not txt:
+                txt = fb
+            db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
+            dbmod.commit(db)
+            c["summary"] = txt
+
     # Format main picks (kelly sizing applied below)
     formatted_picks = [
         {
