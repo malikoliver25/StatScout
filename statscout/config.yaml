@@ -2,7 +2,7 @@ alt_lines_cap: 12
 prop_alt_lines_cap: 6
 backfill_results: true
 picks:
-  max_picks: 15
+  max_picks: 8   # quality over quantity — ship fewer, higher-conviction picks
 props:
   max_props_per_event: 2
 bankroll:
@@ -311,10 +311,11 @@ min_cover_prob_dog: 0.7
 # Win-rate-first gate (public-facing pick quality)
 # Primary filter: win probability, edge is secondary
 min_win_prob: 0.58   # only ship picks model says win 58%+
-min_edge: 0.06       # still need edge, but secondary
-max_edge_to_pick: 0.20
+min_edge: 0.08       # require 8%+ edge (research: bigger edge = better results)
+max_edge_to_pick: 0.15   # cap outlier/bad-data picks
 max_odds: -250       # don't bet huge favorites (low ROI, high risk)
 min_odds: -140       # don't bet huge dogs (low win rate)
+clv_confirm: true    # only ship picks beating the no-vig close (CLV is the strongest profit predictor)
 unders_bias: 0.015   # unders +1.5%, overs -1.5% (structural public bias)
 
 # Item 6: Betting timing gate - bet closer to game time for better info
@@ -342,10 +343,10 @@ line_favor_bonus: 0.02
 # Max line move against us before skipping
 line_move_against_max: 0.02
 dynamic_edge: true
-min_model_prob: 0.53
-max_model_prob: 0.88
-min_model_prob_totals: 0.53
-min_model_prob_spreads: 0.53
+min_model_prob: 0.55    # require 55%+ model confidence (breakeven at -110 is 52.38%)
+max_model_prob: 0.85    # avoid overconfident bad data
+min_model_prob_totals: 0.55
+min_model_prob_spreads: 0.55
 max_model_prob_spreads: 0.80
 off_markets:
 - basketball_ncaab:totals
@@ -418,15 +419,15 @@ market_gates:
     max_price: -130
     min_price: 180
   americanfootball_nfl:spreads:
-    min_model_prob: 0.52        # NFL spreads: 52-54%
+    min_model_prob: 0.55        # NFL spreads: require 55%+ (breakeven at -110 is 52.38%)
     max_model_prob: 0.80
-    min_edge: 0.07
+    min_edge: 0.10              # require 10%+ edge for NFL spreads
     max_price: -120
     min_price: 220
   americanfootball_nfl:totals:
-    min_model_prob: 0.52        # NFL totals: 51-53%
+    min_model_prob: 0.55        # NFL totals: require 55%+
     max_model_prob: 0.80
-    min_edge: 0.07
+    min_edge: 0.10              # require 10%+ edge for NFL totals
     max_price: -120
     min_price: 220
   basketball_nba:h2h:
