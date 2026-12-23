@@ -119,7 +119,10 @@ class AgentPipeline:
         })()
         
         self.orchestrator = AgentOrchestrator(orchestrator_config)
-        await self.orchestrator.start()
+        # Do NOT call orchestrator.start() — that blocks forever on shutdown_event.wait().
+        # Only construct agents and wire the event bus; run() drives execution.
+        await self.orchestrator._create_agents()
+        self.orchestrator._wire_events()
         
         self.event_bus = self.orchestrator.event_bus
         self.registry = self.orchestrator.registry
