@@ -827,6 +827,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         diff = ratings[st_key] - ratings[opp_key]
         div = {"elo": 350.0, "off_rtg": 25.0, "epa_x100": 25.0, "nhl_gd_x10": 25.0, "soccer_xg_x50": 60.0}.get(game.get("rating_scale") or "", 3.0)  # default raptor. elo div was 100 — a 500-pt CFBD diff saturated win_prob at 0.993, then mu=sigma*logit(wp) exploded and cover_prob printed 0.99 on -7.5 favorites (all 13 graded NCAAF picks were losses, every one mp>0.68 edge>0.17 on a 3-21pt favorite). div 350 maps 500 diff -> wp 0.80 -> cover ~0.75, 300 diff -> 0.58. epa_x100/nhl_gd_x10: points-ish diffs, div 25 maps +15 -> wp 0.73. soccer_xg_x50: rating is NET xG/game x50 (xGF-xGA); measured EPL matchup diffs p50 26.5 / p90 55.9 / max 80.7 -> div 60 maps those to wp 0.61 / 0.72 / 0.79 — consistent, never saturates.
         base = 1 / (1 + math.exp(-diff / div))
+        # Apply matchup signals (rest, travel, weather, venue, etc.) computed by the signal
+        # registry — ratings alone don't capture schedule/context edges. Nudge the ratings
+        # base rather than replacing it, so signal edges aren't silently dropped.
+        if signal_matchup:
+            base = 0.85 * base + 0.15 * max(0.0, min(1.0, 0.5 + signal_matchup))
         # lineup-level net rating (sportsdataverse) as a second signal: blend 30% into the
         # logistic when present — it captures five-man unit quality that season RAPTOR misses
         ln = game.get("lineup_net")
@@ -1982,9 +1987,10 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 adj += max(-0.08, min(0.08, -_pd * 0.25))
             if _mk9b.startswith("player_") and _pd >= 0.15:
                 adj -= 0.05  # our weak GK vs theirs -> their shooters' overs / our scorers fade handled by side
-    s["roster_news"] = max(0.0, min(1.0, 0.5 - adj))
-    # 2026-12-07: Laya pilot — regex score above is UNCHANGED (production path). When the pilot
-    # ran (local only, STATSCOUT_LAYA=1), stash its probs on the category dict for ledger A/B.
+    # roster_news was already set at :1888 WITH signal_roster_news applied.
+    # Do NOT overwrite it here without the signal — that silently dropped the roster_news
+    # signal contribution (e.g. injury impact on the side).
+    # 2026-12-07: Laya pilot — regex score above is UNCHANGED (production path).
     _lay = ((ctx.get("laya_news") or {}).get(game.get("event_id")) or {})
     if _lay:
         s["roster_news_laya"] = {
@@ -1997,7 +2003,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
 
     # category 4 market: line movement / RLM / measured lag (gap fix 1 + 4)
     market_clv = _market_clv_score(game, ctx, db)
-    s["market_clv"] = market_clv + signal_market_clv
+    s["market_clv"] = max(0.0, min(1.0, market_clv + signal_market_clv))
     return s
 
 
@@ -3475,6 +3481,36 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     mp += 0.015   # underdog covering is underbet
                     _edge += 0.015
 
+            # Player prop context for summaries: season avg vs line, MIN, usage, last-5
+            _pp_name = side.get("prop_player") or game.get("prop_player") or ""
+            _pp_avg = _pp_min = _pp_usage = None
+            _pp_stat_key = ""
+            _pp_last5 = {}
+            if _pp_name:
+                _mkt_for_stat = side.get("market_key") or side.get("market") or ""
+                _base_mkt = _mkt_for_stat.replace("prop_", "player_")
+                _sk = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST",
+                        "player_total_points": "PTS", "player_total_rebounds": "REB", "player_total_assists": "AST",
+                        "player_receptions": "REC", "player_touchdowns": "TD", "player_anytime_td": "TD",
+                        "player_first_td": "TD", "player_rushing_yards": "RUSH_YDS", "player_receiving_yards": "REC_YDS",
+                        "player_passing_yards": "PASS_YDS", "player_passing_tds": "TD", "player_completions": "COMP",
+                        "player_rush_attempts": "RUSH_ATT", "player_shots_on_goal": "SHOTS", "player_goals": "GOALS",
+                        "player_saves": "SAVES", "player_threes_made": "3PM", "player_steals": "STL", "player_blocks": "BLK",
+                        "player_points_rebounds_assists": "PRA", "player_points_rebounds": "PR", "player_points_assists": "PA",
+                        "player_hits": "HITS", "player_total_bases": "TB", "player_home_runs": "HR",
+                        "player_runs_rbis": "RBI", "player_strikeouts": "K",
+                        "batter_hits_runs_rbis": "HITS", "pitcher_strikeouts": "K",
+                        "player_batting_average": "AVG", "batter_batting_average": "AVG",
+                        "player_goal_scorer_anytime": "SOCCER_GOALS", "player_first_goal_scorer": "SOCCER_GOALS",
+                        "player_shots": "SHOTS", "player_shots_on_target": "SOT",
+                        "player_fouls": "FOULS", "player_to_receive_card": "CARDS",
+                        "points": "PTS", "rebounds": "REB", "assists": "AST", "receptions": "REC"}.get(_base_mkt, "")
+                _pstats = (game.get("player_stats") or {}).get(str(_pp_name).lower()) or {}
+                _pp_avg = _pstats.get(_sk) if _sk else None
+                _pp_min = _pstats.get("MIN")
+                _pp_usage = _pstats.get("usage")
+                _pp_stat_key = _sk
+                _pp_last5 = (game.get("player_last5") or {}).get(str(_pp_name).lower()) or {}
             out.append({
                 "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
                 "all_prices": side.get("all_prices", []), "best_price": _best_price, "best_price_book": side.get("best_price_book") or side.get("book") or "",
@@ -3494,6 +3530,28 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 "category_scores": scores,
                 "neutral_site": bool(ev.get("neutral_site") or (ev.get("game") or {}).get("neutral_site")),
                 "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"), "_side_form": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("last10_win_pct"), "_side_streak": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("streak"),
+                # Opponent context for summaries: defensive rating, pace, team history
+                "_opp_name": side_game.get("opponent") or "",
+                "_th_opp": (side_game.get("team_history") or {}).get(side_game.get("opponent") or "") or {},
+                "_opp_def_rating": (side_game.get("team_history") or {}).get(side_game.get("opponent") or "", {}).get("def_rating"),
+                "_opp_def_rating_src": (side_game.get("team_history") or {}).get(side_game.get("opponent") or "", {}).get("def_rating_src"),
+                "_opp_pace": (side_game.get("team_history") or {}).get(side_game.get("opponent") or "", {}).get("pace"),
+                "_opp_pts_against": (side_game.get("team_history") or {}).get(side_game.get("opponent") or "", {}).get("pts_against"),
+                # Line movement for summaries
+                "_line_change": side_game.get("line_change"),
+                "_opening_price": side.get("_opening_price"),
+                # Player prop context for summaries (computed inline for each side)
+                "_pp_player": str(_pp_name),
+                "_pp_avg": _pp_avg,
+                "_pp_min": _pp_min,
+                "_pp_usage": _pp_usage,
+                "_pp_last5": _pp_last5,
+                "_pp_stat_key": _pp_stat_key,
+                # Public betting for summaries
+                "_ticket_pct": side_game.get("ticket_pct"),
+                "_handle_pct": side_game.get("handle_pct"),
+                # Opponent context for matchup (resolved safely for both game and prop picks)
+                "_opponent_name": side_game.get("opponent") or "",
             })
     return out
 

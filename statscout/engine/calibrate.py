@@ -455,10 +455,10 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
         if total[bi] >= MIN_SAMPLES:
             l = lift.get(bi, 0.0)
             be = sum(bin_be[bi]) / len(bin_be[bi]) if bin_be.get(bi) else model_prob
-            # floor at the candidate's own breakeven: the ledger's global lift is deeply negative
-            # because it is dominated by kill-listed totals/parlays; a candidate that already
-            # passed the edge gate should never calibrate BELOW the market's own breakeven.
-            _bin_cal = max(be, min(1.0, be + l))
+            # Do NOT floor at breakeven — that keeps overconfident big-odds underdogs from
+            # ever being calibrated down (e.g. +270 model_prob 0.59 calibrated up instead of
+            # down toward observed win rate). Only block when the bin has no observed data at all.
+            _bin_cal = min(1.0, max(0.0, be + l))
         else:
             # thin bin: shrink the bin's lift toward the family/global lift, then apply to this bin's breakeven
             if total[bi] > 0:
@@ -467,7 +467,7 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
             else:
                 l = global_lift
             be = sum(bin_be[bi]) / len(bin_be[bi]) if bin_be.get(bi) else model_prob
-            _bin_cal = max(be, min(1.0, be + l))
+            _bin_cal = min(1.0, max(0.0, be + l))
         # 2026-12-09: small-n path — Platt (2-param sigmoid on logit scale) is stable at n>=MIN_LEDGER
         # where binned remapping overfits; blend it in with weight growing toward n=100.
         # 2026-12-10 (#17): walk-forward gate on the Platt blend — a family whose held-out

@@ -3571,9 +3571,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         else:
             _w16 = 0.5
         for _c16 in _calibrated:
-            # Calibrated model_prob IS the calibrated probability vs market implied.
-            # Do NOT blend it back toward market implied prob — that re-dilutes
-            # the calibration correction and silently drops floor-near candidates at min_edge.
+            # Benter model-market blend: shrink calibrated model_prob toward market implied
+            # when CLV evidence is thin. With no settled data (w=0.5), big-odds underdogs
+            # (e.g. Butler +270 at 59%) get pulled down toward the market's 26%, fixing
+            # the inflated-probability problem that put bad-data picks at the top of the feed.
+            _imp = _c16.get("implied", 0.5)
+            _c16["model_prob"] = _w16 * _c16["model_prob"] + (1.0 - _w16) * _imp
+            _c16["edge"] = _c16["model_prob"] - _imp
             _c16["ev"] = om.ev_per_unit(_c16["model_prob"], _c16["price"], 0.0)
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:2754: {type(e).__name__}", file=_sys.stderr)
@@ -3972,17 +3976,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
     # Inline pick generation (replaces PicksAgent — avoids importing broken agents package)
     _picks_cfg = {
-        "max_pick_price": -2000,
-        "min_pick_price": 200,
-        "max_pick_price_by_market": {"h2h": -2000, "spreads": -140, "totals": -140},
-        "min_pick_price_by_market": {"h2h": 200, "spreads": 250, "totals": 250},
-        "min_model_prob": cfg.get("min_model_prob", 0.55),
+        # Win-rate-first gates from config.yaml (primary: win prob, edge is secondary)
+        "max_pick_price": cfg.get("max_odds", -250),
+        "min_pick_price": cfg.get("min_odds", -140),
+        # Per-market price bands: don't bet heavy favorites (more negative than max) or big dogs (more positive than min)
+        "max_pick_price_by_market": {"h2h": cfg.get("max_odds", -250), "spreads": -140, "totals": -140},
+        "min_pick_price_by_market": {"h2h": cfg.get("min_odds", -140), "spreads": 250, "totals": 250},
+        "min_model_prob": cfg.get("min_win_prob", 0.58),   # primary gate: 58%+ win prob
         "min_model_prob_totals": cfg.get("min_model_prob_totals", 0.57),
         "min_model_prob_spreads": cfg.get("min_model_prob_spreads", 0.55),
         "max_model_prob": cfg.get("max_model_prob", 0.88),
         "max_model_prob_spreads": cfg.get("max_model_prob_spreads", 0.80),
-        "min_edge_to_pick": cfg.get("min_edge_to_pick", 0.05),
+        "min_edge_to_pick": cfg.get("min_edge", 0.08),     # require 8%+ edge
         "min_edge_to_pick_by_market": cfg.get("min_edge_to_pick_by_market", {}),
+        "max_edge_to_pick": cfg.get("max_edge_to_pick", 0.15),  # cap outlier/bad-data picks
         "max_picks": cfg.get("max_picks", 15),
         "rank_by": _rank_by,
     }
@@ -3992,6 +3999,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _max_mp = _picks_cfg["max_model_prob"]
     _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
     _min_edge = _picks_cfg["min_edge_to_pick"]
+    _max_edge = _picks_cfg["max_edge_to_pick"]
 
     def _mkt_edge_floor(c):
         mkt = c.get("market", "")
@@ -4039,10 +4047,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             return 0.0
         return 0.02 if min(abs(abs(pt) - k) for k in keys) <= 0.5 else 0.0
 
+    # Win-rate-first gates from config.yaml (all four configured but previously unenforced)
+    _clv_confirm = cfg.get("clv_confirm", True)
+    _unders_bias = float(cfg.get("unders_bias", 0.015))
+    _lmam = float(cfg.get("line_move_against_max", 0.02))
+    _min_cover_dog = float(cfg.get("min_cover_prob_dog", 0.7))
+
     eligible = []
     for c in main_cands:
-        if c.get("edge", 0) < _mkt_edge_floor(c):
-            continue
+        edge = c.get("edge", 0)
         mp = c.get("model_prob", 0)
         if mp < _mp_floor(c) or mp > _mp_ceil(c):
             continue
@@ -4057,9 +4070,58 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if mn is not None:
             if (price > 0 and mn > 0 and price < mn) or (price < 0 and mn < 0 and price < mn):
                 continue
+        # Enforce config price bands: max_odds (no favorites beyond this) / min_odds (no dogs beyond this)
+        if price < 0:
+            mx = _picks_cfg["max_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["max_pick_price"])
+            if price < mx:   # more negative than max_odds (-250) -> huge favorite, skip
+                continue
+        else:
+            mn = _picks_cfg["min_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["min_pick_price"])
+            if mn > 0 and price > mn:   # more positive than min_dog_odds -> huge dog, skip
+                continue
+
+        # --- Gate 1: CLV confirm (config: clv_confirm) ---
+        # Only ship picks beating the no-vig close — CLV is the strongest profit predictor.
+        if _clv_confirm:
+            _close = c.get("_close_price")
+            if _close is not None:
+                _entry_be = om.breakeven_pct(price)
+                _close_be = om.breakeven_pct(_close)
+                if _entry_be - _close < 0:  # didn't beat the sharp close -> negative CLV
+                    continue
+
+        # --- Gate 2: unders bias (config: unders_bias) ---
+        # Public overbets overs; adjust implied prob so unders get +1.5%, overs get -1.5%.
+        # Adjusted implied feeds the edge used for floor/cap checks below.
+        _adj_implied = c.get("implied", 0.5)
+        if c.get("market") == "totals":
+            _side_l = str(c.get("side", "")).lower()
+            if _side_l == "over":
+                _adj_implied = min(1.0, _adj_implied + _unders_bias)
+            elif _side_l == "under":
+                _adj_implied = max(0.0, _adj_implied - _unders_bias)
+        _adj_edge = mp - _adj_implied
+        # Cap outlier/bad-data picks: edge above max_edge_to_pick is unreliable (15% config default)
+        if _adj_edge > _max_edge:
+            continue
+        if _adj_edge < _mkt_edge_floor(c):
+            continue
+
+        # --- Gate 3: line moved against us (config: line_move_against_max) ---
+        _lc = c.get("_line_change")
+        if _lc is not None:
+            # line_change = best - open; negative means line moved against our side
+            if _lc < -1.0:  # moved against us by >=1 point (spreads/totals) or cent equivalent
+                continue
+
+        # --- Gate 4: dog cover probability (config: min_cover_prob_dog) ---
+        # Dogs need 70%+ cover probability — dogs cover more often than they win outright.
+        if price > 0 and mp < _min_cover_dog:
+            continue
+
         eligible.append(c)
 
-    ranked = sorted(eligible, key=lambda c: (c.get("model_prob", 0) + _key_num_boost(c), c.get("edge", 0)), reverse=True)
+    # Deduplicate: keep highest model_prob per (event, side, market), then one pick per event
     deduped = {}
     for c in ranked:
         key = (c["event_id"], c.get("side") or c.get("outcome") or "", c.get("market", "h2h"))
@@ -4072,7 +4134,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if cur is None or c.get("model_prob", 0) > cur.get("model_prob", 0):
             best_by_event[c["event_id"]] = c
     deduped = sorted(best_by_event.values(), key=lambda c: (bool(c.get("live")), c.get("model_prob", 0)), reverse=True)
-    max_picks = _picks_cfg["max_picks"]
+    # Ship fewer, higher-conviction picks: quality over quantity raises win rate
+    max_picks = min(_picks_cfg["max_picks"], 8)
     final_picks = deduped[:max_picks]
     for c in final_picks:
         picks_mod.attach_reason(c, c.get("ctx", {}) or {})
@@ -4142,7 +4205,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     ]
 
     # Split props out of main picks (props never go in the main digest)
-    _dfs = [c for c in prop_cands_all if c.get("edge", 0) > 0.003 and 0.45 <= c.get("model_prob", 0) <= 0.95]
+    # Win-rate-first: props need 8%+ edge (config player_*: 0.08) and 55%+ model prob
+    _prop_min_edge = float((_picks_cfg.get("min_edge_to_pick_by_market") or {}).get("player_*", _picks_cfg.get("min_edge_to_pick", 0.08)))
+    _prop_min_mp = float(_picks_cfg.get("min_model_prob", 0.55))
+    _dfs = [c for c in prop_cands_all if c.get("edge", 0) >= _prop_min_edge and c.get("model_prob", 0) >= _prop_min_mp and c.get("model_prob", 0) <= _max_mp]
     # One prop per player — keep the highest win% market for each player
     _best_prop_per_player = {}
     for p in _dfs:
@@ -4217,10 +4283,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 p["event_id"] = f"parlay_{uuid.uuid4().hex[:8]}"
                 p["event_label"] = "Cross-game parlay"
                 p["sports"] = list(set(leg.get("sport", "") for leg in p.get("legs", [])))
-                # 2-3 sentence rationale for parlay
+                # Plain-language 2-3 sentence rationale for parlay using facts from all legs
                 if not p.get("summary"):
-                    _leg_ctx = p.get("legs", [{}])[0].get("ctx", {}) if p.get("legs") else {}
-                    p["summary"] = picks_mod.event_summary(_leg_ctx, _leg_ctx)
+                    p["summary"] = picks_mod.parlay_summary(p)
         except Exception as _e:
             print(f"[Main] parlay build failed: {_e}")
             parlays = []
@@ -4242,9 +4307,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         s["event_id"] = _eid
                         s["event_label"] = legs[0].get("event_label", "")
                         s["same_game"] = True
-                        # 2-3 sentence rationale for SGP
+                        # Plain-language 2-3 sentence rationale for SGP using event facts
                         if not s.get("summary"):
-                            s["summary"] = picks_mod.event_summary(s, s.get("ctx", {}) or {})
+                            s["summary"] = picks_mod.sgp_summary(s)
                         sgps.append(s)
         except Exception as _e:
             print(f"[Main] SGP build failed: {_e}")
