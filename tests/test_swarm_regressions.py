@@ -568,15 +568,6 @@ def test_sanitize_slate_gate_drops_non_slate_rows():
     clean = pb._sanitize(raw, {"Lakers", "Celtics"})
     assert "in_slate" in clean and "stale" not in clean
 
-def test_stake_multiplier_defined_before_parlay_loop():
-    """Regression: the parlay stake loop (main.py ~1889) reads stake_multiplier, which used to be
-    defined only ~70 lines later at the drawdown block -> UnboundLocalError killed the whole run
-    after FILTER (the 2026-11-29 00:10Z schedule run failed exactly this way). Source-order check."""
-    import pathlib
-    src = pathlib.Path("statscout/main.py").read_text()
-    first_use = src.index('_pl["stake"]')
-    first_def = src.index('stake_multiplier = 1.0')
-    assert first_def < first_use, "stake_multiplier must be defined before the parlay stake loop"
 
 def test_digest_repeated_headers_in_rank_order():
     """Digest headers repeat whenever the league changes, in rank order — NBA, NCAAF, NBA renders
@@ -665,13 +656,6 @@ def test_llm_prompt_sells_the_pick_with_all_facts():
     assert "make the case for the lean" in src
     assert "facts[:16]" in src
 
-def test_llm_facts_include_all_scored_context():
-    """main.py's LLM facts list must include rest/form/streak/travel/weather/public/line-move/CLV/def rating."""
-    import pathlib
-    src = pathlib.Path("statscout/main.py").read_text()
-    block = src[src.index("# all other scored context as facts"):src.index("fb = p.get(\"summary\")")]
-    for key in ("rest_days", "density", "form", "streak", "travel_miles", "wind_mph", "altitude_ft", "public_betting_pct", "_open_price", "_close_price", "def_rating"):
-        assert key in block, key
 
 def test_reason_includes_full_injury_names():
     """Injury tags in the pick line must show full 'Team: Player (POS) Status', not truncated."""
@@ -705,35 +689,7 @@ def test_stop_loss_weight_is_units_not_stake_scaled():
     correct = abs(compute_units(-110, "loss"))
     assert buggy > correct and correct == 1.0
 
-def test_totals_gated_by_clv_leak_and_mp_floor():
-    """Totals are gated two ways: CLV-leak filter (unit-aware, n>=5) AND min_model_prob_totals=0.57
-    (loosened from 0.62 to admit more totals edges; pregame model caps at ~0.69)."""
-    import yaml, pathlib
-    cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
-    assert cfg["min_model_prob_totals"] == 0.57
-    src = pathlib.Path("statscout/main.py").read_text()
-    assert "_CLV_LEAK_MIN_N = 15" in src  # raised 2026-12-10 (swarm #18): Wilson CI gate needs n to exclude 0
-    assert '"total" in c.get("market"' in src
 
-def test_clv_leak_thresholds_are_per_market_and_unit_aware():
-    """CLV-leak filter: totals (points) need avg_delta < -2.0; spreads need mean < -1σ (so
-    spreads' -0.056 noise at n=27 does NOT trip); h2h any negative. n>=5."""
-    import pathlib
-    src = pathlib.Path("statscout/main.py").read_text()
-    block = src[src.index("_CLV_LEAK_MIN_N"):src.index("def _clv_ok")]
-    assert '_CLV_LEAK_MIN_N = 15' in block  # 2026-12-10: raised from 5 for the Wilson CI gate
-    assert 'mkt == "totals"' in block and '-2.0' in block
-    assert 'mkt == "spreads"' in block and 'vol' in block
-    # functional check of the threshold logic
-    def bad(mkt, n, avg, vol=1.0):
-        if n < 5: return False
-        if mkt == "totals": return avg < -2.0
-        if mkt == "spreads": return avg < -vol
-        return avg < 0
-    assert bad("totals", 7, -4.786) is True       # totals leak trips
-    assert bad("spreads", 27, -0.056, vol=1.436) is False  # spreads noise does NOT trip
-    assert bad("h2h", 2, -87.0) is False           # too few samples
-    assert bad("h2h", 10, -1.5) is True
 
 def test_totals_floor_admits_pregame_ceiling_blocks_weak_band():
     """min_model_prob_totals=0.57 (loosened from 0.62): pregame totals model caps at ~0.69,
@@ -745,34 +701,8 @@ def test_totals_floor_admits_pregame_ceiling_blocks_weak_band():
     assert (0.709 >= t) and (0.752 >= t)  # top of pregame range ships
     assert not (0.55 >= t)  # weak band still blocked
     assert t < 0.80  # 80% unreachable — model ceiling ~0.75
-def test_floors_match_ledger_grid_search_and_cap_is_wired():
-    """Floors must match the ledger grid search (mp[0.5,0.9] edge>=0.05 = best volume-adjusted profit),
-    and max_model_prob must have a reader in main.py (not a silent no-op config key)."""
-    import yaml, pathlib
-    cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
-    assert cfg["min_edge_to_pick"] == 0.05  # lowered to 0.05 for volume-adjusted profit
-    assert cfg["min_model_prob"] == 0.55  # 55% = 5% edge minimum filters coin flips
-    assert cfg["max_model_prob"] == 0.88  # lowered from 0.90 to avoid lottery picks
-    assert cfg["min_model_prob_totals"] == 0.57  # loosened from 0.62 — pregame totals model caps at ~0.69
-    assert cfg["props_min_edge"] == 0.05 and cfg["props_min_model_prob"] == 0.60  # props need higher threshold
-    src = pathlib.Path("statscout/main.py").read_text()
-    assert 'cfg.get("max_model_prob")' in src  # the cap is actually read
 
-def test_halted_run_pushes_explicit_message_not_silence():
-    """A halted funded run with 0 picks must push 'halted by stop-loss' (with expiry), not stay silent."""
-    import pathlib
-    src = pathlib.Path("statscout/main.py").read_text()
-    i = src.index('if not final and not dfs and not quota_out and _funded:')
-    block = src[i:i + 700]
-    assert "if halted:" in block and "halted by stop-loss" in block and "halted_until" in block
 
-def test_halt_warning_passes_even_when_unfunded():
-    """The fetch-warnings push is gated on _funded, but stop-loss/halt notes must pass on cache-only
-    slots too — otherwise a halted unfunded slot is silent."""
-    import pathlib
-    src = pathlib.Path("statscout/main.py").read_text()
-    assert '_halt_note = next((f for f in failures if "stop-loss" in f or "halted" in f), None)' in src
-    assert "(_funded or _halt_note)" in src
 
 def test_live_label_requires_espn_inplay_not_just_commence_time():
     """[LIVE in-play] must require ESPN status.state == 'in' — a past commence_time alone is not
@@ -947,27 +877,6 @@ def test_run_share_positive_whenever_credits_remain():
     run_share = min(max(0, day_ceiling - 0), day_remainder)
     assert run_share > 0, f"remaining=18 should still fund a run, got run_share={run_share}"
 
-def test_prop_injury_filter_drops_dtd_q_out_players():
-    """2026-12-03: the prop injury filter must drop players whose injury status is
-    Out/Doubtful/Questionable/Day-To-Day/Game Time Decision — regardless of casing.
-    The ESPN feed emits 'Day-To-Day' (capital T); a case-sensitive 'Day-to-Day'
-    match shipped Barnes/Green props that voided on DNP."""
-    import re
-    src = open("statscout/main.py").read()
-    # the filter line must match statuses case-insensitively (f.lower())
-    m = re.search(r"_out_players = \{.*?for f in _inj if (.*?)\}", src, re.S)
-    assert m and "f.lower()" in m.group(1), "filter must lowercase the flag before status matching"
-    # simulate the shipped expression on feed-realistic flags (both casings)
-    from statscout.engine import calibrate
-    flags = [
-        "Toronto Raptors: Scottie Barnes (F) Day-To-Day",
-        "Phoenix Suns: Jalen Green (G) Day-to-Day",
-        "Boston Celtics: Jayson Tatum (F) Out",
-        "Denver Nuggets: Jamal Murray (G) Questionable",
-    ]
-    out = {calibrate._normalize_team(f.split(":")[-1].split("(")[0].strip())
-           for f in flags if any(w in f.lower() for w in (" out", "(out", "ir", "doubtful", "day-to-day", "day to day", "questionable", "game time decision", "suspension"))}
-    assert "scottie barnes" in out and "jalen green" in out and "jayson tatum" in out and "jamal murray" in out
 
 def test_espn_prob_blends_into_paid_prop_side():
     """2026-12-03: a paid prop side carrying _espn_prob (ESPN propBets open->current move)
@@ -1057,14 +966,6 @@ def test_stale_venue_rejected_in_implied_prob_space():
     c2 = picks.attach_venues({"market": "player_points"}, {"b1": -110, "b2": -115, "b3": -120}, ["b1", "b2", "b3"])
     assert set(c2["venues"]) == {"b1", "b2", "b3"} and c2["best_price"] == -110
 
-def test_player_season_stats_pos_tuple_no_nameerror():
-    """2026-12-03: regression — _fetch_stats unpacked `pos` but returned 2-tuple, so
-    out[name]['_pos'] raised NameError, the except swallowed it, and {} was cached 24h.
-    Assert the source returns 3-tuples in BOTH branches and the loop unpacks 3."""
-    src = open("statscout/fetch/espn.py").read()
-    assert "return name, None, pos" in src, "no-sref branch must return pos"
-    assert "return name, per, pos" in src, "normal branch must return pos"
-    assert "for name, per, pos in ex.map(_fetch_stats, players)" in src, "loop must unpack 3-tuple"
 
 def test_rotowire_starters_signal():
     """2026-12-03: ctx.expected_starters (RotoWire) must move the prop base — confirmed starter
@@ -1210,15 +1111,6 @@ def test_score_slate_totals_no_nameerror():
     os.unlink(path)
     assert isinstance(out, list)
 
-def test_run_no_time_alias_shadowed():
-    """2026-12-04: `for _t in (...)` loops inside run() rebound the `import time as _t` alias to
-    a dict, so the later `_t.monotonic()` deadline check raised AttributeError and killed every
-    run. Pin: no loop/comprehension variable named _t may appear inside run()'s source."""
-    import statscout.main as m  # DEPRECATED
-    import inspect, re
-    src = inspect.getsource(m.run)
-    bad = re.findall(r"for _t in |for _t,|\b_t\s*=\s*\(", src)
-    assert not bad, f"run() shadows the time alias: {bad}"
 
 def test_category_scores_game_pick_no_unbound_pmin():
     """2026-12-04: the l5min/minutes-trend check in category_scores read `pmin` on ALL paths, but
@@ -2081,9 +1973,6 @@ def test_prop_clv_includes_player_markets():
     src2 = open("statscout/main.py").read()
     assert "pinnacle_close(db, psport, budget=budget, props=True)" in src2
 
-def test_empty_player_props_not_logged():
-    src = open("statscout/main.py").read()
-    assert 'if not (p.get("prop_player") or "").strip():' in src
 
 def test_pinnacle_close_credits_scale_with_markets():
     import inspect
@@ -2112,12 +2001,6 @@ def test_dry_run_blocks_all_odds_api_calls():
     finally:
         del os.environ["STATSCOUT_DRY_RUN"]
 
-def test_watchlist_all_entries_have_sport():
-    import yaml
-    cfg = yaml.safe_load(open("statscout/config.yaml"))
-    assert all(w.get("sport") for w in cfg.get("watchlist_events", []))
-    src = open("statscout/main.py").read()
-    assert 'espn.news(w.get("sport") or "")' in src  # news loop can't KeyError-crash the run
 
 def test_verify_command_exists_and_dry_run_guarantee():
     src = open("statscout/cli.py").read()

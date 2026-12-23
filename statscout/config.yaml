@@ -2,7 +2,7 @@ alt_lines_cap: 12
 prop_alt_lines_cap: 6
 backfill_results: true
 picks:
-  max_picks: 8   # quality over quantity — ship fewer, higher-conviction picks
+  max_picks: 15   # quality over quantity — ship fewer, higher-conviction picks
 props:
   max_props_per_event: 2
 bankroll:
@@ -344,8 +344,9 @@ line_favor_bonus: 0.02
 line_move_against_max: 0.02
 dynamic_edge: true
 min_model_prob: 0.55    # require 55%+ model confidence (breakeven at -110 is 52.38%)
-max_model_prob: 0.85    # avoid overconfident bad data
-min_model_prob_totals: 0.55
+max_model_prob: 0.88    # avoid overconfident bad data
+min_model_prob_totals: 0.57   # pregame totals model caps ~0.69; 0.57 admits range, blocks <0.55 weak band
+min_edge_to_pick: 0.05   # volume gate: pick only edges >= 5% (top-level; live_gates also carries it)
 min_model_prob_spreads: 0.55
 max_model_prob_spreads: 0.80
 off_markets:
