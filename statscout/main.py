@@ -4062,6 +4062,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     deduped = sorted(best_by_event.values(), key=lambda c: (bool(c.get("live")), c.get("model_prob", 0)), reverse=True)
     max_picks = _picks_cfg["max_picks"]
     final_picks = deduped[:max_picks]
+    for c in final_picks:
+        picks_mod.attach_reason(c, c.get("ctx", {}) or {})
 
     # Format main picks (kelly sizing applied below)
     formatted_picks = [
@@ -4080,7 +4082,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             "model_name": c.get("model_name", ""),
             "run_id": _run_id,
             "stake": c.get("stake"),
-            "summary": c.get("summary") or c.get("reason") or "model vs market",
+            "summary": c.get("summary") or picks_mod.event_summary(c, c.get("ctx", {}) or {}),
             "_teams": c.get("_teams") or c.get("event_label") or "",
         }
         for c in final_picks
