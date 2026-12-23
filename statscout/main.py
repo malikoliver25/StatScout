@@ -647,7 +647,7 @@ def _team_history(sport, days_back=60, last_n=10):
         with ThreadPoolExecutor(max_workers=8) as ex:
             futs = [ex.submit(_fetch_day, off) for off in offsets]
             for fut in _ac(futs):
-                if _t_h.time() - _th0 > 60:
+                if _t_h.time() - _th0 > 20:
                     print(f"[main] {sport}: team_history fetch hit 60s cap — degrading to partial history", flush=True)
                     break
                 d, sb = fut.result()
