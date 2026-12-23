@@ -1514,9 +1514,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # None), fall through to TheRundown free odds (keyless, no quota, 10-min delay, DK/FD/MGM).
     # This applies to ALL runs — scheduled and manual alike. No env flag needed.
     # STATSCOUT_NO_FALLBACK=1 disables this (e.g., for debugging the paid path in isolation).
-    _fallback_odds = quota_out or remaining is None
+    _paid_available = remaining is not None and remaining > 0 and run_share > 0
+    _fallback_odds = not _paid_available
     if _fallback_odds and os.getenv("STATSCOUT_NO_FALLBACK") != "1":
-        print(f"[Main] Odds API exhausted/unavailable (quota_out={quota_out}, remaining={remaining}) — auto-falling back to TheRundown free odds", flush=True)
+        _why = "dry_run" if os.getenv("STATSCOUT_DRY_RUN") == "1" else f"quota_out={quota_out}, remaining={remaining}"
+        print(f"[Main] Odds API not usable ({_why}) — auto-falling back to TheRundown free odds", flush=True)
     else:
         _fallback_odds = False  # paid path available, or fallback explicitly disabled
     # Run is "funded" when we have budget or a free fallback path to ship picks.
