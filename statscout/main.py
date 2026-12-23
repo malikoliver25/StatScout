@@ -4274,68 +4274,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     dfs = _dfs2
     dfs.sort(key=lambda p: (p.get("model_prob", 0), p.get("edge", 0)), reverse=True)
     # Attach event context to props for dfs_digest
-    if cfg.get("llm_summarize", False):
-        _llm_mod_props = __import__("statscout.llm", fromlist=["summarize_facts"])
-        _inj_prop = [f for f in ctx.get("injury_flags", [])]
-        _news_prop = [n.get("title", "") or n.get("headline", "") for n in (ctx.get("event_news") or [])]
-        for p in dfs:
-            p.setdefault("event_label", p.get("opponent", ""))
-            p.setdefault("implied", p.get("implied_prob", 0))
-            ck = f"llmprop:{p.get('event_id')}:{p.get('side') or p.get('prop_player') or p.get('outcome', '')}"
-            row = db.execute("SELECT headline FROM seen_news WHERE h=?", (ck,)).fetchone()
-            if row:
-                p["summary"] = row["headline"]
-                continue
-            facts = []
-            ev_teams = (p.get("event_label") or p.get("_teams") or "").split(" vs ")
-            facts += [f for f in _inj_prop if any(t in f for t in ev_teams)][:4]
-            facts += [n for n in _news_prop if any(t in n for t in ev_teams)][:3]
-            if p.get("model_prob") is not None and p.get("implied") is not None:
-                facts.append(f"model win {p['model_prob']:.0%} vs market {p['implied']:.0%}, edge {p['edge']:+.1%}")
-            if p.get("prop_player"):
-                facts.append(f"player: {p['prop_player']}")
-            if p.get("market"):
-                facts.append(f"market: {p['market']}")
-            _avg = p.get("_pp_avg"); _pt = p.get("point"); _usg = p.get("_pp_usage"); _mins = p.get("_pp_min")
-            _l5 = p.get("_pp_last5") or {}; _sk = p.get("_pp_stat_key") or ""
-            bits = []
-            if _avg is not None and _pt is not None:
-                bits.append(f"season avg {_avg:.1f} vs {_pt:g} line")
-            if _usg is not None:
-                bits.append(f"usage {_usg:.0%}")
-            if _mins is not None:
-                bits.append(f"{_mins:.0f} min/g")
-            if _l5 and _sk:
-                _l5g = _l5.get("games"); _l5v = _l5.get(_sk)
-                if _l5g and _l5v is not None:
-                    bits.append(f"last {_l5g} games: {_l5v:.1f} {_sk}/g")
-            if bits:
-                facts.append(f"player: {p.get('prop_player') or p.get('side')}: " + "; ".join(bits))
-            _odr = p.get("_opp_def_rating")
-            if _odr is not None:
-                facts.append(f"opponent defense rating: {_odr:.2f}")
-            _lc = p.get("_line_change")
-            if _lc is not None:
-                facts.append(f"line move since open: {_lc:+.1f}")
-            _tp = p.get("_ticket_pct"); _hp = p.get("_handle_pct")
-            if _tp is not None and _hp is not None:
-                facts.append(f"public: {_tp:.0f}% tickets / {_hp:.0f}% handle")
-            fb = picks_mod.event_summary(p, p.get("ctx", {}) or {})
-            try:
-                txt = _llm_mod_props.summarize_facts(p.get("event_label", ""), facts, fb)
-            except Exception:
-                txt = fb
-            if not txt:
-                txt = fb
-            db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
-            dbmod.commit(db)
-            p["summary"] = txt
-    else:
-        for p in dfs:
-            p.setdefault("event_label", p.get("opponent", ""))
-            p.setdefault("implied", p.get("implied_prob", 0))
-            if not p.get("summary"):
-                p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}) or {})
+    # Data-driven plain-language summaries for props — no LLM boilerplate
+    for p in dfs:
+        p.setdefault("event_label", p.get("opponent", ""))
+        p.setdefault("implied", p.get("implied_prob", 0))
+        p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}) or {})
 
     # Build parlays from main picks
     parlays = []
