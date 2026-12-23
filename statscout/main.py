@@ -3982,7 +3982,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Per-market price bands: don't bet heavy favorites (more negative than max) or big dogs (more positive than min)
         "max_pick_price_by_market": {"h2h": cfg.get("max_odds", -250), "spreads": -140, "totals": -140},
         "min_pick_price_by_market": {"h2h": cfg.get("min_odds", -140), "spreads": 250, "totals": 250},
-        "min_model_prob": cfg.get("min_win_prob", 0.58),   # primary gate: 58%+ win prob
+        "min_model_prob": float(cfg.get("min_win_prob", 0.58)),   # primary gate: 58%+ win prob
         "min_model_prob_totals": cfg.get("min_model_prob_totals", 0.57),
         "min_model_prob_spreads": cfg.get("min_model_prob_spreads", 0.55),
         "max_model_prob": cfg.get("max_model_prob", 0.88),
@@ -3993,8 +3993,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         "max_picks": cfg.get("max_picks", 15),
         "rank_by": _rank_by,
     }
-    _min_mp = _picks_cfg["min_model_prob"]
+    # min_win_prob conditional on calibration evidence
+    _settled_n_local = 0
+    try:
+        _sr = db.execute("SELECT COUNT(*) n FROM picks WHERE result IS NOT NULL AND result != 'void'").fetchone()
+        _settled_n_local = _sr[0] if _sr else 0
+    except Exception:
+        pass
+    _min_win_prob_base = float(_picks_cfg["min_model_prob"])
+    if _settled_n_local < 30:
+        _min_win_prob_effective = 0.525  # just above breakeven at -110 (52.38%)
+    else:
+        _min_win_prob_effective = _min_win_prob_base
+    _min_mp = _min_win_prob_effective
     _min_mp_totals = _picks_cfg["min_model_prob_totals"]
+    print(f"[DIAG] settled picks={_settled_n_local} min_win_prob_effective={_min_win_prob_effective:.3f}", flush=True)
     _min_mp_spreads = _picks_cfg["min_model_prob_spreads"]
     _max_mp = _picks_cfg["max_model_prob"]
     _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
@@ -4232,6 +4245,33 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             w = c.get("weather") or {}
             if w.get("temp_f") is not None:
                 facts.append(f"weather: {w['temp_f']}F, wind {w.get('wind_mph','?')}mph")
+            _pp = c.get("prop_player")
+            if _pp:
+                _avg = c.get("_pp_avg"); _pt = c.get("point"); _usg = c.get("_pp_usage"); _mins = c.get("_pp_min")
+                _l5 = c.get("_pp_last5") or {}
+                _sk = c.get("_pp_stat_key") or ""
+                bits = [f"player: {_pp}"]
+                if _avg is not None and _pt is not None:
+                    bits.append(f"season avg {_avg:.1f} vs {_pt:g} line")
+                if _usg is not None:
+                    bits.append(f"usage {_usg:.0%}")
+                if _mins is not None:
+                    bits.append(f"{_mins:.0f} min/g")
+                if _l5 and _sk:
+                    _l5g = _l5.get("games")
+                    _l5v = _l5.get(_sk)
+                    if _l5g and _l5v is not None:
+                        bits.append(f"last {_l5g} games: {_l5v:.1f} {_sk}/g")
+                facts.append("; ".join(bits))
+            _odr = c.get("_opp_def_rating")
+            if _odr is not None:
+                facts.append(f"opponent defense rating: {_odr:.2f}")
+            _lc = c.get("_line_change")
+            if _lc is not None:
+                facts.append(f"line move since open: {_lc:+.1f}")
+            _tp = c.get("_ticket_pct"); _hp = c.get("_handle_pct")
+            if _tp is not None and _hp is not None:
+                facts.append(f"public: {_tp:.0f}% tickets / {_hp:.0f}% handle")
             fb = picks_mod.event_summary(c, c.get("ctx", {}) or {})
             try:
                 txt = _llm_mod.summarize_facts(c.get("event_label", ""), facts, fb)
@@ -4315,6 +4355,30 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 facts.append(f"player: {p['prop_player']}")
             if p.get("market"):
                 facts.append(f"market: {p['market']}")
+            _avg = p.get("_pp_avg"); _pt = p.get("point"); _usg = p.get("_pp_usage"); _mins = p.get("_pp_min")
+            _l5 = p.get("_pp_last5") or {}; _sk = p.get("_pp_stat_key") or ""
+            bits = []
+            if _avg is not None and _pt is not None:
+                bits.append(f"season avg {_avg:.1f} vs {_pt:g} line")
+            if _usg is not None:
+                bits.append(f"usage {_usg:.0%}")
+            if _mins is not None:
+                bits.append(f"{_mins:.0f} min/g")
+            if _l5 and _sk:
+                _l5g = _l5.get("games"); _l5v = _l5.get(_sk)
+                if _l5g and _l5v is not None:
+                    bits.append(f"last {_l5g} games: {_l5v:.1f} {_sk}/g")
+            if bits:
+                facts.append(f"player: {p.get('prop_player') or p.get('side')}: " + "; ".join(bits))
+            _odr = p.get("_opp_def_rating")
+            if _odr is not None:
+                facts.append(f"opponent defense rating: {_odr:.2f}")
+            _lc = p.get("_line_change")
+            if _lc is not None:
+                facts.append(f"line move since open: {_lc:+.1f}")
+            _tp = p.get("_ticket_pct"); _hp = p.get("_handle_pct")
+            if _tp is not None and _hp is not None:
+                facts.append(f"public: {_tp:.0f}% tickets / {_hp:.0f}% handle")
             fb = picks_mod.event_summary(p, p.get("ctx", {}) or {})
             try:
                 txt = _llm_mod_props.summarize_facts(p.get("event_label", ""), facts, fb)
