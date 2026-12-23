@@ -11,7 +11,7 @@ import signal
 import sys
 
 from .base import BaseAgent, AgentConfig
-from .event_bus import EventBus, get_event_bus, set_event_bus
+from .event_bus import EventBus, Event, get_event_bus, set_event_bus
 from .registry import AgentRegistry, get_registry, set_registry
 from .portfolio_manager import PortfolioManagerAgent, create_portfolio_manager
 from .market_maker import MarketMakerAgent, create_market_maker
