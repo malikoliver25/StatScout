@@ -4504,12 +4504,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # zero-slot day alert: count consecutive funded slots that shipped nothing; ping once per UTC day at 3
     _day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     _zk = f"zero_slots:{_day}"
-    if notify and _funded and not final and not dfs and not halted:
+    if notify and _funded and not formatted_picks and not dfs and not halted:
         _n = int(float(dbmod.meta_get(db, _zk) or 0)) + 1
         dbmod.meta_set(db, _zk, str(_n))
         if _n == 3:
             telegram.push("StatScout: 3 slots shipped nothing today", f"All 3 slots on {_day} UTC were funded but produced 0 picks/props — check quota, slate emptiness, or filter floors.", priority=5, tags="warning")
-    elif notify and (final or dfs):
+    elif notify and (formatted_picks or dfs):
         dbmod.meta_set(db, _zk, "0")
 
 
