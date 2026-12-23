@@ -4381,6 +4381,54 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         failures.append("alert drain: telegram push failed")
             except Exception as e:
                 failures.append(_redact(f"alert drain: {e}"))
+        # --- Stop-loss / drawdown circuit breaker ---
+        # Halt the run if day or week realized loss exceeds configured units.
+        # Halted runs skip Kelly sizing and shipping; the halted_until meta is
+        # persisted so subsequent runs stay halted until the expiry passes.
+        _sl_day = float(cfg.get("stop_loss_day_units", 0) or 0)
+        _sl_week = float(cfg.get("stop_loss_week_units", 0) or 0)
+        if (_sl_day > 0 or _sl_week > 0) and not halted:
+            try:
+                _now_ts = time.time()
+                _today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+                _week_ago = _now_ts - 7 * 86400
+                _day_loss = 0.0
+                _week_loss = 0.0
+                for _r in db.execute(
+                    "SELECT units, ts FROM picks WHERE result IS NOT NULL AND result != 'void' AND units IS NOT NULL" + clv_mod.not_paper(db, "picks")
+                ).fetchall():
+                    _u = float(_r["units"] or 0)
+                    if _u >= 0:
+                        continue  # only losses count toward stop-loss
+                    _ts = float(_r["ts"] or 0)
+                    if _ts >= _week_ago:
+                        _week_loss += _u
+                        if datetime.datetime.fromtimestamp(_ts, datetime.timezone.utc).strftime("%Y-%m-%d") == _today:
+                            _day_loss += _u
+                if _sl_day > 0 and _day_loss <= -_sl_day:
+                    _halted = True
+                    _reason = f"day loss {abs(_day_loss):.1f}u >= stop_loss_day_units {_sl_day}u"
+                elif _sl_week > 0 and _week_loss <= -_sl_week:
+                    _halted = True
+                    _reason = f"week loss {abs(_week_loss):.1f}u >= stop_loss_week_units {_sl_week}u"
+                if _halted:
+                    _expiry = _now_ts + 24 * 86400  # halt for 24h
+                    dbmod.meta_set(db, "halted_until", _expiry)
+                    _halted_until = _expiry
+                    halted = True
+                    failures.append(f"stop-loss circuit breaker tripped: {_reason}; halted until {datetime.datetime.fromtimestamp(_expiry, datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
+                    print(f"[Main] HALTED by stop-loss: {_reason}", flush=True)
+            except Exception as _e:
+                failures.append(_redact(f"stop-loss check error: {_e}"))
+        # Clear expired halt
+        if _halted_until > 0 and time.time() >= _halted_until:
+            try:
+                dbmod.meta_set(db, "halted_until", 0)
+                _halted_until = 0
+                halted = False
+                print("[Main] Stop-loss expiry passed — run no longer halted", flush=True)
+            except Exception as _e:
+                failures.append(_redact(f"stop-loss expiry clear error: {_e}"))
         # 2026-12-20: fallback picks get a "FALLBACK" label in the digest header so the user
         # knows these came from the free odds source (TheRundown), not the paid Odds API.
         _fb_label = _fallback_odds and os.getenv("STATSCOUT_NO_FALLBACK") != "1"

@@ -885,6 +885,27 @@ class ResearchAgent:
         all_sessions = list(self.active_sessions.values()) + self.session_history
         return [self.get_session_status(s.session_id) for s in all_sessions]
     
+    def _paper_clv(self, db, sport: str, market: str = None) -> float:
+        """Rolling CLV (beats-the-close) for paper trades of a sport:market or sport.
+        Used as a promotion gate: a market must show positive CLV, not just positive units."""
+        try:
+            if market:
+                rows = db.execute(
+                    "SELECT clv_delta FROM prop_picks WHERE paper=1 AND sport=? AND market=? AND clv_delta IS NOT NULL",
+                    (sport, market),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT clv_delta FROM prop_picks WHERE paper=1 AND sport=? AND clv_delta IS NOT NULL",
+                    (sport,),
+                ).fetchall()
+            deltas = [float(r[0]) for r in rows if r[0] is not None]
+            if not deltas:
+                return -1.0  # no data -> don't promote
+            return sum(d > 0 for d in deltas) / len(deltas)
+        except Exception:
+            return -1.0
+
     def run_scheduled_research(self):
         """
         Scheduled entry point - auto-promote/demote markets based on paper performance.
@@ -904,6 +925,7 @@ class ResearchAgent:
         
         promote_threshold = cfg.get('promote_threshold', 0.0)
         cut_threshold = cfg.get('cut_threshold', 0.0)
+        min_paper_clv = cfg.get('min_paper_clv', 0.005)  # CLV >= +0.5% required to promote
         min_paper_trades = 20  # n>=20 post-fix bar for promotion decisions
         min_live_trades = 15   # n>=15 for demotion decisions
         
@@ -933,7 +955,7 @@ class ResearchAgent:
                     win_rate = rows['w'] / rows['n'] if rows['n'] > 0 else 0
                     units = rows['units'] or 0
                     
-                    if units > promote_threshold:
+                    if units > promote_threshold and _paper_clv(db, sport, market) >= min_paper_clv:
                         # PROMOTE: remove from standby_pool AND props_off_markets
                         markets.remove(market)
                         if market_key in props_off_markets:
@@ -961,7 +983,7 @@ class ResearchAgent:
                 win_rate = rows['w'] / rows['n'] if rows['n'] > 0 else 0
                 units = rows['units'] or 0
                 
-                if units > promote_threshold:
+                if units > promote_threshold and _paper_clv(db, sport, market) >= min_paper_clv:
                     off_markets.remove(market_key)
                     changes_made = True
                     print(f"[PROMOTE paper->active] {market_key}: {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")
@@ -982,7 +1004,7 @@ class ResearchAgent:
                 win_rate = rows['w'] / rows['n'] if rows['n'] > 0 else 0
                 units = rows['units'] or 0
                 
-                if units > promote_threshold:
+                if units > promote_threshold and _paper_clv(db, sport, market) >= min_paper_clv:
                     props_off_markets.remove(market_key)
                     changes_made = True
                     print(f"[PROMOTE paper->active] {market_key}: {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")
@@ -1001,7 +1023,7 @@ class ResearchAgent:
                 win_rate = rows['w'] / rows['n'] if rows['n'] > 0 else 0
                 units = rows['units'] or 0
                 
-                if units > promote_threshold:
+                if units > promote_threshold and _paper_clv(db, sport) >= min_paper_clv:
                     props_off_sports.remove(sport)
                     changes_made = True
                     print(f"[PROMOTE paper->active] {sport} (all props): {rows['n']} paper trades, {units:+.2f}u, {win_rate:.1%} WR")

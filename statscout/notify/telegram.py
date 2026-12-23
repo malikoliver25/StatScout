@@ -108,7 +108,8 @@ def fmt_pick(p: dict) -> str:
     _edge = max(0.0, min(1.0, p.get('edge', 0)))
     _ebar = "🟩" * int(round(_edge * 10))
     _be_pct = _be(_entry) if _entry else 0.0  # break-even win% at this price
-    out = f"{p['side']} — {mkt}{line}{evtxt} @ {_entry:+.0f} | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} (be {_be_pct:.0%}) | edge {p['edge']:+.1%} {_ebar}{juice_txt}. {why}."
+    _book = p.get("best_price_book") or ""
+    out = f"{p['side']} — {mkt}{line}{evtxt} @ {_entry:+.0f} [{_book}] | {win_label} {p['model_prob']:.0%} vs mkt {mktpct} (be {_be_pct:.0%}) | edge {p['edge']:+.1%} {_ebar}{juice_txt}. {why}."
     # Model info
     _model = p.get("model_version") or p.get("model_name")
     if _model:

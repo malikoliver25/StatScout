@@ -2715,13 +2715,36 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
         # Attach ctx to event for signal access (public_betting_pct, etc.)
         ev["_ctx"] = ctx
         game = ev.get("game", {})
+        # Dedup sides per outcome keeping the best price (line shopping across books).
+        # Multiple book rows per outcome are collapsed to the best price so each
+        # market/outcome is scored once against its best available line.
+        # Underdog (price>0): higher is better; favorite (price<0): higher (closer to 0) is better.
+        _best_by_outcome = {}
+        for _side in ev.get("sides", []):
+            _key = (_side.get("market", "h2h"), _side.get("name"))
+            _p = _side.get("price")
+            try:
+                _pf = float(_p)
+            except (TypeError, ValueError):
+                continue
+            cur = _best_by_outcome.get(_key)
+            if cur is None:
+                _best_by_outcome[_key] = _side
+                continue
+            try:
+                _cf = float(cur.get("price"))
+            except (TypeError, ValueError):
+                _best_by_outcome[_key] = _side
+                continue
+            if _pf > _cf:
+                _best_by_outcome[_key] = _side
         # precompute each side's raw implied so the two-way overround can be stripped per market
         _other = {}
-        for side in ev.get("sides", []):
+        for side in _best_by_outcome.values():
             _other[side["name"]] = None
         # pair sides per (market, outcome name) so multi-book duplicates don't break the two-way devig
         by_market = {}
-        for side in ev.get("sides", []):
+        for side in _best_by_outcome.values():
             by_market.setdefault((side.get("market", "h2h"), side["name"]), []).append(side)
         ev["_devigged"] = {}       # keyed by (market, outcome name): totals "Over" must not collide with a prop "Over"
         ev["_raw_keys"] = set()    # single-sided markets, labeled raw in the digest
@@ -2798,7 +2821,8 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 full = f"{team} {nm}" if team else nm
                 ev["_devigged"][(mkt, full)] = om.breakeven_pct(outcomes[nm])
                 ev["_raw_keys"].add((mkt, full))
-        for side in ev.get("sides", []):
+        for side in _best_by_outcome.values():
+            side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
             side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
             side_game["market"] = side.get("market", "h2h")  # per-side market — _market_clv_score reads game["market"], so it must be the side's market, not an event-level fallback
             side_game["teams"] = game.get("teams", "")  # keep event teams so injury flags match
