@@ -4132,6 +4132,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 p["event_id"] = f"parlay_{uuid.uuid4().hex[:8]}"
                 p["event_label"] = "Cross-game parlay"
                 p["sports"] = list(set(leg.get("sport", "") for leg in p.get("legs", [])))
+                # 2-3 sentence rationale for parlay
+                if not p.get("summary"):
+                    _leg_ctx = p.get("legs", [{}])[0].get("ctx", {}) if p.get("legs") else {}
+                    p["summary"] = picks_mod.event_summary(_leg_ctx, _leg_ctx)
         except Exception as _e:
             print(f"[Main] parlay build failed: {_e}")
             parlays = []
@@ -4153,6 +4157,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         s["event_id"] = _eid
                         s["event_label"] = legs[0].get("event_label", "")
                         s["same_game"] = True
+                        # 2-3 sentence rationale for SGP
+                        if not s.get("summary"):
+                            s["summary"] = picks_mod.event_summary(s, s.get("ctx", {}) or {})
                         sgps.append(s)
         except Exception as _e:
             print(f"[Main] SGP build failed: {_e}")
