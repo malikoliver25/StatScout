@@ -400,6 +400,8 @@ def _validate_config(data: dict) -> None:
     # Check market gates consistency
     market_gates = data.get("market_gates", {})
     for market, gate in market_gates.items():
+        if not isinstance(gate, dict):
+            continue
         if gate.get("min_model_prob", 0) < 0 or gate.get("min_model_prob", 0) > 1:
             warnings.append(f"market_gates.{market}.min_model_prob should be in [0, 1]")
         if gate.get("max_model_prob", 1) < 0 or gate.get("max_model_prob", 1) > 1:
@@ -410,6 +412,8 @@ def _validate_config(data: dict) -> None:
     # Check prop gates consistency
     prop_gates = data.get("prop_gates", {})
     for prop, gate in prop_gates.items():
+        if not isinstance(gate, dict):
+            continue
         if gate.get("min_model_prob", 0) < 0 or gate.get("min_model_prob", 0) > 1:
             warnings.append(f"prop_gates.{prop}.min_model_prob should be in [0, 1]")
         if gate.get("max_model_prob", 1) < 0 or gate.get("max_model_prob", 1) > 1:
