@@ -4071,13 +4071,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _llm_mod = __import__("statscout.llm", fromlist=["summarize_facts"])
         _inj = [f for f in ctx.get("injury_flags", [])]
         _news = [n.get("title", "") or n.get("headline", "") for n in (ctx.get("event_news") or [])]
-        print(f"[LLM] summarize block entered: {len(final_picks)} picks, providers={_llm_mod._providers()}", flush=True)
         for c in final_picks:
             ck = f"llm:{c['event_id']}:{c.get('side') or c.get('outcome', '')}"
             row = db.execute("SELECT headline FROM seen_news WHERE h=?", (ck,)).fetchone()
             if row:
                 c["summary"] = row["headline"]
-                print(f"[LLM] cache hit for {ck}: {c['summary'][:80]}", flush=True)
                 continue
             facts = []
             ev_teams = (c.get("event_label") or c.get("_teams") or "").split(" vs ")
@@ -4099,10 +4097,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             fb = picks_mod.event_summary(c, c.get("ctx", {}) or {})
             try:
                 txt = _llm_mod.summarize_facts(c.get("event_label", ""), facts, fb)
-            except Exception as _e:
-                print(f"[LLM] error for {ck}: {_e}", flush=True)
+            except Exception:
                 txt = fb
-            print(f"[LLM] result for {ck}: facts={len(facts)} txt={txt[:100] if txt else 'EMPTY'}", flush=True)
             if not txt:
                 txt = fb
             db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
@@ -4155,12 +4151,44 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     dfs = _dfs2
     dfs.sort(key=lambda p: (p.get("model_prob", 0), p.get("edge", 0)), reverse=True)
     # Attach event context to props for dfs_digest
-    for p in dfs:
-        p.setdefault("event_label", p.get("opponent", ""))
-        p.setdefault("implied", p.get("implied_prob", 0))
-        # 2-3 sentence rationale for props digest summary line
-        if not p.get("summary"):
-            p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}) or {})
+    if cfg.get("llm_summarize", False):
+        _llm_mod_props = __import__("statscout.llm", fromlist=["summarize_facts"])
+        _inj_prop = [f for f in ctx.get("injury_flags", [])]
+        _news_prop = [n.get("title", "") or n.get("headline", "") for n in (ctx.get("event_news") or [])]
+        for p in dfs:
+            p.setdefault("event_label", p.get("opponent", ""))
+            p.setdefault("implied", p.get("implied_prob", 0))
+            ck = f"llmprop:{p.get('event_id')}:{p.get('side') or p.get('prop_player') or p.get('outcome', '')}"
+            row = db.execute("SELECT headline FROM seen_news WHERE h=?", (ck,)).fetchone()
+            if row:
+                p["summary"] = row["headline"]
+                continue
+            facts = []
+            ev_teams = (p.get("event_label") or p.get("_teams") or "").split(" vs ")
+            facts += [f for f in _inj_prop if any(t in f for t in ev_teams)][:4]
+            facts += [n for n in _news_prop if any(t in n for t in ev_teams)][:3]
+            if p.get("model_prob") is not None and p.get("implied") is not None:
+                facts.append(f"model win {p['model_prob']:.0%} vs market {p['implied']:.0%}, edge {p['edge']:+.1%}")
+            if p.get("prop_player"):
+                facts.append(f"player: {p['prop_player']}")
+            if p.get("market"):
+                facts.append(f"market: {p['market']}")
+            fb = picks_mod.event_summary(p, p.get("ctx", {}) or {})
+            try:
+                txt = _llm_mod_props.summarize_facts(p.get("event_label", ""), facts, fb)
+            except Exception:
+                txt = fb
+            if not txt:
+                txt = fb
+            db.execute("INSERT OR IGNORE INTO seen_news VALUES(?,?,?,?)", (ck, time.time(), "llm", txt))
+            dbmod.commit(db)
+            p["summary"] = txt
+    else:
+        for p in dfs:
+            p.setdefault("event_label", p.get("opponent", ""))
+            p.setdefault("implied", p.get("implied_prob", 0))
+            if not p.get("summary"):
+                p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}) or {})
 
     # Build parlays from main picks
     parlays = []
