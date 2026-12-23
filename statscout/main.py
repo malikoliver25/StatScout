@@ -4242,7 +4242,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         for _c in formatted_picks:
             _price = _c.get("best_price") or 0
             _mp = _c.get("model_prob", 0)
-            _kelly = size_bet(_mp, _price, kelly_fraction=_kelly_fraction, max_fraction=_kelly_max)
+            _kelly = size_bet(_mp, _price, kelly_frac=_kelly_fraction, max_fraction=_kelly_max)
             _c["kelly_fraction"] = round(_kelly, 4)
             _c["kelly_units"] = round(_kelly * 100, 1)  # percent of bankroll
         # Correlation filter - prevent correlated picks from same game/player
