@@ -3113,6 +3113,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             c["ctx"]["stale_odds_min"] = round(age_min, 1)
             except Exception as e:
                 import sys as _sys; print(f"WARN swallowed at main.py:1480: {type(e).__name__}", file=_sys.stderr)
+        # Attach 2-3 sentence rationale + one-line why to every candidate so Telegram picks/props
+        # digests render summaries instead of the generic "model vs market" fallback.
+        for c in sport_cands:
+            picks_mod.attach_reason(c, c.get("ctx", {}) or {})
         cands.extend(sport_cands)
         slate_event_ids.setdefault(sport, []).extend(e.get("id") for e in events if e.get("id"))
     # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
@@ -4108,6 +4112,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     for p in dfs:
         p.setdefault("event_label", p.get("opponent", ""))
         p.setdefault("implied", p.get("implied_prob", 0))
+        # 2-3 sentence rationale for props digest summary line
+        if not p.get("summary"):
+            p["summary"] = picks_mod.event_summary(p, p.get("ctx", {}) or {})
 
     # Build parlays from main picks
     parlays = []
