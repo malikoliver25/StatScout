@@ -320,14 +320,14 @@ def player_season_stats(league_key):
         _t0 = _t.time()
         with ThreadPoolExecutor(max_workers=8) as ex:
             futs = [ex.submit(lambda t=t: _safe(_get, f"{SITE}/{sport}/{lg}/teams/{(t.get('team') or {}).get('id')}/roster?limit=50") or {}) for t in tlist]
+            from concurrent.futures import as_completed as _ac
             rosters = []
-            for f in futs:
-                if _deadline and _t.time() > _deadline:
+            for fut in _ac(futs):
+                if _deadline and _t.time() - _t0 > _deadline:
                     for _f in futs: _f.cancel()
-                    rosters = None  # signal: degraded, do not build partial baselines
+                    rosters = None
                     break
-                rosters.append(f.result())
-        if rosters is None:
+                rosters.append(fut.result())
             return {}  # cold-cache + time pressure: neutral baseline, warm run fills the cache
         players, seen = [], set()
         for ros in rosters:
