@@ -91,47 +91,10 @@ def event_summary(cand: dict, ctx: dict) -> str:
     implied = cand.get("implied", 0.5)
     edge = cand.get("edge", 0.0)
     sents = []
+    _is_prop = bool(_pp) and market.startswith("player_")
 
-    # --- 1. Opponent injuries / news (why this side looks good) ---
-    _opp_flags = [
-        f for f in cctx.get("injury_flags", [])
-        if opp and opp in f and not (st and st in f)
-    ]
-    own_flags = [
-        f for f in cctx.get("injury_flags", [])
-        if st and st in f and not (opp and opp in f)
-    ]
-    if _opp_flags:
-        _top = _opp_flags[0].split(": ", 1)[-1] if _opp_flags else ""
-        sents.append(f"{opp} is missing {_top}, which opens the door for {st}.")
-    if own_flags:
-        _top = own_flags[0].split(": ", 1)[-1] if own_flags else ""
-        sents.append(f"{st} is also dealing with {_top}, which tempers the upside.")
-
-    # --- 2. Rest / schedule / fatigue ---
-    rd = cctx.get("rest_days")
-    if rd == 0:
-        sents.append(f"{st} is playing on a back-to-back with no rest.")
-    elif rd is not None and rd >= 3:
-        sents.append(f"{st} has had {rd} days off — they should have fresher legs.")
-    odens = cctx.get("opp_density")
-    if odens is not None and odens >= 3:
-        sents.append(f"{opp} is in the middle of a busy stretch ({odens} games in 4 days).")
-
-    # --- 3. Weather ---
-    wx = cctx.get("weather") or {}
-    wind = wx.get("wind_mph")
-    if wind is not None and wind >= 15:
-        sents.append(f"Expect windy conditions ({wind:.0f} mph), which tends to suppress passing and kicking.")
-    gust = wx.get("wind_gust")
-    if gust is not None and wind is not None and (gust - wind) >= 8:
-        sents.append(f"Wind gusts up to {gust:.0f} mph could make snaps and fumbles erratic.")
-    temp = wx.get("temp")
-    if temp is not None and temp < 32:
-        sents.append(f"Temperatures below freezing ({temp:.0f}°F) usually shrink ball movement.")
-
-    # --- 4. Player prop context (season avg vs line, usage, minutes, last-5 trend) ---
-    if _pp and market.startswith("player_"):
+    # --- 1. Player prop context: season avg vs line, usage, minutes, last-5 ---
+    if _is_prop:
         _avg = cand.get("_pp_avg")
         _min = cand.get("_pp_min")
         _usg = cand.get("_pp_usage")
@@ -150,6 +113,75 @@ def event_summary(cand: dict, ctx: dict) -> str:
             bits.append(f"and {_min:.0f} minutes per game")
         if bits:
             sents.append(_pp + ": " + "; ".join(bits) + ".")
+
+    # --- 2. Opponent injuries / news (why this side looks good) ---
+    _opp_flags = [
+        f for f in cctx.get("injury_flags", [])
+        if opp and opp in f and not (st and st in f)
+    ]
+    own_flags = [
+        f for f in cctx.get("injury_flags", [])
+        if st and st in f and not (opp and opp in f)
+    ]
+    if _opp_flags:
+        _top = _opp_flags[0].split(": ", 1)[-1] if _opp_flags else ""
+        sents.append(f"{opp} is missing {_top}, which opens the door for {st}.")
+    if own_flags:
+        _top = own_flags[0].split(": ", 1)[-1] if own_flags else ""
+        sents.append(f"{st} is also dealing with {_top}, which tempers the upside.")
+
+    # --- 3. Rest / schedule / fatigue ---
+    rd = cctx.get("rest_days")
+    if rd == 0:
+        sents.append(f"{st} is playing on a back-to-back with no rest.")
+    elif rd is not None and rd >= 3:
+        sents.append(f"{st} has had {rd} days off — they should have fresher legs.")
+    odens = cctx.get("opp_density")
+    if odens is not None and odens >= 3:
+        sents.append(f"{opp} is in the middle of a busy stretch ({odens} games in 4 days).")
+
+    # --- 4. Weather ---
+    wx = cctx.get("weather") or {}
+    wind = wx.get("wind_mph")
+    if wind is not None and wind >= 15:
+        sents.append(f"Expect windy conditions ({wind:.0f} mph), which tends to suppress passing and kicking.")
+    gust = wx.get("wind_gust")
+    if gust is not None and wind is not None and (gust - wind) >= 8:
+        sents.append(f"Wind gusts up to {gust:.0f} mph could make snaps and fumbles erratic.")
+    temp = wx.get("temp")
+    if temp is not None and temp < 32:
+        sents.append(f"Temperatures below freezing ({temp:.0f}°F) usually shrink ball movement.")
+
+    # --- 5. Matchup context ---
+    _opp_dr = cand.get("_opp_def_rating")
+    if _opp_dr is not None:
+        if _opp_dr >= 1.05:
+            sents.append(f"{opp} has a weak defense this season, which plays into {st}'s hands.")
+        elif _opp_dr <= 0.95:
+            sents.append(f"{opp} plays solid defense, so this won't be easy for {st}.")
+    _form = cand.get("_side_form") or cctx.get("form")
+    if _form is not None:
+        sents.append(f"{st} has won {_form:.0%} of their last 10 games.")
+    _sk = cand.get("_side_streak") or cctx.get("streak")
+    if _sk:
+        sents.append(f"They're on a {'winning' if _sk > 0 else 'losing'} streak of {abs(_sk)}.")
+
+    # --- 6. Public betting / line movement ---
+    tp = cand.get("_ticket_pct")
+    hp = cand.get("_handle_pct")
+    if tp is not None and hp is not None and abs(hp - tp) >= 15:
+        if hp > tp:
+            sents.append(f"Most of the money is on the other side even though {tp:.0f}% of bets are on {st} — sharp money disagrees with the crowd.")
+        else:
+            sents.append(f"Most bets are on {st} ({tp:.0f}%), but the bigger money is elsewhere ({hp:.0f}% of the handle).")
+    lc = cand.get("_line_change")
+    if lc is not None and abs(lc) >= 1:
+        sents.append(f"The line has moved {lc:+.1f} since it opened.")
+
+    # --- 7. Core model vs market line (always last so it lands) ---
+    sents.append(f"Our model gives {st} a {mp:.0%} chance here versus {implied:.0%} implied by the odds — {_describe_edge(mp, implied)}, an edge of {edge:+.0%}.")
+
+    return " ".join(sents[:3])
 
     # --- 5. Matchup context ---
     _opp_dr = cand.get("_opp_def_rating")

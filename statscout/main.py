@@ -4134,9 +4134,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _adj_edge > _max_edge:
             _gate_counts["edge_cap"] += 1
             continue
-        if _adj_edge < _mkt_edge_floor(c):
-            _gate_counts["edge_floor"] += 1
-            continue
+        # With no calibration data, skip edge floor — model edge is unproven,
+        # so rely on price caps + CLV confirm + market_gates + line movement
+        if _settled_n_local >= 30:
+            _edge_floor = _mkt_edge_floor(c)
+            if _adj_edge < _edge_floor:
+                _gate_counts["edge_floor"] += 1
+                continue
 
         # --- Gate 3: line moved against us (config: line_move_against_max) ---
         _lc = c.get("_line_change")
