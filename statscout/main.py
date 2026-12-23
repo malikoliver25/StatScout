@@ -1266,6 +1266,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         s = w0.get("sport")
         if s and s not in _watchlist_sports:
             _watchlist_sports.append(s)
+    # Skip offseason leagues — only fetch player stats for sports with games today.
+    # Saves ESPN athlete fetches for sports with no slate (NFL in offseason, etc.)
+    try:
+        _active_sports = set(scheduler_mod._active_leagues_today(rot))
+        _watchlist_sports = [s for s in _watchlist_sports if s in _active_sports]
+        print(f"[main] watchlist sports filtered to active: {_watchlist_sports}", flush=True)
+    except Exception:
+        pass
     from concurrent.futures import ThreadPoolExecutor
 
     def _fetch_one(sport: str, _fname: str, _fn):
