@@ -4058,11 +4058,22 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     ]
 
     # Split props out of main picks (props never go in the main digest)
-    dfs = [c for c in prop_cands_all if c.get("edge", 0) > 0.003 and 0.45 <= c.get("model_prob", 0) <= 0.95]
+    # Split props out of main picks (props never go in the main digest)
+    _dfs = [c for c in prop_cands_all if c.get(edge, 0) > 0.003 and 0.45 <= c.get(model_prob, 0) <= 0.95]
+    # One prop per player — keep the highest win% market for each player
+    _best_prop_per_player = {}
+    for p in _dfs:
+        _pl = p.get(prop_player) or p.get(side) or p.get(player)
+        _key = (p.get(event_id), _pl)
+        _cur = _best_prop_per_player.get(_key)
+        if _cur is None or p.get(model_prob, 0) > _cur.get(model_prob, 0):
+            _best_prop_per_player[_key] = p
+    dfs = list(_best_prop_per_player.values())
+    dfs.sort(key=lambda p: (p.get(model_prob, 0), p.get(edge, 0)), reverse=True)
     # Attach event context to props for dfs_digest
     for p in dfs:
-        p.setdefault("event_label", p.get("opponent", ""))
-        p.setdefault("implied", p.get("implied_prob", 0))
+        p.setdefault(event_label, p.get(opponent, ))
+        p.setdefault(implied, p.get(implied_prob, 0))
 
     # Build parlays from main picks
     parlays = []
