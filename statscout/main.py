@@ -641,8 +641,16 @@ def _team_history(sport, days_back=60, last_n=10):
         def _fetch_day(off):
             d = (today - _dt.timedelta(days=off)).strftime("%Y%m%d")
             return d, _e.scoreboard(sport, d) or {}
+        import time as _t_h
+        _th0 = _t_h.time()
+        from concurrent.futures import as_completed as _ac
         with ThreadPoolExecutor(max_workers=8) as ex:
-            for d, sb in ex.map(_fetch_day, offsets):
+            futs = [ex.submit(_fetch_day, off) for off in offsets]
+            for fut in _ac(futs):
+                if _t_h.time() - _th0 > 60:
+                    print(f"[main] {sport}: team_history fetch hit 60s cap — degrading to partial history", flush=True)
+                    break
+                d, sb = fut.result()
                 for ev in sb.get("events", []):
                     for comp in ev.get("competitions", []):
                         comps = comp.get("competitors", [])
