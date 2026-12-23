@@ -4026,6 +4026,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
     def _mp_floor(c):
         mkt = c.get("market", "")
+        if _settled_n_local < 30:
+            return 0.0
         if "total" in mkt:
             return _min_mp_totals
         if "spread" in mkt:
