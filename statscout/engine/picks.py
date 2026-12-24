@@ -565,115 +565,33 @@ def _leg_facts(c: dict) -> tuple[str, str, str, float]:
 
 
 def parlay_summary(parlay: dict) -> str:
-    """Explain a cross-game parlay to a friend who doesn't follow betting.
-
-    Plain English: what's in it, what our research says the chance is,
-    what it pays, and why we think it's worth a look."""
+    """Explain a cross-game parlay in plain English: what each leg is,
+    what's backing each one individually, and why they go together."""
     legs = parlay.get("legs", [])
     if not legs:
         return ""
-    mp = parlay.get("model_prob", 0.5)
-    payout = parlay.get("payout_decimal", 0.0)
-    try:
-        _payout_val = float(payout)
-        if _payout_val < 0 or _payout_val >= 20:
-            _payout_val = om.american_to_decimal(_payout_val)
-        payout_txt = f"paying {_payout_val:.2f} to 1"
-    except (TypeError, ValueError):
-        payout_txt = "its posted payout"
-
-    leg_desc = []
-    for c in legs[:3]:
-        side = c.get("side") or c.get("player") or "this side"
-        mkt = c.get("market", "")
-        pt = c.get("point")
-        pt_txt = f" {pt:+.1f}" if isinstance(pt, (int, float)) else ""
-        leg_desc.append(f"{side}{pt_txt} ({mkt})")
-    leg_list = ", ".join(leg_desc)
-
-    parts = [
-        f"This parlay combines {leg_list}. Our research puts the combined chance at "
-        f"{mp:.0%}, {payout_txt}."
-    ]
-
-    # Add one supporting fact from the strongest leg
-    facts = []
-    for c in legs[:2]:
-        cctx = c.get("ctx") if isinstance(c.get("ctx"), dict) else {}
-        for f in summary_facts(c, cctx):
-            if f not in facts:
-                facts.append(f)
-    if facts:
-        parts.append(facts[0])
-
-    # Explain the correlation simply
     sports = {l.get("sport") for l in legs}
-    if len(sports) == 1:
-        parts.append("All legs are from the same sport, so they tend to rise or fall together — we already lowered the chance to account for that.")
-    elif len(sports) > 1:
-        parts.append(f"The legs span {len(sports)} different sports, so one result doesn't depend on the others.")
 
-    seen = set()
-    out = []
-    for t in parts:
-        if t not in seen:
-            seen.add(t)
-            out.append(t)
-    return " ".join(out[:4])
-
-
-def sgp_summary(sgp: dict) -> str:
-    """Explain a same-game parlay to a friend who doesn't follow betting.
-
-    Plain English: what's in it, what our research says the chance is,
-    what it pays, and why all legs happening together matters."""
-    legs = sgp.get("legs", [])
-    if not legs:
-        return ""
-    mp = sgp.get("joint_prob") or sgp.get("model_prob", 0.5)
-    payout = sgp.get("payout_decimal") or sgp.get("best_price") or 0.0
-    try:
-        _payout_val = float(payout)
-        # Negative values or values >= 20 are American odds, not decimal — convert
-        if _payout_val < 0 or _payout_val >= 20:
-            _payout_val = om.american_to_decimal(_payout_val)
-        payout_txt = f"paying {_payout_val:.2f} to 1"
-    except (TypeError, ValueError):
-        payout_txt = "its posted payout"
-
-    leg_desc = []
+    parts = []
+    # Individual leg context first
     for l in legs[:3]:
+        lctx = l.get("ctx") if isinstance(l.get("ctx"), dict) else {}
+        leg_facts = list(summary_facts(l, lctx))
         side = l.get("side") or l.get("player") or "this leg"
         mkt = l.get("market", "")
         pt = l.get("point")
         pt_txt = f" {pt:+.1f}" if isinstance(pt, (int, float)) else ""
-        leg_desc.append(f"{side}{pt_txt} ({mkt})")
-    leg_list = ", ".join(leg_desc)
+        leg_name = f"{side}{pt_txt} ({mkt})"
+        if leg_facts:
+            parts.append(f"{leg_name} — {leg_facts[0]}")
+        else:
+            parts.append(f"{leg_name} — a clean standalone play with no major red flags.")
 
-    parts = [
-        f"This same-game parlay combines {leg_list}. Our research puts the combined chance at "
-        f"{mp:.0%}, {payout_txt}."
-    ]
-
-    # Add one supporting fact
-    cctx = sgp.get("ctx") if isinstance(sgp.get("ctx"), dict) else {}
-    facts = []
-    for leg in legs[:2]:
-        merged = {**cctx, **{k: v for k, v in leg.items() if k not in cctx}}
-        probe = dict(leg)
-        probe["ctx"] = cctx
-        probe.setdefault("prop_player", leg.get("player") or leg.get("side") or "")
-        probe.setdefault("_pp_avg", leg.get("avg") or leg.get("_pp_avg"))
-        probe.setdefault("_pp_usage", leg.get("usage") or leg.get("_pp_usage"))
-        probe.setdefault("_pp_min", leg.get("mins") or leg.get("_pp_min"))
-        for f in summary_facts(probe, cctx):
-            if f not in facts:
-                facts.append(f)
-    if facts:
-        parts.append(facts[0])
-
-    # Explain same-game correlation simply
-    parts.append("Because all legs happen in the same game, one result can affect the others — we already lowered the chance to account for that.")
+    # Why these legs together
+    if len(sports) == 1:
+        parts.append("All legs are from the same sport, so they can move together — if one side of the game breaks open, the others tend to follow.")
+    elif len(sports) > 1:
+        parts.append("The legs come from different sports, so one result doesn't affect the others — they're independent plays bundled together.")
 
     seen = set()
     out = []
@@ -681,7 +599,59 @@ def sgp_summary(sgp: dict) -> str:
         if t not in seen:
             seen.add(t)
             out.append(t)
-    return " ".join(out[:4])
+    return " ".join(out[:5])
+
+
+def sgp_summary(sgp: dict) -> str:
+    """Explain a same-game parlay in plain English: what each leg is,
+    what's backing each one individually, and why they happen together."""
+    legs = sgp.get("legs", [])
+    if not legs:
+        return ""
+    payout = sgp.get("payout_decimal") or sgp.get("best_price") or 0.0
+    try:
+        _payout_val = float(payout)
+        if _payout_val < 0 or _payout_val >= 20:
+            _payout_val = om.american_to_decimal(_payout_val)
+        payout_txt = f"{_payout_val:.2f} to 1"
+    except (TypeError, ValueError):
+        payout_txt = ""
+
+    parts = []
+    # Individual leg context first
+    cctx = sgp.get("ctx") if isinstance(sgp.get("ctx"), dict) else {}
+    for l in legs[:3]:
+        leg_ctx = {**cctx, **{k: v for k, v in l.items() if k not in cctx}}
+        probe = dict(l)
+        probe["ctx"] = leg_ctx
+        probe.setdefault("prop_player", l.get("player") or l.get("side") or "")
+        probe.setdefault("_pp_avg", l.get("avg") or l.get("_pp_avg"))
+        probe.setdefault("_pp_usage", l.get("usage") or l.get("_pp_usage"))
+        probe.setdefault("_pp_min", l.get("mins") or l.get("_pp_min"))
+        leg_facts = list(summary_facts(probe, leg_ctx))
+        side = l.get("side") or l.get("player") or "this leg"
+        mkt = l.get("market", "")
+        pt = l.get("point")
+        pt_txt = f" {pt:+.1f}" if isinstance(pt, (int, float)) else ""
+        leg_name = f"{side}{pt_txt} ({mkt})"
+        if leg_facts:
+            parts.append(f"{leg_name} — {leg_facts[0]}")
+        else:
+            parts.append(f"{leg_name} — a clean standalone play with no major red flags.")
+
+    if payout_txt:
+        parts.append(f"paying {payout_txt}.")
+
+    # Why same-game legs correlate
+    parts.append("Because all legs happen in the same game, one result can ripple through the others — a big first half can set up big second-half stats for the same players.")
+
+    seen = set()
+    out = []
+    for t in parts:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return " ".join(out[:5])
 
 
 def _plain_num(v):
@@ -692,54 +662,75 @@ def _plain_num(v):
         return str(v)
 
 
+def _fmt_minutes(v):
+    try:
+        return f"{float(v):.0f} minutes"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _live_event_color(cand: dict) -> list[str]:
+    """Surface what's actually happening in a live event — pace, current stat vs line,
+    fraction left, key moments. Pure game context, no betting talk."""
+    parts = []
+    live = cand.get("live_stats") or {}
+    if not live:
+        return parts
+    prop_player = cand.get("prop_player") or cand.get("_pp_player") or ""
+    player_key = prop_player.lower() if prop_player else ""
+    stat_key = cand.get("_pp_stat_key") or ""
+    pt = cand.get("point")
+    cur = None
+    frac_left = None
+    if player_key:
+        cur = live.get(player_key)
+        frac_left = live.get("frac_left")
+    if cur is not None and stat_key and pt is not None and frac_left is not None and frac_left > 0:
+        need_rate = (float(pt) - cur) / frac_left
+        cur_txt = _fmt_num(cur)
+        pt_txt = f"{float(pt):g}"
+        if need_rate <= 0:
+            parts.append(f"{prop_player} already has {cur_txt} {stat_key} with only {frac_left:.0%} of the game left — this line is already taken care of.")
+        else:
+            parts.append(f"{prop_player} has {cur_txt} {stat_key} with {frac_left:.0%} of the game left — needs to average {need_rate:.1f} per minute of play to reach {pt_txt}.")
+    # Pace / tempo
+    _pace = cand.get("_opp_pace") or cand.get("pace")
+    if _pace is not None:
+        try:
+            _pace_v = float(_pace)
+            if _pace_v > 100:
+                parts.append(f"This game is playing at a fast pace ({_pace_v:.0f} possessions per 48 minutes) — more chances for everyone.")
+            elif _pace_v < 90:
+                parts.append(f"This game is playing at a slow pace ({_pace_v:.0f} possessions per 48 minutes) — fewer chances overall.")
+        except (TypeError, ValueError):
+            pass
+    # Quarter / clock
+    _clock = cand.get("_live_clock") or cand.get("clock")
+    _quarter = cand.get("_live_quarter") or cand.get("quarter")
+    if _clock is not None and _quarter is not None:
+        parts.append(f"{_quarter} quarter, {_clock} on the clock.")
+    return parts
+
+
 def pick_reasoning(cand: dict) -> list[str]:
-    """Explain why we like this pick in plain sentences a friend could understand.
-    No betting shorthand, no jargon — just what's going on and why it matters."""
+    """Pure game context — what's happening around this game/player that backs up the pick.
+    Injuries, rest, news, weather, venue, fatigue, player stats, team form. No betting jargon,
+    no stake %, no win percentage, no market talk."""
     parts = []
 
-    # Did the market move toward us after we got in? (close price vs entry)
-    _close = cand.get("_close_price")
-    _entry = cand.get("price") or cand.get("best_price") or cand.get("entry_price")
-    if _close is not None and _entry is not None:
-        try:
-            _close_be = om.breakeven_pct(float(_close))
-            _entry_be = om.breakeven_pct(float(_entry))
-            _clv = _entry_be - _close_be
-            if _clv > 0.015:
-                parts.append(f"The market has moved in our favor since we found this — the sharp books now see it closer to {_plain_num(_close_be)} than the {_plain_num(_entry_be)} we got.")
-            elif _clv < -0.015:
-                parts.append(f"The market has moved against us since we found this — the price we saw ({_plain_num(_entry_be)}) is now tighter than where the sharp books stand ({_plain_num(_close_be)}).")
-        except Exception:
-            pass
+    # Live event context first — what's happening right now
+    parts.extend(_live_event_color(cand))
 
-    # Multiple books moving together = agreement across the market
-    if cand.get("_steam_confirmed"):
-        parts.append("Several sportsbooks are moving the same way on this — they're not all disagreeing with us.")
-    if cand.get("_steam_divergent"):
-        parts.append("Sportsbooks are split on this one, so there's no clear consensus to lean on.")
+    # Injuries / news / rest / form come from summary_facts — they're already plain English.
+    # We surface them here (deduped against summary_facts) so the reasoning is all game context.
+    facts = list(summary_facts(cand, cand.get("ctx", {}) or {}))
+    for f in facts[:4]:
+        parts.append(f)
 
-    # Calibration trust
-    if cand.get("wf_uncertified"):
-        parts.append("Our model hasn't proven itself on this type of bet yet, so we're keeping the stake small.")
-
-    # Stake amount in plain terms
-    _kelly = cand.get("kelly_units")
-    if _kelly is not None:
-        parts.append(f"We're putting about {_kelly:.1f}% of the bankroll on this.")
-
-    # Price differences across books = some books are softer
-    _disp = cand.get("best_book_dispersion")
-    if _disp is not None and _disp > 0.02:
-        parts.append(f"One sportsbook is offering a notably better price than the others — worth shopping around.")
-
-    # Live / in-play
-    if cand.get("live"):
-        parts.append("This is a live, in-play bet — odds change fast, so double-check before placing it.")
-
-    # Fallback source — TheRundown prices are ~10 min delayed, not tradable right now
+    # Fallback note — purely informational, no betting talk
     if cand.get("fallback_source") == "therundown":
         _delay = cand.get("fallback_delay_min") or 10
-        parts.append(f"The line for this pick is about {_delay} minutes old (free fallback source) — it may have moved by the time you see it.")
+        parts.append(f"The price for this pick comes from a free backup source and is about {_delay} minutes old — it may have moved by game time.")
 
     return parts
 
