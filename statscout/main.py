@@ -3490,7 +3490,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # softens overconfident probabilities (T > 1). Returns identity when < MIN_LEDGER settled rows
     # or T == 1.0. No extra API spend — reads from settled ledger only.
     try:
-        from statscout.engine.calibrate import temperature_calibrate as _temp_cal
+        from statscout.engine.calibrate import temperature_calibrate as _temp_cal, _market_family as _mf
         for _c in _calibrated:
             _mp = _c.get("model_prob", 0.5)
             _mkt = _c.get("market", "")
@@ -3500,6 +3500,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as _e:
         import sys as _sys
         print(f"WARN temperature calibration skipped: {_e}", file=_sys.stderr)
+    # 2026-12-20: walk-forward certification gate (arXiv 2303.06021: WF certification > in-sample).
+    # Fit Platt on pre-split rows, measure held-out Brier per market family. Families whose held-out
+    # Brier does NOT beat raw baseline have no proven calibration — raise their edge floor so
+    # degraded models can't manufacture fake edges. Fail-open: families with no cert entry keep
+    # current behavior.
+    _wf_fail_families: set = set()
+    _wf_min_train = int(cfg.get("wf_min_train", 30))
+    _wf_min_test = int(cfg.get("wf_min_test", 10))
+    try:
+        _wf_result = calibrate.walk_forward_cert(db, min_train=_wf_min_train, min_test=_wf_min_test)
+        for _fam, _cert in _wf_result.items():
+            if not _cert.get("ok", True):
+                _wf_fail_families.add(_fam)
+                print(f"[WF-CERT] {_fam}: NOT CERTIFIED (wf_brier={_cert.get('brier_wf')}, raw_brier={_cert.get('brier_raw')}) — raising edge floor", flush=True)
+            else:
+                print(f"[WF-CERT] {_fam}: certified (wf_brier={_cert.get('brier_wf')}, raw_brier={_cert.get('brier_raw')}, n_train={_cert.get('n_train')}, n_test={_cert.get('n_test')})", flush=True)
+    except Exception as _e:
+        import sys as _sys
+        print(f"WARN walk-forward cert skipped: {_e}", file=_sys.stderr)
     # 2026-12-10 (swarm #16): model-market blend (Benter et al.: model+market consensus beats either
     # alone, 479k matches). Shrink the calibrated model prob toward the market implied prob by a
     # weight driven by rolling CLV evidence: proven CLV (CI lower > 0, n>=30) -> trust the model more
@@ -3526,6 +3545,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:2754: {type(e).__name__}", file=_sys.stderr)
     cands = _calibrated
+    # Raise edge floor for uncertified market families — degraded calibration can't be trusted.
+    if _wf_fail_families:
+        _wf_edge_penalty = float(cfg.get("wf_edge_penalty", 0.02))
+        for _c in cands:
+            _mkt = _c.get("market", "")
+            _fam = _mf(_mkt) if _mkt else ""
+            if _fam in _wf_fail_families:
+                _c["edge"] = max(_c.get("edge", 0) - _wf_edge_penalty, 0)
+                _c["ev"] = om.ev_per_unit(_c.get("model_prob", 0.5), _c.get("price", 0), 0)
+                _c["wf_uncertified"] = True
     # Attach CLV close price and line-movement direction to candidates BEFORE gating so the
     # clv_confirm and line_against gates actually fire (they were showing 0 because the fields
     # were never populated). Uses latest/opening snapshots already in odds_snapshots from the
