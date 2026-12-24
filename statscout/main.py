@@ -1274,18 +1274,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         pass
     from concurrent.futures import ThreadPoolExecutor
 
+    _fetch_errors = []
     def _fetch_one(sport: str, _fname: str, _fn):
         if _fname == "pos_defense" and not sport.startswith("basketball"):
-            return _fname, sport, None
+            return _fname, sport, None, None
         _t0 = _t.monotonic()
         print(f"[main] {_fname} {sport} start", flush=True)
         try:
             out = _fn(sport)
             print(f"[main] {_fname} {sport} done in {_t.monotonic()-_t0:.1f}s players={len(out or {})}", flush=True)
-            return _fname, sport, out
+            return _fname, sport, out, None
         except Exception as e:
+            _err = f"{_fname} {sport}: {type(e).__name__}: {e}"
             print(f"[main] {_fname} {sport} error: {type(e).__name__}", flush=True)
-            return _fname, sport, None
+            _fetch_errors.append(_err)
+            return _fname, sport, None, _err
 
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -1333,9 +1336,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             for _f in _done:
                 _sport = _futs[_f]
                 try:
-                    _fname_r, _s, _out = _f.result()
+                    _fname_r, _s, _out, _ferr = _f.result()
                 except Exception as e:
                     print(f"[main] {_fname} {_sport} future error: {type(e).__name__}", flush=True)
+                    continue
+                if _ferr is not None:
+                    failures.append(_ferr)
                     continue
                 if _out is None:
                     continue

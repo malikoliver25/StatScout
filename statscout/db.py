@@ -1,9 +1,12 @@
 """SQLite schema + queries. One file: statscout.db."""
 import os
 import sqlite3
+import threading
 import time
 import datetime
 import json
+
+_CACHE_WRITE_LOCK = threading.Lock()  # serialize concurrent cache_get/cache_set from thread pools
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS odds_snapshots (
@@ -1610,23 +1613,43 @@ def cache_get(db, key: str, ttl_seconds: int = 86400):
     """Get a cached value if not expired. Values round-trip through JSON, so
     dict/list callers get dict/list back (older code returned the raw JSON string)."""
     conn, owned = _cache_conn(db)
-    try:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS cache (
-                key TEXT PRIMARY KEY,
-                value TEXT,
-                expires_at REAL NOT NULL
-            )
-        """)
-        row = conn.execute(
-            "SELECT value, expires_at FROM cache WHERE key = ? AND expires_at > ?",
-            (key, time.time())
-        ).fetchone()
-    except Exception:
-        return None
-    finally:
-        if owned:
-            conn.close()
+    if owned:
+        with _CACHE_WRITE_LOCK:
+            try:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS cache (
+                        key TEXT PRIMARY KEY,
+                        value TEXT,
+                        expires_at REAL NOT NULL
+                    )
+                """)
+                row = conn.execute(
+                    "SELECT value, expires_at FROM cache WHERE key = ? AND expires_at > ?",
+                    (key, time.time())
+                ).fetchone()
+            except Exception:
+                return None
+            finally:
+                if owned:
+                    conn.close()
+    else:
+        try:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS cache (
+                    key TEXT PRIMARY KEY,
+                    value TEXT,
+                    expires_at REAL NOT NULL
+                )
+            """)
+            row = conn.execute(
+                "SELECT value, expires_at FROM cache WHERE key = ? AND expires_at > ?",
+                (key, time.time())
+            ).fetchone()
+        except Exception:
+            return None
+        finally:
+            if owned:
+                conn.close()
     if row:
         v = row[0]
         if isinstance(v, str):
@@ -1641,18 +1664,33 @@ def cache_get(db, key: str, ttl_seconds: int = 86400):
 def cache_set(db, key: str, value, ttl_seconds: int = 86400) -> None:
     """Set a cached value with expiration."""
     conn, owned = _cache_conn(db)
-    try:
-        expires_at = time.time() + ttl_seconds
-        conn.execute(
-            "INSERT OR REPLACE INTO cache (key, value, expires_at) VALUES (?, ?, ?)",
-            (key, json.dumps(value) if not isinstance(value, str) else value, expires_at)
-        )
-        conn.commit()
-    except Exception:
-        pass
-    finally:
-        if owned:
-            conn.close()
+    if owned:
+        with _CACHE_WRITE_LOCK:
+            try:
+                expires_at = time.time() + ttl_seconds
+                conn.execute(
+                    "INSERT OR REPLACE INTO cache (key, value, expires_at) VALUES (?, ?, ?)",
+                    (key, json.dumps(value) if not isinstance(value, str) else value, expires_at)
+                )
+                conn.commit()
+            except Exception:
+                pass
+            finally:
+                if owned:
+                    conn.close()
+    else:
+        try:
+            expires_at = time.time() + ttl_seconds
+            conn.execute(
+                "INSERT OR REPLACE INTO cache (key, value, expires_at) VALUES (?, ?, ?)",
+                (key, json.dumps(value) if not isinstance(value, str) else value, expires_at)
+            )
+            conn.commit()
+        except Exception:
+            pass
+        finally:
+            if owned:
+                conn.close()
 
 
 MODEL_VERSION = "1.0"
