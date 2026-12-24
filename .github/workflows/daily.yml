@@ -56,6 +56,9 @@ jobs:
           STATSCOUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
           # auto-grading ON: every shipped pick/prop/parlay/SGP settles for free (games table -> ESPN; paid API only as last resort)
           STATSCOUT_SKIP_GRADING: "0"
+          # benign failures (quota exhausted, watchlist props unmatched, etc.)
+          # don't fail the run — picks/props still ship via fallback sources
+          STATSCOUT_FAIL_ON_FAILURES: "0"
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
