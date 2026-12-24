@@ -843,12 +843,12 @@ def test_live_label_requires_espn_inplay_not_just_commence_time():
 def test_min_model_prob_is_0_55_quality_over_coin_flips():
     """Floor raised to 55 on 2026-12-13 — 52% was 2% above coin flip; 55% = 5% edge minimum.
     Both 0.55/0.56 bands were negative (44.2%/42.6% win); 55% = 5% edge minimum filters coin flips.
-    max_model_prob lowered to 0.88 to avoid lottery picks. min_edge_to_pick lowered to 0.05 for volume."""
+    max_model_prob lowered to 0.88 to avoid lottery picks. min_edge_to_pick raised to 0.08 per Wharton."""
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     assert cfg["min_model_prob"] == 0.55
     assert cfg["max_model_prob"] == 0.88
-    assert cfg["min_edge_to_pick"] == 0.05
+    assert cfg["min_edge_to_pick"] == 0.08
 def test_parlay_grading_conjunction_and_units():
     """Parlay rows (market='parlay', event_id='parlay:e1+e2') grade on leg conjunction: any leg loss
     -> loss, all win -> win, any push -> push; units come from entry_price = (payout-1)*100 (american),
