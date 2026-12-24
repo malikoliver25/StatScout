@@ -76,11 +76,16 @@ def sharp_devig(
 
 def sharp_book_blend(
     sharp_prices: Dict[str, Tuple[float, float]],
-    weights: Optional[Dict[str, float]] = None
+    weights: Optional[Dict[str, float]] = None,
+    movement_speed: Optional[Dict[str, float]] = None
 ) -> Optional[float]:
     """
-    Weighted blend of sharp book probabilities (Pinnacle primary).
-    Default weights: Pinnacle 0.55, LowVig 0.30, BetOnline 0.15
+    Weighted blend of sharp book probabilities.
+    
+    Default static weights: Pinnacle 0.55, LowVig 0.30, BetOnline 0.15.
+    When movement_speed is provided (per-book movement count per hour), weights are
+    blended 50/50 static vs movement-speed so books that move first (sharp leaders)
+    get higher weight — research: Pinnacle/Circa lead line moves, followers lag.
     """
     if not sharp_prices:
         return None
@@ -94,6 +99,14 @@ def sharp_book_blend(
         book_lower = book.lower()
         weight = w.get(book_lower, 0.0)
         if weight > 0:
+            # Blend with movement-speed weight: books that move faster get more weight
+            if movement_speed:
+                mv = movement_speed.get(book_lower, 0.0)
+                # normalize movement speed to [0, 1] range via simple sigmoid-ish cap
+                mv_w = min(2.0, 1.0 + mv * 0.5)  # up to 2x for fastest movers
+                weight = weight * 0.5 + mv_w * 0.5
+            if weight <= 0:
+                continue
             imp = om.american_to_implied(price)
             if 0 < imp < 1:
                 probs.append((imp, weight))

@@ -1221,7 +1221,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         _form += _wf10 * (_l10_sos - 0.5) * 2
     if st_h.get("last30_win_pct") is not None:
         _form += _wf30 * (st_h["last30_win_pct"] - 0.5) * 2
-    base += 0.06 * _form  # combined decay-weighted form, same total magnitude as before
+    base += 0.02 * _form  # reduced from 0.06 per research: last-N-games doesn't predict out-of-sample (4,274-game walk-forward)
     # opponent's last-10 form (opp slumping = easier matchup, opp hot = harder)
     opp_h = hist.get(opp) or {}
     if opp_h.get("last10_win_pct") is not None and (opp_h.get("games_seen") or 0) >= 5:
