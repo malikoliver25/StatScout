@@ -4163,16 +4163,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _mg = _market_gates.get(_mg_key) or _market_gates.get(c.get("market", "h2h"), {})
         if _mg:
             _mg_min_mp = _mg.get("min_model_prob")
-            if _mg_min_mp is not None and mp < float(_mg_min_mp):
+            if _mg_min_mp is not None and _settled_n_local >= 30 and mp < float(_mg_min_mp):
                 _gate_counts["market_gate"] += 1
                 continue
             _mg_max_mp = _mg.get("max_model_prob")
-            if _mg_max_mp is not None and mp > float(_mg_max_mp):
+            if _mg_max_mp is not None and _settled_n_local >= 30 and mp > float(_mg_max_mp):
                 _gate_counts["market_gate"] += 1
                 continue
             _mg_edge = _mg.get("min_edge")
-        if _mg_edge is not None and _settled_n_local >= 30:
-            _mg_edge_floor = float(_mg_edge)
+            if _mg_edge is not None and _settled_n_local >= 30:
+                _mg_edge_floor = float(_mg_edge)
             # Dynamic edge: loosen floor for markets where ledger shows model beats close
             if _dynamic_edge:
                 _ledger_clv = c.get("_ledger_avg_clv")
