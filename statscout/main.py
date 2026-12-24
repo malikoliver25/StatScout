@@ -3075,6 +3075,47 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             final_market_weights[mkt] = {k: v / _total for k, v in final.items()}
         
         sport_cands = score.score_slate(events, ctx, sport_base_weights, db=db, market_weights=final_market_weights)
+        # --- Ensemble disagreement filter ---
+        # Run a second score_slate pass with perturbed weights (matchup +5pp, context -5pp,
+        # roster +2pp, market_clv -2pp). Drop candidates where the two models disagree on
+        # direction (both >0.5 or both <0.5) or differ by more than 8pp — disagreement
+        # signals overconfidence / model instability, not a sharper edge.
+        _ens_en = bool(cfg.get("ensemble_disagreement", True))
+        if _ens_en and sport_cands:
+            _w2 = dict(sport_base_weights)
+            _w2["matchup"] = min(1.0, _w2.get("matchup", 0.35) + 0.05)
+            _w2["context"] = max(0.0, _w2.get("context", 0.24) - 0.05)
+            _w2["roster_news"] = min(1.0, _w2.get("roster_news", 0.21) + 0.02)
+            _w2["market_clv"] = max(0.0, _w2.get("market_clv", 0.21) - 0.02)
+            _w2_sum = sum(_w2.values())
+            _w2 = {k: v / _w2_sum for k, v in _w2.items()}
+            _ens_cands = score.score_slate(events, ctx, _w2, db=db, market_weights=final_market_weights)
+            _ens_by_key = {}
+            for _ec in _ens_cands:
+                _k = (_ec.get("event_id"), _ec.get("market"), _ec.get("side"))
+                _ens_by_key[_k] = _ec.get("model_prob", 0.5)
+            _kept = []
+            for _c in sport_cands:
+                _k = (_c.get("event_id"), _c.get("market"), _c.get("side"))
+                _p2 = _ens_by_key.get(_k)
+                _p1 = _c.get("model_prob", 0.5)
+                if _p2 is None:
+                    continue  # second model couldn't score this candidate — drop
+                # Same direction?
+                _d1 = _p1 > 0.5
+                _d2 = _p2 > 0.5
+                if _d1 != _d2:
+                    _c["ensemble_drop"] = True
+                    continue
+                # Within tolerance?
+                if abs(_p1 - _p2) > float(cfg.get("ensemble_max_pp_diff", 0.08)):
+                    _c["ensemble_drop"] = True
+                    continue
+                _c["ensemble_pp_diff"] = round(abs(_p1 - _p2), 4)
+                _kept.append(_c)
+            sport_cands = _kept
+            if sport_cands:
+                print(f"[ENSEMBLE] kept {len(sport_cands)} candidates after disagreement filter", flush=True)
         for c in sport_cands:
             c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density"), "travel_miles": c.get("_side_travel_miles"), "form": c.get("_side_form"), "streak": c.get("_side_streak")}
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]

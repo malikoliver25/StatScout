@@ -30,11 +30,16 @@ def main():
     db = dbmod.connect()
     # Settled picks with results, grouped by event
     rows = db.execute(
-        """SELECT event_id, sport, market, side, result
+        """SELECT event_id, sport, market, outcome AS side, result
            FROM picks
            WHERE result IS NOT NULL AND result != 'void'
              AND event_id IS NOT NULL
-           ORDER BY event_id"""
+        UNION ALL
+        SELECT event_id, sport, market, side, result
+           FROM prop_picks
+           WHERE result IS NOT NULL AND result != 'void'
+             AND event_id IS NOT NULL
+        ORDER BY event_id"""
     ).fetchall()
 
     by_event = defaultdict(list)
