@@ -565,59 +565,97 @@ def _leg_facts(c: dict) -> tuple[str, str, str, float]:
 
 
 def parlay_summary(parlay: dict) -> str:
-    """Plain-language rationale (<=4 sentences) for a cross-game parlay: combined
-    chance + payout first, then the strongest per-leg facts via summary_facts."""
+    """Explain a cross-game parlay to a friend who doesn't follow betting.
+
+    Plain English: what's in it, what our research says the chance is,
+    what it pays, and why we think it's worth a look."""
     legs = parlay.get("legs", [])
     if not legs:
         return ""
     mp = parlay.get("model_prob", 0.5)
     payout = parlay.get("payout_decimal", 0.0)
-    sports = {l.get("sport") for l in legs}
-    same_sport = parlay.get("same_game") is False and len(sports) == 1
-    leg_list = "; ".join(_leg_facts(c)[0] for c in legs[:3])
-    sents = [
-        f"This parlay ({leg_list}) combines to a {mp:.0%} chance by our research, "
-        f"and it pays {payout:.2f} to 1 — generous for a chance that high."
-    ]
-    facts = []
+    try:
+        _payout_val = float(payout)
+        if _payout_val < 0 or _payout_val >= 20:
+            _payout_val = om.american_to_decimal(_payout_val)
+        payout_txt = f"paying {_payout_val:.2f} to 1"
+    except (TypeError, ValueError):
+        payout_txt = "its posted payout"
+
+    leg_desc = []
     for c in legs[:3]:
+        side = c.get("side") or c.get("player") or "this side"
+        mkt = c.get("market", "")
+        pt = c.get("point")
+        pt_txt = f" {pt:+.1f}" if isinstance(pt, (int, float)) else ""
+        leg_desc.append(f"{side}{pt_txt} ({mkt})")
+    leg_list = ", ".join(leg_desc)
+
+    parts = [
+        f"This parlay combines {leg_list}. Our research puts the combined chance at "
+        f"{mp:.0%}, and it pays about {payout_txt}."
+    ]
+
+    # Add one supporting fact from the strongest leg
+    facts = []
+    for c in legs[:2]:
         cctx = c.get("ctx") if isinstance(c.get("ctx"), dict) else {}
         for f in summary_facts(c, cctx):
             if f not in facts:
                 facts.append(f)
-    sents.extend(facts[:2])
-    if len(sents) < 4:
-        if same_sport:
-            sents.append("All legs are from the same sport, so they tend to move together — we already discounted the chance for that.")
-        elif len(sports) > 1:
-            sents.append(f"The legs span {len(sports)} different sports, so they don't lean on each other.")
-    return " ".join(sents[:4])
+    if facts:
+        parts.append(facts[0])
+
+    # Explain the correlation simply
+    sports = {l.get("sport") for l in legs}
+    if len(sports) == 1:
+        parts.append("All legs are from the same sport, so they tend to rise or fall together — we already lowered the chance to account for that.")
+    elif len(sports) > 1:
+        parts.append(f"The legs span {len(sports)} different sports, so one result doesn't depend on the others.")
+
+    seen = set()
+    out = []
+    for t in parts:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return " ".join(out[:4])
 
 
 def sgp_summary(sgp: dict) -> str:
-    """Plain-language rationale (<=4 sentences) for a same-game parlay: combined
-    chance first, then event facts via summary_facts when legs carry context."""
+    """Explain a same-game parlay to a friend who doesn't follow betting.
+
+    Plain English: what's in it, what our research says the chance is,
+    what it pays, and why all legs happening together matters."""
     legs = sgp.get("legs", [])
     if not legs:
         return ""
     mp = sgp.get("joint_prob") or sgp.get("model_prob", 0.5)
     payout = sgp.get("payout_decimal") or sgp.get("best_price") or 0.0
-    # SGPEngine.best_price is American odds, not decimal — "paying 220.00 to 1" was wrong
-    if payout and (float(payout) < 0 or float(payout) >= 20):
-        try:
-            payout = om.american_to_decimal(float(payout))
-        except Exception:
-            pass
-    leg_list = "; ".join(
-        f"{l.get('side') or l.get('player') or 'leg'} {l.get('market','')}"
-        + (f" {l.get('point'):+.1f}" if l.get("point") is not None else "")
-        for l in legs[:3]
-    )
-    payout_txt = f"{payout:.2f} to 1" if payout and payout > 0 else "its posted payout"
-    sents = [
-        f"This same-game parlay ({leg_list}) combines to a {mp:.0%} chance by our research, "
-        f"paying {payout_txt}."
+    try:
+        _payout_val = float(payout)
+        # Negative values or values >= 20 are American odds, not decimal — convert
+        if _payout_val < 0 or _payout_val >= 20:
+            _payout_val = om.american_to_decimal(_payout_val)
+        payout_txt = f"paying {_payout_val:.2f} to 1"
+    except (TypeError, ValueError):
+        payout_txt = "its posted payout"
+
+    leg_desc = []
+    for l in legs[:3]:
+        side = l.get("side") or l.get("player") or "this leg"
+        mkt = l.get("market", "")
+        pt = l.get("point")
+        pt_txt = f" {pt:+.1f}" if isinstance(pt, (int, float)) else ""
+        leg_desc.append(f"{side}{pt_txt} ({mkt})")
+    leg_list = ", ".join(leg_desc)
+
+    parts = [
+        f"This same-game parlay combines {leg_list}. Our research puts the combined chance at "
+        f"{mp:.0%}, {payout_txt}."
     ]
+
+    # Add one supporting fact
     cctx = sgp.get("ctx") if isinstance(sgp.get("ctx"), dict) else {}
     facts = []
     for leg in legs[:2]:
@@ -631,17 +669,35 @@ def sgp_summary(sgp: dict) -> str:
         for f in summary_facts(probe, cctx):
             if f not in facts:
                 facts.append(f)
-    sents.extend(facts[:3])
-    return " ".join(sents[:4])
+    if facts:
+        parts.append(facts[0])
+
+    # Explain same-game correlation simply
+    parts.append("Because all legs happen in the same game, one result can affect the others — we already lowered the chance to account for that.")
+
+    seen = set()
+    out = []
+    for t in parts:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return " ".join(out[:4])
+
+
+def _plain_num(v):
+    """Format a probability as a plain number a friend would understand."""
+    try:
+        return f"{float(v) * 100:.0f}%"
+    except (TypeError, ValueError):
+        return str(v)
 
 
 def pick_reasoning(cand: dict) -> list[str]:
-    """Surface the rich computed context that's already on the pick but hidden from summaries:
-    CLV confirmation, steam/divergence, walk-forward certification, kelly stake, book
-    dispersion, close price vs entry. Returns short plain-language bullets, strongest first."""
+    """Explain why we like this pick in plain sentences a friend could understand.
+    No betting shorthand, no jargon — just what's going on and why it matters."""
     parts = []
 
-    # CLV context — did we beat the sharp close?
+    # Did the market move toward us after we got in? (close price vs entry)
     _close = cand.get("_close_price")
     _entry = cand.get("price") or cand.get("best_price") or cand.get("entry_price")
     if _close is not None and _entry is not None:
@@ -650,49 +706,62 @@ def pick_reasoning(cand: dict) -> list[str]:
             _entry_be = om.breakeven_pct(float(_entry))
             _clv = _entry_be - _close_be
             if _clv > 0.015:
-                parts.append(f"Beat the Pinnacle close by {_clv:+.1%} — sharp books moved to our side after we took it.")
+                parts.append(f"The market has moved in our favor since we found this — the sharp books now see it closer to {_plain_num(_close_be)} than the {_plain_num(_entry_be)} we got.")
             elif _clv < -0.015:
-                parts.append(f"Worse than the Pinnacle close by {-_clv:+.1%} — line moved against us after entry.")
+                parts.append(f"The market has moved against us since we found this — the price we saw ({_plain_num(_entry_be)}) is now tighter than where the sharp books stand ({_plain_num(_close_be)}).")
         except Exception:
             pass
 
-    # Multi-book steam / divergence
+    # Multiple books moving together = agreement across the market
     if cand.get("_steam_confirmed"):
-        parts.append("Multiple books moved the same direction — sharp money confirmation.")
+        parts.append("Several sportsbooks are moving the same way on this — they're not all disagreeing with us.")
     if cand.get("_steam_divergent"):
-        parts.append("Books diverging — no consensus, lower confidence.")
+        parts.append("Sportsbooks are split on this one, so there's no clear consensus to lean on.")
 
-    # Walk-forward calibration certification
+    # Calibration trust
     if cand.get("wf_uncertified"):
-        parts.append("Calibration not walk-forward certified — treated as higher risk (stake reduced).")
+        parts.append("Our model hasn't proven itself on this type of bet yet, so we're keeping the stake small.")
 
-    # Kelly stake rationale
+    # Stake amount in plain terms
     _kelly = cand.get("kelly_units")
     if _kelly is not None:
-        parts.append(f"Stake: {_kelly:.1f}% of bankroll (edge-uncertainty adjusted Kelly).")
+        parts.append(f"We're putting about {_kelly:.1f}% of the bankroll on this.")
 
-    # Book dispersion — execution edge
+    # Price differences across books = some books are softer
     _disp = cand.get("best_book_dispersion")
     if _disp is not None and _disp > 0.02:
-        parts.append(f"Best-book price dispersion {_disp:.1%} vs consensus — softer consensus, more execution edge.")
+        parts.append(f"One sportsbook is offering a notably better price than the others — worth shopping around.")
 
-    # Live/in-play flag
+    # Live / in-play
     if cand.get("live"):
-        parts.append("Live / in-play pick — odds move fast, verify before betting.")
+        parts.append("This is a live, in-play bet — odds change fast, so double-check before placing it.")
 
     return parts
 
 
 def pick_reasoning_summary(cand: dict) -> str:
-    """One-paragraph reasoning: facts + computed context combined."""
+    """One paragraph explaining this pick to a friend who doesn't follow betting.
+
+    Strongest plain-language facts first, then the 'why we like it' reasoning,
+    then the bottom-line chance vs price. Every number grounded in data we
+    actually computed — nothing made up."""
     facts = list(summary_facts(cand, cand.get("ctx", {}) or {}))
     facts.append(_core_sentence(cand))
     reasons = pick_reasoning(cand)
-    all_parts = facts[:3] + reasons[:3] + [facts[-1]]  # facts + reasoning + core sentence
-    # dedupe preserving order
+
+    # Lead with the strongest fact, add 1-2 supporting facts, then reasoning,
+    # then the bottom line.
+    ordered = []
+    if facts:
+        ordered.append(facts[0])
+    if len(facts) > 1:
+        ordered.append(facts[1])
+    ordered.extend(reasons[:2])
+    ordered.append(facts[-1])  # core sentence as the closer
+
     seen = set()
     out = []
-    for t in all_parts:
+    for t in ordered:
         if t not in seen:
             seen.add(t)
             out.append(t)
