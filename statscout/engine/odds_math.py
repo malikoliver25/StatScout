@@ -3,7 +3,11 @@ import time
 
 # ---------- odds conversion (float-64 throughout; round only at output) ----------
 
-def american_to_decimal(price: float) -> float:
+def american_to_decimal(price) -> float:
+    try:
+        price = float(price)
+    except (TypeError, ValueError):
+        return 0.0
     if price > 0:
         return 1 + price / 100
     if price == 0:
@@ -27,8 +31,11 @@ def decimal_to_american(decimal: float) -> float:
 def decimal_to_implied(decimal: float) -> float:
     return 1.0 / decimal
 
-def american_to_implied(price: float) -> float:
-    return decimal_to_implied(american_to_decimal(price))
+def american_to_implied(price) -> float:
+    d = american_to_decimal(price)
+    if d <= 0:
+        return 0.0
+    return decimal_to_implied(d)
 
 def breakeven_pct(price: float) -> float:
     return american_to_implied(price)

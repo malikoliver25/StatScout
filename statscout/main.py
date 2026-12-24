@@ -3512,6 +3512,28 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:2754: {type(e).__name__}", file=_sys.stderr)
     cands = _calibrated
+    # Attach CLV close price and line-movement direction to candidates BEFORE gating so the
+    # clv_confirm and line_against gates actually fire (they were showing 0 because the fields
+    # were never populated). Uses latest/opening snapshots already in odds_snapshots from the
+    # Pinnacle close fetch and odds-history calls — no extra API spend.
+    try:
+        for _c in cands:
+            _eid = _c.get("event_id")
+            _mkt = _c.get("market", "h2h")
+            _side = _c.get("side")
+            if not _eid or not _side:
+                continue
+            # CLV confirm: latest Pinnacle close for this side's market
+            _snap = dbmod.latest_snapshot(db, _eid, _mkt, _side)
+            if _snap and _snap.get("price") is not None:
+                _c["_close_price"] = _snap["price"]
+            # Line movement: opening vs current best price
+            _open = dbmod.opening_snapshot(db, _eid, _mkt, _side)
+            if _open and _open.get("price") is not None:
+                _c["_open_price"] = _open["price"]
+                _c["_line_change"] = om.breakeven_pct(_c.get("price") or 0) - om.breakeven_pct(_open["price"])
+    except Exception as e:
+        import sys as _sys; print(f"WARN swallowed at main.py:clv-attach: {type(e).__name__}", file=_sys.stderr)
     # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded. ROTATE which leagues get a close
     # per run (persisted offset) so CLV coverage spreads across the 4 runs/day instead of one run
     # closing all 7 (21cr) or only 1 — every league still gets periodic closes for CLV%.
@@ -4043,6 +4065,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 if _entry_be - _close < 0:  # didn't beat the sharp close -> negative CLV
                     _gate_counts["clv_confirm"] += 1
                     continue
+            else:
+                # No close reference available — fall back to model-market blend edge as proxy
+                if _adj_edge < 0.015:  # ~1.5c minimum edge proxy
+                    _gate_counts["clv_confirm"] += 1
+                    continue
 
         # --- Gate 2: unders bias (config: unders_bias) ---
         # Public overbets overs; adjust implied prob so unders get +1.5%, overs get -1.5%.
@@ -4068,12 +4095,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 continue
 
         # --- Gate 3: line moved against us (config: line_move_against_max) ---
+        # Require alignment with line movement: if line moved away from our side, skip.
+        # Line movement toward our side = steam confirmation (positive edge signal).
         _lc = c.get("_line_change")
         if _lc is not None:
-            # line_change = best - open; negative means line moved against our side
-            if _lc < -1.0:  # moved against us by >=1 point (spreads/totals) or cent equivalent
+            if _lc < 0:  # line moved against our side
                 _gate_counts["line_against"] += 1
                 continue
+            if _lc > 0:  # line moved toward our side — steam confirmation
+                c["_line_confirmed"] = True  # bonus signal for downstream sizing/reasoning
 
         # --- Gate 4: dog cover probability (config: min_cover_prob_dog) ---
         # Dogs need 70%+ cover probability — dogs cover more often than they win outright.
@@ -4192,6 +4222,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
     # Split props out of main picks (props never go in the main digest)
     # Win-rate-first: props need 8%+ edge (config player_*: 0.08) and 55%+ model prob
+    # Over-discount: player prop overs are systematically overpriced — only ~1/3 of
+    # "beat the close" edge on overs is real (Upside Tools research). Discount over
+    # probabilities by ~33% so overs face a higher bar than unders.
+    _PROP_OVER_DISCOUNT = 0.67
+    for _pc in prop_cands_all:
+        _mkt = _pc.get("market", "")
+        _side_l = str(_pc.get("side", "")).lower()
+        if _mkt.startswith("player_") and _side_l == "over":
+            _pc["model_prob"] = _pc.get("model_prob", 0.5) * _PROP_OVER_DISCOUNT
+            _pc["edge"] = _pc["model_prob"] - _pc.get("implied", 0.5)
+            _pc["prop_over_discounted"] = True
     _prop_min_edge = float((_picks_cfg.get("min_edge_to_pick_by_market") or {}).get("player_*", _picks_cfg.get("min_edge_to_pick", 0.08)))
     _prop_min_mp = float(_picks_cfg.get("min_model_prob", 0.55))
     _dfs = [c for c in prop_cands_all if c.get("edge", 0) >= _prop_min_edge and c.get("model_prob", 0) >= _prop_min_mp and c.get("model_prob", 0) <= _max_mp]

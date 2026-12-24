@@ -5686,7 +5686,12 @@ class DerivativeConsistencySignal(Signal):
         stale_books = set()
         for (market, book), row in by_market_book.items():
             if row["ts"]:
-                age_seconds = time.time() - row["ts"]
+                try:
+                    _ts = float(row["ts"])
+                except (TypeError, ValueError):
+                    # ts stored as ISO string from fallback path; treat as stale
+                    _ts = time.time() - 600
+                age_seconds = time.time() - _ts
                 if age_seconds > 300:
                     stale_books.add(book)
         
@@ -5710,7 +5715,13 @@ class DerivativeConsistencySignal(Signal):
                 
                 fav_implied = None
                 if len(h2h_prices) >= 2:
-                    h2h_prices_float = [float(r["price"]) for r in h2h_prices if r["price"] is not None]
+                    h2h_prices_float = []
+                    for r in h2h_prices:
+                        if r["price"] is not None:
+                            try:
+                                h2h_prices_float.append(float(r["price"]))
+                            except (TypeError, ValueError):
+                                pass  # skip non-numeric prices from fallback path
                     if len(h2h_prices_float) >= 2:
                         implied_sum = sum(american_to_implied(p) for p in h2h_prices_float)
                         favorite_price = min(h2h_prices_float)
@@ -5719,8 +5730,13 @@ class DerivativeConsistencySignal(Signal):
                     # Spread implies win prob ~50% + spread/points_per_win
                     # Total implies scoring environment
                     # This is a rough check - flag if things are way off
-                    if fav_implied is not None and fav_implied > 0.75 and abs(float(spread_row["point"] or 0)) > 10:
-                        consistency_issues += 1
+                    if fav_implied is not None and fav_implied > 0.75:
+                        try:
+                            _spread_pt = abs(float(spread_row["point"] or 0))
+                        except (TypeError, ValueError):
+                            _spread_pt = 0
+                        if _spread_pt > 10:
+                            consistency_issues += 1
         
         stale_count = len(stale_books)
         
