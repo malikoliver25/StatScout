@@ -633,3 +633,67 @@ def sgp_summary(sgp: dict) -> str:
                 facts.append(f)
     sents.extend(facts[:3])
     return " ".join(sents[:4])
+
+
+def pick_reasoning(cand: dict) -> list[str]:
+    """Surface the rich computed context that's already on the pick but hidden from summaries:
+    CLV confirmation, steam/divergence, walk-forward certification, kelly stake, book
+    dispersion, close price vs entry. Returns short plain-language bullets, strongest first."""
+    parts = []
+
+    # CLV context — did we beat the sharp close?
+    _close = cand.get("_close_price")
+    _entry = cand.get("price") or cand.get("best_price") or cand.get("entry_price")
+    if _close is not None and _entry is not None:
+        try:
+            _close_be = om.breakeven_pct(float(_close))
+            _entry_be = om.breakeven_pct(float(_entry))
+            _clv = _entry_be - _close_be
+            if _clv > 0.015:
+                parts.append(f"Beat the Pinnacle close by {_clv:+.1%} — sharp books moved to our side after we took it.")
+            elif _clv < -0.015:
+                parts.append(f"Worse than the Pinnacle close by {-_clv:+.1%} — line moved against us after entry.")
+        except Exception:
+            pass
+
+    # Multi-book steam / divergence
+    if cand.get("_steam_confirmed"):
+        parts.append("Multiple books moved the same direction — sharp money confirmation.")
+    if cand.get("_steam_divergent"):
+        parts.append("Books diverging — no consensus, lower confidence.")
+
+    # Walk-forward calibration certification
+    if cand.get("wf_uncertified"):
+        parts.append("Calibration not walk-forward certified — treated as higher risk (stake reduced).")
+
+    # Kelly stake rationale
+    _kelly = cand.get("kelly_units")
+    if _kelly is not None:
+        parts.append(f"Stake: {_kelly:.1f}% of bankroll (edge-uncertainty adjusted Kelly).")
+
+    # Book dispersion — execution edge
+    _disp = cand.get("best_book_dispersion")
+    if _disp is not None and _disp > 0.02:
+        parts.append(f"Best-book price dispersion {_disp:.1%} vs consensus — softer consensus, more execution edge.")
+
+    # Live/in-play flag
+    if cand.get("live"):
+        parts.append("Live / in-play pick — odds move fast, verify before betting.")
+
+    return parts
+
+
+def pick_reasoning_summary(cand: dict) -> str:
+    """One-paragraph reasoning: facts + computed context combined."""
+    facts = list(summary_facts(cand, cand.get("ctx", {}) or {}))
+    facts.append(_core_sentence(cand))
+    reasons = pick_reasoning(cand)
+    all_parts = facts[:3] + reasons[:3] + [facts[-1]]  # facts + reasoning + core sentence
+    # dedupe preserving order
+    seen = set()
+    out = []
+    for t in all_parts:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return " ".join(out[:6])
