@@ -736,6 +736,11 @@ def pick_reasoning(cand: dict) -> list[str]:
     if cand.get("live"):
         parts.append("This is a live, in-play bet — odds change fast, so double-check before placing it.")
 
+    # Fallback source — TheRundown prices are ~10 min delayed, not tradable right now
+    if cand.get("fallback_source") == "therundown":
+        _delay = cand.get("fallback_delay_min") or 10
+        parts.append(f"The line for this pick is about {_delay} minutes old (free fallback source) — it may have moved by the time you see it.")
+
     return parts
 
 

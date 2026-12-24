@@ -1712,11 +1712,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # and kills the whole slate call. Team totals are fetched per-event downstream if needed.
             if _fallback_odds:
                 # AUTOMATIC FALLBACK: Odds API exhausted/unavailable — use TheRundown free odds
+                # TheRundown prices are ~10 minutes delayed (free tier). Tag every event so
+                # summaries and digests say "FALLBACK — free odds source" and users know the
+                # line is not tradable right now for live betting.
                 from statscout.fetch import therundown as _tr
                 try:
                     events = _tr.fetch_events_compatible(db, sport, bookmakers, _mkts, budget=slate_budget)
+                    for e in events or []:
+                        e["fallback_source"] = "therundown"
+                        e["fallback_delay_min"] = 10
                     if events:
-                        print(f"[Main] {sport}: TheRundown fallback fetched {len(events)} events (free, no quota)", flush=True)
+                        print(f"[Main] {sport}: TheRundown fallback fetched {len(events)} events (free, no quota, 10-min delay)", flush=True)
                     else:
                         print(f"[Main] {sport}: TheRundown fallback returned 0 events (sport not covered or no games)", flush=True)
                 except Exception as _tr_e:
@@ -1734,6 +1740,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     _mkts_fb = ("h2h", "spreads", "totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
                     events = _tr2.fetch_events_compatible(db, sport, bookmakers, _mkts_fb, budget=slate_budget)
                     if events:
+                        for e in events:
+                            e["fallback_source"] = "therundown"
+                            e["fallback_delay_min"] = 10
                         failures.append(f"budget spent before {sport} — retried on TheRundown free odds ({len(events)} events)")
                         schedule_mod.set_slate_events(sport, events)
                         schedule_mod.warm_match_espn_ev(sport)
@@ -3074,6 +3083,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             c["side_team"] = c.get("prop_player") or c["side"]
             c["opponent"] = c.get("_opponent_name") or c.get("opponent") or (next((t for t in teams if t != c["side"]), "") if not c.get("prop_player") else "")
             c["event_label"] = c.get("_teams", "")
+            # Mark fallback-sourced candidates — TheRundown prices are ~10 min delayed, so
+            # they're not tradable for live betting. Tag but don't drop: pregame picks are
+            # still useful, just labeled in the digest as fallback.
+            if c.get("fallback_source"):
+                c["stale_odds"] = True
+                c["ctx"]["stale_odds_min"] = c.get("fallback_delay_min", 10)
             try:
                 lag = dbmod.book_lag_minutes(db, c["event_id"], c.get("market", "h2h"), c["side"], books=cfg.get("my_books"))
                 if lag is not None:
