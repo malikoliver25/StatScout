@@ -4322,7 +4322,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Over-discount: player prop overs are systematically overpriced — only ~1/3 of
     # "beat the close" edge on overs is real (Upside Tools research). Discount over
     # probabilities by ~33% so overs face a higher bar than unders.
-    _PROP_OVER_DISCOUNT = 0.67
+        # Player props carry the highest market margin (7.93% vs 4.77-5.45% for straight
+    # markets — betbetter.world). Discount overs more aggressively since only ~1/3 of
+    # "beat the close" edge on overs is real (Upside Tools research).
+    _PROP_OVER_DISCOUNT = 0.60
     for _pc in prop_cands_all:
         _mkt = _pc.get("market", "")
         _side_l = str(_pc.get("side", "")).lower()

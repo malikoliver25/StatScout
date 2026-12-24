@@ -533,7 +533,16 @@ def build_parlays(pool: list[dict], max_legs: int = 2, top_n: int = 3, min_prob:
                 p_joint *= 0.97  # same-sport correlation haircut
             payout = om.parlay_odds(prices)
             parlay_edge = p_joint * payout - 1.0
-            if parlay_edge <= 0.15:
+            # Vig compounds multiplicatively: 2-leg ~8.9% hold, 5-leg ~20.8%, 7-leg ~27.8%
+            # (betbetter.world). Require higher edge for more legs to compensate.
+            _leg_count = len(combo)
+            if _leg_count >= 5:
+                _min_parlay_edge = 0.22  # 5+ legs need >22% edge
+            elif _leg_count >= 3:
+                _min_parlay_edge = 0.18  # 3-4 legs need >18% edge
+            else:
+                _min_parlay_edge = 0.15  # 2 legs need >15% edge
+            if parlay_edge <= _min_parlay_edge:
                 continue
             if p_joint < min_prob:
                 continue
