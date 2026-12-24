@@ -75,10 +75,25 @@ class SGPEngine:
         self.db = db
         self.min_legs = min_legs
         self.max_legs = max_legs
-        self.min_joint_edge = 0.02  # 2% minimum joint edge
+        self.min_joint_edge = 0.05  # 5% minimum joint edge (3-leg SGP house edge is 14.9-25% vs 4.5% straight)
         self.max_correlation = 0.8  # Cap correlation to avoid overconfidence
-        self.min_leg_edge = 0.01   # Minimum edge per leg
-        self.max_total_correlation = 0.6  # Max avg correlation in parlay
+        self.min_leg_edge = 0.03   # Minimum edge per leg (1% was noise)
+        self.max_total_correlation = 0.75  # Max avg correlation in parlay (raised: positive correlation is the SGP edge)
+        # Known positive-correlation pairs to actively construct (market pair -> role rule)
+        self._positive_pairs = [
+            # QB pass yards + WR/TE receiving yards: passing game lifts both
+            ({"player_pass_yds"}, {"player_reception_yds", "player_receptions", "player_points", "player_pass_tds"}),
+            # Game total Over + same-team player prop Over: more total points = more opportunities
+            ({"totals", "team_totals"}, {"player_points", "player_rebounds", "player_assists",
+                                         "player_rush_yds", "player_pass_yds", "player_reception_yds",
+                                         "player_shots", "player_shots_on_target", "player_goals"}),
+            # NBA same-player correlated props: P+R, P+A naturally move together
+            ({"player_points"}, {"player_rebounds", "player_assists"}),
+            # NBA teammate correlation: one player's Over lifts teammate's Over (same team)
+            ({"player_points"}, {"player_points"}),
+            ({"player_rebounds"}, {"player_rebounds"}),
+            ({"player_assists"}, {"player_assists"}),
+        ]
         
     def build_sgps_for_event(
         self,
@@ -105,14 +120,47 @@ class SGPEngine:
         if len(eligible_legs) < self.min_legs:
             return []
         
-        # Generate combinations
+        # Generate combinations: all pairs + positively-correlated constructed pairs
         sgps = []
+        seen_leg_ids = set()  # dedup identical leg sets
         
+        def _try(legs_subset):
+            sig = tuple(sorted(id(l) for l in legs_subset))
+            if sig in seen_leg_ids:
+                return
+            seen_leg_ids.add(sig)
+            sgp = self._build_sgp(list(legs_subset))
+            if sgp and sgp.edge >= self.min_joint_edge:
+                sgps.append(sgp)
+        
+        # Standard combinations (covers 2- and 3-leg mixes)
         for n_legs in range(self.min_legs, min(self.max_legs, len(eligible_legs)) + 1):
             for combo in itertools.combinations(eligible_legs, n_legs):
-                sgp = self._build_sgp(list(combo))
-                if sgp and sgp.edge >= self.min_joint_edge:
-                    sgps.append(sgp)
+                _try(list(combo))
+        
+        # Positively-correlated constructed pairs (2-leg only): QB+WR, total+team-prop
+        for markets_a, markets_b in self._positive_pairs:
+            legs_a = [l for l in eligible_legs if l.get("market", "") in markets_a]
+            legs_b = [l for l in eligible_legs if l.get("market", "") in markets_b]
+            for la in legs_a:
+                for lb in legs_b:
+                    if la is lb:
+                        continue
+                    # same-team requirement for total+prop pairs and same-market teammate props
+                    if markets_a & {"totals", "team_totals"}:
+                        ta = la.get("prop_team") or la.get("side_team") or la.get("name", "")
+                        tb = lb.get("prop_team") or lb.get("side_team") or lb.get("name", "")
+                        if not ta or not tb or ta != tb:
+                            continue
+                    # same-market teammate props must be different players on the SAME team
+                    if markets_a == markets_b and all(m.startswith("player_") for m in markets_a):
+                        pa = la.get("prop_player") or la.get("player") or la.get("name", "")
+                        pb = lb.get("prop_player") or lb.get("player") or lb.get("name", "")
+                        ta = la.get("prop_team") or la.get("side_team") or ""
+                        tb = lb.get("prop_team") or lb.get("side_team") or ""
+                        if pa == pb or not ta or not tb or ta != tb:
+                            continue
+                    _try([la, lb])
         
         # Sort by win% (joint_prob) then edge (EV) — universal ranking
         sgps.sort(key=lambda x: (x.joint_prob, x.ev), reverse=True)
@@ -189,22 +237,24 @@ class SGPEngine:
             return None
         
         # Get best available prices
+        # American odds: max() picks the best price for BOTH favorites (-150 > -200) and dogs (+150 > +120).
+        # min() was picking the WORST price, understating every SGP edge.
         prices = [leg.get("price", 0) for leg in legs]
         fair_price = self._joint_prob_to_price(joint_prob)
-        best_price = min(p for p in prices if p != 0)
+        best_price = max(p for p in prices if p != 0)
         
         # Calculate edge and EV
         implied = 1.0 / (best_price / 100 + 1) if best_price > 0 else 1.0 / (1 - best_price / 100)
         edge = joint_prob - implied
         
-        if edge < 0.02:  # 2% minimum joint edge
+        if edge < self.min_joint_edge:
             return None
         
         # Calculate EV
-        ev = ev_per_unit(joint_prob, min(prices), 0.0)  # push_prob=0 for SGP
+        ev = ev_per_unit(joint_prob, best_price, 0.0)  # push_prob=0 for SGP
         
         # Kelly stake
-        kelly_fraction = max(0.0, min(0.25, edge / (odds_to_decimal(min(prices)) - 1)))
+        kelly_fraction = max(0.0, min(0.25, edge / (odds_to_decimal(best_price) - 1)))
         stake = kelly_fraction * 0.5  # Conservative sizing for SGP
         
         # Convert leg dicts to SGPLeg dataclass instances

@@ -2826,7 +2826,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 if len(outcomes) == 2:
                     names = list(outcomes.keys())
                     p1, p2 = om.breakeven_pct(outcomes[names[0]]), om.breakeven_pct(outcomes[names[1]])
-                    d1, d2 = om.devig_two_way(p1, p2)
+                    # Shin devig removes favorite-longshot bias of proportional devig;
+                    # validated on 98k matches (Open Family Office CLV study).
+                    d1, d2 = om.devig_shin(p1, p2)
                     # reconstruct the full side name: "Over" -> "Miami Heat Over" for team_totals
                     full0 = f"{team} {names[0]}" if team else names[0]
                     full1 = f"{team} {names[1]}" if team else names[1]

@@ -316,7 +316,7 @@ max_edge_to_pick: 0.15   # cap outlier/bad-data picks
 max_odds: -250       # don't bet huge favorites (low ROI, high risk)
 min_odds: -140       # don't bet huge dogs (low win rate)
 clv_confirm: true    # only ship picks beating the no-vig close (CLV is the strongest profit predictor)
-unders_bias: 0.015   # unders +1.5%, overs -1.5% (structural public bias)
+unders_bias: 0.02    # unders +2%, overs -2% (NBA/NFL overs hit ~48.2-48.7% vs ~49.8% implied)
 
 # Item 6: Betting timing gate - bet closer to game time for better info
 betting_window:
@@ -331,6 +331,12 @@ max_parlay_edge: 0.04
 min_parlay_leg_prob: 0.60
 max_parlay_leg_prob: 0.75
 max_parlay_legs: 0   # Item 5: Remove parlays/SGPs from public feed - singles only
+# Wong teasers (6-pt, cross key numbers 3 and 7) — one of the few +EV exotics
+teaser_points: 6
+max_teaser_legs: 3
+min_teaser_leg_prob: 0.60
+max_teaser_leg_prob: 0.75
+max_teasers: 3
 # Implied probability sanity floors (prevent extreme vig/noise prices)
 # Edge is primary gate; this is secondary sanity check
 min_implied_prob_game: 0.10   # don't bet markets where implied < 10% (too much vig)

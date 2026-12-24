@@ -561,6 +561,95 @@ def build_parlays(pool: list[dict], max_legs: int = 2, top_n: int = 3, min_prob:
     return out[:top_n]
 
 
+def build_teasers(pool: list[dict], teaser_points: int = 6, max_legs: int = 3,
+                  min_leg_prob: float = 0.60, max_leg_prob: float = 0.75,
+                  top_n: int = 3) -> list[dict]:
+    """Build Wong teasers from spread picks.
+
+    Wong rule: 6-pt teaser must cross BOTH key numbers 3 and 7 on every leg,
+    and never through 0 (OT is sudden death). Underdogs +1.5..+3 -> +7.5..+9;
+    favorites -7.5..-8.5 -> -1.5..-2.5. Historical: these legs win ~77% (need
+    ~74.7% at +140), so teasers are one of the few +EV exotic structures.
+
+    pool items need: event_id, sport, side, point, price, model_prob, event_label.
+    Returns list of teaser dicts with legs, joint probability, fair payout, edge.
+    """
+    import itertools
+
+    # Qualifying spreads: Wong bands only
+    def _wong_ok(pt: float) -> bool:
+        a, b = pt, pt + teaser_points
+        if pt == 0:
+            return False
+        crosses_0 = a == 0 or b == 0 or (a < 0 < b) or (b < 0 < a)
+        if crosses_0:
+            return False
+        def _crosses(k: int) -> bool:
+            return min(a, b) < k < max(a, b) or (abs(a) > k > abs(b))
+        if pt > 0:
+            return _crosses(3) and _crosses(7)
+        return _crosses(3) and _crosses(7)
+
+    eligible = []
+    for c in pool:
+        if c.get("market") != "spreads" or c.get("live"):
+            continue
+        pt = c.get("point")
+        mp = c.get("model_prob", 0.5)
+        if pt is None:
+            continue
+        try:
+            ptf = float(pt)
+        except (TypeError, ValueError):
+            continue
+        if not _wong_ok(ptf):
+            continue
+        if mp < min_leg_prob or mp > max_leg_prob:
+            continue
+        eligible.append(c)
+
+    # One leg per event
+    best_per_event = {}
+    for c in eligible:
+        eid = c.get("event_id")
+        cur = best_per_event.get(eid)
+        if cur is None or c.get("model_prob", 0.5) > cur.get("model_prob", 0.5):
+            best_per_event[eid] = c
+    events = list(best_per_event.values())
+
+    # Teaser payout: 2-team ~ -120 (1.833), 3-team ~ +140 (2.4), 4-team ~ +300
+    _TEASER_PAYOUT = {2: 1.833, 3: 2.400, 4: 3.000}
+
+    out = []
+    for r in range(2, min(max_legs, len(events)) + 1):
+        for combo in itertools.combinations(events, r):
+            eids = {c.get("event_id") for c in combo}
+            if len(eids) != r:
+                continue
+            p_joint = 1.0
+            for c in combo:
+                p_joint *= max(0.01, min(0.99, c.get("model_prob", 0.5)))
+            payout = _TEASER_PAYOUT.get(r, 2.400)
+            teaser_edge = p_joint * payout - 1.0
+            if teaser_edge <= 0:
+                continue
+            out.append({
+                "legs": list(combo),
+                "events": eids,
+                "same_game": False,
+                "market": "spreads_teaser",
+                "teaser_points": teaser_points,
+                "model_prob": p_joint,
+                "payout_decimal": payout,
+                "edge": teaser_edge,
+                "ev": teaser_edge,
+                "label": " + ".join(f"{c['side']} {c.get('point')}" for c in combo),
+                "sports": [c.get("sport", "") for c in combo],
+            })
+    out.sort(key=lambda x: (x["model_prob"], x["edge"]), reverse=True)
+    return out[:top_n]
+
+
 def _leg_facts(c: dict) -> tuple[str, str, str, float]:
     """Return (side, team, market_label, model_prob) for one leg, with safe defaults."""
     side = c.get("side") or c.get("side_team") or "this side"

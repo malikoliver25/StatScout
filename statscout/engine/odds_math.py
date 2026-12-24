@@ -793,24 +793,24 @@ MARKET_CORRELATION_PRIORS = {
     frozenset({"player_shots_on_target", "player_goals"}): 0.50,
     frozenset({"player_saves", "totals"}): 0.20,
     frozenset({"player_saves", "h2h"}): 0.15,
-    frozenset({"player_rushing_yards", "spreads"}): 0.30,
-    frozenset({"player_rushing_yards", "totals"}): 0.40,
-    frozenset({"player_receiving_yards", "spreads"}): 0.25,
-    frozenset({"player_receiving_yards", "totals"}): 0.35,
-    frozenset({"player_passing_yards", "spreads"}): 0.30,
-    frozenset({"player_passing_yards", "totals"}): 0.45,
-    frozenset({"player_passing_tds", "totals"}): 0.40,
+    frozenset({"player_rush_yds", "spreads"}): 0.30,
+    frozenset({"player_rush_yds", "totals"}): 0.40,
+    frozenset({"player_reception_yds", "spreads"}): 0.25,
+    frozenset({"player_reception_yds", "totals"}): 0.35,
+    frozenset({"player_pass_yds", "spreads"}): 0.30,
+    frozenset({"player_pass_yds", "totals"}): 0.45,
+    frozenset({"player_pass_tds", "totals"}): 0.40,
     frozenset({"player_rush_attempts", "totals"}): 0.30,
     frozenset({"player_completions", "totals"}): 0.25,
     frozenset({"player_rush_tds", "totals"}): 0.35,
-    frozenset({"player_receiving_tds", "totals"}): 0.35,
+    frozenset({"player_reception_tds", "totals"}): 0.35,
     frozenset({"player_anytime_td", "h2h"}): 0.40,
     # 2026-12-23: highest-value SGP pairs — QB x WR/TE correlation (verified ~1.35x independent)
-    frozenset({"player_passing_yards", "player_receiving_yards"}): 0.60,   # QB x WR1 (strongest)
-    frozenset({"player_passing_yards", "player_receiving_tds"}): 0.55,     # QB x WR TD
-    frozenset({"player_passing_yards", "player_pass_tds"}): 0.50,         # QB x QB TD (same-game script)
-    frozenset({"player_passing_yards", "player_rushing_yards"}): 0.25,     # QB x RB rush (negative-ish script)
-    frozenset({"player_receiving_yards", "player_rushing_yards"}): 0.20,   # WR x RB (same-team volume)
+    frozenset({"player_pass_yds", "player_reception_yds"}): 0.60,   # QB x WR1 (strongest)
+    frozenset({"player_pass_yds", "player_reception_tds"}): 0.55,     # QB x WR TD
+    frozenset({"player_pass_yds", "player_pass_tds"}): 0.50,         # QB x QB TD (same-game script)
+    frozenset({"player_pass_yds", "player_rush_yds"}): 0.25,     # QB x RB rush (negative-ish script)
+    frozenset({"player_reception_yds", "player_rush_yds"}): 0.20,   # WR x RB (same-team volume)
     frozenset({"player_first_td", "h2h"}): 0.35,
     frozenset({"player_first_td", "totals"}): 0.30,
     frozenset({"player_fouls", "spreads"}): 0.15,

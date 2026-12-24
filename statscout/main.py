@@ -4002,6 +4002,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         "max_model_prob_spreads": cfg.get("max_model_prob_spreads", 0.80),
         "min_edge_to_pick": cfg.get("min_edge", 0.08),     # require 8%+ edge
         "min_edge_to_pick_by_market": cfg.get("min_edge_to_pick_by_market", {}),
+        "edge_overrides": cfg.get("edge_overrides", {}),   # ledger-mined profitable bins, read back into gating
         "max_edge_to_pick": cfg.get("max_edge_to_pick", 0.15),  # cap outlier/bad-data picks
         "max_picks": cfg.get("max_picks", 15),
         "rank_by": _rank_by,
@@ -4029,12 +4030,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
     def _mkt_edge_floor(c):
         mkt = c.get("market", "")
+        sport = c.get("sport", "")
         by_mkt = _picks_cfg.get("min_edge_to_pick_by_market") or {}
         for prefix, val in by_mkt.items():
             if prefix.endswith("*") and mkt.startswith(prefix[:-1]):
                 return float(val)
             if prefix == mkt:
                 return float(val)
+        # ledger-mined edge_overrides: sport:market -> {min, max}
+        _eo = _picks_cfg.get("edge_overrides") or {}
+        _key = f"{sport}:{mkt}"
+        if _key in _eo:
+            _entry = _eo[_key]
+            if isinstance(_entry, dict) and _entry.get("min") is not None:
+                return float(_entry["min"])
         return float(_picks_cfg.get("min_edge_to_pick", 0.05))
 
     def _mp_floor(c):
@@ -4161,7 +4170,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             continue
         # With no calibration data, skip edge floor — model edge is unproven,
         # so rely on price caps + CLV confirm + market_gates + line movement
-        if _settled_n_local >= 30:
+        # Lowered 30 -> 10 so the ledger-mined edge floor binds sooner
+        if _settled_n_local >= 10:
             _edge_floor = _mkt_edge_floor(c)
             if _adj_edge < _edge_floor:
                 _gate_counts["edge_floor"] += 1
@@ -4334,7 +4344,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _pc["edge"] = _pc["model_prob"] - _pc.get("implied", 0.5)
             _pc["prop_over_discounted"] = True
     _prop_min_edge = float((_picks_cfg.get("min_edge_to_pick_by_market") or {}).get("player_*", _picks_cfg.get("min_edge_to_pick", 0.08)))
-    _prop_min_mp = float(_picks_cfg.get("min_model_prob", 0.55))
+    # props_min_model_prob (config: 0.60) overrides min_win_prob for props — props hold is 6.3-6.8%, need higher bar
+    _prop_min_mp = float(cfg.get("props_min_model_prob", _picks_cfg.get("min_model_prob", 0.55)))
     _dfs = [c for c in prop_cands_all if c.get("edge", 0) >= _prop_min_edge and c.get("model_prob", 0) >= _prop_min_mp and c.get("model_prob", 0) <= _max_mp]
     # One prop per player — keep the highest win% market for each player
     _best_prop_per_player = {}
@@ -4363,16 +4374,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         p.setdefault("implied", p.get("implied_prob", 0))
         p["summary"] = picks_mod.pick_reasoning_summary(p)
 
-    # Build parlays from main picks
+    # Build parlays from main picks (gated by max_parlay_legs; 0 = disabled per config)
     parlays = []
-    if formatted_picks:
+    _max_parlay_legs = int(cfg.get("max_parlay_legs", 0))
+    if _max_parlay_legs >= 2 and final_picks:
         try:
             # full candidates (not slim formatted_picks) so leg summaries carry ctx/_pp context
             parlays = picks_mod.build_parlays(
-                final_picks or formatted_picks,
-                max_legs=3,
-                min_prob=0.25,
-                max_leg_edge=0.05,
+                final_picks,
+                max_legs=_max_parlay_legs,
+                min_prob=float(cfg.get("min_parlay_leg_prob", 0.60)),
+                max_leg_edge=float(cfg.get("max_parlay_edge", 0.08)),
             )
             for p in parlays:
                 p["event_id"] = f"parlay_{uuid.uuid4().hex[:8]}"
@@ -4396,10 +4408,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
     # Build SGPs from main picks grouped by event
     sgps = []
-    if formatted_picks:
+    if final_picks:
         from collections import defaultdict
         by_event = defaultdict(list)
-        for c in (final_picks or formatted_picks):  # full candidates: price/prop_player/ctx (formatted_picks lacks price+player, so SGPEngine filtered everything out)
+        for c in final_picks:  # full candidates carry price/prop_player/ctx needed by SGPEngine
             by_event[c["event_id"]].append(c)
         try:
             from statscout.engine.sgp_engine import SGPEngine
@@ -4426,8 +4438,29 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             print(f"[Main] SGP build failed: {_e}")
             sgps = []
 
-    # _teaser placeholder (no teaser screen output this run)
-    _teaser = None
+    # Build Wong teasers from gated final picks (crosses key numbers 3 and 7)
+    teasers = []
+    if final_picks:
+        try:
+            teasers = picks_mod.build_teasers(
+                final_picks,
+                teaser_points=int(cfg.get("teaser_points", 6)),
+                max_legs=int(cfg.get("max_teaser_legs", 3)),
+                min_leg_prob=float(cfg.get("min_teaser_leg_prob", 0.60)),
+                max_leg_prob=float(cfg.get("max_teaser_leg_prob", 0.75)),
+                top_n=int(cfg.get("max_teasers", 3)),
+            )
+            for t in teasers:
+                t["event_id"] = f"teaser_{uuid.uuid4().hex[:8]}"
+                t["event_label"] = "Wong teaser"
+                t["same_game"] = False
+                # shape for telegram.parlay_digest(teaser=...): legs, payout, lines
+                t["payout"] = t.get("payout_decimal", 2.400)
+                t["lines"] = [float(c.get("point", 0)) for c in t.get("legs", [])]
+        except Exception as _e:
+            print(f"[Main] teaser build failed: {_e}")
+            teasers = []
+    _teaser = teasers[0] if teasers else None
     # event_notes placeholder (props carry their own summary lines)
     event_notes = {}
 
@@ -4730,6 +4763,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             lines.append(f"SGPs built: {len(sgps)} (this run)")
         if parlays:
             lines.append(f"parlays: {len(parlays)} (this run)")
+        if teasers:
+            lines.append(f"teasers: {len(teasers)} (this run)")
         try:
             _cmp = calibrate.compare_models(db)
             if _cmp["b"]["n"] > 0 and _cmp["a"]["n"] > 0 and _cmp["delta"].get("win_rate") is not None:
