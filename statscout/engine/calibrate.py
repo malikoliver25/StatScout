@@ -424,6 +424,10 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
     rows = db.execute(
         f"SELECT model_prob, implied_prob, result, market FROM {ledger} WHERE result IN ('win','loss') AND model_prob IS NOT NULL AND implied_prob IS NOT NULL{_not_paper(db, ledger)}"
     ).fetchall()
+    lift = {}   # default: empty lift when < MIN_LEDGER rows (no calibration signal)
+    bin_be = {}
+    bin_res = {}
+    global_lift = 0.0
     if len(rows) >= MIN_LEDGER:
         from collections import defaultdict
         fam_be = defaultdict(lambda: defaultdict(list)); fam_res = defaultdict(lambda: defaultdict(list))
@@ -433,17 +437,17 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
             fam_be[f][b].append(r["implied_prob"]); fam_res[f][b].append(1 if str(r["result"]).strip().lower() == "win" else 0)
         def _family_lift(f):
             bin_be, bin_res = fam_be.get(f, {}), fam_res.get(f, {})
-            lift = {}
+            lift_loc = {}
             for b in range(len(MARKET_BIN_EDGES.get(f, BIN_EDGES)) - 1):
                 if bin_res.get(b):
                     be = sum(bin_be[b]) / len(bin_be[b])
-                    lift[b] = sum(bin_res[b]) / len(bin_res[b]) - be
+                    lift_loc[b] = sum(bin_res[b]) / len(bin_res[b]) - be
             n = sum(len(v) for v in bin_res.values())
             if not n:
-                return lift, 0.0
+                return lift_loc, 0.0
             g_be = sum(sum(v) for v in bin_be.values()) / n
             g_win = sum(sum(v) for v in bin_res.values()) / n
-            return lift, g_win - g_be
+            return lift_loc, g_win - g_be
         lift, global_lift = _family_lift(fam)
         g_lift, g_glob_lift = _family_lift("")
         bin_be, bin_res = fam_be.get(fam, {}), fam_res.get(fam, {})
@@ -485,9 +489,96 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
             _lp = max(-20.0, min(20.0, _m.log(max(model_prob, 1e-6) / max(1 - model_prob, 1e-6))))
             _p_platt = 1.0 / (1.0 + _m.exp(-(_a * _lp + _b)))
             _w_p = min(1.0, len(rows) / 100.0)
-            return (1 - _w_p) * _bin_cal + _w_p * _p_platt
+            _bin_cal = (1 - _w_p) * _bin_cal + _w_p * _p_platt
+        # Temperature scaling: final softening pass after Platt.
+        # Applied with weight growing toward n=100 (same as Platt), so thin ledgers
+        # don't distort raw probabilities. T > 1 softens overconfident probabilities.
+        _T = _fit_temperature(db, ledger, fam)
+        if _T is not None and _T != 1.0:
+            _w_t = min(1.0, len(rows) / 100.0)
+            _p_temp = _temperature_scale(_bin_cal, _T)
+            return (1 - _w_t) * _bin_cal + _w_t * _p_temp
         return _bin_cal
     return model_prob
+
+
+# Temperature scaling layer — applied AFTER Platt as a final softening pass.
+# Placed here (not in platt.py) because temperature needs the full ledger and is
+# family-scoped like Platt. Applied per candidate in main.py via _temperature_scale
+# via this public wrapper.
+_TEMPERATURE_CACHE: dict = {}  # (id(db), ledger, family) -> (ts, temperature_T)
+
+
+def _fit_temperature(db, ledger: str, family: str) -> Optional[float]:
+    """Fit temperature scaling parameter T on settled ledger rows (family-scoped).
+
+    Temperature scaling: p_calibrated = p^(1/T) / (p^(1/T) + (1-p)^(1/T)).
+    T > 1 softens overconfident probabilities; T < 1 sharpens underconfident ones.
+    Fit by minimizing log-loss via grid search on settled rows (model_prob vs result).
+    Returns T (default 1.0 = identity) or None when < MIN_LEDGER rows. Cached 60s."""
+    import math as _m
+    import time as _ttime
+    ck = (id(db), ledger, family)
+    if ck in _TEMPERATURE_CACHE and _ttime.time() - _TEMPERATURE_CACHE[ck][0] < 60:
+        return _TEMPERATURE_CACHE[ck][1]
+    rows = db.execute(
+        f"SELECT model_prob, result, market FROM {ledger} WHERE result IN ('win','loss') AND model_prob IS NOT NULL{_not_paper(db, ledger)}"
+    ).fetchall()
+    pts = []
+    for r in rows:
+        if family and _market_family(r["market"] or "") != family and family != "":
+            continue
+        p = max(1e-4, min(1 - 1e-4, float(r["model_prob"])))
+        y = 1.0 if str(r["result"]).strip().lower() == "win" else 0.0
+        pts.append((p, y))
+    if len(pts) < MIN_LEDGER:
+        _TEMPERATURE_CACHE[ck] = (_ttime.time(), None)
+        return None
+    # degenerate ledger — temperature cannot help
+    _yw = sum(y for _, y in pts)
+    if _yw == 0 or _yw == len(pts):
+        _TEMPERATURE_CACHE[ck] = (_ttime.time(), None)
+        return None
+    # Grid search T in [0.5, 3.0] minimizing log-loss
+    best_t, best_loss = 1.0, float("inf")
+    for _t_candidate in [0.5 + i * 0.1 for i in range(26)]:
+        loss = 0.0
+        for p, y in pts:
+            pt = p ** (1.0 / _t_candidate)
+            denom = pt + (1.0 - p) ** (1.0 / _t_candidate)
+            if denom <= 0:
+                loss += 999.0
+                continue
+            p_cal = pt / denom
+            p_cal = max(1e-6, min(1 - 1e-6, p_cal))
+            loss += -(y * _m.log(p_cal) + (1 - y) * _m.log(1 - p_cal))
+        loss /= len(pts)
+        if loss < best_loss:
+            best_loss, best_t = loss, _t_candidate
+    _TEMPERATURE_CACHE[ck] = (_ttime.time(), best_t)
+    return best_t
+
+
+def _temperature_scale(prob: float, T: float) -> float:
+    """Apply temperature scaling: p_calibrated = p^(1/T) / (p^(1/T) + (1-p)^(1/T)).
+    T > 1 softens overconfident probabilities; T = 1.0 is identity."""
+    import math as _m
+    p = max(1e-6, min(1 - 1e-6, prob))
+    pt = p ** (1.0 / T)
+    denom = pt + (1.0 - p) ** (1.0 / T)
+    if denom <= 0:
+        return p
+    return pt / denom
+
+
+def temperature_calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") -> float:
+    """Apply temperature scaling to a model_prob. Family-scoped (h2h/spreads/totals/props),
+    cached 60s. Returns identity when < MIN_LEDGER settled rows or T == 1.0."""
+    fam = _market_family(market) if market else ""
+    T = _fit_temperature(db, ledger, fam)
+    if T is None:
+        return model_prob
+    return _temperature_scale(model_prob, T)
 
 
 

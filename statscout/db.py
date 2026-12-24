@@ -5,6 +5,7 @@ import threading
 import time
 import datetime
 import json
+from typing import Dict
 
 _CACHE_WRITE_LOCK = threading.Lock()  # serialize concurrent cache_get/cache_set from thread pools
 
@@ -1449,6 +1450,37 @@ def book_lag_minutes(db, event_id: str, market: str, outcome: str, books=None) -
     if len(stamps) < 2:
         return None
     return (max(stamps) - min(stamps)) / 60.0
+
+
+def book_prices(db, event_id: str, market: str, outcome: str, books=None) -> Dict[str, dict]:
+    """Return {book_key: {"price": float, "last_update": str}} for all snapshots
+    of an event/market/outcome. Used for multi-book steam detection — when multiple
+    books move the same direction within a window, it's sharp money (steam/RLM),
+    a stronger signal than any single book's move.
+
+    books: optional set of book keys to restrict to (e.g. cfg["my_books"]).
+    """
+    rows = db.execute(
+        """SELECT book, price, last_update, ts
+           FROM odds_snapshots
+           WHERE event_id = ? AND market = ? AND outcome = ?
+           ORDER BY ts DESC""",
+        (event_id, market, outcome)
+    ).fetchall()
+    out: Dict[str, dict] = {}
+    for r in rows:
+        bk = (r["book"] or "").lower()
+        if books and bk not in books:
+            continue
+        if bk in out:
+            continue  # keep latest per book (rows ordered by ts DESC)
+        price = r["price"]
+        try:
+            price = float(price)
+        except (TypeError, ValueError):
+            continue
+        out[bk] = {"price": price, "last_update": r["last_update"], "ts": r["ts"]}
+    return out
 
 
 def ensure_game_results_table(db) -> None:

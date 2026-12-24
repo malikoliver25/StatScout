@@ -3486,6 +3486,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as _e:
         import sys as _sys
         print(f"WARN Platt calibration skipped: {_e}", file=_sys.stderr)
+    # Temperature scaling — final softening pass after Platt. Family-scoped (h2h/spreads/totals/props),
+    # softens overconfident probabilities (T > 1). Returns identity when < MIN_LEDGER settled rows
+    # or T == 1.0. No extra API spend — reads from settled ledger only.
+    try:
+        from statscout.engine.calibrate import temperature_calibrate as _temp_cal
+        for _c in _calibrated:
+            _mp = _c.get("model_prob", 0.5)
+            _mkt = _c.get("market", "")
+            _c["model_prob"] = _temp_cal(db, _mp, _mkt)
+            _c["edge"] = _c["model_prob"] - _c.get("implied", 0.5)
+            _c["ev"] = om.ev_per_unit(_c["model_prob"], _c["price"], 0.0)
+    except Exception as _e:
+        import sys as _sys
+        print(f"WARN temperature calibration skipped: {_e}", file=_sys.stderr)
     # 2026-12-10 (swarm #16): model-market blend (Benter et al.: model+market consensus beats either
     # alone, 479k matches). Shrink the calibrated model prob toward the market implied prob by a
     # weight driven by rolling CLV evidence: proven CLV (CI lower > 0, n>=30) -> trust the model more
@@ -4105,6 +4119,35 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _lc > 0:  # line moved toward our side — steam confirmation
                 c["_line_confirmed"] = True  # bonus signal for downstream sizing/reasoning
 
+        # --- Gate 3.5: multi-book steam detection (config: steam_min_books) ---
+        # Research: steam = rapid, significant line movement across multiple books within
+        # minutes = coordinated sharp action, strongest signal in the market. Single-book
+        # moves can be slow books adjusting; multi-book convergence is sharp money.
+        # Uses book_prices() from odds_snapshots already written by Pinnacle close fetch
+        # and odds-history calls — no extra API spend.
+        _steam_min_books = int(cfg.get("steam_min_books", 2))
+        _my_books = {str(b).lower() for b in (cfg.get("my_books") or [])}
+        if _my_books and _steam_min_books >= 2:
+            try:
+                _bp = dbmod.book_prices(db, c["event_id"], c.get("market", "h2h"), c.get("side"), books=_my_books)
+                if len(_bp) >= _steam_min_books:
+                    _prices = [v["price"] for v in _bp.values() if v["price"] > 0]
+                    if len(_prices) >= _steam_min_books:
+                        _cur_imp = om.breakeven_pct(price)
+                        _steam_books_same_dir = 0
+                        for _bk, _v in _bp.items():
+                            _bk_imp = om.breakeven_pct(_v["price"])
+                            # Same direction as our side's movement: book's implied moved toward our side
+                            if (_cur_imp > _bk_imp and _lc > 0) or (_cur_imp < _bk_imp and _lc < 0):
+                                _steam_books_same_dir += 1
+                        if _steam_books_same_dir >= _steam_min_books:
+                            c["_steam_confirmed"] = True  # multiple books moving same direction
+                        elif len(_bp) >= _steam_min_books and _steam_books_same_dir == 0:
+                            # Books moving against us — divergence, reduce confidence
+                            c["_steam_divergent"] = True
+            except Exception:
+                pass  # steam detection is additive — skip on any error
+
         # --- Gate 4: dog cover probability (config: min_cover_prob_dog) ---
         # Dogs need 70%+ cover probability — dogs cover more often than they win outright.
         if price > 0 and mp < _min_cover_dog:
@@ -4154,7 +4197,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
         eligible.append(c)
 
-    print(f"[DIAG] gate counts: {_gate_counts} eligible={len(eligible)} total={len(main_cands)}")
+    # Steam diagnostics: how many picks had multi-book confirmation vs divergence
+    _steam_n = sum(1 for c in eligible if c.get("_steam_confirmed"))
+    _div_n = sum(1 for c in eligible if c.get("_steam_divergent"))
+    print(f"[DIAG] gate counts: {_gate_counts} eligible={len(eligible)} total={len(main_cands)} steam_confirmed={_steam_n} steam_divergent={_div_n}")
 
     # Rank eligible picks by model_prob + edge boost
     ranked = sorted(eligible, key=lambda c: (c.get("model_prob", 0) + _key_num_boost(c), c.get("edge", 0)), reverse=True)
