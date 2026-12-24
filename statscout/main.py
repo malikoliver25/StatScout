@@ -4077,6 +4077,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         mkt = c.get("market", "")
         sport = c.get("sport", "")
         by_mkt = _picks_cfg.get("min_edge_to_pick_by_market") or {}
+        # Exact stat-type keys first (player_pts, player_reb, etc.) before wildcard player_*
+        if mkt in by_mkt:
+            return float(by_mkt[mkt])
         for prefix, val in by_mkt.items():
             if prefix.endswith("*") and mkt.startswith(prefix[:-1]):
                 return float(val)

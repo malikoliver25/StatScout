@@ -357,8 +357,14 @@ min_edge_to_pick_by_market:
   h2h: 0.05      # efficient market, sharp books price tightly
   spreads: 0.05  # efficient market
   totals: 0.06   # slightly softer, higher hold
-  player_*: 0.08 # props: softest, highest hold — need bigger edge
   team_totals: 0.07
+  # Props by stat type (research: counting-stat props need bigger edge due to
+  # minutes/usage uncertainty; efficiency props can run tighter)
+  player_pts: 0.09      # NBA/NHL points — minutes-dependent, high variance
+  player_reb: 0.09      # rebounds — minutes + matchup dependent
+  player_ast: 0.09      # assists — usage-dependent, team script sensitive
+  player_pts_reb_ast: 0.10  # combo props — compound uncertainty
+  player_*: 0.08        # fallback for unlisted prop types
 min_model_prob_spreads: 0.55
 max_model_prob_spreads: 0.80
 off_markets:

@@ -303,6 +303,31 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 # high-minute players on counting stats
                 if pmin >= 32 and pt and pt >= 15 and stat_key == "PTS":
                     diff = diff * 1.0 + max(0.0, (pmin - 32.0) / 32.0) * 3.0  # +up to +3 PTS-equivalent at 64 MIN
+            # Per-minute rate decomposition (research: expected_stat = minutes × per-possession
+            # rate × pace × usage). Season average alone conflates minutes with efficiency —
+            # decompose so a high-minute inefficient player and low-minute efficient player
+            # get different expectations. Only for counting stats with MIN available.
+            if pmin and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS", "K") and pmin > 0:
+                _per_min = (avg or 0) / pmin  # per-minute rate
+                # Pace adjustment: game pace vs league average (NBA ~100)
+                _pace = game.get("pace") or game.get("game_pace") or 100.0
+                _pace_factor = _pace / 100.0
+                # Projected minutes: season MIN adjusted for game script / rest / injury
+                _proj_min = pmin
+                _rest = game.get("rest_days")
+                if _rest is not None and _rest <= 1:
+                    _proj_min *= 0.95  # back-to-back: slight minutes reduction
+                _absence = game.get("absence_delta") or {}
+                _teammate_out = _absence.get("teammate_out_usage_shift", 0.0)
+                if _teammate_out > 0:
+                    _proj_min *= (1.0 + min(0.15, _teammate_out * 0.5))  # absorb some out-starter usage
+                _expected_stat = _proj_min * _per_min * _pace_factor
+                _expected_diff = _expected_stat - pt
+                # Blend per-minute expectation with season-avg diff (weight: 0.05 — research
+                # structure: expected stat = minutes × per-possession rate × pace × usage.
+                # Kept small to avoid double-counting season-avg; tail shrink at 0.70 caps
+                # combined overconfidence.)
+                base += 0.05 * max(-1.0, min(1.0, _expected_diff / 1.5)) * sign
             base += 0.30 * max(-1.0, min(1.0, diff / 1.5)) * sign
             # 2026-12-22: PrizePicks projection cross-check (free public API, no auth) — an
             # independent projection source vs our season-avg baseline. Projection > line ->
