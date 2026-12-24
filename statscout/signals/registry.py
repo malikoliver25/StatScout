@@ -5792,11 +5792,11 @@ class DerivativeConsistencySignal(Signal):
                 
                 fav_implied = None
                 if len(h2h_prices) >= 2:
-                    implied_sum = sum(american_to_implied(r["price"]) for r in h2h_prices)
-                    # Total implied prob should be ~1 + hold; spread+total shouldn't contradict
-                    # Simple check: if implied prob of favorite + spread probability > 1
-                    favorite_price = min(r["price"] for r in h2h_prices)
-                    fav_implied = american_to_implied(favorite_price)
+                    h2h_prices_float = [float(r["price"]) for r in h2h_prices if r["price"] is not None]
+                    if len(h2h_prices_float) >= 2:
+                        implied_sum = sum(american_to_implied(p) for p in h2h_prices_float)
+                        favorite_price = min(h2h_prices_float)
+                        fav_implied = american_to_implied(favorite_price)
                     
                     # Spread implies win prob ~50% + spread/points_per_win
                     # Total implies scoring environment
