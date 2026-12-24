@@ -3089,6 +3089,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if c.get("fallback_source"):
                 c["stale_odds"] = True
                 c["ctx"]["stale_odds_min"] = c.get("fallback_delay_min", 10)
+                # Fallback degradation: Pinnacle lines move 6.35% pre-match->close and 44.5%
+                # move 5%+. A 10-min delayed free source is meaningfully degraded — penalize
+                # edge so fallback picks need a wider margin to ship.
+                _c["edge"] = max(_c.get("edge", 0) - 0.03, 0)
+                _c["ev"] = om.ev_per_unit(_c.get("model_prob", 0.5), _c.get("price", 0), 0)
+                _c["fallback_degraded"] = True
             try:
                 lag = dbmod.book_lag_minutes(db, c["event_id"], c.get("market", "h2h"), c["side"], books=cfg.get("my_books"))
                 if lag is not None:
@@ -4117,7 +4123,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
         # --- Gate 1: CLV confirm (config: clv_confirm) ---
         # Only ship picks beating the no-vig close — CLV is the strongest profit predictor.
-        if _clv_confirm:
+        # Fallback picks use 10-min delayed odds that can't be verified against the close;
+        # require a wider model-market edge instead.
+        if _clv_confirm and not c.get("fallback_degraded"):
             _close = c.get("_close_price")
             if _close is not None:
                 _entry_be = om.breakeven_pct(price)
@@ -4130,6 +4138,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 if _adj_edge < 0.015:  # ~1.5c minimum edge proxy
                     _gate_counts["clv_confirm"] += 1
                     continue
+        elif c.get("fallback_degraded"):
+            # Fallback picks can't verify against close — require wider edge proxy instead
+            if _adj_edge < 0.045:  # 4.5c minimum edge for degraded fallback data
+                _gate_counts["clv_confirm"] += 1
+                continue
 
         # --- Gate 2: unders bias (config: unders_bias) ---
         # Public overbets overs; adjust implied prob so unders get +1.5%, overs get -1.5%.
@@ -4588,7 +4601,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _edge = _c.get("edge", 0)
         _mkt = _c.get("market", "h2h")
         _fam = _mf(_mkt) if _mkt else "h2h"
-        _certified = _fam not in _wf_fail_families
+        _certified = _fam not in _wf_fail_families and not _c.get("fallback_degraded")
         _n_settled = _fam_counts.get(_fam, 0)
         _kelly = size_bet_edge_uncertainty(
             _mp, _price, edge=_edge, n_settled=_n_settled,
