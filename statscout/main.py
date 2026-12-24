@@ -9,6 +9,7 @@ import datetime
 import json
 import os
 import time
+import uuid
 from datetime import date, timedelta
 # Ensure ESPN athlete fetches bail after 30 min so GitHub Actions runners don't hang forever.
 # fetchers read this at call time with default "0" (disabled); set early before any fetch module imports.
@@ -4640,6 +4641,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     elif notify and (formatted_picks or dfs):
         dbmod.meta_set(db, _zk, "0")
 
+    # Persist failures so they survive a crashed process or a down Telegram
+    # endpoint — the end-of-run Telegram push is the only delivery path today.
+    try:
+        dbmod.meta_set(db, "last_run_failures", "\n".join(failures) if failures else "")
+    except Exception:
+        pass
+    return len(failures)
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -4681,7 +4690,7 @@ def main():
         asyncio.run(run_agent_pipeline_only(cfg))
     else:
         # Normal production run (with optional agent sidecar and hybrid mode)
-        run(cfg, agent_pipeline=args.agent_pipeline, hybrid_enabled=args.hybrid)
+        _n_failures = run(cfg, agent_pipeline=args.agent_pipeline, hybrid_enabled=args.hybrid)
         
         # Run auto-promote/demote after pipeline completes
         try:
@@ -4691,6 +4700,11 @@ def main():
         except Exception as e:
             import sys
             print(f"[AUTO-PROMOTE] Error: {e}", file=sys.stderr)
+        
+        # Exit non-zero on a funded run that accumulated failures — scheduler/CI
+        # can gate on this instead of only seeing exit code 0 while degraded.
+        if _n_failures and os.getenv("STATSCOUT_FAIL_ON_FAILURES") != "0":
+            raise SystemExit(1)
 
 
 

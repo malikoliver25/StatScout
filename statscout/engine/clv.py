@@ -77,11 +77,24 @@ def rolling_clv(db, limit=500, ledger: str = "picks") -> dict:
     # (close_ts - ts) = how far before close we entered. Falls back to row age when close_ts is NULL.
     _by_age = {"same_day": {"n": 0, "beat": 0}, ">24h": {"n": 0, "beat": 0}}
     import time as _t
+    from datetime import datetime
     _now = _t.time()
     for _r in rows:  # same result set as the main query — no second fetch (2026-12-10 dedup)
         if _r["ts"] is None:
             continue
-        _cts = float(_r["pinnacle_close_ts"]) if ("pinnacle_close_ts" in _cols and _r["pinnacle_close_ts"]) else _now
+        _cts_raw = _r["pinnacle_close_ts"] if ("pinnacle_close_ts" in _cols and _r["pinnacle_close_ts"]) else _now
+        # pinnacle_close_ts column is REAL (epoch seconds), but SQLite is dynamically typed and
+        # older rows may hold an ISO-8601 string. Accept either without crashing the CLV run.
+        if isinstance(_cts_raw, str):
+            try:
+                _cts = datetime.fromisoformat(_cts_raw).timestamp()
+            except Exception:
+                _cts = _now
+        else:
+            try:
+                _cts = float(_cts_raw)
+            except (TypeError, ValueError):
+                _cts = _now
         _hrs_to_close = (_cts - float(_r["ts"])) / 3600.0
         _b = "same_day" if _hrs_to_close < 24 else ">24h"
         _by_age[_b]["n"] += 1
