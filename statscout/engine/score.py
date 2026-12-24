@@ -288,7 +288,13 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             if pmin and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS", "K"):
                 # if the line implies heavy minutes (high counting line) but player's MIN is low,
                 # the line is likely set for a starter — scale down expectation
-                league_typical_min = 30.0
+                _sport_min = game.get("sport", "") if game else ""
+                league_typical_min = {"basketball_nba": 30.0, "basketball_ncaab": 30.0,
+                                       "basketball_wnba": 30.0, "icehockey_nhl": 18.0,
+                                       "soccer_epl": 90.0, "soccer_spain_la_liga": 90.0,
+                                       "soccer_germany_bundesliga": 90.0, "soccer_italy_serie_a": 90.0,
+                                       "soccer_france_ligue_one": 90.0, "soccer_usa_mls": 90.0,
+                                       "soccer_uefa_champs_league": 90.0}.get(_sport_min, 30.0)
                 if pmin < 20 and pt and pt > (avg or 0) and stat_key in ("PTS", "REB", "AST", "REC", "RUSH_YDS", "REC_YDS", "SHOTS", "K"):
                     # 2026-12-04/05: line above season avg on a bench player = line set for a starter
                     # (Bitadze O6.5 REB at 13.1 MIN, avg 4.6 -> lost; Naji Marshall O2.5 REB at 5 MIN
@@ -303,13 +309,25 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 # high-minute players on counting stats
                 if pmin >= 32 and pt and pt >= 15 and stat_key == "PTS":
                     diff = diff * 1.0 + max(0.0, (pmin - 32.0) / 32.0) * 3.0  # +up to +3 PTS-equivalent at 64 MIN
-            # Per-minute rate decomposition (research: expected_stat = minutes × per-possession
-            # rate × pace × usage). Season average alone conflates minutes with efficiency —
-            # decompose so a high-minute inefficient player and low-minute efficient player
-            # get different expectations. Only for counting stats with MIN available.
-            if pmin and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS", "K") and pmin > 0:
+            # Per-minute / rate decomposition per league (research: expected_stat =
+            # minutes × per-possession rate × pace × usage). Season average alone conflates
+            # minutes with efficiency — decompose so a high-minute inefficient player and
+            # low-minute efficient player get different expectations. League-aware typical
+            # minutes: NBA/NCAAB/WNBA ~30 MIN, NHL ~18 MIN, soccer ~90 MIN. NFL uses snap
+            # counts, not minutes — handled via RUSH_YDS/REC_YDS below.
+            _sport = game.get("sport", "") if game else ""
+            _league_typical_min = {"basketball_nba": 30.0, "basketball_ncaab": 30.0,
+                                   "basketball_wnba": 30.0, "icehockey_nhl": 18.0,
+                                   "soccer_epl": 90.0, "soccer_spain_la_liga": 90.0,
+                                   "soccer_germany_bundesliga": 90.0, "soccer_italy_serie_a": 90.0,
+                                   "soccer_france_ligue_one": 90.0, "soccer_usa_mls": 90.0,
+                                   "soccer_uefa_champs_league": 90.0}.get(_sport, 30.0)
+            # Per-minute rate applies to counting stats where pmin is actual minutes played
+            if pmin and stat_key in ("PTS", "REB", "AST", "REC", "SHOTS", "SOT", "SHOTS_ON_TARGET",
+                                      "GOALS", "SHOTS_ON_GOAL", "PASS_YDS", "RUSH_YDS",
+                                      "REC_YDS", "STRIKEOUTS", "K") and pmin > 0:
                 _per_min = (avg or 0) / pmin  # per-minute rate
-                # Pace adjustment: game pace vs league average (NBA ~100)
+                # Pace adjustment: game pace vs league average (NBA ~100; hockey/soccer use game flow)
                 _pace = game.get("pace") or game.get("game_pace") or 100.0
                 _pace_factor = _pace / 100.0
                 # Projected minutes: season MIN adjusted for game script / rest / injury
