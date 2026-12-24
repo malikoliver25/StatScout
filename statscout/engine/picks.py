@@ -736,25 +736,17 @@ def pick_reasoning(cand: dict) -> list[str]:
 
 
 def pick_reasoning_summary(cand: dict) -> str:
-    """One paragraph explaining this pick to a friend who doesn't follow betting.
+    """Explain what's happening around this game/player in plain English.
 
-    Strongest plain-language facts first, then the 'why we like it' reasoning,
-    then the bottom-line chance vs price. Every number grounded in data we
-    actually computed — nothing made up."""
+    Game context only — injuries, rest, news, weather, fatigue, player stats,
+    team form. No betting jargon, no stake %, no win percentage, no 'research'
+    claims. Just the surrounding story."""
     facts = list(summary_facts(cand, cand.get("ctx", {}) or {}))
-    facts.append(_core_sentence(cand))
     reasons = pick_reasoning(cand)
 
-    # Lead with the strongest fact, add 1-2 supporting facts, then reasoning,
-    # then the bottom line.
     ordered = []
-    if facts:
-        ordered.append(facts[0])
-    if len(facts) > 1:
-        ordered.append(facts[1])
-    ordered.extend(reasons[:2])
-    ordered.append(facts[-1])  # core sentence as the closer
-
+    ordered.extend(reasons[:4])  # live context + top 4 facts
+    ordered.extend(facts[:3])    # additional context
     seen = set()
     out = []
     for t in ordered:
