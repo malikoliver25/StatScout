@@ -4052,8 +4052,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
     def _mp_floor(c):
         mkt = c.get("market", "")
+        # _min_win_prob_effective is 0.525 when <30 settled picks (just above -110 breakeven),
+        # otherwise uses config min_win_prob (0.58). Never return 0.0 — that ships coin flips.
         if _settled_n_local < 30:
-            return 0.0
+            return _min_win_prob_effective
         if "total" in mkt:
             return _min_mp_totals
         if "spread" in mkt:

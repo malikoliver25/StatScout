@@ -188,7 +188,7 @@ def fmt_pick(p: dict) -> str:
     evtxt = f" [{ev}]" if ev else ""
     implied_val = p.get("implied") if p.get("implied") is not None else p.get("implied_prob", 0)
     if "total" in p.get("market", ""):
-        win_label = "under" if str(p.get("side", "")).lower() == "under" else "over"
+        win_label = "under" if "under" in str(p.get("side", "")).lower() else "over"
     else:
         win_label = "cover" if "spread" in p.get("market", "") else "win"
     p['side'] = p.get('side') or p.get('outcome', '')
@@ -262,9 +262,10 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
         evtxt = f" [{ev}]" if ev else ""
         _entry = p.get("best_price") or p.get("price", 0)
         _prop_side = str(p.get("side", "")).lower()
+        _prop_side2 = str(p.get("prop_side", "")).lower()
         _prop_mkt = p.get("market", "")
         if _prop_mkt.startswith("player_") or _prop_mkt in ("totals", "team_totals"):
-            _prop_label = "under" if _prop_side in ("under", "u") else "over"
+            _prop_label = "under" if ("under" in _prop_side or _prop_side2 == "under") else "over"
         elif "spread" in _prop_mkt:
             _prop_label = "cover"
         else:
