@@ -5539,7 +5539,7 @@ class FormVsLineMovementSignal(Signal):
             return None
         
         # Query recent form (last 5 games) from tracking data
-        rows = db.execute("""
+        row = db.execute("""
             SELECT json_extract(metrics_json, '$.recent_form_5g') as form
             FROM player_tracking_profiles
             WHERE player_id = ?
@@ -5801,7 +5801,7 @@ class DerivativeConsistencySignal(Signal):
                     # Spread implies win prob ~50% + spread/points_per_win
                     # Total implies scoring environment
                     # This is a rough check - flag if things are way off
-                    if fav_implied > 0.75 and abs(float(spread_row["point"] or 0)) > 10:
+                    if fav_implied is not None and fav_implied > 0.75 and abs(float(spread_row["point"] or 0)) > 10:
                         consistency_issues += 1
         
         stale_count = len(stale_books)
