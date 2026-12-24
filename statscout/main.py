@@ -3320,6 +3320,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _pt = c.get("point")
                 if not _eid or _pt is None:
                     continue
+                try:
+                    _pt = float(_pt)
+                except (TypeError, ValueError):
+                    continue
                 # Teaser moves line _teaser_pts in bettor's favor:
                 # favorite (-7.5 -> -1.5) and underdog (+1.5 -> +7.5) both add points
                 _teased_pt = _pt + _teaser_pts
@@ -3499,11 +3503,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # (graded paper props showed higher model_prob = lower actual win rate).
     # Applied after ledger calibration; identity fallback if no coefficients.
     try:
-        from statscout.engine.platt import calibrate as _platt
+        from statscout.engine.platt import calibrate as _platt_calibrate
         for _c in _calibrated:
             _mp = _c.get("model_prob", 0.5)
             _mkt = _c.get("market", "")
-            _c["model_prob"] = _platt.calibrate(_mp, _mkt)
+            _c["model_prob"] = _platt_calibrate(_mp, _mkt)
             _c["edge"] = _c["model_prob"] - _c.get("implied", 0.5)
             _c["ev"] = om.ev_per_unit(_c["model_prob"], _c["price"], 0.0)
     except Exception as _e:
