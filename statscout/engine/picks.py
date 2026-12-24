@@ -593,7 +593,7 @@ def parlay_summary(parlay: dict) -> str:
 
     parts = [
         f"This parlay combines {leg_list}. Our research puts the combined chance at "
-        f"{mp:.0%}, and it pays about {payout_txt}."
+        f"{mp:.0%}, {payout_txt}."
     ]
 
     # Add one supporting fact from the strongest leg
