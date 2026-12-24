@@ -123,8 +123,8 @@ class NotificationAgent(BaseAgent):
         if not sgps:
             return
         
-        # Rank by model_prob (win%) then EV
-        sgps_sorted = sorted(sgps, key=lambda p: (p.get("model_prob", 0), p.get("ev", 0)), reverse=True)
+        # Rank by joint win% (SGP dicts carry joint_prob, not model_prob) then EV
+        sgps_sorted = sorted(sgps, key=lambda p: (p.get("joint_prob") or p.get("model_prob", 0), p.get("ev", 0)), reverse=True)
         
         # SGPs are same format as parlays with same_game flag
         try:

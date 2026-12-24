@@ -2667,88 +2667,6 @@ class FavoriteLongshotBiasAtomicSignal(Signal):
         return None
 
 
-class PropVsGameLineAtomicSignal(Signal):
-    """Correlation between player props and game lines."""
-    
-    name = "prop_vs_game_line_atomic"
-    sports = ["basketball_nba", "americanfootball_nfl", "americanfootball_ncaaf", 
-              "icehockey_nhl", "basketball_ncaab", "baseball_mlb"]
-    markets = ["player_props"]
-    required_data = ["game_total", "prop_line", "prop_side"]
-    weight = 0.15
-    category = "market_clv"
-    
-    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        gtotal = game.get("game_total", 0)
-        pline = game.get("prop_line", 0)
-        side = str(game.get("prop_side", "")).lower()
-        
-        if gtotal and game.get("prop_line"):
-            if "over" in side and gtotal >= 230:
-                return SignalResult(
-                    name=self.name,
-                    value=0.04,
-                    metadata={"game_total": gtotal, "prop_line": pline, "reason": "high_total_prop_over_correlation"}
-                )
-        return None
-
-
-class AltLineArbAtomicSignal(Signal):
-    """Key number alt line arbitrage (3, 7, 10 NFL; 1, 2, 3 NBA)."""
-    
-    name = "alt_line_arb_atomic"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab"]
-    markets = ["alt_spreads", "alt_totals"]
-    required_data = ["alt_lines", "key_numbers"]
-    weight = 0.18
-    category = "market_clv"
-    
-    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        alt = game.get("alt_lines", {})
-        keys = game.get("key_numbers", [])
-        
-        if alt and keys:
-            for k in keys:
-                if k in alt and abs(alt[k] - k) <= 0.5:
-                    return SignalResult(
-                        name=self.name,
-                        value=0.06,
-                        metadata={"key_number": k, "alt_line": alt[k], "reason": "key_number_alt_line_value"}
-                    )
-        return None
-
-
-class FavoriteLongshotBiasAtomicSignal(Signal):
-    """Favorite-longshot bias adjustment per market."""
-    
-    name = "fl_bias_adjustment_atomic"
-    sports = ["americanfootball_nfl", "americanfootball_ncaaf", "basketball_nba", 
-              "basketball_ncaab", "icehockey_nhl", "baseball_mlb",
-              "soccer_epl", "mma_mixed_martial_arts", "boxing_boxing"]
-    markets = ["h2h", "spreads", "totals", "player_props"]
-    required_data = ["implied_prob", "market_type"]
-    weight = 0.12
-    category = "market_clv"
-    
-    def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
-        imp = game.get("implied_prob", 0.5)
-        mkt = game.get("market_type", "")
-        
-        if imp <= 0.30:
-            return SignalResult(
-                name=self.name,
-                value=-0.04,
-                metadata={"implied_prob": imp, "market": mkt, "reason": "longshot_overpriced"}
-            )
-        elif imp >= 0.75:
-            return SignalResult(
-                name=self.name,
-                value=0.02,
-                metadata={"implied_prob": imp, "market": mkt, "reason": "favorite_underpriced"}
-            )
-        return None
-
 class RestAsymmetrySignal(Signal):
     """Rest day asymmetry - team has more rest than opponent."""
     
@@ -6902,7 +6820,6 @@ def register_builtin_signals():
 
     # Weather × Scheme Interaction Upgrade signals
     SIGNAL_REGISTRY.register(PassHeavyTeamWindSignal())
-    SIGNAL_REGISTRY.register(DomeTeamOutdoorSignal())
     SIGNAL_REGISTRY.register(KickerWindSignal())
 
     # Coaching / Scheme Change Detection signals
@@ -6967,64 +6884,8 @@ def register_builtin_signals():
     SIGNAL_REGISTRY.register(PropVsGameLineAtomicSignal())
     SIGNAL_REGISTRY.register(AltLineArbAtomicSignal())
     SIGNAL_REGISTRY.register(FavoriteLongshotBiasAtomicSignal())
-    SIGNAL_REGISTRY.register(PropVsGameLineAtomicSignal())
-    SIGNAL_REGISTRY.register(AltLineArbAtomicSignal())
-    SIGNAL_REGISTRY.register(FavoriteLongshotBiasAtomicSignal())
     
-    # LIVE-ONLY SIGNALS
-    SIGNAL_REGISTRY.register(LiveFoulTroubleSignal())
-    SIGNAL_REGISTRY.register(LivePaceAccelerationSignal())
-    SIGNAL_REGISTRY.register(LiveTimeoutUsageSignal())
-    
-    # CONTEXT SIGNALS
-    SIGNAL_REGISTRY.register(RefereeQuarterTendencySignal())
-    SIGNAL_REGISTRY.register(CrowdNoiseImpactSignal())
-    SIGNAL_REGISTRY.register(TravelFatigueGranularSignal())
-    SIGNAL_REGISTRY.register(AltitudeAcclimationSignal())
-    
-    # MARKET/CLV ATOMIC SIGNALS
-    SIGNAL_REGISTRY.register(SteamMoveAtomicSignal())
-    SIGNAL_REGISTRY.register(RLMDetectionAtomicSignal())
-    SIGNAL_REGISTRY.register(SharpDivergenceAtomicSignal())
-    SIGNAL_REGISTRY.register(LineFreezeAtomicSignal())
-    SIGNAL_REGISTRY.register(ConsensusFadeAtomicSignal())
-    SIGNAL_REGISTRY.register(MoneyTicketSplitAtomicSignal())
-    SIGNAL_REGISTRY.register(OddsOutlierAtomicSignal())
-    SIGNAL_REGISTRY.register(StaleLineAtomicSignal())
-    SIGNAL_REGISTRY.register(KillerCrossAtomicSignal())
-    
-    # DERIVATIVE/PROPS ATOMIC SIGNALS
-    SIGNAL_REGISTRY.register(PropVsGameLineAtomicSignal())
-    SIGNAL_REGISTRY.register(AltLineArbAtomicSignal())
-    SIGNAL_REGISTRY.register(FavoriteLongshotBiasAtomicSignal())
-    
-    # LIVE-ONLY SIGNALS
-    SIGNAL_REGISTRY.register(LiveFoulTroubleSignal())
-    SIGNAL_REGISTRY.register(LivePaceAccelerationSignal())
-    SIGNAL_REGISTRY.register(LiveTimeoutUsageSignal())
-    
-    # CONTEXT SIGNALS
-    SIGNAL_REGISTRY.register(RefereeQuarterTendencySignal())
-    SIGNAL_REGISTRY.register(CrowdNoiseImpactSignal())
-    SIGNAL_REGISTRY.register(TravelFatigueGranularSignal())
-    SIGNAL_REGISTRY.register(AltitudeAcclimationSignal())
-    
-    # MARKET/CLV ATOMIC SIGNALS
-    SIGNAL_REGISTRY.register(SteamMoveAtomicSignal())
-    SIGNAL_REGISTRY.register(RLMDetectionAtomicSignal())
-    SIGNAL_REGISTRY.register(SharpDivergenceAtomicSignal())
-    SIGNAL_REGISTRY.register(LineFreezeAtomicSignal())
-    SIGNAL_REGISTRY.register(ConsensusFadeAtomicSignal())
-    SIGNAL_REGISTRY.register(MoneyTicketSplitAtomicSignal())
-    SIGNAL_REGISTRY.register(OddsOutlierAtomicSignal())
-    SIGNAL_REGISTRY.register(StaleLineAtomicSignal())
-    SIGNAL_REGISTRY.register(KillerCrossAtomicSignal())
-    
-    # DERIVATIVE/PROPS ATOMIC SIGNALS
-    SIGNAL_REGISTRY.register(PropVsGameLineAtomicSignal())
-    SIGNAL_REGISTRY.register(AltLineArbAtomicSignal())
-    SIGNAL_REGISTRY.register(FavoriteLongshotBiasAtomicSignal())
-# Auto-register on import
+    # Auto-register on import
 register_builtin_signals()
 
 # ============================================================

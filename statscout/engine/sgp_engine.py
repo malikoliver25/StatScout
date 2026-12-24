@@ -141,8 +141,8 @@ class SGPEngine:
             # Must have correlation data available
             market = c.get("market", "")
             if not market or market.startswith("player_"):
-                # Player props need special handling
-                if not c.get("player"):
+                # Player props need special handling (candidates carry prop_player, not player)
+                if not (c.get("player") or c.get("prop_player")):
                     continue
             
             eligible.append(c)

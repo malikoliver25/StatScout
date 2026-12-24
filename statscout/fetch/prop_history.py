@@ -49,30 +49,6 @@ _PROP_API_CONFIG = {
 }
 
 
-def _post_json(url: str, payload: dict, api_key: str, timeout: int = 30) -> Optional[dict]:
-    """POST JSON to API endpoint with API key auth."""
-    try:
-        data = json.dumps(payload).encode()
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode(),
-            headers={
-                "User-Agent": "Mozilla/5.0",
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "x-api-key": api_key,
-            },
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.load(resp)
-    except Exception as e:
-        return None
-
-
-def _cache_key(prefix: str, *parts: str) -> str:
-    return f"{prefix}:{':'.join(parts)}"
-
-
 def _get_dry_run() -> bool:
     return os.environ.get("STATSCOUT_DRY_RUN") == "1"
 
@@ -196,6 +172,8 @@ def fetch_historical_props(
     if db:
         cached = dbmod.cache_get(db, cache_key)
         if cached:
+            if isinstance(cached, (dict, list)):
+                return cached
             import json
             return json.loads(cached)
     
@@ -285,6 +263,8 @@ def fetch_odds_history(
     if db:
         cached = dbmod.cache_get(db, cache_key)
         if cached:
+            if isinstance(cached, (dict, list)):
+                return cached
             import json
             return json.loads(cached)
     

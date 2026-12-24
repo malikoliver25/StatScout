@@ -27,7 +27,7 @@ def test_score_slate_uses_best_price_across_books():
 
 
 def test_fmt_pick_shows_break_even():
-    """fmt_pick should show break-even win% '(be XX%)' next to market implied."""
+    """fmt_pick header is plain: 'win 55% vs 52% in the odds' (no (be XX%) shorthand)."""
     p = {
         "side": "Lakers",
         "market": "h2h",
@@ -43,8 +43,8 @@ def test_fmt_pick_shows_break_even():
         "side": "Lakers",
     }
     out = telegram.fmt_pick(p)
-    # -110 american = 52.38% breakeven
-    assert "(be 52%)" in out, f"break-even not shown in: {out}"
+    assert "win 55% vs 52% in the odds" in out, f"plain chance-vs-odds header missing in: {out}"
+    assert "(be" not in out and "devigged" not in out, out
 
 
 def test_fmt_pick_shows_book():

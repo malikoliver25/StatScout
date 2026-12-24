@@ -671,15 +671,9 @@ async def handle_agent_commands(args):
             print("Explainability Dashboard stopped")
     
     elif args.agent_cmd == "orchestrator":
-        from .agents.orchestrator import AgentOrchestrator, OrchestratorConfig
-        
-        if args.orch_cmd == "start":
-            config = OrchestratorConfig()
-            orchestrator = AgentOrchestrator(config)
-            print("Orchestrator started - running all agents")
-            await orchestrator.start()
-        elif args.orch_cmd == "stop":
-            print("Orchestrator stop requested")
+        # The multi-agent orchestrator was archived (dead duplicate pipeline);
+        # production runs via `python -m statscout.main` (see archive/README.md).
+        print("Orchestrator archived — use `python -m statscout.main` for the daily run")
 
 
 if __name__ == "__main__":

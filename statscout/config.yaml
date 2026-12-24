@@ -304,7 +304,6 @@ leagues:
   - boxing_boxing
 live_odds_cap: 9
 llm_summarize: true
-max_pick_price: -130
 max_prop_price: 180
 min_prop_price: -150
 min_consensus: 0.5

@@ -1395,6 +1395,22 @@ def open_line_snapshot(db, event_id: str, market: str, outcome: str) -> dict | N
     return None
 
 
+def opening_snapshot(db, event_id: str, market: str, outcome: str) -> dict | None:
+    """Earliest snapshot for event/market/outcome across ALL books (steam/RLM reader).
+    Distinct from open_line_snapshot, which only reads book="{book}:open" rows."""
+    try:
+        row = db.execute(
+            """SELECT book, price, point, last_update, commence_time, ts
+               FROM odds_snapshots
+               WHERE event_id = ? AND market = ? AND outcome = ?
+               ORDER BY ts ASC LIMIT 1""",
+            (event_id, market, outcome)
+        ).fetchone()
+    except Exception:
+        return None
+    return dict(row) if row else None
+
+
 def book_lag_minutes(db, event_id: str, market: str, outcome: str, books=None) -> float | None:
     """Max spread (in minutes) between the latest snapshot timestamps across books
     for the same event/market/outcome. Used to detect a slow book whose price is
@@ -1562,29 +1578,81 @@ def ensure_cache_table(db) -> None:
     db.commit()
 
 
+def _cache_conn(db):
+    """Return (conn, owned). Threaded fetchers pass db=None (the run connection can't
+    cross threads) — open a short-lived own connection instead of silently no-op'ing,
+    which is what made the persistent cache dead for ~120 call sites."""
+    if db is not None:
+        try:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS cache (
+                    key TEXT PRIMARY KEY,
+                    value TEXT,
+                    expires_at REAL NOT NULL
+                )
+            """)
+        except Exception:
+            pass
+        return db, False
+    conn = sqlite3.connect("statscout.db", timeout=30.0)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS cache (
+            key TEXT PRIMARY KEY,
+            value TEXT,
+            expires_at REAL NOT NULL
+        )
+    """)
+    conn.commit()
+    return conn, True
+
+
 def cache_get(db, key: str, ttl_seconds: int = 86400):
-    """Get a cached value if not expired."""
-    if db is None:
+    """Get a cached value if not expired. Values round-trip through JSON, so
+    dict/list callers get dict/list back (older code returned the raw JSON string)."""
+    conn, owned = _cache_conn(db)
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS cache (
+                key TEXT PRIMARY KEY,
+                value TEXT,
+                expires_at REAL NOT NULL
+            )
+        """)
+        row = conn.execute(
+            "SELECT value, expires_at FROM cache WHERE key = ? AND expires_at > ?",
+            (key, time.time())
+        ).fetchone()
+    except Exception:
         return None
-    row = db.execute(
-        "SELECT value, expires_at FROM cache WHERE key = ? AND expires_at > ?",
-        (key, time.time())
-    ).fetchone()
+    finally:
+        if owned:
+            conn.close()
     if row:
-        return row[0]
+        v = row[0]
+        if isinstance(v, str):
+            try:
+                return json.loads(v)
+            except Exception:
+                return v
+        return v
     return None
 
 
 def cache_set(db, key: str, value, ttl_seconds: int = 86400) -> None:
     """Set a cached value with expiration."""
-    if db is None:
-        return
-    expires_at = time.time() + ttl_seconds
-    db.execute(
-        "INSERT OR REPLACE INTO cache (key, value, expires_at) VALUES (?, ?, ?)",
-        (key, json.dumps(value) if not isinstance(value, str) else value, expires_at)
-    )
-    db.commit()
+    conn, owned = _cache_conn(db)
+    try:
+        expires_at = time.time() + ttl_seconds
+        conn.execute(
+            "INSERT OR REPLACE INTO cache (key, value, expires_at) VALUES (?, ?, ?)",
+            (key, json.dumps(value) if not isinstance(value, str) else value, expires_at)
+        )
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        if owned:
+            conn.close()
 
 
 MODEL_VERSION = "1.0"

@@ -1,0 +1,248 @@
+{
+  "player_points": {
+    "n": 90,
+    "platt_a": -5.2321,
+    "platt_b": 1.4957,
+    "brier_before": 0.2849,
+    "brier_after": 0.1812,
+    "ece_before": 0.2526,
+    "ece_after": 0.2149,
+    "win_rate": 0.5,
+    "bins": [
+      {
+        "bin": "[0.60,0.65)",
+        "n": 4,
+        "pred": 0.647,
+        "actual": 0.5
+      },
+      {
+        "bin": "[0.65,0.70)",
+        "n": 21,
+        "pred": 0.684,
+        "actual": 1.0
+      },
+      {
+        "bin": "[0.70,0.75)",
+        "n": 2,
+        "pred": 0.748,
+        "actual": 1.0
+      },
+      {
+        "bin": "[0.75,1.00)",
+        "n": 21,
+        "pred": 0.77,
+        "actual": 0.619
+      }
+    ]
+  },
+  "player_points_rebounds": {
+    "n": 14,
+    "platt_a": -3.3411,
+    "platt_b": 1.0863,
+    "brier_before": 0.289,
+    "brier_after": 0.2043,
+    "ece_before": 0.2804,
+    "ece_after": 0.044,
+    "win_rate": 0.5,
+    "bins": [
+      {
+        "bin": "[0.70,0.75)",
+        "n": 7,
+        "pred": 0.713,
+        "actual": 0.714
+      }
+    ]
+  },
+  "player_points_rebounds_assists": {
+    "n": 18,
+    "platt_a": -4.5778,
+    "platt_b": 1.4932,
+    "brier_before": 0.2974,
+    "brier_after": 0.1726,
+    "ece_before": 0.3439,
+    "ece_after": 0.0005,
+    "win_rate": 0.5,
+    "bins": [
+      {
+        "bin": "[0.75,1.00)",
+        "n": 9,
+        "pred": 0.777,
+        "actual": 0.778
+      }
+    ]
+  },
+  "player_rebounds": {
+    "n": 26,
+    "platt_a": -2.713,
+    "platt_b": 0.9799,
+    "brier_before": 0.2749,
+    "brier_after": 0.22,
+    "ece_before": 0.2486,
+    "ece_after": 0.0527,
+    "win_rate": 0.538,
+    "bins": [
+      {
+        "bin": "[0.65,0.70)",
+        "n": 12,
+        "pred": 0.687,
+        "actual": 0.667
+      },
+      {
+        "bin": "[0.70,0.75)",
+        "n": 2,
+        "pred": 0.722,
+        "actual": 1.0
+      }
+    ]
+  },
+  "player_points_assists": {
+    "n": 12,
+    "platt_a": 2.5344,
+    "platt_b": -0.8366,
+    "brier_before": 0.2388,
+    "brier_after": 0.2222,
+    "ece_before": 0.1005,
+    "ece_after": 0.0001,
+    "win_rate": 0.5,
+    "bins": [
+      {
+        "bin": "[0.65,0.70)",
+        "n": 6,
+        "pred": 0.667,
+        "actual": 0.667
+      }
+    ]
+  },
+  "player_assists": {
+    "n": 19,
+    "platt_a": -5.8427,
+    "platt_b": 1.5019,
+    "brier_before": 0.2805,
+    "brier_after": 0.1723,
+    "ece_before": 0.1321,
+    "ece_after": 0.1645,
+    "win_rate": 0.526,
+    "bins": [
+      {
+        "bin": "[0.60,0.65)",
+        "n": 2,
+        "pred": 0.647,
+        "actual": 1.0
+      },
+      {
+        "bin": "[0.65,0.70)",
+        "n": 1,
+        "pred": 0.674,
+        "actual": 1.0
+      },
+      {
+        "bin": "[0.70,0.75)",
+        "n": 2,
+        "pred": 0.74,
+        "actual": 1.0
+      },
+      {
+        "bin": "[0.75,1.00)",
+        "n": 6,
+        "pred": 0.763,
+        "actual": 0.667
+      }
+    ]
+  },
+  "player_threes": {
+    "n": 2,
+    "note": "too few samples"
+  },
+  "player_receiving_yards": {
+    "n": 36,
+    "platt_a": -13.1389,
+    "platt_b": 0.1652,
+    "brier_before": 0.3207,
+    "brier_after": 0.0016,
+    "ece_before": 0.5661,
+    "ece_after": 0.035,
+    "win_rate": 0.5,
+    "bins": [
+      {
+        "bin": "[0.75,1.00)",
+        "n": 18,
+        "pred": 0.965,
+        "actual": 1.0
+      }
+    ]
+  },
+  "player_rushing_yards": {
+    "n": 10,
+    "platt_a": -13.1158,
+    "platt_b": 0.0288,
+    "brier_before": 0.3206,
+    "brier_after": 0.0014,
+    "ece_before": 0.5661,
+    "ece_after": 0.0333,
+    "win_rate": 0.5,
+    "bins": [
+      {
+        "bin": "[0.75,1.00)",
+        "n": 5,
+        "pred": 0.967,
+        "actual": 1.0
+      }
+    ]
+  },
+  "player_receptions": {
+    "n": 14,
+    "platt_a": -13.1544,
+    "platt_b": 0.234,
+    "brier_before": 0.3207,
+    "brier_after": 0.0018,
+    "ece_before": 0.5661,
+    "ece_after": 0.0363,
+    "win_rate": 0.5,
+    "bins": [
+      {
+        "bin": "[0.75,1.00)",
+        "n": 7,
+        "pred": 0.964,
+        "actual": 1.0
+      }
+    ]
+  },
+  "player_passing_yards": {
+    "n": 2,
+    "note": "too few samples"
+  },
+  "player_shots_on_goal": {
+    "n": 38,
+    "platt_a": -14.3316,
+    "platt_b": 3.1645,
+    "brier_before": 0.2871,
+    "brier_after": 0.0289,
+    "ece_before": 0.0559,
+    "ece_after": 0.1435,
+    "win_rate": 0.5,
+    "bins": [
+      {
+        "bin": "[0.50,0.55)",
+        "n": 1,
+        "pred": 0.544,
+        "actual": 0.0
+      },
+      {
+        "bin": "[0.70,0.75)",
+        "n": 4,
+        "pred": 0.724,
+        "actual": 1.0
+      },
+      {
+        "bin": "[0.75,1.00)",
+        "n": 15,
+        "pred": 0.888,
+        "actual": 1.0
+      }
+    ]
+  },
+  "player_goals": {
+    "n": 6,
+    "note": "too few samples"
+  }
+}

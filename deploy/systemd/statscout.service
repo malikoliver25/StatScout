@@ -1,10 +1,10 @@
 [Unit]
-Description=StatScout Agent Orchestrator (always-on)
+Description=StatScout daily run (oneshot, timer-driven)
 After=network.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=oneshot
 User=ubuntu
 WorkingDirectory=/home/ubuntu/StatScout
 EnvironmentFile=/etc/statscout/env
@@ -13,9 +13,7 @@ ExecStart=/usr/bin/docker run --rm \
   -e STATSCOUT_DRY_RUN=0 \
   -v /home/ubuntu/StatScout/data:/app/data \
   statscout:latest \
-  python -m statscout.agents.orchestrator
-Restart=always
-RestartSec=10
+  python -m statscout.main
 StartLimitIntervalSec=60
 StartLimitBurst=3
 

@@ -55,7 +55,17 @@ def _safe(fn, *a, **kw):
         return None
 
 
+_SCOREBOARD_CACHE = {}
+
+
 def scoreboard(league_key, date=None):
+    # in-process memo: past dates are immutable (permanent); today/yesterday TTL 120s.
+    # Six prefetch helpers + grading re-walk the same dates every run.
+    import time as _t
+    _ck = (league_key, date)
+    _hit = _SCOREBOARD_CACHE.get(_ck)
+    if _hit and (_hit[1] is None or _t.time() - _hit[1] < 120):
+        return _hit[0]
     sport, lg = SPORT_MAP[league_key]
     url = f"{SITE}/{sport}/{lg}/scoreboard"
     params = {}
@@ -70,6 +80,9 @@ def scoreboard(league_key, date=None):
     d = _safe(_get, url)
     if d is None:
         return {"_espn_error": True}  # fetch failed — distinguishable from a genuine empty slate ([] events)
+    import datetime as _dt
+    _today = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d")
+    _SCOREBOARD_CACHE[_ck] = (d, _t.time()) if date in (None, "", _today) else (d, None)
     return d
 
 
@@ -179,13 +192,23 @@ def prop_bets(league_key, event_id, competition_id, provider_id="100"):
     return out
 
 
+_TEAMS_CACHE = {}
+
+
 def teams(league_key, limit=None):
+    import time as _t
+    _ck = (league_key, limit)
+    _hit = _TEAMS_CACHE.get(_ck)
+    if _hit and _t.time() - _hit[0] < 3600:
+        return _hit[1]
     sport, lg = SPORT_MAP[league_key]
     q = f"?limit={limit}" if limit else ""
     d = _safe(_get, f"{SITE}/{sport}/{lg}/teams{q}")
     if not d:
         return []
-    return ((d.get("sports") or [{}])[0].get("leagues") or [{}])[0].get("teams") or []
+    _out = ((d.get("sports") or [{}])[0].get("leagues") or [{}])[0].get("teams") or []
+    _TEAMS_CACHE[_ck] = (_t.time(), _out)
+    return _out
 
 
 _TEAM_ADV_CACHE = {}
@@ -323,29 +346,30 @@ def player_season_stats(league_key):
         _deadline = float(_os.getenv("STATSCOUT_FETCH_DEADLINE", "0") or 0)
         _t0 = _t.time()
         with ThreadPoolExecutor(max_workers=8) as ex:
-            futs = [ex.submit(lambda t=t: _safe(_get, f"{SITE}/{sport}/{lg}/teams/{(t.get('team') or {}).get('id')}/roster?limit=50") or {}) for t in tlist]
+            futs = {ex.submit(lambda t=t: _safe(_get, f"{SITE}/{sport}/{lg}/teams/{(t.get('team') or {}).get('id')}/roster?limit=50") or {}): ((t.get('team') or {}).get('displayName') or "") for t in tlist}
             from concurrent.futures import as_completed as _ac
-            rosters = []
-            for fut in _ac(futs):
-                if _deadline and _t.time() - _t0 > _deadline:
+            rosters = []  # (team_display_name, roster_payload) — team kept so stats carry _team for prop identity
+            for fut in _ac(list(futs)):
+                if _deadline and _t.time() > _deadline:  # env deadline is an absolute epoch (main.py sets time.time()+30)
                     for _f in futs: _f.cancel()
                     rosters = None
                     break
-                rosters.append(fut.result())
-            return {}  # cold-cache + time pressure: neutral baseline, warm run fills the cache
+                rosters.append((futs.get(fut, ""), fut.result()))
+            if rosters is None:
+                return {}  # cold-cache + time pressure: neutral baseline, warm run fills the cache
         players, seen = [], set()
-        for ros in rosters:
+        for _ros_team, ros in rosters:
             for a in ros.get("athletes") or []:
                 name, aid = (a.get("displayName") or "").lower(), a.get("id")
                 if name and aid and name not in seen:
                     seen.add(name)
-                    players.append((name, aid, ((a.get("position") or {}).get("abbreviation") or "")))  # 2026-12-03: keep _pos for per-position DvP
+                    players.append((name, aid, ((a.get("position") or {}).get("abbreviation") or ""), _ros_team))  # 2026-12-03: keep _pos for per-position DvP; _team for prop attribution
         import os as _os2
         _deadline2 = float(_os2.getenv("STATSCOUT_FETCH_DEADLINE", "0") or 0)
         _t02 = _t.time()
 
         def _fetch_stats(item):
-            name, aid, pos = item
+            name, aid, pos, _team = item
             det = _safe(_get, f"{CORE}/{sport}/leagues/{lg}/athletes/{aid}") or {}
             sref = (det.get("statistics") or {}).get("$ref")
             # 2026-12-03: the athlete $ref pins to seasons/2026/types/1, which for current
@@ -354,7 +378,7 @@ def player_season_stats(league_key):
             if sport == "soccer" and sref:
                 sref = f"{CORE}/{sport}/leagues/{lg}/athletes/{aid}/statistics/0"
             if not sref or not _safe_url(sref):
-                return name, None, pos
+                return name, None, pos, _team
             st = _safe(_get, sref.replace("http://", "https://")) or {}
             per = {}
             for cat in ((st.get("splits") or {}).get("categories") or []):
@@ -365,7 +389,7 @@ def player_season_stats(league_key):
                             per[nm] = val
                         else:
                             per.setdefault("_tot", {})[nm] = val  # 2026-12-03: soccer core stats carry totals, not avg*
-            return name, per, pos
+            return name, per, pos, _team
 
         import concurrent.futures as _cf  # 2026-12-20 FIX: _cf was only imported in player_last5; player_season_stats used it without import -> NameError -> 0 players
         with ThreadPoolExecutor(max_workers=8) as ex:
@@ -377,6 +401,8 @@ def player_season_stats(league_key):
                 # overall deadline: if wall-clock pressure kills the fan-out,
                 # bail entirely and degrade to neutral baselines
                 if _deadline2 and _t.time() > _deadline2:
+                    for _f in list(_pending):
+                        _f.cancel()  # with-exit would otherwise drain the whole queue
                     break
                 _done, _pending = wait(_pending, timeout=2, return_when=_FC)
                 _now = _t.time()
@@ -388,7 +414,7 @@ def player_season_stats(league_key):
                     _pending.discard(_f)
                 for fut in _done:
                     try:
-                        name, per, pos = fut.result(timeout=5)
+                        name, per, pos, _team_name = fut.result(timeout=5)
                     except Exception:
                         continue
                     if per:
@@ -400,6 +426,10 @@ def player_season_stats(league_key):
                             "REC": per.get("avgReceptions"),
                             "TD": per.get("avgTouchdowns"),
                             "RUSH_YDS": per.get("avgRushingYards"),
+                            "PASS_YDS": per.get("avgPassingYards") or per.get("avgYardsPassing"),
+                            "COMP": per.get("avgCompletions") or per.get("avgPassCompletions") or per.get("avgCompletedPasses"),
+                            "RUSH_ATT": per.get("avgRushingAttempts") or per.get("avgRushAttempts"),
+                            "PASS_ATT": per.get("avgPassingAttempts") or per.get("avgPassAttempts"),
                             "REC_YDS": per.get("avgReceivingYards"),
                             # hockey / NBA / MLB extras (ESPN core names differ per league)
                             "GOALS": per.get("avgGoals"),
@@ -463,6 +493,8 @@ def player_season_stats(league_key):
                             out[name]["PA"] = round(_p + _a, 2)
                         if pos:
                             out[name]["_pos"] = pos  # 2026-12-03: per-position DvP key
+                        if _team_name:
+                            out[name]["_team"] = _team_name  # prop->team attribution for summaries/rest/defense
     except Exception as e:
         print(f"player_season_stats {league_key} failed: {type(e).__name__}")  # no raw exception text (keeps logs uniform with _redact)
     _PLAYER_STATS_CACHE[league_key] = (_t.time(), out)
@@ -644,23 +676,51 @@ def boxscore_player_stats(league_key, espn_event_id):
             return {}
         players_blocks = (d.get("boxscore", {}).get("players") or [])
         if players_blocks:
+            # Merge ALL stat categories (not just [0]): NFL boxes split passing/rushing/
+            # receiving, and [0] alone starved REC/RUSH_YDS last5+gamelog. Raw names are
+            # canonicalized per (category, raw) so YDS resolves by block, not collision.
+            _CATMAP = {
+                ("passing", "YDS"): "PASS_YDS", ("passing", "CMP"): "COMP", ("passing", "COMP"): "COMP",
+                ("passing", "ATT"): "PASS_ATT", ("passing", "TD"): "TD",
+                ("rushing", "YDS"): "RUSH_YDS", ("rushing", "ATT"): "RUSH_ATT", ("rushing", "TD"): "RUSH_TD",
+                ("receiving", "REC"): "REC", ("receiving", "YDS"): "REC_YDS", ("receiving", "TD"): "REC_TD",
+                ("general", "G"): "GOALS", ("general", "SOG"): "SHOTS", ("general", "SHOTS"): "SHOTS",
+                ("general", "SV"): "SAVES", ("general", "SA"): "SHOTS_AGAINST",
+            }
+            _RAW_KNOWN = {"PTS", "REB", "AST", "MIN", "FG3A", "3PM", "STL", "BLK", "TO", "PF",
+                          "REC", "TD", "SHOTS", "SOT", "GOALS", "SAVES", "HITS", "K", "HR", "RBI",
+                          "TB", "AB", "R", "H", "SB", "BB", "COMP", "INT", "SACKS", "FOULS"}
             for team in players_blocks:
                 _tabbr = ((team.get("team") or {}).get("abbreviation") or "").lower()  # 2026-12-04: player-H2H attribution
-                stat_block = (team.get("statistics") or [{}])[0]
-                names = stat_block.get("names") or []
-                for a in stat_block.get("athletes", []):
-                    ath = a.get("athlete") or {}
-                    pname = (ath.get("displayName") or "").lower()
-                    if not pname:
-                        continue
-                    stats = a.get("stats") or []
-                    entry = {names[i]: stats[i] for i in range(min(len(names), len(stats))) if names[i]}
-                    entry["_dnp"] = bool(a.get("didNotPlay")) or "DNP" in str(a.get("reason") or "").upper()
-                    entry["_pos"] = (ath.get("position") or {}).get("abbreviation") or ""
-                    entry["_starter"] = bool(a.get("starter"))
-                    entry["_aid"] = str(ath.get("id") or "")
-                    entry["_team"] = _tabbr
-                    out[pname] = entry
+                for stat_block in (team.get("statistics") or []):
+                    _cat = str(stat_block.get("name") or "").lower()
+                    names = stat_block.get("names") or []
+                    for a in stat_block.get("athletes", []):
+                        ath = a.get("athlete") or {}
+                        pname = (ath.get("displayName") or "").lower()
+                        if not pname:
+                            continue
+                        stats = a.get("stats") or []
+                        entry = out.setdefault(pname, {})
+                        for i in range(min(len(names), len(stats))):
+                            _raw = names[i]
+                            if not _raw:
+                                continue
+                            _canon = _CATMAP.get((_cat, str(_raw).upper())) or (str(_raw).upper() if str(_raw).upper() in _RAW_KNOWN else None)
+                            if _canon:
+                                entry[_canon] = stats[i]
+                        entry["_dnp"] = bool(a.get("didNotPlay")) or "DNP" in str(a.get("reason") or "").upper()
+                        entry["_pos"] = (ath.get("position") or {}).get("abbreviation") or ""
+                        entry["_starter"] = bool(a.get("starter"))
+                        entry["_aid"] = str(ath.get("id") or "")
+                        entry["_team"] = _tabbr
+            for _e in out.values():
+                _tds = [float(_e[k]) for k in ("TD", "RUSH_TD", "REC_TD") if _e.get(k) not in (None, "", "--")]
+                if _tds:
+                    try:
+                        _e["TD"] = sum(_tds) if _e.get("TD") is None else _e["TD"]
+                    except (TypeError, ValueError):
+                        pass
         elif sport == "soccer":
             # 2026-12-03: soccer summaries carry per-athlete stats under rosters[].roster[]
             # (flat list; stats are name/value dicts, not parallel arrays). Without this the

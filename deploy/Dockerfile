@@ -37,4 +37,4 @@ ENV PYTHONPATH=/app
 ENV PYTHONUNBUFFERED=1
 
 # Default command runs the orchestrator
-CMD ["python", "-m", "statscout.agents.orchestrator"]
+CMD ["python", "-m", "statscout.main"]

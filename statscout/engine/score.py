@@ -58,6 +58,22 @@ def _abbr(name):
     return str(name).split()[-1].upper() if name else ""
 
 
+def _th_for(hist: dict, team: str) -> dict:
+    """team_history lookup tolerant of keying: slate rekeys by raw name, watchlist passes
+    _team_history() verbatim (keys are _normalize_team output). Exact hit first, then
+    normalized-equality match — fixes dead def/form facts on watchlist props."""
+    if not hist or not team:
+        return {}
+    hit = hist.get(team)
+    if hit is not None:
+        return hit
+    _tn = _normalize_team(str(team))
+    for _k, _v in hist.items():
+        if _normalize_team(str(_k)) == _tn:
+            return _v
+    return {}
+
+
 # ---- gap fix 2: rest/travel context weights ----
 REST_PENALTY = {
     0: 0.075,   # back-to-back — halved 2026-12-10: rest advantage 49.2% ATS 1999-2025 (CI spans 50%) = priced, not an edge
@@ -86,9 +102,13 @@ def _validate_no_lookahead(game: dict, ctx: dict, prediction_ts: float = None) -
     if prediction_ts is None:
         prediction_ts = time.time()
     
+    _SKIP_KEYS = ("player_stats", "player_last5", "player_gamelog", "absence_delta", "pos_def")
+
     def check_ts(obj, path):
         if isinstance(obj, dict):
             for k, v in obj.items():
+                if k in _SKIP_KEYS:
+                    continue  # past-aggregate dicts (whole-league player stats): recursing per side costs ~35ms/side
                 if k in ("ts", "timestamp", "created_at", "updated_at", "result_graded_ts", "last_update"):
                     if isinstance(v, (int, float)) and v > prediction_ts + 1:  # 1s tolerance
                         raise ValueError(f"Lookahead bias at {path}.{k}: {v} > {prediction_ts}")
@@ -2718,841 +2738,916 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
     ranking is a true most-likely-to-win ordering."""
     out = []
     for ev in events:
-        # Attach ctx to event for signal access (public_betting_pct, etc.)
-        ev["_ctx"] = ctx
-        game = ev.get("game", {})
-        # Dedup sides per outcome keeping the best price (line shopping across books).
-        # Multiple book rows per outcome are collapsed to the best price so each
-        # market/outcome is scored once against its best available line.
-        # Underdog (price>0): higher is better; favorite (price<0): higher (closer to 0) is better.
-        _best_by_outcome = {}
-        for _side in ev.get("sides", []):
-            _key = (_side.get("market", "h2h"), _side.get("name"))
-            _p = _side.get("price")
-            try:
-                _pf = float(_p)
-            except (TypeError, ValueError):
-                continue
-            cur = _best_by_outcome.get(_key)
-            if cur is None:
-                _best_by_outcome[_key] = _side
-                continue
-            try:
-                _cf = float(cur.get("price"))
-            except (TypeError, ValueError):
-                _best_by_outcome[_key] = _side
-                continue
-            if _pf > _cf:
-                _best_by_outcome[_key] = _side
-        # precompute each side's raw implied so the two-way overround can be stripped per market
-        _other = {}
-        for side in _best_by_outcome.values():
-            _other[side["name"]] = None
-        # pair sides per (market, outcome name) so multi-book duplicates don't break the two-way devig
-        by_market = {}
-        for side in _best_by_outcome.values():
-            by_market.setdefault((side.get("market", "h2h"), side["name"]), []).append(side)
-        ev["_devigged"] = {}       # keyed by (market, outcome name): totals "Over" must not collide with a prop "Over"
-        ev["_raw_keys"] = set()    # single-sided markets, labeled raw in the digest
-        by_mkt = {}
-        for (mkt, name), group in by_market.items():
-            # team_totals has 4 outcomes (2 teams x O/U) but devigs per team pair: key by (market, team, side)
-            if mkt == "team_totals":
-                team = name.rsplit(" ", 1)[0]  # "Miami Heat Over" -> "Miami Heat"
-                side = name.rsplit(" ", 1)[1]
-                by_mkt.setdefault((mkt, team), {})[side] = group[0]["price"]
-            elif mkt.startswith("player_"):
-                # player props: "LeBron James Over" and "LeBron James Under" are the two sides of ONE
-                # line, but different players share the "Over"/"Under" name — group by (market, player)
-                # so a 2-outcome group is exactly one player's O/U pair and devigs correctly;
-                # a 1-outcome group (single-sided feed) stays raw
-                player = name.rsplit(" ", 1)[0]
-                side = name.rsplit(" ", 1)[1]
-                by_mkt.setdefault((mkt, player), {})[side] = group[0]["price"]
-            else:
-                # Line shopping: keep the best price per outcome (book that offers it)
-                _best_side = None
-                _best_price_val = None
-                for _s in group:
-                    _p = _s.get("price")
-                    if _p is None:
-                        continue
-                    try:
-                        _pf = float(_p)
-                    except (TypeError, ValueError):
-                        continue
-                    if _best_price_val is None:
-                        _best_price_val = _pf
-                        _best_side = _s
-                        continue
-                    # underdog (price > 0): higher is better; favorite (price < 0): lower (closer to 0) is better
-                    if _pf > 0:
-                        if _pf > _best_price_val:
-                            _best_price_val = _pf
-                            _best_side = _s
-                    else:
-                        if _pf < _best_price_val:
-                            _best_price_val = _pf
-                            _best_side = _s
-                by_mkt.setdefault(mkt, {})[name] = _best_price_val if _best_price_val is not None else group[0]["price"]
-                # attach book to the side object for downstream CLV-by-book tracking
-                if _best_side is not None:
-                    side["best_price_book"] = _best_side.get("book")
-        for mkt_key, outcomes in by_mkt.items():
-            # mkt_key is either a market string or a (market, team) tuple for team_totals
-            mkt = mkt_key[0] if isinstance(mkt_key, tuple) else mkt_key
-            team = mkt_key[1] if isinstance(mkt_key, tuple) else None
-            if len(outcomes) == 2:
-                names = list(outcomes.keys())
-                p1, p2 = om.breakeven_pct(outcomes[names[0]]), om.breakeven_pct(outcomes[names[1]])
-                d1, d2 = om.devig_two_way(p1, p2)
-                # reconstruct the full side name: "Over" -> "Miami Heat Over" for team_totals
-                full0 = f"{team} {names[0]}" if team else names[0]
-                full1 = f"{team} {names[1]}" if team else names[1]
-                ev["_devigged"][(mkt, full0)] = d1
-                ev["_devigged"][(mkt, full1)] = d2
-                ev.setdefault("_overround", {})[mkt_key] = (p1 + p2 - 1.0) * 100  # juice % on this market
-            elif len(outcomes) >= 3:
-                # 3-way markets (soccer h2h: home/draw/away) — proportional n-way devig over ALL outcomes,
-                # otherwise the draw outcome is silently dropped and implied probs are inflated
-                names = list(outcomes.keys())
-                ps = [om.breakeven_pct(outcomes[n]) for n in names]
-                s = sum(ps)
-                for n, p in zip(names, ps):
-                    full = f"{team} {n}" if team else n
-                    ev["_devigged"][(mkt, full)] = p / s
-                ev.setdefault("_overround", {})[mkt_key] = (s - 1.0) * 100
-            elif len(outcomes) == 1:
-                nm = list(outcomes.keys())[0]
-                full = f"{team} {nm}" if team else nm
-                ev["_devigged"][(mkt, full)] = om.breakeven_pct(outcomes[nm])
-                ev["_raw_keys"].add((mkt, full))
-        for side in _best_by_outcome.values():
-            side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
-            side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
-            side_game["market"] = side.get("market", "h2h")  # per-side market — _market_clv_score reads game["market"], so it must be the side's market, not an event-level fallback
-            side_game["teams"] = game.get("teams", "")  # keep event teams so injury flags match
-            side_game["live"] = game.get("live")
-            side_game["pregame_spread"] = game.get("pregame_spread")
-            side_game["pregame_total"] = game.get("pregame_total")
-            side_game["home_team"] = game.get("home_team")
-            side_game["away_team"] = game.get("away_team")
-            side_game["sport"] = ev.get("sport") or ev.get("sport_key", "")
-            side_game["weather"] = game.get("weather") or ev.get("game", {}).get("weather") or {}
-            side_game["altitude_ft"] = game.get("altitude_ft") or ev.get("game", {}).get("altitude_ft") or 0
-            side_game["venue_city"] = game.get("venue_city") or ev.get("game", {}).get("venue_city") or ""
-            side_game["game_spread"] = game.get("game_spread") or ev.get("game", {}).get("game_spread")
-            side_game["game_total"] = game.get("game_total") or ev.get("game", {}).get("game_total")
-            side_game["commence_time"] = ev.get("commence_time") or game.get("commence_time")
-            side_game["home_team"] = ev.get("home_team") or game.get("home_team") or ""
-            side_game["away_team"] = ev.get("away_team") or game.get("away_team") or ""
-            side_game["umpire_impact"] = game.get("umpire_impact") or ev.get("game", {}).get("umpire_impact")
-            side_game["umpire_bias"] = game.get("umpire_bias") or ev.get("game", {}).get("umpire_bias")
-            side_game["inactives"] = game.get("inactives") or ev.get("game", {}).get("inactives") or []
-            side_game["bullpen_fatigue"] = game.get("bullpen_fatigue_home_team") if side.get("side_role") == "home" else game.get("bullpen_fatigue_away_team")
-            side_game["opener_game_home_team"] = game.get("opener_game_home_team")
-            side_game["opener_game_away_team"] = game.get("opener_game_away_team")
-            # 2026-12-09: starter by EVENT home/away, not side_role — totals sides carry
-            # side_role "over"/"under", so a side_role check would always pick the away pitcher.
-            _role_se = side.get("side_role", "")
-            if _role_se == "home":
-                side_game["starter_expected"] = game.get("starter_expected_home_team")
-                side_game["starter_expected_opp"] = game.get("starter_expected_away_team")
-            elif _role_se == "away":
-                side_game["starter_expected"] = game.get("starter_expected_away_team")
-                side_game["starter_expected_opp"] = game.get("starter_expected_home_team")
-            else:  # totals O/U and other non-team sides: perspective = home side of the game
-                side_game["starter_expected"] = game.get("starter_expected_home_team")
-                side_game["starter_expected_opp"] = game.get("starter_expected_away_team")
-            side_game["side_role"] = side.get("side_role", "")
-            side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
-            side_game["opponent"] = side.get("opponent") or next((t for t in str(game.get("teams", "")).split(" vs ") if t and t != side_game["side_team"]), "")
-            side_game["prop_player"] = side.get("prop_player")
-            # 2026-12-09 (advisory fix): prop_team is the team the player belongs to — resolved from
-            # side_role home/away against the event teams; never the player name (side_team holds that
-            # for props). score.py:181/303/340/445 read this; without it the #8 bench-redistribution
-            # guard `if _pt2 and ...` was always false.
-            side_game["prop_team"] = game.get("home_team") if side.get("side_role") == "home" else (game.get("away_team") if side.get("side_role") == "away" else (side.get("prop_team") or ""))
-            side_game["prop_side"] = side.get("prop_side")
-            side_game["tz_shift"] = game.get("tz_shift") or game.get(f"tz_shift_{side.get('side_role', '')}_team")
-            _role_suffix = f"{side.get('side_role', '')}_team"
-            side_game["density"] = game.get(f"density_{_role_suffix}") or game.get("density")
-            _opp_role = "away_team" if side.get("side_role") == "home" else "home_team"
-            side_game["opp_density"] = game.get(f"density_{_opp_role}") or game.get("density")
-            side_game["travel_miles"] = game.get(f"travel_miles_{_role_suffix}") or game.get("travel_miles")
-            for _gk in ("early_window", "primetime", "short_week", "marquee_game", "game_hour_et"):
-                side_game[_gk] = game.get(_gk)
-            # 2026-12-20: Item 4 - Injury replacement player track record
-            # When a starter is OUT, check backup's per-36 historical stats vs line
-            # If backup averages > line, boost prop model_prob by 0.03
-            _inj_flags = ctx.get("injury_flags") or []
-            _pp = str(side_game.get("prop_player") or "")
-            if _pp and side_game.get("market", "").startswith("player_"):
-                # Check if this player's teammate/star is OUT (replacement opportunity)
-                _pp_team = side_game.get("prop_team") or ""
-                _pp_ab = _abbr(_pp_team)
-                _team_outs = [f for f in _inj_flags if _pp_ab and _pp_ab in _normalize_team(str(f)) and any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful"))]
-                if _team_outs:
-                    # Backup/role player getting more minutes - boost prop if they historically clear the line
-                    _backup_avg = pstats.get(stat_key) if stat_key else None
-                    _pt = side_game.get("point")
-                    if _backup_avg is not None and _pt is not None and side.get("side", "").lower() == "over":
-                        # Backup plays more minutes -> more likely to clear Over line
-                        if float(_backup_avg) >= float(_pt):
-                            mp = min(1.0, mp + 0.03)  # backup outproduces line when starter out
-            side_game["market_key"] = side.get("market")
-            side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
-            side_game["standings"] = game.get("standings") or {}
-            side_game["rating_name_map"] = game.get("rating_name_map")
-            side_game["rating_scale"] = game.get("rating_scale", "")
-            side_game["understat"] = game.get("understat") or {}
-            side_game["fotmob_xg"] = game.get("fotmob_xg") or {}
-            for _t in [t for t in str(game.get("teams", "")).split(" vs ") if t]:
-                if game.get(f"fourth_down_{_t}") is not None:
-                    side_game[f"fourth_down_{_t}"] = game[f"fourth_down_{_t}"]
-            side_game["referee"] = game.get("referee")
-            side_game["referee_crew"] = game.get("referee_crew")
-            side_game["neutral_site"] = game.get("neutral_site", False)
-            side_game["postseason"] = game.get("postseason", False)
-            side_game["cfbd_conference_game"] = game.get("cfbd_conference_game", False)  # 2026-12-04
-            side_game["holiday"] = game.get("holiday")  # 2026-12-04
-            side_game["surface_grass"] = game.get("surface_grass")
-            side_game["referee"] = game.get("referee")
-            side_game["ref_card_rate"] = game.get("ref_card_rate")  # 2026-12-09 (#13)
-            side_game["player_h2h"] = game.get("player_h2h") or {}  # 2026-12-04
-            side_game["pos_def"] = game.get("pos_def") or {}   # 2026-12-03: per-position (G/F/C) DvP
-            side_game["lineup_net"] = game.get("lineup_net")
-            
-            # 2026-12-XX: Add public betting data and line change for market_clv signals
-            # ctx contains public_betting_pct keyed by event_id with per-market breakdown
-            pctx = ev.get("_ctx", {}) if isinstance(ev.get("_ctx"), dict) else {}
-            _pp = (pctx.get("public_betting_pct") or {}).get(ev.get("event_id", "")) or {}
-            if _pp:
-                _pmkt = (side.get("market_key") or side.get("market") or "h2h")
-                _prow = _pp.get({"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_pmkt, _pmkt)) if isinstance(_pp, dict) else None
-                if _prow is None and isinstance(_pp, dict) and any(k in _pp for k in ("home", "away")):
-                    _prow = _pp  # legacy flat shape
-                _prow = _prow or {}
-                
-                # ticket_pct (public tickets %) for this side
-                _st = side.get("side", "").lower()
-                _pmkt_lower = _pmkt.lower()
-                if _pmkt_lower in ("totals", "team_totals") or _st in ("over", "under", "o", "u"):
-                    # totals: "home" = Over, "away" = Under
-                    _side_pct = _prow.get("home") if _st in ("over", "o") else _prow.get("away")
-                else:
-                    # spreads/h2h: "home" = home team, "away" = away team
-                    _st_role = side.get("side_role", "")
-                    if _st_role == "home":
-                        _side_pct = _prow.get("home")
-                    elif _st_role == "away":
-                        _side_pct = _prow.get("away")
-                    else:
-                        # props or other: use side name matching
-                        _side_pct = _prow.get("home") if "home" in str(side.get("name", "")).lower() else _prow.get("away")
-                if _side_pct is not None:
-                    side_game["ticket_pct"] = float(_side_pct) * 100  # convert to percentage
-                
-                # handle_pct (money %) for this side
-                if _pmkt_lower in ("totals", "team_totals") or _st in ("over", "under", "o", "u"):
-                    _money_pct = _prow.get("home_money") if _st in ("over", "o") else _prow.get("away_money")
-                else:
-                    _st_role = side.get("side_role", "")
-                    if _st_role == "home":
-                        _money_pct = _prow.get("home_money")
-                    elif _st_role == "away":
-                        _money_pct = _prow.get("away_money")
-                    else:
-                        _money_pct = _prow.get("home_money") if "home" in str(side.get("name", "")).lower() else _prow.get("away_money")
-                if _money_pct is not None:
-                    side_game["handle_pct"] = float(_money_pct) * 100
-            
-            # Item 1: Line shopping across books — collect all book prices per side,
-            # use best price for edge calculation
-            _all_prices = []
-            _side_book_prices = side.get("book_prices") or side.get("all_prices") or {}
-            if isinstance(_side_book_prices, dict):
-                for _bk, _bp in _side_book_prices.items():
-                    if _bp is not None:
-                        try:
-                            _all_prices.append(float(_bp))
-                        except (TypeError, ValueError):
-                            pass
-            # Also include the side's own price if not already present
-            _sp = side.get("price")
-            if _sp is not None:
+        try:
+            # Attach ctx to event for signal access (public_betting_pct, etc.)
+            ev["_ctx"] = ctx
+            game = ev.get("game", {})
+            # Dedup sides per outcome keeping the best price (line shopping across books).
+            # Multiple book rows per outcome are collapsed to the best price so each
+            # market/outcome is scored once against its best available line.
+            # Underdog (price>0): higher is better; favorite (price<0): higher (closer to 0) is better.
+            _best_by_outcome = {}
+            for _side in ev.get("sides", []):
+                _key = (_side.get("market", "h2h"), _side.get("name"))
+                _p = _side.get("price")
                 try:
-                    _spf = float(_sp)
-                    if _spf not in _all_prices:
-                        _all_prices.append(_spf)
+                    _pf = float(_p)
                 except (TypeError, ValueError):
-                    pass
-            # Best price for underdogs (higher = better), worst price for favorites (lower = better)
-            # For h2h/spreads/totals: if price > 0 (underdog), best = max; if price < 0 (favorite), best = min (closer to 0)
-            if _all_prices:
-                if _sp is not None and _sp > 0:
-                    _best_price = max(_all_prices)
-                else:
-                    _best_price = min(_all_prices) if _all_prices else _best
-            else:
-                _best_price = _best
-            # line_change: open_price vs best_price (use opening snapshot since _open_price not on side)
-            _best = _best_price
-            if _best is not None and db is not None:
-                _open_snap = dbmod.open_line_snapshot(db, ev.get("id", ""), side.get("market", ""), side.get("name", ""))
-                if _open_snap and _open_snap.get("price") is not None:
-                    side_game["line_change"] = float(_best) - float(_open_snap["price"])
-            side_game["lineup_net_opp"] = game.get("lineup_net_opp")
-            side_game["player_stats"] = game.get("player_stats") or {}
-            side_game["player_last5"] = game.get("player_last5") or {}
-            side_game["live_stats"] = game.get("live_stats") or {}
-            side_game["live"] = game.get("live", ev.get("live", False))
-            side_game["player_gamelog"] = game.get("player_gamelog") or {}   # 2026-12-03: was read by the prop CV block but never copied -> dead
-            side_game["absence_delta"] = game.get("absence_delta") or {}     # 2026-12-03: per-pair teammate-absence deltas, same dead-wiring fix
-            # 2026-12-07: signals #8/#9 flags were set on the event's g dict but never copied here,
-            # so category_scores never saw them. my_books likewise for signal #4 steam-lag.
-            side_game["nothing_to_play_for"] = game.get("nothing_to_play_for", False)
-            side_game["nonconference_early"] = game.get("nonconference_early", False)
-            side_game["my_books"] = game.get("my_books") or ev.get("my_books") or []
-            side_game["early_season_soft"] = game.get("early_season_soft", False)  # 2026-12-07 signal #13
-            side_game["watchlist"] = game.get("watchlist", False)
-            side_game["ufc_meta"] = game.get("ufc_meta") or ev.get("game", {}).get("ufc_meta") or {}
-            side_game["fightcanon"] = game.get("fightcanon") or ev.get("game", {}).get("fightcanon") or {}
-            side_game["boxrec"] = game.get("boxrec") or ev.get("game", {}).get("boxrec") or {}
-            side_game["bfo_closing"] = game.get("bfo_closing") or ev.get("game", {}).get("bfo_closing") or {}
-            side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
-            side_game["home_team"] = ev.get("home_team", "")
-            side_game["away_team"] = ev.get("away_team", "")
-            # per-side rest: side gets its own team's rest_days, opponent's as travel context
-            role = side.get("side_role", "")
-            if role == "home":
-                side_game["rest_days"] = game.get("rest_home_team")
-                side_game["opp_rest_days"] = game.get("rest_away_team")
-                side_game["density"] = game.get("density_home_team")
-                side_game["opp_density"] = game.get("density_away_team")
-                side_game["travel_miles"] = game.get("travel_miles_home_team")
-                side_game["next_opp"] = game.get("next_opp_home_team")
-                side_game["days_until_next"] = game.get("days_until_next_home_team")
-                side_game["letdown"] = game.get("letdown_home_team")
-                side_game["sandwich"] = game.get("sandwich_home_team")
-                side_game["prev_margin"] = game.get("prev_margin_home_team")
-            elif role == "away":
-                side_game["rest_days"] = game.get("rest_away_team")
-                side_game["opp_rest_days"] = game.get("rest_home_team")
-                side_game["density"] = game.get("density_away_team")
-                side_game["opp_density"] = game.get("density_home_team")
-                side_game["travel_miles"] = game.get("travel_miles_away_team")
-                side_game["next_opp"] = game.get("next_opp_away_team")
-                side_game["days_until_next"] = game.get("days_until_next_away_team")
-                side_game["letdown"] = game.get("letdown_away_team")
-                side_game["sandwich"] = game.get("sandwich_away_team")
-                side_game["prev_margin"] = game.get("prev_margin_away_team")
-            _gh, _ga = game.get("goalie_home_team"), game.get("goalie_away_team")
-            side_game["goalie_home_team"] = dict(_gh) if isinstance(_gh, dict) else _gh
-            side_game["goalie_away_team"] = dict(_ga) if isinstance(_ga, dict) else _ga
-            # 2026-12-09 (advisory fix): score.py:1276-1277 reads goalie_confirmed_home/_away as TOP-LEVEL
-            # keys — the old separate assignments were written but never consumed. Also keep the flag
-            # inside each goalie dict so g_own.get(...) paths see it.
-            if isinstance(side_game["goalie_home_team"], dict):
-                side_game["goalie_home_team"].setdefault("goalie_confirmed", bool((_gh or {}).get("goalie_confirmed")))
-                side_game["goalie_confirmed_home"] = side_game["goalie_home_team"]["goalie_confirmed"]
-            else:
-                side_game["goalie_confirmed_home"] = None
-            if isinstance(side_game["goalie_away_team"], dict):
-                side_game["goalie_away_team"].setdefault("goalie_confirmed", bool((_ga or {}).get("goalie_confirmed")))
-                side_game["goalie_confirmed_away"] = side_game["goalie_away_team"]["goalie_confirmed"]
-            else:
-                side_game["goalie_confirmed_away"] = None
-            side_game["team_strength_home_team"] = game.get("team_strength_home_team")
-            side_game["team_strength_away_team"] = game.get("team_strength_away_team")
-            _mk = side.get("market", "h2h")
-            _w = (market_weights or {}).get(_mk) or (market_weights or {}).get("h2h") or weights  # exact market -> h2h fallback -> global; never None
-            scores = category_scores(side_game, ctx, _w, db=db)
-            mp = model_prob(scores, _w)
-            # Item 3: Player Matchup Specifics - CB vs WR, pitcher vs batter handedness
-            mp = max(0.0, min(1.0, mp + _matchup_adjustment(side_game, ctx)))
-            # Item 4: Pace of Play - fast pace = higher totals
-            mp = max(0.0, min(1.0, mp + _pace_adjustment(side_game)))
-            # Item 5: Travel Fatigue - west coast teams playing east coast early games
-            mp = max(0.0, min(1.0, mp + _travel_fatigue(side_game)))
-            # Item 6: Timing Optimization - bet closer to game time
-            mp = max(0.0, min(1.0, mp + _timing_adjustment(side_game)))
-            price = _best_price  # Item 1: use best price across all books for edge calculation
-            side["all_prices"] = _all_prices  # expose for downstream (parlays, CLV)
-            side["best_price"] = _best_price
-            # 2026-12-03: ESPN propBets open-vs-current line movement (free steam proxy; Odds-API
-            # /historical/ 402s on the free tier). The side carries _espn_prob = 0.5 + 0.05*move from
-            # espn.prop_bets — blend 50/50 with the model so a moved line shifts but never dominates.
-            _ep = side.get("_espn_prob")
-            if _ep is not None:
-                mp = 0.9 * mp + 0.1 * _ep
-            # 2026-12-20: Item 1 - Line movement timing bonus
-            # If sharp money moved the line toward our view (opening -> current), boost model_prob
-            _lfb = (ctx or {}).get("line_favor_bonus", 0.02) if isinstance(ctx, dict) else 0.02
-            _lmam = (ctx or {}).get("line_move_against_max", 0.02) if isinstance(ctx, dict) else 0.02
-            _opening_price = side.get("_opening_price")
-            _current_price = side.get("price")
-            if _opening_price and _current_price:
-                # Convert both to implied probs
-                _open_imp = om.breakeven_pct(_opening_price)
-                _cur_imp = om.breakeven_pct(_current_price)
-                _move = _cur_imp - _open_imp  # positive = line moved toward our side (higher implied prob)
-                if _move > _lmam:
-                    mp = min(1.0, mp + _lfb)
-                elif _move < -_lmam:
-                    mp = max(0.0, mp - _lfb)  # line moved against us
-            # 2026-12-20: Item 2 - Divisional/rivalry games gate
-            # Same-division games: more physical, more turnovers, less scoring
-            # shrink overs by 0.02, boost underdog model_prob by 0.02
-            _div_map = _DIVISIONS.get(side_game.get("sport", "americanfootball_nfl"), {})
-            _home_t = str(side_game.get("home_team") or "")
-            _away_t = str(side_game.get("away_team") or "")
-            _home_ab = _abbr(_home_t)
-            _away_ab = _abbr(_away_t)
-            _is_division = bool(_home_ab and _away_ab and _home_ab != _away_ab and _div_map.get(_home_ab) == _div_map.get(_away_ab))
-            if _is_division:
-                side_market = side.get("market", "h2h")
-                if side_market == "totals" and side.get("side", "").lower() == "over":
-                    mp = max(0.0, mp - 0.02)  # divisional games score less
-            # Determine favorite for underdog boost
-            _fav_team = str(game.get("favorite_team") or "")
-            _fav_ab = _abbr(_fav_team) if _fav_team else ""
-            _side_ab = _abbr(str(side.get("side_team") or side.get("name") or ""))
-            if _is_division and _side_ab and _fav_ab and _side_ab != _fav_ab:
-                # underdog in divisional game
-                mp = min(1.0, mp + 0.02)
-            # 2026-12-20: Item 3 - Prime-time/national TV bias
-            # Public overbets primetime games (more eyes = casual money = shaded lines)
-            if game.get("primetime"):
-                side_market = side.get("market", "h2h")
-                if side_market == "totals" and side.get("side", "").lower() == "over":
-                    mp = max(0.0, mp - 0.015)  # overs shaded in primetime
-                # boost underdog in primetime
-                if _side_ab and _fav_ab and _side_ab != _fav_ab:
-                    mp = min(1.0, mp + 0.015)
-            market = side.get("market", "h2h")
-            point = side.get("point")
-            # 2026-12-04: the totals anchor_line below reads open_point but it was never defined in
-            # score_slate (only category_scores defines it locally) -> NameError killed every run.
-            # Same lookup as category_scores: earliest snapshot for this event/market/outcome.
-            open_point = None
-            if db is not None and side.get("point") is not None:
+                    continue
+                cur = _best_by_outcome.get(_key)
+                if cur is None:
+                    _best_by_outcome[_key] = _side
+                    continue
                 try:
-                    _op = dbmod.opening_snapshot(db, ev["id"], market, side.get("side_team") or side["name"])
-                    if _op:
-                        open_point = _op["point"]
-                except Exception:
-                    pass
-            key = (market, side["name"])
-            implied = ev.get("_devigged", {}).get(key, om.breakeven_pct(price))
-            cand_raw = key in ev.get("_raw_keys", set())
-            # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
-            # Comparing them raw is a units error that manufactures +15-23% fake edge on spreads.
-            _win_prob = mp  # pre-conversion P(win); on spreads mp becomes P(cover), on totals P(over) — keep all
-            _rdiff = None
-            _rt = side_game.get("ratings") or {}
-            _nm = side_game.get("rating_name_map") or {}
-            # 2026-12-04: hoisted from the totals arm — _teams/_ks must bind on EVERY market
-            # (btts/double_chance arms derive _k0/_k1 from them); previously UnboundLocalError.
-            _teams = [t for t in str(side_game.get("teams", "")).split(" vs ") if t]
-            _ks = [_nm.get(t, t) for t in _teams]
-            if market == "totals":
-                # totals sides are named Over/Under — use the EVENT's two teams.
-                # ROOT FIX: the totals edge is NOT off_rtg_A - off_rtg_B (that's the SPREAD signal —
-                # who wins). The total is driven by combined pace and combined scoring:
-                #   pace edge = (paceA + paceB)/2 - 100  (possessions/game above avg -> more points)
-                #   off edge  = (offA + offB)/2 - league-ish 100 (off_rtg is pts/100poss)
-                # Encode as a synthetic "total_diff" in points: shift = pace_edge*0.5 + (off_sum/2 - 100)*0.5
-                # so total_prob's k treats it as a pts edge on the line. No pace data -> fall back to
-                # the old spread diff but at HALF strength (it still weakly correlates with total via
-                # blowout-prone matchups), and the 4% cap in total_prob still bounds the damage.
+                    _cf = float(cur.get("price"))
+                except (TypeError, ValueError):
+                    _best_by_outcome[_key] = _side
+                    continue
+                if _pf > _cf:
+                    _best_by_outcome[_key] = _side
+            # precompute each side's raw implied so the two-way overround can be stripped per market
+            _other = {}
+            for side in _best_by_outcome.values():
+                _other[side["name"]] = None
+            # pair sides per (market, outcome name) so multi-book duplicates don't break the two-way devig
+            by_market = {}
+            for side in _best_by_outcome.values():
+                by_market.setdefault((side.get("market", "h2h"), side["name"]), []).append(side)
+            ev["_devigged"] = {}       # keyed by (market, outcome name): totals "Over" must not collide with a prop "Over"
+            ev["_raw_keys"] = set()    # single-sided markets, labeled raw in the digest
+            by_mkt = {}
+            for (mkt, name), group in by_market.items():
+                # team_totals has 4 outcomes (2 teams x O/U) but devigs per team pair: key by (market, team, side)
+                if mkt == "team_totals":
+                    team = name.rsplit(" ", 1)[0]  # "Miami Heat Over" -> "Miami Heat"
+                    side = name.rsplit(" ", 1)[1]
+                    by_mkt.setdefault((mkt, team), {})[side] = group[0]["price"]
+                elif mkt.startswith("player_"):
+                    # player props: "LeBron James Over" and "LeBron James Under" are the two sides of ONE
+                    # line, but different players share the "Over"/"Under" name — group by (market, player)
+                    # so a 2-outcome group is exactly one player's O/U pair and devigs correctly;
+                    # a 1-outcome group (single-sided feed) stays raw
+                    player = name.rsplit(" ", 1)[0]
+                    side = name.rsplit(" ", 1)[1]
+                    by_mkt.setdefault((mkt, player), {})[side] = group[0]["price"]
+                else:
+                    # Line shopping: keep the best price per outcome (book that offers it)
+                    _best_side = None
+                    _best_price_val = None
+                    for _s in group:
+                        _p = _s.get("price")
+                        if _p is None:
+                            continue
+                        try:
+                            _pf = float(_p)
+                        except (TypeError, ValueError):
+                            continue
+                        if _best_price_val is None:
+                            _best_price_val = _pf
+                            _best_side = _s
+                            continue
+                        # underdog (price > 0): higher is better; favorite (price < 0): lower (closer to 0) is better
+                        if _pf > 0:
+                            if _pf > _best_price_val:
+                                _best_price_val = _pf
+                                _best_side = _s
+                        else:
+                            if _pf < _best_price_val:
+                                _best_price_val = _pf
+                                _best_side = _s
+                    by_mkt.setdefault(mkt, {})[name] = _best_price_val if _best_price_val is not None else group[0]["price"]
+                    # attach book to the side object for downstream CLV-by-book tracking
+                    if _best_side is not None:
+                        side["best_price_book"] = _best_side.get("book")
+            for mkt_key, outcomes in by_mkt.items():
+                # mkt_key is either a market string or a (market, team) tuple for team_totals
+                mkt = mkt_key[0] if isinstance(mkt_key, tuple) else mkt_key
+                team = mkt_key[1] if isinstance(mkt_key, tuple) else None
+                if len(outcomes) == 2:
+                    names = list(outcomes.keys())
+                    p1, p2 = om.breakeven_pct(outcomes[names[0]]), om.breakeven_pct(outcomes[names[1]])
+                    d1, d2 = om.devig_two_way(p1, p2)
+                    # reconstruct the full side name: "Over" -> "Miami Heat Over" for team_totals
+                    full0 = f"{team} {names[0]}" if team else names[0]
+                    full1 = f"{team} {names[1]}" if team else names[1]
+                    ev["_devigged"][(mkt, full0)] = d1
+                    ev["_devigged"][(mkt, full1)] = d2
+                    ev.setdefault("_overround", {})[mkt_key] = (p1 + p2 - 1.0) * 100  # juice % on this market
+                elif len(outcomes) >= 3:
+                    # 3-way markets (soccer h2h: home/draw/away) — proportional n-way devig over ALL outcomes,
+                    # otherwise the draw outcome is silently dropped and implied probs are inflated
+                    names = list(outcomes.keys())
+                    ps = [om.breakeven_pct(outcomes[n]) for n in names]
+                    s = sum(ps)
+                    for n, p in zip(names, ps):
+                        full = f"{team} {n}" if team else n
+                        ev["_devigged"][(mkt, full)] = p / s
+                    ev.setdefault("_overround", {})[mkt_key] = (s - 1.0) * 100
+                elif len(outcomes) == 1:
+                    nm = list(outcomes.keys())[0]
+                    full = f"{team} {nm}" if team else nm
+                    ev["_devigged"][(mkt, full)] = om.breakeven_pct(outcomes[nm])
+                    ev["_raw_keys"].add((mkt, full))
+            for side in _best_by_outcome.values():
+                side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
+                side_game = {k: side.get(k, game.get(k, 0.5)) for k in ("matchup", "context", "roster")}
+                side_game["market"] = side.get("market", "h2h")  # per-side market — _market_clv_score reads game["market"], so it must be the side's market, not an event-level fallback
+                side_game["teams"] = game.get("teams", "")  # keep event teams so injury flags match
+                side_game["live"] = game.get("live")
+                side_game["pregame_spread"] = game.get("pregame_spread")
+                side_game["pregame_total"] = game.get("pregame_total")
+                side_game["home_team"] = game.get("home_team")
+                side_game["away_team"] = game.get("away_team")
+                side_game["sport"] = ev.get("sport") or ev.get("sport_key", "")
+                side_game["weather"] = game.get("weather") or ev.get("game", {}).get("weather") or {}
+                side_game["altitude_ft"] = game.get("altitude_ft") or ev.get("game", {}).get("altitude_ft") or 0
+                side_game["venue_city"] = game.get("venue_city") or ev.get("game", {}).get("venue_city") or ""
+                side_game["game_spread"] = game.get("game_spread") or ev.get("game", {}).get("game_spread")
+                side_game["game_total"] = game.get("game_total") or ev.get("game", {}).get("game_total")
+                side_game["commence_time"] = ev.get("commence_time") or game.get("commence_time")
+                side_game["home_team"] = ev.get("home_team") or game.get("home_team") or ""
+                side_game["away_team"] = ev.get("away_team") or game.get("away_team") or ""
+                side_game["umpire_impact"] = game.get("umpire_impact") or ev.get("game", {}).get("umpire_impact")
+                side_game["umpire_bias"] = game.get("umpire_bias") or ev.get("game", {}).get("umpire_bias")
+                side_game["inactives"] = game.get("inactives") or ev.get("game", {}).get("inactives") or []
+                side_game["bullpen_fatigue"] = game.get("bullpen_fatigue_home_team") if side.get("side_role") == "home" else game.get("bullpen_fatigue_away_team")
+                side_game["opener_game_home_team"] = game.get("opener_game_home_team")
+                side_game["opener_game_away_team"] = game.get("opener_game_away_team")
+                # 2026-12-09: starter by EVENT home/away, not side_role — totals sides carry
+                # side_role "over"/"under", so a side_role check would always pick the away pitcher.
+                _role_se = side.get("side_role", "")
+                if _role_se == "home":
+                    side_game["starter_expected"] = game.get("starter_expected_home_team")
+                    side_game["starter_expected_opp"] = game.get("starter_expected_away_team")
+                elif _role_se == "away":
+                    side_game["starter_expected"] = game.get("starter_expected_away_team")
+                    side_game["starter_expected_opp"] = game.get("starter_expected_home_team")
+                else:  # totals O/U and other non-team sides: perspective = home side of the game
+                    side_game["starter_expected"] = game.get("starter_expected_home_team")
+                    side_game["starter_expected_opp"] = game.get("starter_expected_away_team")
+                side_game["side_role"] = side.get("side_role", "")
+                side_game["side_team"] = side.get("side_team") or side.get("name", "")  # prefer pre-set side_team (player for props), else outcome name
+                side_game["prop_player"] = side.get("prop_player")
+                # 2026-12-09 (advisory fix): prop_team is the team the player belongs to — resolved from
+                # side_role home/away against the event teams; never the player name (side_team holds that
+                # for props). score.py:181/303/340/445 read this; without it the #8 bench-redistribution
+                # guard `if _pt2 and ...` was always false.
+                # Prop identity fix: prop sides carry side_role Over/Under (never home/away), so resolve
+                # the player's team from (1) a prop_team hint stamped on the side (GetOdds team field),
+                # (2) player_stats[_team] from the ESPN roster walk, matched against THIS event's teams.
+                # Unresolved -> "" and opponent "" (summaries suppress opponent-attributed facts instead
+                # of crediting the first-listed team). Previously opponent defaulted to the first team
+                # != player name, i.e. always teams[0] — wrong whenever the player was on teams[0].
+                _ev_teams = [t.strip() for t in str(game.get("teams") or "").split(" vs ") if t.strip()]
+                for _ht in (ev.get("home_team") or game.get("home_team"), ev.get("away_team") or game.get("away_team")):
+                    if _ht and _ht not in _ev_teams:
+                        _ev_teams.append(_ht)
+
+                def _match_ev_team(_hint):
+                    if not _hint:
+                        return ""
+                    _hn = _normalize_team(str(_hint))
+                    for _t in _ev_teams:
+                        _tn = _normalize_team(_t)
+                        if _hn and _tn and (_hn == _tn or _hn in _tn or _tn in _hn):
+                            return _t
+                    return ""
+
+                _pp_hint = _match_ev_team(side.get("prop_team"))
+                if not _pp_hint and side_game.get("prop_player"):
+                    _pp_stats = (game.get("player_stats") or {}).get(str(side_game["prop_player"]).lower()) or {}
+                    _pp_hint = _match_ev_team(_pp_stats.get("_team"))
+                if side.get("side_role") == "home":
+                    side_game["prop_team"] = ev.get("home_team") or game.get("home_team") or _pp_hint
+                elif side.get("side_role") == "away":
+                    side_game["prop_team"] = ev.get("away_team") or game.get("away_team") or _pp_hint
+                else:
+                    side_game["prop_team"] = _pp_hint
+                if side_game.get("prop_player"):
+                    _pt_res = side_game.get("prop_team") or ""
+                    side_game["opponent"] = next((t for t in _ev_teams if t and _pt_res and t != _pt_res), "") if _pt_res else ""
+                else:
+                    side_game["opponent"] = side.get("opponent") or next((t for t in _ev_teams if t and t != side_game["side_team"]), "")
+                side_game["prop_side"] = side.get("prop_side")
+                side_game["tz_shift"] = game.get("tz_shift") or game.get(f"tz_shift_{side.get('side_role', '')}_team")
+                _role_suffix = f"{side.get('side_role', '')}_team"
+                if side_game.get("prop_team"):
+                    if _ev_teams and side_game["prop_team"] == _ev_teams[0]:
+                        _role_suffix = "home_team"
+                    elif len(_ev_teams) >= 2 and side_game["prop_team"] == _ev_teams[1]:
+                        _role_suffix = "away_team"
+                side_game["density"] = game.get(f"density_{_role_suffix}") or game.get("density")
+                _opp_role = "away_team" if _role_suffix == "home_team" else "home_team"
+                side_game["opp_density"] = game.get(f"density_{_opp_role}") or game.get("density")
+                side_game["travel_miles"] = game.get(f"travel_miles_{_role_suffix}") or game.get("travel_miles")
+                for _gk in ("early_window", "primetime", "short_week", "marquee_game", "game_hour_et"):
+                    side_game[_gk] = game.get(_gk)
+                # 2026-12-20: Item 4 - Injury replacement player track record
+                # When a starter is OUT, check backup's per-36 historical stats vs line
+                # If backup averages > line, boost prop model_prob by 0.03
+                _inj_flags = ctx.get("injury_flags") or []
+                _pp = str(side_game.get("prop_player") or "")
+                if _pp and side_game.get("market", "").startswith("player_"):
+                    # Check if this player's teammate/star is OUT (replacement opportunity)
+                    _pp_team = side_game.get("prop_team") or ""
+                    _pp_ab = _abbr(_pp_team)
+                    _team_outs = [f for f in _inj_flags if _pp_ab and _pp_ab in _normalize_team(str(f)) and any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful"))]
+                    if _team_outs:
+                        # Backup/role player getting more minutes - boost prop if they historically clear the line
+                        _backup_avg = pstats.get(stat_key) if stat_key else None
+                        _pt = side_game.get("point")
+                        if _backup_avg is not None and _pt is not None and side.get("side", "").lower() == "over":
+                            # Backup plays more minutes -> more likely to clear Over line
+                            if float(_backup_avg) >= float(_pt):
+                                mp = min(1.0, mp + 0.03)  # backup outproduces line when starter out
+                side_game["market_key"] = side.get("market")
+                side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
+                side_game["standings"] = game.get("standings") or {}
+                side_game["rating_name_map"] = game.get("rating_name_map")
+                side_game["rating_scale"] = game.get("rating_scale", "")
+                side_game["understat"] = game.get("understat") or {}
+                side_game["fotmob_xg"] = game.get("fotmob_xg") or {}
+                for _t in [t for t in str(game.get("teams", "")).split(" vs ") if t]:
+                    if game.get(f"fourth_down_{_t}") is not None:
+                        side_game[f"fourth_down_{_t}"] = game[f"fourth_down_{_t}"]
+                side_game["referee"] = game.get("referee")
+                side_game["referee_crew"] = game.get("referee_crew")
+                side_game["neutral_site"] = game.get("neutral_site", False)
+                side_game["postseason"] = game.get("postseason", False)
+                side_game["cfbd_conference_game"] = game.get("cfbd_conference_game", False)  # 2026-12-04
+                side_game["holiday"] = game.get("holiday")  # 2026-12-04
+                side_game["surface_grass"] = game.get("surface_grass")
+                side_game["referee"] = game.get("referee")
+                side_game["ref_card_rate"] = game.get("ref_card_rate")  # 2026-12-09 (#13)
+                side_game["player_h2h"] = game.get("player_h2h") or {}  # 2026-12-04
+                side_game["pos_def"] = game.get("pos_def") or {}   # 2026-12-03: per-position (G/F/C) DvP
+                side_game["lineup_net"] = game.get("lineup_net")
+            
+                # 2026-12-XX: Add public betting data and line change for market_clv signals
+                # ctx contains public_betting_pct keyed by event_id with per-market breakdown
+                pctx = ev.get("_ctx", {}) if isinstance(ev.get("_ctx"), dict) else {}
+                _pp = (pctx.get("public_betting_pct") or {}).get(ev.get("event_id") or ev.get("id") or "") or {}
+                if str(side.get("market") or "").startswith("player_"):
+                    _pp = {}  # prop identity fix: public % is game-market data only — never stamp it on props
+                if _pp:
+                    _pmkt = (side.get("market_key") or side.get("market") or "h2h")
+                    _prow = _pp.get({"h2h": "moneyline", "spreads": "spread", "totals": "total"}.get(_pmkt, _pmkt)) if isinstance(_pp, dict) else None
+                    if _prow is None and isinstance(_pp, dict) and any(k in _pp for k in ("home", "away")):
+                        _prow = _pp  # legacy flat shape
+                    _prow = _prow or {}
+                
+                    # ticket_pct (public tickets %) for this side
+                    _st = side.get("side", "").lower()
+                    _pmkt_lower = _pmkt.lower()
+                    if _pmkt_lower in ("totals", "team_totals") or _st in ("over", "under", "o", "u"):
+                        # totals: "home" = Over, "away" = Under
+                        _side_pct = _prow.get("home") if _st in ("over", "o") else _prow.get("away")
+                    else:
+                        # spreads/h2h: "home" = home team, "away" = away team
+                        _st_role = side.get("side_role", "")
+                        if _st_role == "home":
+                            _side_pct = _prow.get("home")
+                        elif _st_role == "away":
+                            _side_pct = _prow.get("away")
+                        else:
+                            # props or other: use side name matching
+                            _side_pct = _prow.get("home") if "home" in str(side.get("name", "")).lower() else _prow.get("away")
+                    if _side_pct is not None:
+                        side_game["ticket_pct"] = float(_side_pct) * 100  # convert to percentage
+                
+                    # handle_pct (money %) for this side
+                    if _pmkt_lower in ("totals", "team_totals") or _st in ("over", "under", "o", "u"):
+                        _money_pct = _prow.get("home_money") if _st in ("over", "o") else _prow.get("away_money")
+                    else:
+                        _st_role = side.get("side_role", "")
+                        if _st_role == "home":
+                            _money_pct = _prow.get("home_money")
+                        elif _st_role == "away":
+                            _money_pct = _prow.get("away_money")
+                        else:
+                            _money_pct = _prow.get("home_money") if "home" in str(side.get("name", "")).lower() else _prow.get("away_money")
+                    if _money_pct is not None:
+                        side_game["handle_pct"] = float(_money_pct) * 100
+            
+                # Item 1: Line shopping across books — collect all book prices per side,
+                # use best price for edge calculation
+                _all_prices = []
+                _side_book_prices = side.get("book_prices") or side.get("all_prices") or {}
+                if isinstance(_side_book_prices, dict):
+                    for _bk, _bp in _side_book_prices.items():
+                        if _bp is not None:
+                            try:
+                                _all_prices.append(float(_bp))
+                            except (TypeError, ValueError):
+                                pass
+                # Also include the side's own price if not already present
+                _sp = side.get("price")
+                if _sp is not None:
+                    try:
+                        _spf = float(_sp)
+                        if _spf not in _all_prices:
+                            _all_prices.append(_spf)
+                    except (TypeError, ValueError):
+                        pass
+                # Best price for underdogs (higher = better), worst price for favorites (lower = better)
+                # For h2h/spreads/totals: if price > 0 (underdog), best = max; if price < 0 (favorite), best = min (closer to 0)
+                if _all_prices:
+                    if _sp is not None and _sp > 0:
+                        _best_price = max(_all_prices)
+                    else:
+                        _best_price = min(_all_prices) if _all_prices else _best
+                else:
+                    _best_price = _best
+                # line_change: open_price vs best_price (use opening snapshot since _open_price not on side)
+                _best = _best_price
+                if _best is not None and db is not None:
+                    _open_snap = dbmod.open_line_snapshot(db, ev.get("id", ""), side.get("market", ""), side.get("name", ""))
+                    if _open_snap and _open_snap.get("price") is not None:
+                        side_game["line_change"] = float(_best) - float(_open_snap["price"])
+                        side_game["opening_price"] = float(_open_snap["price"])
+                side_game["lineup_net_opp"] = game.get("lineup_net_opp")
+                side_game["player_stats"] = game.get("player_stats") or {}
+                side_game["player_last5"] = game.get("player_last5") or {}
+                side_game["team_history"] = game.get("team_history") or {}
+                side_game["live_stats"] = game.get("live_stats") or {}
+                side_game["live"] = game.get("live", ev.get("live", False))
+                side_game["player_gamelog"] = game.get("player_gamelog") or {}   # 2026-12-03: was read by the prop CV block but never copied -> dead
+                side_game["absence_delta"] = game.get("absence_delta") or {}     # 2026-12-03: per-pair teammate-absence deltas, same dead-wiring fix
+                # 2026-12-07: signals #8/#9 flags were set on the event's g dict but never copied here,
+                # so category_scores never saw them. my_books likewise for signal #4 steam-lag.
+                side_game["nothing_to_play_for"] = game.get("nothing_to_play_for", False)
+                side_game["nonconference_early"] = game.get("nonconference_early", False)
+                side_game["my_books"] = game.get("my_books") or ev.get("my_books") or []
+                side_game["early_season_soft"] = game.get("early_season_soft", False)  # 2026-12-07 signal #13
+                side_game["watchlist"] = game.get("watchlist", False)
+                side_game["ufc_meta"] = game.get("ufc_meta") or ev.get("game", {}).get("ufc_meta") or {}
+                side_game["fightcanon"] = game.get("fightcanon") or ev.get("game", {}).get("fightcanon") or {}
+                side_game["boxrec"] = game.get("boxrec") or ev.get("game", {}).get("boxrec") or {}
+                side_game["bfo_closing"] = game.get("bfo_closing") or ev.get("game", {}).get("bfo_closing") or {}
+                side_game["event_id"] = ev["id"]                         # pass event_id for opening_snapshot lookup
+                side_game["home_team"] = ev.get("home_team", "")
+                side_game["away_team"] = ev.get("away_team", "")
+                # per-side rest: side gets its own team's rest_days, opponent's as travel context
+                role = side.get("side_role", "")
+                if role == "home":
+                    side_game["rest_days"] = game.get("rest_home_team")
+                    side_game["opp_rest_days"] = game.get("rest_away_team")
+                    side_game["density"] = game.get("density_home_team")
+                    side_game["opp_density"] = game.get("density_away_team")
+                    side_game["travel_miles"] = game.get("travel_miles_home_team")
+                    side_game["next_opp"] = game.get("next_opp_home_team")
+                    side_game["days_until_next"] = game.get("days_until_next_home_team")
+                    side_game["letdown"] = game.get("letdown_home_team")
+                    side_game["sandwich"] = game.get("sandwich_home_team")
+                    side_game["prev_margin"] = game.get("prev_margin_home_team")
+                elif role == "away":
+                    side_game["rest_days"] = game.get("rest_away_team")
+                    side_game["opp_rest_days"] = game.get("rest_home_team")
+                    side_game["density"] = game.get("density_away_team")
+                    side_game["opp_density"] = game.get("density_home_team")
+                    side_game["travel_miles"] = game.get("travel_miles_away_team")
+                    side_game["next_opp"] = game.get("next_opp_away_team")
+                    side_game["days_until_next"] = game.get("days_until_next_away_team")
+                    side_game["letdown"] = game.get("letdown_away_team")
+                    side_game["sandwich"] = game.get("sandwich_away_team")
+                    side_game["prev_margin"] = game.get("prev_margin_away_team")
+                elif side_game.get("prop_team"):
+                    # prop identity fix: Over/Under sides never hit home/away above — resolve rest/density
+                    # from the player's resolved team so prop summaries/scoring see rest context.
+                    _is_home_prop = side_game["prop_team"] == (ev.get("home_team") or game.get("home_team") or (_ev_teams[0] if _ev_teams else ""))
+                    _own_sfx = "home_team" if _is_home_prop else "away_team"
+                    _opp_sfx = "away_team" if _is_home_prop else "home_team"
+                    side_game["rest_days"] = game.get(f"rest_{_own_sfx}")
+                    side_game["opp_rest_days"] = game.get(f"rest_{_opp_sfx}")
+                    side_game["density"] = game.get(f"density_{_own_sfx}")
+                    side_game["opp_density"] = game.get(f"density_{_opp_sfx}")
+                    side_game["travel_miles"] = game.get(f"travel_miles_{_own_sfx}")
+                _gh, _ga = game.get("goalie_home_team"), game.get("goalie_away_team")
+                side_game["goalie_home_team"] = dict(_gh) if isinstance(_gh, dict) else _gh
+                side_game["goalie_away_team"] = dict(_ga) if isinstance(_ga, dict) else _ga
+                # 2026-12-09 (advisory fix): score.py:1276-1277 reads goalie_confirmed_home/_away as TOP-LEVEL
+                # keys — the old separate assignments were written but never consumed. Also keep the flag
+                # inside each goalie dict so g_own.get(...) paths see it.
+                if isinstance(side_game["goalie_home_team"], dict):
+                    side_game["goalie_home_team"].setdefault("goalie_confirmed", bool((_gh or {}).get("goalie_confirmed")))
+                    side_game["goalie_confirmed_home"] = side_game["goalie_home_team"]["goalie_confirmed"]
+                else:
+                    side_game["goalie_confirmed_home"] = None
+                if isinstance(side_game["goalie_away_team"], dict):
+                    side_game["goalie_away_team"].setdefault("goalie_confirmed", bool((_ga or {}).get("goalie_confirmed")))
+                    side_game["goalie_confirmed_away"] = side_game["goalie_away_team"]["goalie_confirmed"]
+                else:
+                    side_game["goalie_confirmed_away"] = None
+                side_game["team_strength_home_team"] = game.get("team_strength_home_team")
+                side_game["team_strength_away_team"] = game.get("team_strength_away_team")
+                _mk = side.get("market", "h2h")
+                _w = (market_weights or {}).get(_mk) or (market_weights or {}).get("h2h") or weights  # exact market -> h2h fallback -> global; never None
+                scores = category_scores(side_game, ctx, _w, db=db)
+                mp = model_prob(scores, _w)
+                # Item 3: Player Matchup Specifics - CB vs WR, pitcher vs batter handedness
+                mp = max(0.0, min(1.0, mp + _matchup_adjustment(side_game, ctx)))
+                # Item 4: Pace of Play - fast pace = higher totals
+                mp = max(0.0, min(1.0, mp + _pace_adjustment(side_game)))
+                # Item 5: Travel Fatigue - west coast teams playing east coast early games
+                mp = max(0.0, min(1.0, mp + _travel_fatigue(side_game)))
+                # Item 6: Timing Optimization - bet closer to game time
+                mp = max(0.0, min(1.0, mp + _timing_adjustment(side_game)))
+                price = _best_price  # Item 1: use best price across all books for edge calculation
+                side["all_prices"] = _all_prices  # expose for downstream (parlays, CLV)
+                side["best_price"] = _best_price
+                # 2026-12-03: ESPN propBets open-vs-current line movement (free steam proxy; Odds-API
+                # /historical/ 402s on the free tier). The side carries _espn_prob = 0.5 + 0.05*move from
+                # espn.prop_bets — blend 50/50 with the model so a moved line shifts but never dominates.
+                _ep = side.get("_espn_prob")
+                if _ep is not None:
+                    mp = 0.9 * mp + 0.1 * _ep
+                # 2026-12-20: Item 1 - Line movement timing bonus
+                # If sharp money moved the line toward our view (opening -> current), boost model_prob
+                _lfb = (ctx or {}).get("line_favor_bonus", 0.02) if isinstance(ctx, dict) else 0.02
+                _lmam = (ctx or {}).get("line_move_against_max", 0.02) if isinstance(ctx, dict) else 0.02
+                _opening_price = side.get("_opening_price")
+                _current_price = side.get("price")
+                if _opening_price and _current_price:
+                    # Convert both to implied probs
+                    _open_imp = om.breakeven_pct(_opening_price)
+                    _cur_imp = om.breakeven_pct(_current_price)
+                    _move = _cur_imp - _open_imp  # positive = line moved toward our side (higher implied prob)
+                    if _move > _lmam:
+                        mp = min(1.0, mp + _lfb)
+                    elif _move < -_lmam:
+                        mp = max(0.0, mp - _lfb)  # line moved against us
+                # 2026-12-20: Item 2 - Divisional/rivalry games gate
+                # Same-division games: more physical, more turnovers, less scoring
+                # shrink overs by 0.02, boost underdog model_prob by 0.02
+                _div_map = _DIVISIONS.get(side_game.get("sport", "americanfootball_nfl"), {})
+                _home_t = str(side_game.get("home_team") or "")
+                _away_t = str(side_game.get("away_team") or "")
+                _home_ab = _abbr(_home_t)
+                _away_ab = _abbr(_away_t)
+                _is_division = bool(_home_ab and _away_ab and _home_ab != _away_ab and _div_map.get(_home_ab) == _div_map.get(_away_ab))
+                if _is_division:
+                    side_market = side.get("market", "h2h")
+                    if side_market == "totals" and side.get("side", "").lower() == "over":
+                        mp = max(0.0, mp - 0.02)  # divisional games score less
+                # Determine favorite for underdog boost
+                _fav_team = str(game.get("favorite_team") or "")
+                _fav_ab = _abbr(_fav_team) if _fav_team else ""
+                _side_ab = _abbr(str(side.get("side_team") or side.get("name") or ""))
+                if _is_division and _side_ab and _fav_ab and _side_ab != _fav_ab:
+                    # underdog in divisional game
+                    mp = min(1.0, mp + 0.02)
+                # 2026-12-20: Item 3 - Prime-time/national TV bias
+                # Public overbets primetime games (more eyes = casual money = shaded lines)
+                if game.get("primetime"):
+                    side_market = side.get("market", "h2h")
+                    if side_market == "totals" and side.get("side", "").lower() == "over":
+                        mp = max(0.0, mp - 0.015)  # overs shaded in primetime
+                    # boost underdog in primetime
+                    if _side_ab and _fav_ab and _side_ab != _fav_ab:
+                        mp = min(1.0, mp + 0.015)
+                market = side.get("market", "h2h")
+                point = side.get("point")
+                # 2026-12-04: the totals anchor_line below reads open_point but it was never defined in
+                # score_slate (only category_scores defines it locally) -> NameError killed every run.
+                # Same lookup as category_scores: earliest snapshot for this event/market/outcome.
+                open_point = None
+                if db is not None and side.get("point") is not None:
+                    try:
+                        _op = dbmod.opening_snapshot(db, ev["id"], market, side.get("side_team") or side["name"])
+                        if _op:
+                            open_point = _op["point"]
+                    except Exception:
+                        pass
+                key = (market, side["name"])
+                implied = ev.get("_devigged", {}).get(key, om.breakeven_pct(price))
+                cand_raw = key in ev.get("_raw_keys", set())
+                # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
+                # Comparing them raw is a units error that manufactures +15-23% fake edge on spreads.
+                _win_prob = mp  # pre-conversion P(win); on spreads mp becomes P(cover), on totals P(over) — keep all
+                _rdiff = None
+                _rt = side_game.get("ratings") or {}
+                _nm = side_game.get("rating_name_map") or {}
+                # 2026-12-04: hoisted from the totals arm — _teams/_ks must bind on EVERY market
+                # (btts/double_chance arms derive _k0/_k1 from them); previously UnboundLocalError.
                 _teams = [t for t in str(side_game.get("teams", "")).split(" vs ") if t]
                 _ks = [_nm.get(t, t) for t in _teams]
-                _pace_map = side_game.get("pace_by_team") or {}
-                if len(_ks) == 2 and _ks[0] in _rt and _ks[1] in _rt:
-                    _pa, _pb = _pace_map.get(_ks[0]), _pace_map.get(_ks[1])
-                    if _pa and _pb:
-                        _pace_edge = (_pa + _pb) / 2.0 - 100.0
-                        _off_sum = (_rt[_ks[0]] + _rt[_ks[1]]) / 2.0
-                        _rdiff = _pace_edge * 0.5 + (_off_sum - 100.0) * 0.5  # pts edge on the total
-                        # 2026-12-03: consume torvik four_factors (attached per team in
-                        # team_history by main.py, previously never read). Combined EFG% and
-                        # FTR edge -> expected points. Weight 0.08 (not 0.25): the coefficients
-                        # are unvalidated and the ledger shows season-rating totals edges went
-                        # 2W-7L at mp>=0.70, so this term must be a small nudge, not a swing.
-                        # Gate on games_seen >= 5 like the last10_win_pct term at :424.
-                        _ff_sum = 0.0
-                        _hist = side_game.get("team_history") or {}
-                        for _t in _teams:
-                            _th = _hist.get(_t) or {}
-                            if (_th.get("games_seen") or 0) < 5:
-                                continue
-                            _fh = _th.get("four_factors") or {}
-                            if _fh:
-                                _ff_sum += (float(_fh.get("efg") or 0) - 50.0) * 0.8 + (float(_fh.get("ftr") or 0) - 30.0) * 0.25
-                        _rdiff += _ff_sum * 0.08
-                    elif side_game.get("rating_scale") in ("epa_x100", "nhl_gd_x10", "soccer_xg_x50"):
-                        _rdiff = None  # no pace data for these scales: the degraded spread-diff path would push mu to the 2.5% cap (documented noise) — neutral instead
+                if market == "totals":
+                    # totals sides are named Over/Under — use the EVENT's two teams.
+                    # ROOT FIX: the totals edge is NOT off_rtg_A - off_rtg_B (that's the SPREAD signal —
+                    # who wins). The total is driven by combined pace and combined scoring:
+                    #   pace edge = (paceA + paceB)/2 - 100  (possessions/game above avg -> more points)
+                    #   off edge  = (offA + offB)/2 - league-ish 100 (off_rtg is pts/100poss)
+                    # Encode as a synthetic "total_diff" in points: shift = pace_edge*0.5 + (off_sum/2 - 100)*0.5
+                    # so total_prob's k treats it as a pts edge on the line. No pace data -> fall back to
+                    # the old spread diff but at HALF strength (it still weakly correlates with total via
+                    # blowout-prone matchups), and the 4% cap in total_prob still bounds the damage.
+                    _teams = [t for t in str(side_game.get("teams", "")).split(" vs ") if t]
+                    _ks = [_nm.get(t, t) for t in _teams]
+                    _pace_map = side_game.get("pace_by_team") or {}
+                    if len(_ks) == 2 and _ks[0] in _rt and _ks[1] in _rt:
+                        _pa, _pb = _pace_map.get(_ks[0]), _pace_map.get(_ks[1])
+                        if _pa and _pb:
+                            _pace_edge = (_pa + _pb) / 2.0 - 100.0
+                            _off_sum = (_rt[_ks[0]] + _rt[_ks[1]]) / 2.0
+                            _rdiff = _pace_edge * 0.5 + (_off_sum - 100.0) * 0.5  # pts edge on the total
+                            # 2026-12-03: consume torvik four_factors (attached per team in
+                            # team_history by main.py, previously never read). Combined EFG% and
+                            # FTR edge -> expected points. Weight 0.08 (not 0.25): the coefficients
+                            # are unvalidated and the ledger shows season-rating totals edges went
+                            # 2W-7L at mp>=0.70, so this term must be a small nudge, not a swing.
+                            # Gate on games_seen >= 5 like the last10_win_pct term at :424.
+                            _ff_sum = 0.0
+                            _hist = side_game.get("team_history") or {}
+                            for _t in _teams:
+                                _th = _hist.get(_t) or {}
+                                if (_th.get("games_seen") or 0) < 5:
+                                    continue
+                                _fh = _th.get("four_factors") or {}
+                                if _fh:
+                                    _ff_sum += (float(_fh.get("efg") or 0) - 50.0) * 0.8 + (float(_fh.get("ftr") or 0) - 30.0) * 0.25
+                            _rdiff += _ff_sum * 0.08
+                        elif side_game.get("rating_scale") in ("epa_x100", "nhl_gd_x10", "soccer_xg_x50"):
+                            _rdiff = None  # no pace data for these scales: the degraded spread-diff path would push mu to the 2.5% cap (documented noise) — neutral instead
+                        else:
+                            _rdiff = (_rt[_ks[0]] - _rt[_ks[1]]) * 0.5  # degraded: spread signal at half weight
+                else:
+                    _stk = _nm.get(side_game.get("side_team") or "", side_game.get("side_team") or "")
+                    _opk = _nm.get(side_game.get("opponent") or "", side_game.get("opponent") or "")
+                    if _stk in _rt and _opk in _rt:
+                        _rdiff = _rt[_stk] - _rt[_opk]
+                if "spread" in market and point is not None:
+                    # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
+                    # Neutral-band block: if the pre-conversion P(win) is a coin flip, mu ~ 0 and the
+                    # cover% is driven by the LINE SIZE, not the model — skip it. Band widened to
+                    # 0.40-0.60 because today's Kings +12.5 pick at win=0.448 still shipped cover 0.75.
+                    # Also require a real strength input (_rdiff) — no rating edge, no opinion.
+                    if 0.40 <= _win_prob <= 0.60 or _rdiff is None:
+                        mp = 0.5  # neutral: edge ~0, floor blocks it
                     else:
-                        _rdiff = (_rt[_ks[0]] - _rt[_ks[1]]) * 0.5  # degraded: spread signal at half weight
-            else:
-                _stk = _nm.get(side_game.get("side_team") or "", side_game.get("side_team") or "")
-                _opk = _nm.get(side_game.get("opponent") or "", side_game.get("opponent") or "")
-                if _stk in _rt and _opk in _rt:
-                    _rdiff = _rt[_stk] - _rt[_opk]
-            if "spread" in market and point is not None:
-                # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
-                # Neutral-band block: if the pre-conversion P(win) is a coin flip, mu ~ 0 and the
-                # cover% is driven by the LINE SIZE, not the model — skip it. Band widened to
-                # 0.40-0.60 because today's Kings +12.5 pick at win=0.448 still shipped cover 0.75.
-                # Also require a real strength input (_rdiff) — no rating edge, no opinion.
-                if 0.40 <= _win_prob <= 0.60 or _rdiff is None:
-                    mp = 0.5  # neutral: edge ~0, floor blocks it
-                else:
-                    mp = om.cover_prob(mp, float(point), side_game.get("sport", ""))  # win_prob already contains the rating edge — no rdiff here (double-count)
-            elif market == "team_totals" and point is not None:
-                # team total = P(team_score > line). Market-anchored: the line IS the market's
-                # implied team total; strength only adjusts around it. sigma_team = margin_sigma/sqrt(2).
-                # No strength input -> neutral 0.5 (never ship a manufactured team-total edge).
-                if _rdiff is None or abs(_rdiff) < 1.0:
-                    mp = 0.5
-                else:
-                    mp = om.team_total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point),
-                                            str(side.get("side_team") or "").lower() == (side_game.get("teams", "").split(" vs ")[0] if side_game.get("teams") else "").lower())
-                    if "under" in str(side.get("name", "")).lower():
-                        mp = 1.0 - mp
-            elif market == "totals" and point is not None and not str(game.get("sport", "")).startswith(("mma", "boxing")):  # exact match — "total" substring also hits player_total_* props, which must keep their player baseline. Combat sports fall through to the rounds-Poisson arm below (was dead code, shadowed by this arm).
-                # totals: market implied is P(total > line) for Over. Anchor mu to the market's
-                # implied total, then let the strength diff adjust: with no _rdiff there is no
-                # opinion -> neutral (previously league-mean mu made every no-rating NHL total
-                # print exactly 0.60 and pass the 0.56 floor on a tie-break artifact).
-                if _rdiff is None or abs(_rdiff) < 1.0:
-                    mp = 0.5
-                else:
-                    # 2026-12-03: tempo-vs-line sanity gate. Ground truth from the 5 losing NCAAB
-                    # totals (ESPN boxscores): those games ran ~64 poss/team (~131 combined) at
-                    # ~43% combined FG while lines sat at ~146 — the model's mu assumed ~67.5
-                    # poss/team. If expected total (combined pace x ~1.0 pt/poss) is >8 pts below
-                    # the line, the market is pricing a fast game that isn't there -> neutral, let
-                    # the floor block it. Uses pace_by_team (rescaled adjt) already attached.
-                    _pa2 = (_pace_map.get(_ks[0]) if len(_ks) == 2 else None)
-                    _pb2 = (_pace_map.get(_ks[1]) if len(_ks) == 2 else None)
-                    # Gate only when BOTH pace and BOTH rating keys are present — a name-map
-                    # miss must abstain (fall through to the un-gated total_prob), not default
-                    # to 100 and fire a false block on a ~140 line.
-                    _gate = (_pa2 and _pb2 and len(_ks) == 2 and _ks[0] in _rt and _ks[1] in _rt)
-                    if _gate:
-                        # expected combined total = combined possessions x (avg off_rtg / 100).
-                        # pace_by_team is rescaled to a 100-centred per-team index (100 = league
-                        # avg = ~67.5 adjt = ~135 combined possessions), so combined poss =
-                        # (pa+pb)/100 * 67.5.
-                        _avg_off = (_rt[_ks[0]] + _rt[_ks[1]]) / 2.0
-                        _comb_poss = (_pa2 + _pb2) / 100.0 * 67.5
-                        _exp_total = _comb_poss * (_avg_off / 100.0)
-                        if float(point) - _exp_total > 4.0:  # 4.0 not 8.0: Akron-BSU loss sat at gap 4.2; fastest true win (UConn-Rider) is at -23.9, so 4.0 blocks 4/5 losses, no win comes within 25pts of the threshold
-                            mp = 0.5  # line prices a fast game the tempo data says isn't there
+                        mp = om.cover_prob(mp, float(point), side_game.get("sport", ""))  # win_prob already contains the rating edge — no rdiff here (double-count)
+                elif market == "team_totals" and point is not None:
+                    # team total = P(team_score > line). Market-anchored: the line IS the market's
+                    # implied team total; strength only adjusts around it. sigma_team = margin_sigma/sqrt(2).
+                    # No strength input -> neutral 0.5 (never ship a manufactured team-total edge).
+                    if _rdiff is None or abs(_rdiff) < 1.0:
+                        mp = 0.5
+                    else:
+                        mp = om.team_total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point),
+                                                str(side.get("side_team") or "").lower() == (side_game.get("teams", "").split(" vs ")[0] if side_game.get("teams") else "").lower())
+                        if "under" in str(side.get("name", "")).lower():
+                            mp = 1.0 - mp
+                elif market == "totals" and point is not None and not str(game.get("sport", "")).startswith(("mma", "boxing")):  # exact match — "total" substring also hits player_total_* props, which must keep their player baseline. Combat sports fall through to the rounds-Poisson arm below (was dead code, shadowed by this arm).
+                    # totals: market implied is P(total > line) for Over. Anchor mu to the market's
+                    # implied total, then let the strength diff adjust: with no _rdiff there is no
+                    # opinion -> neutral (previously league-mean mu made every no-rating NHL total
+                    # print exactly 0.60 and pass the 0.56 floor on a tie-break artifact).
+                    if _rdiff is None or abs(_rdiff) < 1.0:
+                        mp = 0.5
+                    else:
+                        # 2026-12-03: tempo-vs-line sanity gate. Ground truth from the 5 losing NCAAB
+                        # totals (ESPN boxscores): those games ran ~64 poss/team (~131 combined) at
+                        # ~43% combined FG while lines sat at ~146 — the model's mu assumed ~67.5
+                        # poss/team. If expected total (combined pace x ~1.0 pt/poss) is >8 pts below
+                        # the line, the market is pricing a fast game that isn't there -> neutral, let
+                        # the floor block it. Uses pace_by_team (rescaled adjt) already attached.
+                        _pa2 = (_pace_map.get(_ks[0]) if len(_ks) == 2 else None)
+                        _pb2 = (_pace_map.get(_ks[1]) if len(_ks) == 2 else None)
+                        # Gate only when BOTH pace and BOTH rating keys are present — a name-map
+                        # miss must abstain (fall through to the un-gated total_prob), not default
+                        # to 100 and fire a false block on a ~140 line.
+                        _gate = (_pa2 and _pb2 and len(_ks) == 2 and _ks[0] in _rt and _ks[1] in _rt)
+                        if _gate:
+                            # expected combined total = combined possessions x (avg off_rtg / 100).
+                            # pace_by_team is rescaled to a 100-centred per-team index (100 = league
+                            # avg = ~67.5 adjt = ~135 combined possessions), so combined poss =
+                            # (pa+pb)/100 * 67.5.
+                            _avg_off = (_rt[_ks[0]] + _rt[_ks[1]]) / 2.0
+                            _comb_poss = (_pa2 + _pb2) / 100.0 * 67.5
+                            _exp_total = _comb_poss * (_avg_off / 100.0)
+                            if float(point) - _exp_total > 4.0:  # 4.0 not 8.0: Akron-BSU loss sat at gap 4.2; fastest true win (UConn-Rider) is at -23.9, so 4.0 blocks 4/5 losses, no win comes within 25pts of the threshold
+                                mp = 0.5  # line prices a fast game the tempo data says isn't there
+                            else:
+                                p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point), anchor_line=float(open_point) if open_point is not None else None)
+                                mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
                         else:
                             p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point), anchor_line=float(open_point) if open_point is not None else None)
                             mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
-                    else:
-                        p_over = om.total_prob(_rdiff, side_game.get("rating_scale", ""), side_game.get("sport", ""), float(point), anchor_line=float(open_point) if open_point is not None else None)
-                        mp = p_over if str(side.get("name", "")).lower() == "over" else 1.0 - p_over
-            # 2026-12-07 signal #11: soccer game totals from Poisson on Understat xG
-            # (Wilkens 2026/SAGE: simple xG+isotonic beats Bundesliga lines modestly; double-
-            # chance is lower variance so we do NOT touch btts/dc here). Expected total =
-            # xg_for_home + xg_for_away (teamsData). For soccer_xg_x50 the rating path is
-            # neutralized upstream (_rdiff=None -> mp=0.5), so the Poisson IS the opinion:
-            # mp = mp_xg. Other sports blend 0.6 rating-anchored / 0.4 xG.
-            if market in ("totals", "team_totals") and str(side_game.get("sport", "")).startswith("soccer") and (side_game.get("understat") or {}).get("teamsData"):
-                try:
-                    import math as _m11
-                    _us11 = side_game.get("understat") or {}
-                    _td11 = _us11.get("teamsData") or {}
-                    _k0b, _k1b = (_ks[0], _ks[1]) if len(_ks) == 2 else (None, None)
-                    _fa11 = _td11.get(_k0b) or _td11.get(_normalize_team(_k0b)) or {}
-                    _fb11 = _td11.get(_k1b) or _td11.get(_normalize_team(_k1b)) or {}
-                    _xh11 = _fa11.get("xg_for"); _xa11 = _fb11.get("xg_for")
-                    if _xh11 is not None and _xa11 is not None and float(point) is not None:
-                        _lam = float(_xh11) + float(_xa11)
-                        # 2026-12-10 (swarm #9): league base-rate prior — league avg goals/game beats
-                        # team noise for totals (Bundesliga 3.23, MLS ~3.0, LaLiga 2.5, SerieA 2.35).
-                        # Blend 25% league prior into lambda before the luck correction.
-                        _LEAGUE_GOALS_PG = {
-                            "soccer_germany_bundesliga": 3.23, "soccer_usa_mls": 3.0,
-                            "soccer_spain_la_liga": 2.5, "soccer_italy_serie_a": 2.35,
-                            "soccer_france_ligue_one": 2.7, "soccer_epl": 2.75,
-                            "soccer_uefa_champs_league": 2.9,
+                # 2026-12-07 signal #11: soccer game totals from Poisson on Understat xG
+                # (Wilkens 2026/SAGE: simple xG+isotonic beats Bundesliga lines modestly; double-
+                # chance is lower variance so we do NOT touch btts/dc here). Expected total =
+                # xg_for_home + xg_for_away (teamsData). For soccer_xg_x50 the rating path is
+                # neutralized upstream (_rdiff=None -> mp=0.5), so the Poisson IS the opinion:
+                # mp = mp_xg. Other sports blend 0.6 rating-anchored / 0.4 xG.
+                if market in ("totals", "team_totals") and str(side_game.get("sport", "")).startswith("soccer") and (side_game.get("understat") or {}).get("teamsData"):
+                    try:
+                        import math as _m11
+                        _us11 = side_game.get("understat") or {}
+                        _td11 = _us11.get("teamsData") or {}
+                        _k0b, _k1b = (_ks[0], _ks[1]) if len(_ks) == 2 else (None, None)
+                        _fa11 = _td11.get(_k0b) or _td11.get(_normalize_team(_k0b)) or {}
+                        _fb11 = _td11.get(_k1b) or _td11.get(_normalize_team(_k1b)) or {}
+                        _xh11 = _fa11.get("xg_for"); _xa11 = _fb11.get("xg_for")
+                        if _xh11 is not None and _xa11 is not None and float(point) is not None:
+                            _lam = float(_xh11) + float(_xa11)
+                            # 2026-12-10 (swarm #9): league base-rate prior — league avg goals/game beats
+                            # team noise for totals (Bundesliga 3.23, MLS ~3.0, LaLiga 2.5, SerieA 2.35).
+                            # Blend 25% league prior into lambda before the luck correction.
+                            _LEAGUE_GOALS_PG = {
+                                "soccer_germany_bundesliga": 3.23, "soccer_usa_mls": 3.0,
+                                "soccer_spain_la_liga": 2.5, "soccer_italy_serie_a": 2.35,
+                                "soccer_france_ligue_one": 2.7, "soccer_epl": 2.75,
+                                "soccer_uefa_champs_league": 2.9,
+                            }
+                            _lam = 0.75 * _lam + 0.25 * _LEAGUE_GOALS_PG.get(str(side_game.get("sport", "")), 2.73)
+                            # 2026-12-09: xG luck correction — a team scoring well above xG (positive
+                            # luck) regresses down; subtract a fraction of its L10 luck from lambda.
+                            _lk = (float(_fa11.get("xg_luck_l10") or 0.0) + float(_fb11.get("xg_luck_l10") or 0.0)) * 0.3
+                            _lam = max(0.2, _lam - _lk)
+                            if _lam > 0:
+                                _ln = float(point)
+                                # P(Poisson(lam) > line) = 1 - CDF(floor(line))
+                                _k = int(_ln)
+                                _term = _m11.exp(-_lam)
+                                _s = _term
+                                for _i in range(1, _k + 1):
+                                    _term *= _lam / _i
+                                    _s += _term
+                                mp_xg = 1.0 - _s
+                                # soccer_xg_x50 neutralizes _rdiff upstream (~line 1782), so the rating
+                                # arm set mp=0.5 — blending 0.6*0.5+0.4*mp_xg damps a 0.70 xG read to
+                                # 0.58 and it never ships. For soccer with xG the Poisson IS the opinion.
+                                if str(side_game.get("rating_scale", "")) == "soccer_xg_x50":
+                                    mp = mp_xg if str(side.get("name", "")).lower() == "over" else 1.0 - mp_xg
+                                else:
+                                    mp = 0.6 * mp + 0.4 * (mp_xg if str(side.get("name", "")).lower() == "over" else 1.0 - mp_xg)
+                    except Exception:
+                        pass
+                elif market in ("btts", "double_chance") and side.get("price") is not None and not (side_game.get("understat") or {}).get("_unavailable"):
+                    # 2026-12-04: soccer side markets, consumed via xG. BTTS prob from per-team scoring
+                    # rates (Understat teamsData xG/game, fallback FotMob xG table): lambda_h, lambda_a ->
+                    # P(both score) = (1-e^-lh)(1-e^-la). double_chance: P(home win or draw) = 1 - P(away win)
+                    # approximated from xPTS diff via Bradley-Terry: P(away win) = 1/(1+10^(xpts_h-xpts_a)/400-ish).
+                    # No xG data -> neutral 0.5, floor blocks. Never a parallel bet source: edge gates apply.
+                    import math as _m2
+                    _us2 = side_game.get("understat") or {}
+                    _td = (_us2.get("teamsData") or {}) if not _us2.get("_unavailable") else {}
+                    # 2026-12-04: _unavailable means the source served a maintenance page — treat as
+                    # NO DATA (skip the arm) rather than neutral 0.5, so paid sides never ship on a guess.
+                    # 2026-12-04: st_key/opp_key are category_scores locals — derive keys here like the
+                    # totals arm does (_ks from _nm), never reference them directly (NameError kills run).
+                    _nm2 = side_game.get("rating_name_map") or {}
+                    _k0 = _nm2.get(_ks[0], _ks[0]) if len(_ks) == 2 else (side_game.get("side_team") or "")
+                    _k1 = _nm2.get(_ks[1], _ks[1]) if len(_ks) == 2 else (side_game.get("opponent") or "")
+                    _lh = (_td.get(_k0) or {}).get("xG") or (_td.get(_normalize_team(_k0)) or {}).get("xG")
+                    _la = (_td.get(_k1) or {}).get("xG") or (_td.get(_normalize_team(_k1)) or {}).get("xG")
+                    _fxg2 = side_game.get("fotmob_xg") or {}
+                    if _lh is None:
+                        _fa = _fxg2.get(_k0) or _fxg2.get(_normalize_team(_k0)) or {}
+                        _lh = _fa.get("xg_for")
+                    if _la is None:
+                        _fb = _fxg2.get(_k1) or _fxg2.get(_normalize_team(_k1)) or {}
+                        _la = _fb.get("xg_for")
+                    if market == "btts" and _lh is not None and _la is not None:
+                        mp = (1 - _m2.exp(-float(_lh))) * (1 - _m2.exp(-float(_la)))
+                        # 2026-12-10 (swarm): league BTTS base-rate prior as SHRINKAGE toward the league
+                        # rate, not an additive bump (per-team xG already sets the level; a ~16pp league
+                        # spread across our leagues would double-count if added). 25% weight on the prior.
+                        _BTTS_LEAGUE = {
+                            "soccer_germany_bundesliga": 0.618, "soccer_italy_serie_a": 0.453,
+                            "soccer_spain_la_liga": 0.566, "soccer_epl": 0.513,
+                            "soccer_france_ligue_one": 0.539, "soccer_usa_mls": 0.54,
+                            "soccer_uefa_champs_league": 0.55,
                         }
-                        _lam = 0.75 * _lam + 0.25 * _LEAGUE_GOALS_PG.get(str(side_game.get("sport", "")), 2.73)
-                        # 2026-12-09: xG luck correction — a team scoring well above xG (positive
-                        # luck) regresses down; subtract a fraction of its L10 luck from lambda.
-                        _lk = (float(_fa11.get("xg_luck_l10") or 0.0) + float(_fb11.get("xg_luck_l10") or 0.0)) * 0.3
-                        _lam = max(0.2, _lam - _lk)
-                        if _lam > 0:
-                            _ln = float(point)
-                            # P(Poisson(lam) > line) = 1 - CDF(floor(line))
-                            _k = int(_ln)
-                            _term = _m11.exp(-_lam)
-                            _s = _term
-                            for _i in range(1, _k + 1):
-                                _term *= _lam / _i
-                                _s += _term
-                            mp_xg = 1.0 - _s
-                            # soccer_xg_x50 neutralizes _rdiff upstream (~line 1782), so the rating
-                            # arm set mp=0.5 — blending 0.6*0.5+0.4*mp_xg damps a 0.70 xG read to
-                            # 0.58 and it never ships. For soccer with xG the Poisson IS the opinion.
-                            if str(side_game.get("rating_scale", "")) == "soccer_xg_x50":
-                                mp = mp_xg if str(side.get("name", "")).lower() == "over" else 1.0 - mp_xg
-                            else:
-                                mp = 0.6 * mp + 0.4 * (mp_xg if str(side.get("name", "")).lower() == "over" else 1.0 - mp_xg)
-                except Exception:
-                    pass
-            elif market in ("btts", "double_chance") and side.get("price") is not None and not (side_game.get("understat") or {}).get("_unavailable"):
-                # 2026-12-04: soccer side markets, consumed via xG. BTTS prob from per-team scoring
-                # rates (Understat teamsData xG/game, fallback FotMob xG table): lambda_h, lambda_a ->
-                # P(both score) = (1-e^-lh)(1-e^-la). double_chance: P(home win or draw) = 1 - P(away win)
-                # approximated from xPTS diff via Bradley-Terry: P(away win) = 1/(1+10^(xpts_h-xpts_a)/400-ish).
-                # No xG data -> neutral 0.5, floor blocks. Never a parallel bet source: edge gates apply.
-                import math as _m2
-                _us2 = side_game.get("understat") or {}
-                _td = (_us2.get("teamsData") or {}) if not _us2.get("_unavailable") else {}
-                # 2026-12-04: _unavailable means the source served a maintenance page — treat as
-                # NO DATA (skip the arm) rather than neutral 0.5, so paid sides never ship on a guess.
-                # 2026-12-04: st_key/opp_key are category_scores locals — derive keys here like the
-                # totals arm does (_ks from _nm), never reference them directly (NameError kills run).
-                _nm2 = side_game.get("rating_name_map") or {}
-                _k0 = _nm2.get(_ks[0], _ks[0]) if len(_ks) == 2 else (side_game.get("side_team") or "")
-                _k1 = _nm2.get(_ks[1], _ks[1]) if len(_ks) == 2 else (side_game.get("opponent") or "")
-                _lh = (_td.get(_k0) or {}).get("xG") or (_td.get(_normalize_team(_k0)) or {}).get("xG")
-                _la = (_td.get(_k1) or {}).get("xG") or (_td.get(_normalize_team(_k1)) or {}).get("xG")
-                _fxg2 = side_game.get("fotmob_xg") or {}
-                if _lh is None:
-                    _fa = _fxg2.get(_k0) or _fxg2.get(_normalize_team(_k0)) or {}
-                    _lh = _fa.get("xg_for")
-                if _la is None:
-                    _fb = _fxg2.get(_k1) or _fxg2.get(_normalize_team(_k1)) or {}
-                    _la = _fb.get("xg_for")
-                if market == "btts" and _lh is not None and _la is not None:
-                    mp = (1 - _m2.exp(-float(_lh))) * (1 - _m2.exp(-float(_la)))
-                    # 2026-12-10 (swarm): league BTTS base-rate prior as SHRINKAGE toward the league
-                    # rate, not an additive bump (per-team xG already sets the level; a ~16pp league
-                    # spread across our leagues would double-count if added). 25% weight on the prior.
-                    _BTTS_LEAGUE = {
-                        "soccer_germany_bundesliga": 0.618, "soccer_italy_serie_a": 0.453,
-                        "soccer_spain_la_liga": 0.566, "soccer_epl": 0.513,
-                        "soccer_france_ligue_one": 0.539, "soccer_usa_mls": 0.54,
-                        "soccer_uefa_champs_league": 0.55,
-                    }
-                    _lg_btts = _BTTS_LEAGUE.get(str(side_game.get("sport", "")), 0.54)
-                    mp = 0.75 * mp + 0.25 * _lg_btts
-                    if "no" in str(side.get("name", "")).lower():
-                        mp = 1.0 - mp
-                elif market == "double_chance":
-                    _xh = (_td.get(_k0) or {}).get("xPTS") or (_td.get(_normalize_team(_k0)) or {}).get("xPTS")
-                    _xa2 = (_td.get(_k1) or {}).get("xPTS") or (_td.get(_normalize_team(_k1)) or {}).get("xPTS")
-                    if _xh is not None and _xa2 is not None:
-                        _paway = 1.0 / (1.0 + 10 ** ((float(_xh) - float(_xa2)) / 3.0))  # BT-ish on xPTS diff
-                        _p = 1.0 - _paway if "home" in str(side.get("name", "")).lower() or "1" in str(side.get("name", "")) else _paway
-                        mp = _p
+                        _lg_btts = _BTTS_LEAGUE.get(str(side_game.get("sport", "")), 0.54)
+                        mp = 0.75 * mp + 0.25 * _lg_btts
+                        if "no" in str(side.get("name", "")).lower():
+                            mp = 1.0 - mp
+                    elif market == "double_chance":
+                        _xh = (_td.get(_k0) or {}).get("xPTS") or (_td.get(_normalize_team(_k0)) or {}).get("xPTS")
+                        _xa2 = (_td.get(_k1) or {}).get("xPTS") or (_td.get(_normalize_team(_k1)) or {}).get("xPTS")
+                        if _xh is not None and _xa2 is not None:
+                            _paway = 1.0 / (1.0 + 10 ** ((float(_xh) - float(_xa2)) / 3.0))  # BT-ish on xPTS diff
+                            _p = 1.0 - _paway if "home" in str(side.get("name", "")).lower() or "1" in str(side.get("name", "")) else _paway
+                            mp = _p
+                        else:
+                            mp = 0.5
                     else:
                         mp = 0.5
+                elif market in ("totals_corners", "team_totals_corners", "corners_totals", "alternate_totals_corners", "bookings", "totals_cards", "cards_totals") and side.get("price") is not None:
+                    # 2026-12-05: soccer corners/cards markets. Odds API v4's own docs list NO corners/bookings
+                    # key (verified against the-odds-api.com/sports-odds-data/betting-markets.html) — bookmakers
+                    # expose them under book-specific keys, so we consume them via the FREE football-data.co.uk
+                    # season averages (ctx fd_stats): expected corners = (cf_h + ca_a)/2 etc. Poisson-ish
+                    # tail on the line; cards via combined yellow+red rate. Missing data -> neutral 0.5.
+                    import math as _m4
+                    _fd = game.get("fd_stats") or {}
+                    _k0l = _normalize_team(_k0); _k1l = _normalize_team(_k1)
+                    _rh = _fd.get(_k0l) or _fd.get(_k0.lower()) or {}
+                    _ra = _fd.get(_k1l) or _fd.get(_k1.lower()) or {}
+                    if "corner" in market:
+                        if market.startswith("team"):  # team corners: single side's expected corners
+                            _exp = (_rh.get("corners_for_pg") if "home" in str(side.get("name", "")).lower() or _k0 == (side_game.get("side_team") or "") else _ra.get("corners_for_pg")) or 0.0
+                        else:  # match totals corners
+                            _exp = ((_rh.get("corners_for_pg") or 0) + (_ra.get("corners_against_pg") or 0)) / 2.0 + ((_ra.get("corners_for_pg") or 0) + (_rh.get("corners_against_pg") or 0)) / 2.0
+                        if point is not None and _exp:
+                            _lam = float(_exp)
+                            # P(over) ~ 1 - CDF(Poisson(lam), line); use normal approx for speed
+                            _z = (float(point) - _lam) / max(_lam ** 0.5, 0.5)
+                            mp = 0.5 * (1 - _m4.erf(_z / 2 ** 0.5)) if "over" in str(side.get("name", "")).lower() else 1 - 0.5 * (1 - _m4.erf(_z / 2 ** 0.5))
+                        else:
+                            mp = 0.5
+                    else:  # cards/bookings
+                        _exp = ((_rh.get("cards_for_pg") or 0) + (_ra.get("cards_against_pg") or 0)) / 2.0 + ((_ra.get("cards_for_pg") or 0) + (_rh.get("cards_against_pg") or 0)) / 2.0
+                        if point is not None and _exp:
+                            _lam = float(_exp)
+                            # 2026-12-09: referee card-rate multiplier — strict ref inflates the cards line.
+                            # game["ref_card_rate"] = ref's cards/game vs league avg (set by fetcher).
+                            # 2026-12-10 (swarm #10): require >=15 ref games before trusting the rate —
+                            # PL strictest-vs-lenient spread is 71% but small samples are noise.
+                            _rcr = game.get("ref_card_rate")
+                            _rcr_n = game.get("ref_card_games") or 0
+                            if isinstance(_rcr, (int, float)) and _rcr > 0 and (not _rcr_n or _rcr_n >= 15):
+                                _lam *= min(1.5, max(0.7, _rcr))
+                            _z = (float(point) - _lam) / max(_lam ** 0.5, 0.5)
+                            mp = 0.5 * (1 - _m4.erf(_z / 2 ** 0.5)) if "over" in str(side.get("name", "")).lower() else 1 - 0.5 * (1 - _m4.erf(_z / 2 ** 0.5))
+                        else:
+                            mp = 0.5  # player card props keep their existing baseline arms elsewhere
+                elif market == "totals" and game.get("sport", "").startswith(("mma", "boxing")) and point is not None and not (game.get("fightcanon") or {}).get("_unavailable"):
+                    # 2026-12-04: combat rounds totals. No round-level xG — model expected rounds from
+                    # fight style proxy: finish rate of both fighters (Fight Canon history) x avg rounds.
+                    # Conservative: exp rounds = 1.5 + 2*finish_rate_avg; Poisson P(over line).
+                    import math as _m3
+                    _fc = game.get("fightcanon") or {}
+                    _fr = 0.5  # default finish rate if no data
+                    mp = 0.5
+                    if isinstance(_fc, dict):
+                        _hist = _fc.get("history") or []
+                        if _hist:
+                            _fin = sum(1 for h in _hist if str(h.get("method", "")).lower() not in ("decision", "u-dec", "s-dec", ""))
+                            _fr = _fin / len(_hist)
+                    _exp_rounds = 1.5 + 2.0 * _fr
+                    _lam = _exp_rounds
+                    _k = int(float(point))
+                    _p_over = 1.0 - sum(_m3.exp(-_lam) * _lam ** i / _m3.factorial(i) for i in range(0, _k + 1))
+                    mp = _p_over if "over" in str(side.get("name", "")).lower() else 1.0 - _p_over
+                # 2026-12-04: corroboration floor — the NCAAB totals losses (ids 3,13,24,43,46)
+                # fired on the ratings-diff branch alone with every category score at neutral 0.5
+                # (no context/roster/market corroboration). A totals/spread mp with zero corroboration
+                # is the ratings prior talking to itself -> neutral, let the pick floor block it.
+                # Extended to spreads: same ratings-only shape as the documented totals losses.
+                # Item 2: Edge confidence — shrink edge by uncertainty before gating
+                # Prop markets have thinner data -> wider SE; game markets get tighter SE
+                _cats = scores if isinstance(scores, dict) else {}
+                _mkt = side.get("market", "h2h")
+
+                if market in ("totals", "spreads") and point is not None and _rdiff is not None and abs(_rdiff) >= 1.0:
+                    if _cats and all(float(v) <= 0.5 for v in _cats.values()):
+                        mp = 0.5
+
+                if _mkt.startswith("player_"):
+                    _se = max(0.02, 0.06 - min(0.04, (_cats.get("matchup", 0.5) - 0.5) * 0.2))
                 else:
-                    mp = 0.5
-            elif market in ("totals_corners", "team_totals_corners", "corners_totals", "alternate_totals_corners", "bookings", "totals_cards", "cards_totals") and side.get("price") is not None:
-                # 2026-12-05: soccer corners/cards markets. Odds API v4's own docs list NO corners/bookings
-                # key (verified against the-odds-api.com/sports-odds-data/betting-markets.html) — bookmakers
-                # expose them under book-specific keys, so we consume them via the FREE football-data.co.uk
-                # season averages (ctx fd_stats): expected corners = (cf_h + ca_a)/2 etc. Poisson-ish
-                # tail on the line; cards via combined yellow+red rate. Missing data -> neutral 0.5.
-                import math as _m4
-                _fd = game.get("fd_stats") or {}
-                _k0l = _normalize_team(_k0); _k1l = _normalize_team(_k1)
-                _rh = _fd.get(_k0l) or _fd.get(_k0.lower()) or {}
-                _ra = _fd.get(_k1l) or _fd.get(_k1.lower()) or {}
-                if "corner" in market:
-                    if market.startswith("team"):  # team corners: single side's expected corners
-                        _exp = (_rh.get("corners_for_pg") if "home" in str(side.get("name", "")).lower() or _k0 == (side_game.get("side_team") or "") else _ra.get("corners_for_pg")) or 0.0
-                    else:  # match totals corners
-                        _exp = ((_rh.get("corners_for_pg") or 0) + (_ra.get("corners_against_pg") or 0)) / 2.0 + ((_ra.get("corners_for_pg") or 0) + (_rh.get("corners_against_pg") or 0)) / 2.0
-                    if point is not None and _exp:
-                        _lam = float(_exp)
-                        # P(over) ~ 1 - CDF(Poisson(lam), line); use normal approx for speed
-                        _z = (float(point) - _lam) / max(_lam ** 0.5, 0.5)
-                        mp = 0.5 * (1 - _m4.erf(_z / 2 ** 0.5)) if "over" in str(side.get("name", "")).lower() else 1 - 0.5 * (1 - _m4.erf(_z / 2 ** 0.5))
-                    else:
-                        mp = 0.5
-                else:  # cards/bookings
-                    _exp = ((_rh.get("cards_for_pg") or 0) + (_ra.get("cards_against_pg") or 0)) / 2.0 + ((_ra.get("cards_for_pg") or 0) + (_rh.get("cards_against_pg") or 0)) / 2.0
-                    if point is not None and _exp:
-                        _lam = float(_exp)
-                        # 2026-12-09: referee card-rate multiplier — strict ref inflates the cards line.
-                        # game["ref_card_rate"] = ref's cards/game vs league avg (set by fetcher).
-                        # 2026-12-10 (swarm #10): require >=15 ref games before trusting the rate —
-                        # PL strictest-vs-lenient spread is 71% but small samples are noise.
-                        _rcr = game.get("ref_card_rate")
-                        _rcr_n = game.get("ref_card_games") or 0
-                        if isinstance(_rcr, (int, float)) and _rcr > 0 and (not _rcr_n or _rcr_n >= 15):
-                            _lam *= min(1.5, max(0.7, _rcr))
-                        _z = (float(point) - _lam) / max(_lam ** 0.5, 0.5)
-                        mp = 0.5 * (1 - _m4.erf(_z / 2 ** 0.5)) if "over" in str(side.get("name", "")).lower() else 1 - 0.5 * (1 - _m4.erf(_z / 2 ** 0.5))
-                    else:
-                        mp = 0.5  # player card props keep their existing baseline arms elsewhere
-            elif market == "totals" and game.get("sport", "").startswith(("mma", "boxing")) and point is not None and not (game.get("fightcanon") or {}).get("_unavailable"):
-                # 2026-12-04: combat rounds totals. No round-level xG — model expected rounds from
-                # fight style proxy: finish rate of both fighters (Fight Canon history) x avg rounds.
-                # Conservative: exp rounds = 1.5 + 2*finish_rate_avg; Poisson P(over line).
-                import math as _m3
-                _fc = game.get("fightcanon") or {}
-                _fr = 0.5  # default finish rate if no data
-                mp = 0.5
-                if isinstance(_fc, dict):
-                    _hist = _fc.get("history") or []
-                    if _hist:
-                        _fin = sum(1 for h in _hist if str(h.get("method", "")).lower() not in ("decision", "u-dec", "s-dec", ""))
-                        _fr = _fin / len(_hist)
-                _exp_rounds = 1.5 + 2.0 * _fr
-                _lam = _exp_rounds
-                _k = int(float(point))
-                _p_over = 1.0 - sum(_m3.exp(-_lam) * _lam ** i / _m3.factorial(i) for i in range(0, _k + 1))
-                mp = _p_over if "over" in str(side.get("name", "")).lower() else 1.0 - _p_over
-            # 2026-12-04: corroboration floor — the NCAAB totals losses (ids 3,13,24,43,46)
-            # fired on the ratings-diff branch alone with every category score at neutral 0.5
-            # (no context/roster/market corroboration). A totals/spread mp with zero corroboration
-            # is the ratings prior talking to itself -> neutral, let the pick floor block it.
-            # Extended to spreads: same ratings-only shape as the documented totals losses.
-            # Item 2: Edge confidence — shrink edge by uncertainty before gating
-            # Prop markets have thinner data -> wider SE; game markets get tighter SE
-            _cats = scores if isinstance(scores, dict) else {}
-            _mkt = side.get("market", "h2h")
+                    _se = max(0.015, 0.03 - min(0.025, abs(_cats.get("matchup", 0.5) - 0.5) * 0.2))
+                # Shrink edge toward 0 by uncertainty: a 0.08 edge with SE=0.04 shrinks to ~0.04
+                _raw_edge = mp - implied
+                _edge_se = _se
+                if _se > 0:
+                    _edge = _raw_edge * min(1.0, _raw_edge / (_raw_edge + 1.96 * _se)) if _raw_edge > 0 else _raw_edge
+                else:
+                    _edge = _raw_edge
 
-            if market in ("totals", "spreads") and point is not None and _rdiff is not None and abs(_rdiff) >= 1.0:
-                if _cats and all(float(v) <= 0.5 for v in _cats.values()):
-                    mp = 0.5
+                # Item 3: Unders structural bias — unders hit 51.3% vs overs 48.7%
+                # Props: unders bias +0.015; Game totals: +0.01 (smaller, still game total efficiency)
+                # Bias both model_prob AND edge so overs actually fail min_model_prob gate
+                if _mkt.startswith("player_"):
+                    if side.get("side", "").lower() in ("under", "u"):
+                        mp += 0.015   # unders get a model_prob boost
+                        _edge += 0.015
+                    elif side.get("side", "").lower() in ("over", "o"):
+                        mp -= 0.015   # overs are overpriced on props
+                        _edge -= 0.015
+                elif market in ("totals", "team_totals"):
+                    if side.get("side", "").lower() in ("under", "u"):
+                        mp += 0.01    # unders get a model_prob boost
+                        _edge += 0.01
+                    elif side.get("side", "").lower() in ("over", "o"):
+                        mp -= 0.01    # overs are overpriced on game totals
+                        _edge -= 0.01
 
-            if _mkt.startswith("player_"):
-                _se = max(0.02, 0.06 - min(0.04, (_cats.get("matchup", 0.5) - 0.5) * 0.2))
-            else:
-                _se = max(0.015, 0.03 - min(0.025, abs(_cats.get("matchup", 0.5) - 0.5) * 0.2))
-            # Shrink edge toward 0 by uncertainty: a 0.08 edge with SE=0.04 shrinks to ~0.04
-            _raw_edge = mp - implied
-            _edge_se = _se
-            if _se > 0:
-                _edge = _raw_edge * min(1.0, _raw_edge / (_raw_edge + 1.96 * _se)) if _raw_edge > 0 else _raw_edge
-            else:
-                _edge = _raw_edge
+                # Item: Mainline favorite/underdog bias — public overbets favorites (action bias)
+                # h2h: price < 0 = favorite, price > 0 = underdog
+                # spreads: point < 0 = favorite (giving points), point > 0 = underdog (getting points)
+                if market == "h2h":
+                    if price < 0:
+                        mp -= 0.015   # favorites are overbet, shade model_prob down
+                        _edge -= 0.015
+                    elif price > 0:
+                        mp += 0.015   # underdogs are underbet, shade model_prob up
+                        _edge += 0.015
+                elif market == "spreads":
+                    try:
+                        _pt = float(point)
+                    except (TypeError, ValueError):
+                        _pt = 0.0
+                    if _pt < 0:
+                        mp -= 0.015   # favorite covering is overbet
+                        _edge -= 0.015
+                    elif _pt > 0:
+                        mp += 0.015   # underdog covering is underbet
+                        _edge += 0.015
 
-            # Item 3: Unders structural bias — unders hit 51.3% vs overs 48.7%
-            # Props: unders bias +0.015; Game totals: +0.01 (smaller, still game total efficiency)
-            # Bias both model_prob AND edge so overs actually fail min_model_prob gate
-            if _mkt.startswith("player_"):
-                if side.get("side", "").lower() in ("under", "u"):
-                    mp += 0.015   # unders get a model_prob boost
-                    _edge += 0.015
-                elif side.get("side", "").lower() in ("over", "o"):
-                    mp -= 0.015   # overs are overpriced on props
-                    _edge -= 0.015
-            elif market in ("totals", "team_totals"):
-                if side.get("side", "").lower() in ("under", "u"):
-                    mp += 0.01    # unders get a model_prob boost
-                    _edge += 0.01
-                elif side.get("side", "").lower() in ("over", "o"):
-                    mp -= 0.01    # overs are overpriced on game totals
-                    _edge -= 0.01
-
-            # Item: Mainline favorite/underdog bias — public overbets favorites (action bias)
-            # h2h: price < 0 = favorite, price > 0 = underdog
-            # spreads: point < 0 = favorite (giving points), point > 0 = underdog (getting points)
-            if market == "h2h":
-                if price < 0:
-                    mp -= 0.015   # favorites are overbet, shade model_prob down
-                    _edge -= 0.015
-                elif price > 0:
-                    mp += 0.015   # underdogs are underbet, shade model_prob up
-                    _edge += 0.015
-            elif market == "spreads":
-                try:
-                    _pt = float(point)
-                except (TypeError, ValueError):
-                    _pt = 0.0
-                if _pt < 0:
-                    mp -= 0.015   # favorite covering is overbet
-                    _edge -= 0.015
-                elif _pt > 0:
-                    mp += 0.015   # underdog covering is underbet
-                    _edge += 0.015
-
-            # Player prop context for summaries: season avg vs line, MIN, usage, last-5
-            _pp_name = side.get("prop_player") or game.get("prop_player") or ""
-            _pp_avg = _pp_min = _pp_usage = None
-            _pp_stat_key = ""
-            _pp_last5 = {}
-            if _pp_name:
-                _mkt_for_stat = side.get("market_key") or side.get("market") or ""
-                _base_mkt = _mkt_for_stat.replace("prop_", "player_")
-                _sk = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST",
-                        "player_total_points": "PTS", "player_total_rebounds": "REB", "player_total_assists": "AST",
-                        "player_receptions": "REC", "player_touchdowns": "TD", "player_anytime_td": "TD",
-                        "player_first_td": "TD", "player_rushing_yards": "RUSH_YDS", "player_receiving_yards": "REC_YDS",
-                        "player_passing_yards": "PASS_YDS", "player_passing_tds": "TD", "player_completions": "COMP",
-                        "player_rush_attempts": "RUSH_ATT", "player_shots_on_goal": "SHOTS", "player_goals": "GOALS",
-                        "player_saves": "SAVES", "player_threes_made": "3PM", "player_steals": "STL", "player_blocks": "BLK",
-                        "player_points_rebounds_assists": "PRA", "player_points_rebounds": "PR", "player_points_assists": "PA",
-                        "player_hits": "HITS", "player_total_bases": "TB", "player_home_runs": "HR",
-                        "player_runs_rbis": "RBI", "player_strikeouts": "K",
-                        "batter_hits_runs_rbis": "HITS", "pitcher_strikeouts": "K",
-                        "player_batting_average": "AVG", "batter_batting_average": "AVG",
-                        "player_goal_scorer_anytime": "SOCCER_GOALS", "player_first_goal_scorer": "SOCCER_GOALS",
-                        "player_shots": "SHOTS", "player_shots_on_target": "SOT",
-                        "player_fouls": "FOULS", "player_to_receive_card": "CARDS",
-                        "points": "PTS", "rebounds": "REB", "assists": "AST", "receptions": "REC"}.get(_base_mkt, "")
-                _pstats = (game.get("player_stats") or {}).get(str(_pp_name).lower()) or {}
-                _pp_avg = _pstats.get(_sk) if _sk else None
-                _pp_min = _pstats.get("MIN")
-                _pp_usage = _pstats.get("usage")
-                _pp_stat_key = _sk
-                _pp_last5 = (game.get("player_last5") or {}).get(str(_pp_name).lower()) or {}
-            out.append({
-                "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
-                "all_prices": side.get("all_prices", []), "best_price": _best_price, "best_price_book": side.get("best_price_book") or side.get("book") or "",
-                "_overround_pct": (ev.get("_overround") or {}).get(market if market != "team_totals" else (market, str(side.get("side_team") or ""))),  # team_totals juice is per (market, team)
-                "event_label": ev.get("game", {}).get("teams") or ev.get("label") or ((ev.get("home_team") or "") + " vs " + (ev.get("away_team") or "")).strip(" vs"),
-                "_teams": ev.get("_teams") or ev.get("game", {}).get("teams") or "",
-                "market": market, "point": point,
-                "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"), "live": bool(ev.get("live")) or bool(side.get("live")),
-                "model_prob": mp, "win_prob": _win_prob, "_has_rdiff": _rdiff is not None, "implied": implied, "implied_raw": cand_raw, "edge": _edge,
-                "edge_raw": _raw_edge, "edge_se": _edge_se,
-                "ev": om.ev_per_unit(mp, price),
-                "sport": ev.get("sport") or ev.get("sport_key"),
-                "model_no_vig": mp, "market_no_vig": implied,
-                "fair_line": om.decimal_to_american(1.0 / max(mp, 1e-6)) if 0.0 < mp < 1.0 else None,
-                "single_book_fallback": bool(ev.get("single_book_fallback")),
-                "best_price_book": side.get("best_price_book") or side.get("book") or "",
-                "category_scores": scores,
-                "neutral_site": bool(ev.get("neutral_site") or (ev.get("game") or {}).get("neutral_site")),
-                "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"), "_side_form": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("last10_win_pct"), "_side_streak": (side_game.get("team_history") or {}).get(side_game.get("side_team"), {}).get("streak"),
-                # Opponent context for summaries: defensive rating, pace, team history
-                "_opp_name": side_game.get("opponent") or "",
-                "_th_opp": (side_game.get("team_history") or {}).get(side_game.get("opponent") or "") or {},
-                "_opp_def_rating": (side_game.get("team_history") or {}).get(side_game.get("opponent") or "", {}).get("def_rating"),
-                "_opp_def_rating_src": (side_game.get("team_history") or {}).get(side_game.get("opponent") or "", {}).get("def_rating_src"),
-                "_opp_pace": (side_game.get("team_history") or {}).get(side_game.get("opponent") or "", {}).get("pace"),
-                "_opp_pts_against": (side_game.get("team_history") or {}).get(side_game.get("opponent") or "", {}).get("pts_against"),
-                # Line movement for summaries
-                "_line_change": side_game.get("line_change"),
-                "_opening_price": side.get("_opening_price"),
-                # Player prop context for summaries (computed inline for each side)
-                "_pp_player": str(_pp_name),
-                "_pp_avg": _pp_avg,
-                "_pp_min": _pp_min,
-                "_pp_usage": _pp_usage,
-                "_pp_last5": _pp_last5,
-                "_pp_stat_key": _pp_stat_key,
-                # Public betting for summaries
-                "_ticket_pct": side_game.get("ticket_pct"),
-                "_handle_pct": side_game.get("handle_pct"),
-                # Opponent context for matchup (resolved safely for both game and prop picks)
-                "_opponent_name": side_game.get("opponent") or "",
-            })
+                # Player prop context for summaries: season avg vs line, MIN, usage, last-5
+                _pp_name = side.get("prop_player") or game.get("prop_player") or ""
+                _pp_avg = _pp_min = _pp_usage = None
+                _pp_stat_key = ""
+                _pp_last5 = {}
+                _pp_log = []
+                if _pp_name:
+                    _mkt_for_stat = side.get("market_key") or side.get("market") or ""
+                    _base_mkt = _mkt_for_stat.replace("prop_", "player_")
+                    _sk = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST",
+                            "player_total_points": "PTS", "player_total_rebounds": "REB", "player_total_assists": "AST",
+                            "player_receptions": "REC", "player_touchdowns": "TD", "player_anytime_td": "TD",
+                            "player_first_td": "TD", "player_rushing_yards": "RUSH_YDS", "player_receiving_yards": "REC_YDS",
+                            "player_passing_yards": "PASS_YDS", "player_passing_tds": "TD", "player_completions": "COMP",
+                            "player_rush_attempts": "RUSH_ATT", "player_shots_on_goal": "SHOTS", "player_goals": "GOALS",
+                            "player_saves": "SAVES", "player_threes_made": "3PM", "player_steals": "STL", "player_blocks": "BLK",
+                            "player_points_rebounds_assists": "PRA", "player_points_rebounds": "PR", "player_points_assists": "PA",
+                            "player_hits": "HITS", "player_total_bases": "TB", "player_home_runs": "HR",
+                            "player_runs_rbis": "RBI", "player_strikeouts": "K",
+                            "batter_hits_runs_rbis": "HITS", "pitcher_strikeouts": "K",
+                            "player_batting_average": "AVG", "batter_batting_average": "AVG",
+                            "player_goal_scorer_anytime": "SOCCER_GOALS", "player_first_goal_scorer": "SOCCER_GOALS",
+                            "player_shots": "SHOTS", "player_shots_on_target": "SOT",
+                            "player_fouls": "FOULS", "player_to_receive_card": "CARDS",
+                            "points": "PTS", "rebounds": "REB", "assists": "AST", "receptions": "REC"}.get(_base_mkt, "")
+                    _pstats = (game.get("player_stats") or {}).get(str(_pp_name).lower()) or {}
+                    _pp_avg = _pstats.get(_sk) if _sk else None
+                    _pp_min = _pstats.get("MIN")
+                    _pp_usage = _pstats.get("usage")
+                    if _pp_usage is None:
+                        _pp_usage = _pstats.get("USAGE")
+                    if isinstance(_pp_usage, (int, float)) and _pp_usage > 1.5:
+                        _pp_usage = _pp_usage / 100.0
+                    _pp_stat_key = _sk
+                    _pp_last5 = (game.get("player_last5") or {}).get(str(_pp_name).lower()) or {}
+                    _gl = (game.get("player_gamelog") or {}).get(str(_pp_name).lower()) or {}
+                    _pp_log = (_gl.get("log_" + _sk) or []) if _sk else []
+                out.append({
+                    "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
+                    "all_prices": side.get("all_prices", []), "best_price": _best_price, "best_price_book": side.get("best_price_book") or side.get("book") or "",
+                    "_overround_pct": (ev.get("_overround") or {}).get(market if market != "team_totals" else (market, str(side.get("side_team") or ""))),  # team_totals juice is per (market, team)
+                    "event_label": ev.get("game", {}).get("teams") or ev.get("label") or ((ev.get("home_team") or "") + " vs " + (ev.get("away_team") or "")).strip(" vs"),
+                    "_teams": ev.get("_teams") or ev.get("game", {}).get("teams") or "",
+                    "market": market, "point": point,
+                    "prop_player": side.get("prop_player"), "prop_side": side.get("prop_side"), "live": bool(ev.get("live")) or bool(side.get("live")),
+                    "model_prob": mp, "win_prob": _win_prob, "_has_rdiff": _rdiff is not None, "implied": implied, "implied_raw": cand_raw, "edge": _edge,
+                    "edge_raw": _raw_edge, "edge_se": _edge_se,
+                    "ev": om.ev_per_unit(mp, price),
+                    "sport": ev.get("sport") or ev.get("sport_key"),
+                    "model_no_vig": mp, "market_no_vig": implied,
+                    "fair_line": om.decimal_to_american(1.0 / max(mp, 1e-6)) if 0.0 < mp < 1.0 else None,
+                    "single_book_fallback": bool(ev.get("single_book_fallback")),
+                    "best_price_book": side.get("best_price_book") or side.get("book") or "",
+                    "category_scores": scores,
+                    "neutral_site": bool(ev.get("neutral_site") or (ev.get("game") or {}).get("neutral_site")),
+                    "_side_rest_days": side_game.get("rest_days"), "_side_weather": side_game.get("weather") or {}, "_side_altitude": side_game.get("altitude_ft") or 0, "_side_density": side_game.get("density"), "_side_travel_miles": side_game.get("travel_miles"), "_side_form": _th_for(side_game.get("team_history") or {}, (side_game.get("home_team") if market in ("totals", "team_totals") else (side_game.get("prop_team") or side_game.get("side_team")))).get("last10_win_pct"), "_side_streak": _th_for(side_game.get("team_history") or {}, (side_game.get("home_team") if market in ("totals", "team_totals") else (side_game.get("prop_team") or side_game.get("side_team")))).get("streak"), "_side_last30": _th_for(side_game.get("team_history") or {}, (side_game.get("home_team") if market in ("totals", "team_totals") else (side_game.get("prop_team") or side_game.get("side_team")))).get("last30_win_pct"), "_opp_last30": _th_for(side_game.get("team_history") or {}, side_game.get("opponent") or "").get("last30_win_pct"),
+                    "_prop_team": side_game.get("prop_team") or "", "opponent": side_game.get("opponent") or "", "_opp_rest_days": side_game.get("opp_rest_days"), "_opp_density": side_game.get("opp_density"), "_espn_prob": side.get("_espn_prob"), "event_verified": side.get("event_verified", True),
+                    # Opponent context for summaries: defensive rating, pace, team history
+                    "_opp_name": side_game.get("opponent") or "",
+                    "_th_opp": _th_for(side_game.get("team_history") or {}, side_game.get("opponent") or ""),
+                    "_opp_def_rating": None if market in ("totals", "team_totals") else _th_for(side_game.get("team_history") or {}, side_game.get("opponent") or "").get("def_rating"),
+                    "_opp_def_rating_src": _th_for(side_game.get("team_history") or {}, side_game.get("opponent") or "").get("def_rating_src"),
+                    "_opp_pace": _th_for(side_game.get("team_history") or {}, side_game.get("opponent") or "").get("pace"),
+                    "_opp_pts_against": _th_for(side_game.get("team_history") or {}, side_game.get("opponent") or "").get("pts_against"),
+                    # Line movement for summaries
+                    "_line_change": side_game.get("line_change"),
+                    "_opening_price": side_game.get("opening_price") or side.get("_opening_price"), "_open_price": side_game.get("opening_price") or side.get("_opening_price"),
+                    # Player prop context for summaries (computed inline for each side)
+                    "_pp_player": str(_pp_name),
+                    "_pp_avg": _pp_avg,
+                    "_pp_min": _pp_min,
+                    "_pp_usage": _pp_usage,
+                    "_pp_last5": _pp_last5,
+                    "_pp_log": _pp_log,
+                    "_pp_stat_key": _pp_stat_key,
+                    # Public betting for summaries
+                    "_ticket_pct": side_game.get("ticket_pct"),
+                    "_handle_pct": side_game.get("handle_pct"),
+                    # Opponent context for matchup (resolved safely for both game and prop picks)
+                    "_opponent_name": side_game.get("opponent") or "",
+                    "_home_team": side_game.get("home_team") or ev.get("home_team") or "",
+                    "_away_team": side_game.get("away_team") or ev.get("away_team") or "",
+                    "_rest_home": game.get("rest_home_team"),
+                    "_rest_away": game.get("rest_away_team"),
+                    "_density_home": game.get("density_home_team"),
+                    "_density_away": game.get("density_away_team"),
+                    "_hist_home": (game.get("team_history") or {}).get(side_game.get("home_team") or ev.get("home_team") or "") or {},
+                    "_hist_away": (game.get("team_history") or {}).get(side_game.get("away_team") or ev.get("away_team") or "") or {},
+                })
+        except Exception as _e:
+            print(f"[score_slate] skipped malformed event {ev.get('id')}: {type(_e).__name__}")
+            continue
     return out
 
 

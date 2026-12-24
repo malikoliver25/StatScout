@@ -60,160 +60,277 @@ def attach_reason(cand: dict, ctx: dict) -> dict:
     return cand
 
 
-def _describe_edge(mp: float, implied: float) -> str:
-    gap = mp - implied
-    if gap >= 0.10:
-        return "a big gap between what our model sees and what the market is pricing"
-    if gap >= 0.05:
-        return "a clear gap between our model and the market price"
-    if gap >= 0.02:
-        return "a modest edge versus the market"
-    return "our model agrees with the market price"
+def _norm_name(s) -> str:
+    return " ".join(str(s or "").lower().replace(".", "").replace(",", "").split())
+
+
+def _same_team(a, b) -> bool:
+    na, nb = _norm_name(a), _norm_name(b)
+    return bool(na and nb and (na == nb or na in nb or nb in na))
+
+
+def _fmt_num(v, nd=1):
+    try:
+        return f"{float(v):.{nd}f}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+_STAT_LABELS = {
+    "PTS": "points", "REB": "rebounds", "AST": "assists", "PRA": "points, rebounds and assists",
+    "PR": "points and rebounds", "PA": "points and assists", "REC": "receptions",
+    "RUSH_YDS": "rushing yards", "REC_YDS": "receiving yards", "PASS_YDS": "passing yards",
+    "COMP": "completions", "TD": "touchdowns", "3PM": "three-pointers made",
+    "STL": "steals", "BLK": "blocks", "SHOTS": "shots", "SOT": "shots on target",
+    "GOALS": "goals", "SOCCER_GOALS": "goals", "SAVES": "saves", "HITS": "hits", "K": "strikeouts",
+    "RUSH_ATT": "rushing attempts", "MIN": "minutes",
+}
+
+
+def _core_sentence(cand: dict) -> str:
+    """Plain-language closing line: our estimate vs the odds, no betting shorthand."""
+    mp = cand.get("model_prob", 0.5) or 0.5
+    implied = cand.get("implied", 0.5) or 0.5
+    market = str(cand.get("market", "") or "")
+    player = str(cand.get("prop_player") or cand.get("_pp_player") or "")
+    is_prop = bool(player) and (market.startswith("player_") or bool(cand.get("_pp_player")))
+    pt = cand.get("point")
+    try:
+        pt = float(pt) if pt is not None else None
+    except (TypeError, ValueError):
+        pt = None
+    if is_prop:
+        side_word = str(cand.get("side") or cand.get("prop_side") or "").lower()
+        direction = "under" if "under" in side_word else "over"
+        who = player
+        what = f"to go {direction} {pt:g}" if pt is not None else f"to go {direction}"
+    elif "spread" in market:
+        who = cand.get("side_team") or cand.get("side") or "this team"
+        what = f"to cover {pt:+.1f}" if pt is not None else "to cover the spread"
+    elif "total" in market:
+        who = "the over" if str(cand.get("side", "")).lower().startswith("over") else "the under"
+        what = f"to land" if pt is None else f"to land over {pt:g}" if who == "the over" else f"to land under {pt:g}"
+    else:
+        who = cand.get("side_team") or cand.get("side") or "this team"
+        what = "to win"
+    return (f"Our research puts {who} at {mp:.0%} {what}, while the odds price it "
+            f"closer to {implied:.0%} — that gap is why we like this side.")
+
+
+def summary_facts(cand: dict, ctx: dict) -> list[str]:
+    """Ordered plain-language facts about ONE pick, strongest first.
+
+    Categories: player season/last-5 stats, opponent + teammate injuries, fresh
+    ESPN news, rest, weather, opponent defense, line movement, public betting,
+    team form. Event-attributed facts are suppressed when the prop's team/event
+    could not be verified (prop_team unknown or event_verified is False) rather
+    than guessed. Numbers only — callers turn these into prose (deterministic
+    template here, or llm.summarize_facts with this list as ground truth)."""
+    cctx = cand.get("ctx") if isinstance(cand.get("ctx"), dict) else (ctx or {})
+    market = str(cand.get("market", "") or "")
+    sport = str(cand.get("sport", "") or "")
+    player = str(cand.get("prop_player") or cand.get("_pp_player") or "")
+    is_prop = bool(player) and market.startswith("player_")
+    if not is_prop and cand.get("_pp_player"):
+        is_prop = True
+    player_team = str(cand.get("_prop_team") or cand.get("prop_team") or "")
+    side_team = str(cand.get("side_team") or "")
+    team_label = player_team if is_prop else side_team
+    opponent = str(cand.get("opponent") or cand.get("_opponent_name") or "")
+    if is_prop and not player_team:
+        opponent = ""  # unverified identity: never attribute opponent facts
+    event_ok = cand.get("event_verified", True) is not False
+    subject = player if is_prop else (team_label or "this team")
+    try:
+        pt = float(cand.get("point")) if cand.get("point") is not None else None
+    except (TypeError, ValueError):
+        pt = None
+    under = "under" in str(cand.get("side") or cand.get("prop_side") or "").lower()
+
+    scored = []  # (priority, text)
+
+    # --- 1. Player prop stats: season avg always; last-5 only when it diverges from
+    # season (>=15%); hit-rate from whichever window (last-5 vs up-to-10 log) departs
+    # furthest from a coin flip, larger sample wins ties. Windows beyond ~10 are the
+    # season average itself — no 30/60-game boxscore walks in the daily run. ---
+    if is_prop:
+        _avg = cand.get("_pp_avg")
+        _l5 = cand.get("_pp_last5") or {}
+        _sk = cand.get("_pp_stat_key") or stat_key_for(market)
+        _label = _STAT_LABELS.get(_sk, _sk.lower() if _sk else "that number")
+        bits = []
+        if _avg is not None and pt is not None:
+            bits.append(f"{player} averages {_fmt_num(_avg)} {_label} a game against a line of {pt:g}")
+        _l5games = _l5.get("games") if isinstance(_l5, dict) else None
+        _l5stat = _l5.get(_sk) if isinstance(_l5, dict) else None
+        _show_l5 = bool(_l5games and _l5games >= 3 and _l5stat is not None and (
+            _avg is None or not float(_avg) or abs(float(_l5stat) - float(_avg)) / max(abs(float(_avg)), 1e-9) >= 0.15))
+        if _show_l5:
+            bits.append(f"{_fmt_num(_l5stat)} a game over the last {_l5games} games")
+        _log = [v for v in (cand.get("_pp_log") or []) if isinstance(v, (int, float))]
+        if pt is not None and len(_log) >= 3:
+            def _rate(_vals):
+                return sum(1 for v in _vals if (v < pt if under else v >= pt)) / len(_vals)
+            _cands = [(abs(_rate(_log) - 0.5), len(_log), _log)]
+            if len(_log) >= 5:
+                _cands.append((abs(_rate(_log[:5]) - 0.5), 5, _log[:5]))
+            _cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            _best = _cands[0][2]
+            _hits = sum(1 for v in _best if (v < pt if under else v >= pt))
+            _word = "stayed under" if under else "cleared"
+            bits.append(f"{player} has {_word} this line in {_hits} of the last {len(_best)} games")
+        if bits:
+            scored.append((1, "; ".join(bits) + "."))
+        if sport.startswith("basketball"):
+            _usg = cand.get("_pp_usage")
+            if _usg is not None and _sk in ("PTS", "REB", "AST", "PRA", "PR", "PA"):
+                scored.append((6, f"{player} handles {_usg:.0%} of the team's shots when on the floor."))
+            _min = cand.get("_pp_min")
+            if _min is not None:
+                scored.append((7, f"{player} plays about {_min:.0f} minutes a game."))
+
+    if event_ok:
+        # --- 2. Injuries: opponent out helps us; own-team out tempers/matters ---
+        _flags = cctx.get("injury_flags") or ctx.get("injury_flags") or []
+        _rank = {"out": 3, "doubtful": 2, "questionable": 1, "day-to-day": 1, "day to day": 1, "game time decision": 1}
+        _opp_best = _own_best = None  # (rank, who)
+        import re as _re
+        for _f in _flags:
+            _fs = str(_f)
+            _team_part, _, _rest = _fs.partition(": ")
+            _low = _rest.lower()
+            _r = next((v for k, v in _rank.items() if k in _low), 0)
+            if not _r:
+                continue
+            _who = _re.sub(r"\s+(Out|Doubtful|Questionable|Day-To-Day|Day to Day|Game Time Decision|IR|Suspension).*$", "", _rest, flags=_re.I).strip()
+            _who = _re.sub(r"\s*@.*$", "", _who).strip()
+            if not _who:
+                continue
+            if opponent and _same_team(_team_part, opponent):
+                if _opp_best is None or _r > _opp_best[0]:
+                    _opp_best = (_r, _who)
+            elif team_label and _same_team(_team_part, team_label):
+                if _own_best is None or _r > _own_best[0]:
+                    _own_best = (_r, _who)
+        if _opp_best and opponent:
+            scored.append((2, f"{opponent} will be without {_opp_best[1]}, which should open up chances for {subject}."))
+        elif _own_best and team_label:
+            if is_prop:
+                scored.append((3, f"{team_label} are also without {_own_best[1]}, so {player}'s role is worth watching."))
+            else:
+                scored.append((3, f"{team_label} are dealing with {_own_best[1]} being out, which tempers the case a little."))
+
+        # --- 3. Fresh ESPN/news hits not already covered by injury flags ---
+        _nh = cctx.get("news_hits") or []
+        _coach = next((e for e in _nh if len(e) >= 2 and e[1] == "coach_change"
+                       and (team_label and _same_team(e[0], team_label))), None)
+        if _coach:
+            scored.append((5, f"{_coach[0]} recently changed coaches, which can make this game less predictable."))
+
+        # --- 4. Rest / schedule differential ---
+        _rd = cand.get("_side_rest_days")
+        if _rd is None:
+            _rd = cctx.get("rest_days")
+        _ord = cand.get("_opp_rest_days")
+        if team_label and _rd is not None:
+            if _rd == 0 and _ord is not None and _ord >= 2:
+                scored.append((3, f"{team_label} are on a back-to-back with no rest while {opponent or 'the other side'} have had {_ord} days off — tired legs are a concern."))
+            elif _rd == 0:
+                scored.append((3, f"{team_label} played yesterday and are on a back-to-back with no rest."))
+            elif _rd >= 3:
+                scored.append((4, f"{team_label} have had {_rd} days off, so they should be the fresher side here."))
+
+        # --- 5. Opponent defense ---
+        _dr = cand.get("_opp_def_rating")
+        if opponent and _dr is not None:
+            if _dr >= 1.05:
+                scored.append((4, f"{opponent} defend poorly this season — they give up more than a typical team, a matchup {subject} can exploit."))
+            elif _dr <= 0.95:
+                scored.append((5, f"{opponent} defend well above average, so chances will be harder to earn."))
+            elif sport.startswith("basketball") and cand.get("_opp_pts_against") is not None:
+                scored.append((6, f"{opponent} allow about {float(cand['_opp_pts_against']):.0f} points a game."))
+
+        # --- 6. Line movement ---
+        _ep = cand.get("_espn_prob")
+        if _ep is not None and abs(float(_ep) - 0.5) >= 0.04:
+            if float(_ep) > 0.5:
+                scored.append((5, f"Sharper books have moved this line toward {subject} since it opened."))
+            else:
+                scored.append((6, f"Sharper books have moved this line away from {subject} since it opened."))
+        else:
+            _op = cand.get("_opening_price")
+            _price = cand.get("best_price") or cand.get("price")
+            if _op is not None and _price is not None:
+                try:
+                    _diff = om.breakeven_pct(_price) - om.breakeven_pct(_op)
+                except Exception:
+                    _diff = 0.0
+                if _diff >= 0.03:
+                    scored.append((5, f"The odds shortened from {_op:+.0f} to {_price:+.0f} since opening — money has come for {subject}."))
+                elif _diff <= -0.03:
+                    scored.append((6, f"The odds drifted from {_op:+.0f} to {_price:+.0f} since opening — the market has cooled on {subject}."))
+
+        # --- 7. Weather (outdoor games only — indoor leagues carry no weather dict) ---
+        _wx = cand.get("_side_weather") or cctx.get("weather") or {}
+        _wparts = []
+        _wind = _wx.get("wind_mph")
+        if _wind is not None and _wind >= 15:
+            _wparts.append(f"wind around {_wind:.0f} mph at kickoff usually means more running and fewer deep passes")
+        _gust = _wx.get("wind_gust")
+        if _gust is not None and _wind is not None and (_gust - _wind) >= 8:
+            _wparts.append(f"gusts to {_gust:.0f} mph can make handling the ball messy")
+        _temp = _wx.get("temp")
+        if _temp is not None and _temp < 32:
+            _wparts.append(f"temperatures below freezing ({_temp:.0f} degrees) shrink ball movement")
+        if _wparts:
+            scored.append((6, "Expect " + "; ".join(_wparts) + "."))
+
+        # --- 8. Public betting divergence (never for props: no prop-level data exists) ---
+        if not is_prop:
+            _tp, _hp = cand.get("_ticket_pct"), cand.get("_handle_pct")
+            if _tp is not None and _hp is not None and abs(float(_hp) - float(_tp)) >= 15:
+                if float(_hp) < float(_tp):
+                    scored.append((7, f"Most bets ({float(_tp):.0f}%) are on {team_label or 'this side'}, but the bigger wagers are on the other side — professionals disagree with the crowd."))
+                else:
+                    scored.append((7, f"{float(_tp):.0f}% of bets are on {team_label or 'this side'}, but most of the money is elsewhere — the crowd and the pros are split."))
+
+        # --- 9. Team form / streak (team markets only) ---
+        if not is_prop and team_label:
+            _form = cand.get("_side_form")
+            if _form is None:
+                _form = cctx.get("form")
+            _streak = cand.get("_side_streak") or cctx.get("streak")
+            _fparts = []
+            _form30 = cand.get("_side_last30")
+            if _form is not None:
+                _fparts.append(f"{team_label} have won {_form:.0%} of their last 10 games")
+            # longer window earns a mention only when it tells a different story than last-10
+            if _form30 is not None and (_form is None or abs(float(_form30) - float(_form)) >= 0.20):
+                _fparts.append(f"and {_form30:.0%} of their last 30 games")
+            if _streak:
+                _fparts.append(f"arrive on a {'winning' if _streak > 0 else 'losing'} streak of {abs(int(_streak))}")
+            if _fparts:
+                scored.append((8, "; ".join(_fparts) + "."))
+
+    scored.sort(key=lambda x: x[0])
+    out, _seen = [], set()
+    for _, _t in scored:
+        if _t not in _seen:
+            _seen.add(_t)
+            out.append(_t)
+    return out
 
 
 def event_summary(cand: dict, ctx: dict) -> str:
-    """2-3 sentences of plain-language rationale for the pick, using only facts
-    about this event: injuries, rest, weather, opponent defense, player stats,
-    public betting, line movement, and the model-vs-market gap. Written for
-    someone who doesn't know betting shorthand."""
-    st = cand.get("side_team") or cand.get("side") or ""
-    opp = cand.get("opponent") or ""
-    cctx = cand.get("ctx") if isinstance(cand.get("ctx"), dict) else ctx or {}
-    _pp = str(cand.get("prop_player") or "")
-    _pt = cand.get("point")
-    try:
-        _pt = float(_pt) if _pt is not None else None
-    except (TypeError, ValueError):
-        _pt = None
-    market = cand.get("market", "")
-    price = cand.get("price")
-    mp = cand.get("model_prob", 0.5)
-    implied = cand.get("implied", 0.5)
-    edge = cand.get("edge", 0.0)
-    sents = []
-    _is_prop = bool(_pp) and market.startswith("player_")
-
-    # --- 1. Player prop context: season avg vs line, usage, minutes, last-5 ---
-    if _is_prop:
-        _avg = cand.get("_pp_avg")
-        _min = cand.get("_pp_min")
-        _usg = cand.get("_pp_usage")
-        _l5 = cand.get("_pp_last5") or {}
-        _sk = cand.get("_pp_stat_key") or stat_key_for(market)
-        _l5games = _l5.get("games") if isinstance(_l5, dict) else None
-        _l5stat = _l5.get(_sk) if isinstance(_l5, dict) else None
-        bits = []
-        if _avg is not None and _pt is not None:
-            bits.append(f"{_pp} averages {_avg:.1f} this season against a {_pt:g} line")
-        if _l5games and _l5games >= 3 and _l5stat is not None:
-            bits.append(f"he's at {_l5stat:.1f} per game over his last {_l5games}")
-        if _usg is not None and _sk in ("PTS", "REB", "AST"):
-            bits.append(f"with a {_usg:.0%} usage rate")
-        if _min is not None and _sk in ("PTS", "REB", "AST", "REC", "SHOTS", "RUSH_YDS", "REC_YDS"):
-            bits.append(f"and {_min:.0f} minutes per game")
-        if bits:
-            sents.append(_pp + ": " + "; ".join(bits) + ".")
-
-    # --- 2. Opponent injuries / news (why this side looks good) ---
-    _opp_flags = [
-        f for f in cctx.get("injury_flags", [])
-        if opp and opp in f and not (st and st in f)
-    ]
-    own_flags = [
-        f for f in cctx.get("injury_flags", [])
-        if st and st in f and not (opp and opp in f)
-    ]
-    if _opp_flags:
-        _top = _opp_flags[0].split(": ", 1)[-1] if _opp_flags else ""
-        sents.append(f"{opp} is missing {_top}, which opens the door for {st}.")
-    if own_flags:
-        _top = own_flags[0].split(": ", 1)[-1] if own_flags else ""
-        sents.append(f"{st} is also dealing with {_top}, which tempers the upside.")
-
-    # --- 3. Rest / schedule / fatigue ---
-    rd = cctx.get("rest_days")
-    if rd == 0:
-        sents.append(f"{st} is playing on a back-to-back with no rest.")
-    elif rd is not None and rd >= 3:
-        sents.append(f"{st} has had {rd} days off — they should have fresher legs.")
-    odens = cctx.get("opp_density")
-    if odens is not None and odens >= 3:
-        sents.append(f"{opp} is in the middle of a busy stretch ({odens} games in 4 days).")
-
-    # --- 4. Weather ---
-    wx = cctx.get("weather") or {}
-    wind = wx.get("wind_mph")
-    if wind is not None and wind >= 15:
-        sents.append(f"Expect windy conditions ({wind:.0f} mph), which tends to suppress passing and kicking.")
-    gust = wx.get("wind_gust")
-    if gust is not None and wind is not None and (gust - wind) >= 8:
-        sents.append(f"Wind gusts up to {gust:.0f} mph could make snaps and fumbles erratic.")
-    temp = wx.get("temp")
-    if temp is not None and temp < 32:
-        sents.append(f"Temperatures below freezing ({temp:.0f}°F) usually shrink ball movement.")
-
-    # --- 5. Matchup context ---
-    _opp_dr = cand.get("_opp_def_rating")
-    if _opp_dr is not None:
-        if _opp_dr >= 1.05:
-            sents.append(f"{opp} has a weak defense this season, which plays into {st}'s hands.")
-        elif _opp_dr <= 0.95:
-            sents.append(f"{opp} plays solid defense, so this won't be easy for {st}.")
-    _form = cand.get("_side_form") or cctx.get("form")
-    if _form is not None:
-        sents.append(f"{st} has won {_form:.0%} of their last 10 games.")
-    _sk = cand.get("_side_streak") or cctx.get("streak")
-    if _sk:
-        sents.append(f"They're on a {'winning' if _sk > 0 else 'losing'} streak of {abs(_sk)}.")
-
-    # --- 6. Public betting / line movement ---
-    tp = cand.get("_ticket_pct")
-    hp = cand.get("_handle_pct")
-    if tp is not None and hp is not None and abs(hp - tp) >= 15:
-        if hp > tp:
-            sents.append(f"Most of the money is on the other side even though {tp:.0f}% of bets are on {st} — sharp money disagrees with the crowd.")
-        else:
-            sents.append(f"Most bets are on {st} ({tp:.0f}%), but the bigger money is elsewhere ({hp:.0f}% of the handle).")
-    lc = cand.get("_line_change")
-    if lc is not None and abs(lc) >= 1:
-        sents.append(f"The line has moved {lc:+.1f} since it opened.")
-
-    # --- 7. Core model vs market line (always last so it lands) ---
-    sents.append(f"Our model gives {st} a {mp:.0%} chance here versus {implied:.0%} implied by the odds — {_describe_edge(mp, implied)}, an edge of {edge:+.0%}.")
-
-    return " ".join(sents[:3])
-
-    # --- 5. Matchup context ---
-    _opp_dr = cand.get("_opp_def_rating")
-    if _opp_dr is not None:
-        if _opp_dr >= 1.05:
-            sents.append(f"{opp} has a weak defense this season, which plays into {st}'s hands.")
-        elif _opp_dr <= 0.95:
-            sents.append(f"{opp} plays solid defense, so this won't be easy for {st}.")
-    _form = cand.get("_side_form") or cctx.get("form")
-    if _form is not None:
-        sents.append(f"{st} has won {_form:.0%} of their last 10 games.")
-    _sk = cand.get("_side_streak") or cctx.get("streak")
-    if _sk:
-        sents.append(f"They're on a {'winning' if _sk > 0 else 'losing'} streak of {abs(_sk)}.")
-
-    # --- 6. Public betting / line movement ---
-    tp = cand.get("_ticket_pct")
-    hp = cand.get("_handle_pct")
-    if tp is not None and hp is not None and abs(hp - tp) >= 15:
-        if hp > tp:
-            sents.append(f"Most of the money is on the other side even though {tp:.0f}% of bets are on {st} — sharp money disagrees with the crowd.")
-        else:
-            sents.append(f"Most bets are on {st} ({tp:.0f}%), but the bigger money is elsewhere ({hp:.0f}% of the handle).")
-    lc = cand.get("_line_change")
-    if lc is not None and abs(lc) >= 1:
-        sents.append(f"The line has moved {lc:+.1f} since it opened.")
-
-    # --- 7. Core model vs market line (always last so it lands) ---
-    sents.append(f"Our model gives {st} a {mp:.0%} chance here versus {implied:.0%} implied by the odds — {_describe_edge(mp, implied)}, an edge of {edge:+.0%}.")
-
-    return " ".join(sents[:3])
-
+    """Up to 4 plain-language sentences: the strongest facts about this pick
+    (player stats, injuries/news, rest, weather, opponent defense, public
+    betting, line movement) followed by the core chance-vs-odds line, which
+    is always included. Written for someone who knows sports but not betting
+    shorthand. Event-attributed facts are omitted when identity is unverified."""
+    facts = summary_facts(cand, ctx)
+    sents = list(facts[:3])
+    sents.append(_core_sentence(cand))
+    return " ".join(sents[:4])
 
 def stat_key_for(market: str) -> str:
     """Map a player_* market key to its stat abbreviation for last5 lookup."""
@@ -431,7 +548,7 @@ def build_parlays(pool: list[dict], max_legs: int = 2, top_n: int = 3, min_prob:
                 "sports": [c.get("sport", "") for c in combo],
                 "correlation_type": "same_sport" if same_sport else "cross_sport",
             })
-    out.sort(key=lambda x: x["ev"], reverse=True)
+    out.sort(key=lambda x: (x["model_prob"], x["ev"]), reverse=True)  # strict win% first, EV tiebreak
     return out[:top_n]
 
 
@@ -448,112 +565,71 @@ def _leg_facts(c: dict) -> tuple[str, str, str, float]:
 
 
 def parlay_summary(parlay: dict) -> str:
-    """Plain-language 2-3 sentence rationale for a cross-game parlay, using facts
-    from every leg: injuries/rest, weather, opponent defense, form, public betting,
-    line movement — plus combined win probability vs payout and correlation note."""
+    """Plain-language rationale (<=4 sentences) for a cross-game parlay: combined
+    chance + payout first, then the strongest per-leg facts via summary_facts."""
     legs = parlay.get("legs", [])
     if not legs:
         return ""
     mp = parlay.get("model_prob", 0.5)
     payout = parlay.get("payout_decimal", 0.0)
-    edge = parlay.get("edge", 0.0)
     sports = {l.get("sport") for l in legs}
     same_sport = parlay.get("same_game") is False and len(sports) == 1
-    sents = []
-
-    # --- 1. Core: combined probability vs payout (always lands first) ---
     leg_list = "; ".join(_leg_facts(c)[0] for c in legs[:3])
-    sents.append(
-        f"Parlay: {leg_list}. Our model puts the combined chance at {mp:.0%}, "
-        f"paying {payout:.2f}x — {edge:+.0%} edge versus the market price."
-    )
-
-    # --- 2. Per-leg context: injuries, rest, weather, opponent defense, form ---
+    sents = [
+        f"This parlay ({leg_list}) combines to a {mp:.0%} chance by our research, "
+        f"and it pays {payout:.2f} to 1 — generous for a chance that high."
+    ]
+    facts = []
     for c in legs[:3]:
-        team = c.get("side_team") or c.get("side") or ""
-        opp = c.get("opponent") or ""
         cctx = c.get("ctx") if isinstance(c.get("ctx"), dict) else {}
-        _opp_flags = [f for f in cctx.get("injury_flags", [])
-                      if opp and opp in f and not (team and team in f)]
-        if _opp_flags:
-            _top = _opp_flags[0].split(": ", 1)[-1]
-            sents.append(f"{opp} is missing {_top}, which helps {team}.")
-        rd = cctx.get("rest_days")
-        if rd == 0:
-            sents.append(f"{team} is on a back-to-back with no rest.")
-        elif rd is not None and rd >= 3:
-            sents.append(f"{team} has had {rd} days off — fresher legs.")
-        wx = cctx.get("weather") or {}
-        if wx.get("wind_mph", 0) >= 15:
-            sents.append(f"Windy conditions ({wx['wind_mph']:.0f} mph) for {team}'s game — that suppresses passing and kicking.")
-        _opp_dr = c.get("_opp_def_rating")
-        if _opp_dr is not None and _opp_dr >= 1.05:
-            sents.append(f"{opp} has a weak defense this season, which plays into {team}'s hands.")
-        _form = c.get("_side_form") or cctx.get("form")
-        if _form is not None:
-            sents.append(f"{team} has won {_form:.0%} of their last 10 games.")
-
-    # --- 3. Correlation / sport note ---
-    if same_sport:
-        sents.append("All legs are from the same sport, so they move together — we haircut the probability for that correlation.")
-    elif len(sports) > 1:
-        sents.append(f"Legs span {len(sports)} different sports, so they don't lean on each other.")
-
-    return " ".join(sents[:3])
+        for f in summary_facts(c, cctx):
+            if f not in facts:
+                facts.append(f)
+    sents.extend(facts[:2])
+    if len(sents) < 4:
+        if same_sport:
+            sents.append("All legs are from the same sport, so they tend to move together — we already discounted the chance for that.")
+        elif len(sports) > 1:
+            sents.append(f"The legs span {len(sports)} different sports, so they don't lean on each other.")
+    return " ".join(sents[:4])
 
 
 def sgp_summary(sgp: dict) -> str:
-    """Plain-language 2-3 sentence rationale for a same-game parlay, using facts
-    about the single event: player stats vs line, opponent defense, game total,
-    injuries, rest — plus combined win probability vs payout."""
+    """Plain-language rationale (<=4 sentences) for a same-game parlay: combined
+    chance first, then event facts via summary_facts when legs carry context."""
     legs = sgp.get("legs", [])
     if not legs:
         return ""
     mp = sgp.get("joint_prob") or sgp.get("model_prob", 0.5)
-    payout = sgp.get("best_price") or sgp.get("payout_decimal") or 0.0
-    edge = sgp.get("edge", 0.0)
-    sents = []
-
-    # --- 1. Core: combined probability vs payout (always lands) ---
+    payout = sgp.get("payout_decimal") or sgp.get("best_price") or 0.0
+    # SGPEngine.best_price is American odds, not decimal — "paying 220.00 to 1" was wrong
+    if payout and (float(payout) < 0 or float(payout) >= 20):
+        try:
+            payout = om.american_to_decimal(float(payout))
+        except Exception:
+            pass
     leg_list = "; ".join(
         f"{l.get('side') or l.get('player') or 'leg'} {l.get('market','')}"
         + (f" {l.get('point'):+.1f}" if l.get("point") is not None else "")
         for l in legs[:3]
     )
-    sents.append(
-        f"Same-game parlay: {leg_list}. Combined model probability {mp:.0%} "
-        f"at a {payout:.2f}x payout — {edge:+.0%} edge."
-    )
-
-    # --- 2. Player prop legs: season avg vs line, usage, minutes (one fact max) ---
-    for leg in legs[:2]:
-        player = leg.get("player") or leg.get("side") or ""
-        avg = leg.get("avg") or leg.get("_pp_avg")
-        pt = leg.get("point")
-        if player and pt is not None and avg is not None:
-            usage = leg.get("usage") or leg.get("_pp_usage")
-            mins = leg.get("mins") or leg.get("_pp_min")
-            bits = [f"{player} averages {avg:.1f} this season against a {pt:g} line"]
-            if usage is not None:
-                bits.append(f"usage rate {usage:.0%}")
-            if mins is not None:
-                bits.append(f"{mins:.0f} minutes per game")
-            sents.append("; ".join(bits) + ".")
-            break  # one player fact is enough alongside the core line
-
-    # --- 3. Matchup context: injuries, rest, game total ---
+    payout_txt = f"{payout:.2f} to 1" if payout and payout > 0 else "its posted payout"
+    sents = [
+        f"This same-game parlay ({leg_list}) combines to a {mp:.0%} chance by our research, "
+        f"paying {payout_txt}."
+    ]
     cctx = sgp.get("ctx") if isinstance(sgp.get("ctx"), dict) else {}
-    opp_flags = [f for f in cctx.get("injury_flags", [])]
-    if opp_flags:
-        _top = opp_flags[0].split(": ", 1)[-1]
-        sents.append(f"Key injury note: {_top}.")
-    rd = cctx.get("rest_days")
-    if rd == 0:
-        sents.append("Both sides are on a back-to-back with no rest — fatigue is a factor.")
-    elif rd is not None and rd >= 3:
-        sents.append(f"{rd} days off — should have fresher legs.")
-    gt = cctx.get("game_total")
-    if gt is not None:
-        sents.append(f"The game total is set at {gt:g}.")
-
-    return " ".join(sents[:3])
+    facts = []
+    for leg in legs[:2]:
+        merged = {**cctx, **{k: v for k, v in leg.items() if k not in cctx}}
+        probe = dict(leg)
+        probe["ctx"] = cctx
+        probe.setdefault("prop_player", leg.get("player") or leg.get("side") or "")
+        probe.setdefault("_pp_avg", leg.get("avg") or leg.get("_pp_avg"))
+        probe.setdefault("_pp_usage", leg.get("usage") or leg.get("_pp_usage"))
+        probe.setdefault("_pp_min", leg.get("mins") or leg.get("_pp_min"))
+        for f in summary_facts(probe, cctx):
+            if f not in facts:
+                facts.append(f)
+    sents.extend(facts[:3])
+    return " ".join(sents[:4])

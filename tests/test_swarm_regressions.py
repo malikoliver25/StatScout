@@ -285,7 +285,7 @@ def test_pinnacle_close_enabled_flag_skips_eu_closes():
     assert _pin_due("basketball_nba", last=pin_now - 60, day=pin_day) is False  # cadence blocks
 
 def test_fmt_pick_surfaces_steam_and_public_tags():
-    """Digest lines must carry [steam lag Nmin] and [public X% ...] tags when ctx has them."""
+    """Plain headers: public-betting share surfaces in plain words; steam lag/CLV shorthand does not."""
     from statscout.notify.telegram import fmt_pick
     p = {"side": "Lakers", "market": "spreads", "point": -3.5, "price": -110, "best_price": -105,
          "implied": 0.52, "model_prob": 0.61, "edge": 0.09, "event_label": "Lakers vs Celtics",
@@ -293,12 +293,12 @@ def test_fmt_pick_surfaces_steam_and_public_tags():
          "ctx": {"steam_lag_min": 4, "public_betting_pct": {"e1": {"home": 0.83, "away": 0.17}}},
          "reason": "model vs market"}
     out = fmt_pick(p)
-    assert "[steam lag 4min]" in out
-    assert "public 83% on this side" in out and "fade risk" in out
-    # no ctx -> no tags, no crash
+    assert "83% of bets are on this side" in out and "crowded, be careful" in out, out
+    assert "steam lag" not in out and "CLV" not in out, out
+    # no ctx -> no notes, no crash
     p2 = dict(p); p2["ctx"] = {}
     out2 = fmt_pick(p2)
-    assert "steam lag" not in out2 and "public" not in out2
+    assert "of bets are on this side" not in out2, out2
 
 def test_prop_clv_open_fallback_is_excluded_from_close_metrics():
     """Prop CLV backfilled from an :open row must be clv_excluded=1 so it never blends into
@@ -409,7 +409,7 @@ def test_wong_teaser_in_parlay_digest():
         T.push = orig
 
 def test_digest_groups_by_sport_and_fmt_pick_clv_line_tags():
-    """#4 sport headers in digest; #1/#2 per-pick [CLV x%] and [line a->b] tags in fmt_pick."""
+    """Sport headers repeat in digest; per-pick odds-moved note surfaces in plain words (no CLV tag)."""
     from statscout.notify import telegram as T
     captured = []
     orig = T.push
@@ -425,8 +425,9 @@ def test_digest_groups_by_sport_and_fmt_pick_clv_line_tags():
         T.digest(picks)
         body = captured[0]
         assert "== BASKETBALL NBA ==" in body and "== AMERICANFOOTBALL NFL ==" in body
-        # CLV tag computed from entry vs close: clv_delta(-110, -118, h2h) > 0 -> positive CLV%
-        assert "[CLV" in body and "[line -105->-110]" in body
+        # odds-moved note in plain words; shorthand diagnostics stay out of Telegram
+        assert "odds opened -105, now -110" in body, body
+        assert "[CLV" not in body and "devigged" not in body and "🟩" not in body, body
     finally:
         T.push = orig
 
@@ -610,35 +611,160 @@ def test_dfs_digest_repeated_headers_and_parlay_league_tag():
         T.push = orig
 
 def test_event_summary_is_2_to_3_sentences_from_strongest_facts():
-    """event_summary builds a 2-3 sentence rationale from this event's own facts (injuries/news,
-    line value, matchup) and never exceeds 3 sentences."""
+    """event_summary builds a <=4 sentence rationale from this event's own facts (injuries/news,
+    line value, matchup); the core chance-vs-odds sentence is always last and plain-language."""
     from statscout.engine.picks import event_summary
     cand = {"side_team": "Lakers", "opponent": "Celtics", "side": "Lakers", "market": "spreads",
             "point": -3.5, "price": -110, "implied": 0.52, "model_prob": 0.63, "edge": 0.11,
             "ctx": {"injury_flags": ["Celtics: Jayson Tatum (F) Out"]}, "team_history": {}}
     s = event_summary(cand, cand["ctx"])
     n = s.count(". ") + (1 if s.endswith(".") else 0)
-    assert 2 <= n <= 3, (n, s)
-    assert "Tatum" in s and "edge" in s
+    assert 2 <= n <= 4, (n, s)
+    assert "Tatum" in s and "gap is why we like this side" in s
+    assert "devigged" not in s.lower() and "implied" not in s.lower()
+
+def test_event_summary_prop_stats_identity_and_no_jargon():
+    """Prop summaries lead with player stats (season avg, last-5, hit-rate), attribute teammate
+    injuries to the player's OWN verified team, and finish with the plain core sentence."""
+    from statscout.engine.picks import event_summary
+    cand = {"side_team": "Cedric Coward", "prop_player": "Cedric Coward", "_pp_player": "Cedric Coward",
+            "side": "Cedric Coward Over", "market": "player_rebounds", "point": 7.5, "price": 106,
+            "implied": 0.46, "model_prob": 0.59, "edge": 0.099, "sport": "basketball_nba",
+            "_prop_team": "Memphis Grizzlies", "opponent": "Toronto Raptors",
+            "_pp_avg": 8.9, "_pp_last5": {"games": 5, "REB": 9.2}, "_pp_log": [9, 7, 11, 8, 10],
+            "_pp_usage": 0.18, "_pp_min": 28, "_opp_def_rating": 1.08,
+            "_side_rest_days": 3, "_opp_rest_days": 1,
+            "ctx": {"injury_flags": ["Memphis Grizzlies: Quinten Post (C) Out"]}}
+    s = event_summary(cand, cand["ctx"])
+    assert "averages 8.9 rebounds" in s and "cleared this line in 4 of the last 5 games" in s, s
+    assert "Memphis Grizzlies are also without Quinten Post" in s, s
+    assert "Toronto Raptors defend poorly" in s or "fresher side" in s, s
+    assert "gap is why we like this side" in s and s.rstrip().endswith("side."), s
+    low = s.lower()
+    assert "devigged" not in low and "implied" not in low and " edge " not in low, s
+    n = s.count(". ") + (1 if s.endswith(".") else 0)
+    assert n <= 4, (n, s)
+
+def test_event_summary_suppresses_unverified_propidentity():
+    """When prop_team is unresolved, opponent-attributed facts (opp injuries/defense/rest)
+    are suppressed instead of guessed from the first-listed team."""
+    from statscout.engine.picks import event_summary
+    cand = {"side_team": "Cedric Coward", "prop_player": "Cedric Coward", "_pp_player": "Cedric Coward",
+            "side": "Cedric Coward Over", "market": "player_rebounds", "point": 7.5, "price": 106,
+            "implied": 0.46, "model_prob": 0.59, "edge": 0.099, "sport": "basketball_nba",
+            "_prop_team": "", "opponent": "Toronto Raptors",
+            "_pp_avg": 8.9, "_opp_def_rating": 1.08, "_side_rest_days": 0,
+            "ctx": {"injury_flags": ["Toronto Raptors: Scottie Barnes (F) Out", "Memphis Grizzlies: Quinten Post (C) Out"]}}
+    s = event_summary(cand, cand["ctx"])
+    assert "Toronto" not in s and "Quinten Post" not in s and "defend poorly" not in s, s
+    assert "averages 8.9 rebounds" in s and "gap is why we like this side" in s, s
+
+def test_event_summary_rest_reads_cand_fields_not_ctx():
+    """Rest/weather facts come from cand._side_* stamps (props carry no ctx rest_days)."""
+    from statscout.engine.picks import event_summary
+    cand = {"side_team": "Lakers", "opponent": "Celtics", "side": "Lakers", "market": "h2h",
+            "point": None, "price": -130, "implied": 0.57, "model_prob": 0.64, "edge": 0.07,
+            "_side_rest_days": 0, "_opp_rest_days": 2, "_side_weather": {"wind_mph": 22, "wind_gust": 24},
+            "ctx": {}}
+    s = event_summary(cand, {})
+    assert "back-to-back" in s and "wind around 22 mph" in s, s
+
+def test_event_summary_window_selection():
+    """Season avg always shows; last-5 avg only when it diverges >=15% from season;
+    hit-rate uses the window (last-5 vs up-to-10) furthest from a coin flip."""
+    from statscout.engine.picks import event_summary
+    def _cand(**kw):
+        c = {"side_team": "P", "prop_player": "P", "_pp_player": "P", "side": "P Over",
+             "market": "player_points", "point": 20.5, "price": -110, "implied": 0.5,
+             "model_prob": 0.6, "edge": 0.1, "sport": "basketball_nba", "_prop_team": "T1",
+             "opponent": "T2", "ctx": {}}
+        c.update(kw)
+        return c
+    # flat last-5 (21.0 vs season 20.0 = 5%): suppressed
+    s = event_summary(_cand(_pp_avg=20.0, _pp_last5={"games": 5, "PTS": 21.0}, _pp_log=[22, 21, 23, 19, 24, 18, 22, 20, 21, 19]), {})
+    assert "20.0 points" in s and "over the last 5 games" not in s, s
+    # full-log 7/10 over (0.7, depart .2) vs last-5 4/5 (0.8, depart .3) -> last-5 window wins
+    assert "cleared this line in 4 of the last 5 games" in s, s
+    # hot last-5 diverges >=15%: surfaces
+    s2 = event_summary(_cand(_pp_avg=20.0, _pp_last5={"games": 5, "PTS": 26.0}, _pp_log=[26, 25, 27, 24, 26]), {})
+    assert "26.0 a game over the last 5 games" in s2, s2
+
+def test_event_summary_team_last30_divergent():
+    """Team last-30 win% is mentioned only when it diverges >=20pp from last-10."""
+    from statscout.engine.picks import event_summary
+    base = {"side_team": "Lakers", "opponent": "Celtics", "side": "Lakers", "market": "h2h",
+            "point": None, "price": -130, "implied": 0.57, "model_prob": 0.64, "edge": 0.07, "ctx": {}}
+    s = event_summary(dict(base, _side_form=0.40, _side_last30=0.70), {})
+    assert "won 40% of their last 10 games" in s and "70% of their last 30 games" in s, s
+    s2 = event_summary(dict(base, _side_form=0.60, _side_last30=0.65), {})
+    assert "last 30 games" not in s2, s2
+
+def test_llm_valid_summary_guards():
+    """LLM output is rejected (deterministic fallback wins) on betting jargon, ungrounded
+    numbers, or >4 sentences; plain grounded prose passes."""
+    from statscout.llm import _valid_summary
+    facts = ["Cedric Coward averages 8.9 rebounds a game against a line of 7.5.",
+             "Our research puts Cedric Coward at 59% to go over 7.5, while the odds price it closer to 46% — that gap is why we like this side."]
+    fb = facts[0] + " " + facts[1]
+    assert _valid_summary("Coward averages 8.9 rebounds against a 7.5 line and has cleared it often. Our research puts him at 59%, well above the 46% in the odds.", facts, fb)
+    assert not _valid_summary("Coward has a huge devigged edge here.", facts, fb)  # jargon
+    assert not _valid_summary("Coward averages 12.9 rebounds a game.", facts, fb)  # invented number
+    assert not _valid_summary("One. Two. Three. Four. Five.", facts, fb)  # >4 sentences
+    assert not _valid_summary("x" * 701, facts, fb)  # too long
+
+def test_digests_rank_strict_winpct():
+    """All Telegram surfaces sort by win% descending (edge/EV tiebreak only), regardless of
+    caller order — including live picks and SGP joint_prob shapes."""
+    from statscout.notify import telegram as T
+    captured = []
+    orig = T.push
+    T.push = lambda title, msg, **k: (captured.append(msg), True)[1]
+    try:
+        def mk(side, mp, edge, **kw):
+            return {"side": side, "market": "h2h", "price": -110, "implied": 0.5, "model_prob": mp,
+                    "edge": edge, "event_label": "A vs B", "sport": "basketball_nba", "point": None, **kw}
+        T.digest([mk("LOWLIVE", 0.52, 0.20, live=True), mk("HIGH", 0.71, 0.01)])
+        assert captured[0].index("HIGH") < captured[0].index("LOWLIVE"), captured[0]
+        captured.clear()
+        props = [{"side": "P_LOW", "market": "player_points", "point": 10.5, "price": -110, "implied": 0.4,
+                  "model_prob": 0.55, "edge": 0.15, "event_id": "e1", "sport": "basketball_nba"},
+                 {"side": "P_HIGH", "market": "player_points", "point": 20.5, "price": -110, "implied": 0.5,
+                  "model_prob": 0.68, "edge": 0.02, "event_id": "e2", "sport": "basketball_nba"}]
+        T.dfs_digest(props)
+        assert captured[0].index("P_HIGH") < captured[0].index("P_LOW"), captured[0]
+        captured.clear()
+        def parl(side, prob, ev):
+            return {"legs": [{"side": side, "market": "h2h", "point": None, "price": -110}],
+                    "model_prob": prob, "ev": ev, "payout_decimal": 3.0, "stake": 0.1, "same_game": False}
+        T.parlay_digest([parl("PARLOW", 0.40, 0.90), parl("PARHIGH", 0.62, 0.01)])
+        assert captured[0].index("PARHIGH") < captured[0].index("PARLOW"), captured[0]
+        captured.clear()
+        sgps = [{"legs": [{"side": "SGP_LOW", "market": "h2h", "point": None, "price": -110}],
+                 "joint_prob": 0.35, "ev": 0.5, "edge": 0.2, "best_price": 400, "stake": 0.1, "same_game": True},
+                {"legs": [{"side": "SGP_HIGH", "market": "h2h", "point": None, "price": -110}],
+                 "joint_prob": 0.58, "ev": 0.01, "edge": 0.02, "best_price": 200, "stake": 0.1, "same_game": True}]
+        T.parlay_digest(sgps)
+        assert captured[0].index("SGP_HIGH") < captured[0].index("SGP_LOW"), captured[0]
+    finally:
+        T.push = orig
 
 def test_juice_display_handles_both_scales():
-    """_overround_pct is stored as percent (e.g. 7.0 = 7%); a raw fraction (0.07) must also print as 7.0%."""
+    """Headers are plain: no juice/devigged/edge shorthand regardless of _overround_pct scale,
+    and the chance-vs-odds phrasing is present."""
     from statscout.notify.telegram import fmt_pick
     base = {"side": "A", "market": "h2h", "price": -110, "implied": 0.52, "model_prob": 0.6,
             "edge": 0.08, "event_label": "A vs B", "sport": "basketball_nba", "reason": "model"}
-    a = fmt_pick(dict(base, _overround_pct=7.0))
-    b = fmt_pick(dict(base, _overround_pct=0.07))
-    assert "juice 7.0%" in a and "juice 7.0%" in b, (a, b)
+    for _ov in (7.0, 0.07):
+        out = fmt_pick(dict(base, _overround_pct=_ov))
+        assert "juice" not in out and "devigged" not in out and " edge " not in out, out
+        assert "win 60% vs 52% in the odds" in out, out
 
 def test_visual_polish_edge_bar_and_week_bars():
-    """Pick lines carry a green edge bar scaled to edge size; the 7-day P&L block renders unicode bars."""
+    """Headers carry no edge bars; the 7-day P&L block renders unicode bars."""
     from statscout.notify.telegram import fmt_pick
     base = {"side": "A", "market": "h2h", "price": -110, "implied": 0.52, "model_prob": 0.6,
             "edge": 0.30, "event_label": "A vs B", "sport": "basketball_nba", "reason": "model"}
-    big = fmt_pick(base)
-    small = fmt_pick(dict(base, edge=0.05))
-    assert big.count("🟩") == 3  # edge 0.30 -> 3 blocks
-    assert small.count("🟩") < big.count("🟩")  # smaller edge -> strictly fewer blocks
+    assert "🟩" not in fmt_pick(base)
 
     # week bar rendering logic (mirrors main.py results block)
     daily = [("11-23", 1.2), ("11-24", -0.8), ("11-25", 0.0)]
@@ -647,12 +773,12 @@ def test_visual_polish_edge_bar_and_week_bars():
     assert bars[0] == "█" * 10 and bars[1] == "░" * 7 and bars[2] == ""
 
 def test_llm_prompt_sells_the_pick_with_all_facts():
-    """The summarize prompt must (a) instruct 2-3 original plain-English sentences selling the lean,
-    (b) allow up to 16 facts (all scraped context, not just injuries+news)."""
+    """The summarize prompt must (a) instruct up-to-4 original plain-English sentences selling the lean
+    to a sports fan who doesn't know betting shorthand, (b) allow up to 16 facts."""
     import inspect
     from statscout import llm
     src = inspect.getsource(llm.summarize_facts)
-    assert "2-3 short, original, plain-English sentences" in src
+    assert "up to 4 short, original, plain-English sentences" in src
     assert "make the case for the lean" in src
     assert "facts[:16]" in src
 
@@ -1923,39 +2049,11 @@ def test_prop_tail_shrink_caps_overconfidence():
     assert out["matchup"] <= 0.82, f"overconfident prop base must be shrunk, got {out['matchup']}"
 
 def test_max_props_per_event_cap():
-    src = open("statscout/agents/orchestrator.py").read()
-    assert "max_props_per_event" in src and "seen_events" in src
+    # orchestrator archived (dead duplicate pipeline); the live cap config remains
     import yaml
     cfg = yaml.safe_load(open("statscout/config.yaml"))
     assert cfg.get("max_props_per_event") == 2
     assert cfg["props"]["max_props_per_event"] == 2
-
-
-def test_props_digest_caps_two_per_event():
-    import asyncio
-    from types import SimpleNamespace
-    from statscout.agents.orchestrator import AgentOrchestrator
-
-    capture = SimpleNamespace(
-        config=SimpleNamespace(agent_configs={"orchestrator": {"max_props_per_event": 2}}),
-        sent=[],
-    )
-
-    async def capture_digest(dtype, items):
-        capture.sent.append((dtype, items))
-
-    capture._send_telegram_digest = capture_digest
-    props = [
-        {"event_id": "e1", "side": "a", "model_prob": 0.9},
-        {"event_id": "e1", "side": "b", "model_prob": 0.8},
-        {"event_id": "e1", "side": "c", "model_prob": 0.7},
-        {"event_id": "e2", "side": "d", "model_prob": 0.6},
-    ]
-
-    asyncio.run(AgentOrchestrator._send_daily_summary(capture, [], props, []))
-    assert len(capture.sent) == 1
-    assert capture.sent[0][0] == "props"
-    assert [p["side"] for p in capture.sent[0][1]] == ["a", "b", "d"]
 
 
 def test_picks_max_picks_default():
@@ -2097,3 +2195,127 @@ def test_public_pct_row_keys_match_rekey_and_consumers():
     assert cs_spread["market_clv"] > 0.5, f"spread RLM block inert, got {cs_spread['market_clv']}"
     # totals: 80% public on Over -> fade tier fires, market_clv below neutral
     assert cs_total["market_clv"] < 0.5, f"totals fade inert, got {cs_total['market_clv']}"
+
+def test_score_prop_identity_resolution_end_to_end():
+    """score_slate resolves prop_team from hint/_team, derives the TRUE opponent, and stamps
+    rest/form/defense for that team (not the first-listed team)."""
+    from statscout.engine import score
+    w = {"matchup": 1.0, "context": 1.0, "roster_news": 1.0, "market_clv": 1.0}
+    def _ev(side_extra, stats_team="New York Knicks"):
+        stats = {"PTS": 22, "MIN": 30}
+        if stats_team:
+            stats["_team"] = stats_team
+        return {"id": "ev9", "sport": "basketball_nba", "home_team": "Boston Celtics", "away_team": "New York Knicks",
+                "game": {"teams": "Boston Celtics vs New York Knicks", "home_team": "Boston Celtics", "away_team": "New York Knicks",
+                         "rest_home_team": 0, "rest_away_team": 3,
+                         "team_history": {"Boston Celtics": {"last10_win_pct": 0.8, "def_rating": 0.9},
+                                          "New York Knicks": {"last10_win_pct": 0.4, "def_rating": 1.1}},
+                         "player_stats": {"test player": stats}},
+                "sides": [{"name": "Test Player Over", "price": -110, "market": "player_points", "point": 20.5,
+                           "prop_player": "Test Player", "prop_side": "over", "side_team": "Test Player", **side_extra}]}
+    c = score.score_slate([_ev({"prop_team": "New York Knicks"})], {}, w)[0]
+    assert c["_prop_team"] == "New York Knicks" and c["opponent"] == "Boston Celtics", c
+    assert c["_side_rest_days"] == 3 and c["_opp_rest_days"] == 0, c
+    assert c["_side_form"] == 0.4 and c["_opp_def_rating"] == 0.9, c
+    c2 = score.score_slate([_ev({"prop_team": "Seattle Storm"})], {}, w)[0]
+    assert c2["_prop_team"] == "New York Knicks", c2  # garbage hint falls back to _team
+    c3 = score.score_slate([_ev({}, stats_team=None)], {}, w)[0]
+    assert c3["_prop_team"] == "" and c3["opponent"] == "", c3  # unresolved: never first-team guess
+
+def test_score_public_pct_stamp_keyed_by_event_id():
+    """Public % stamps key off ev['id'] (prod shape), and never stamp props."""
+    from statscout.engine import score
+    w = {"matchup": 1.0, "context": 1.0, "roster_news": 1.0, "market_clv": 1.0}
+    ctx = {"public_betting_pct": {"ev9": {"moneyline": {"home": 0.9, "away": 0.1}}}}
+    ev = {"id": "ev9", "sport": "basketball_nba", "home_team": "Boston Celtics", "away_team": "New York Knicks",
+          "game": {"teams": "Boston Celtics vs New York Knicks"},
+          "sides": [{"name": "Boston Celtics", "price": -110, "market": "h2h", "point": None, "side_role": "home", "side_team": "Boston Celtics"}]}
+    c = score.score_slate([ev], ctx, w)[0]
+    assert c["_ticket_pct"] == 90.0, c
+    ev2 = {"id": "ev9", "sport": "basketball_nba", "home_team": "Boston Celtics", "away_team": "New York Knicks",
+           "game": {"teams": "Boston Celtics vs New York Knicks"},
+           "sides": [{"name": "Test Player Over", "price": -110, "market": "player_points", "point": 20.5,
+                      "prop_player": "Test Player", "prop_side": "over", "side_team": "Test Player", "prop_team": "Boston Celtics"}]}
+    c2 = score.score_slate([ev2], ctx, w)[0]
+    assert c2["_ticket_pct"] is None, c2
+
+def test_db_cache_none_roundtrip(tmp_path, monkeypatch):
+    """cache_get/cache_set with db=None round-trip JSON (persistent cache was dead)."""
+    from statscout import db as dbmod
+    monkeypatch.chdir(tmp_path)
+    assert dbmod.cache_get(None, "missing_key_xyz") is None
+    dbmod.cache_set(None, "k1", {"a": [1, 2, 3]})
+    assert dbmod.cache_get(None, "k1") == {"a": [1, 2, 3]}
+    db2 = dbmod.connect(str(tmp_path / "t.db"))
+    dbmod.cache_set(db2, "k2", {"b": 2})
+    assert dbmod.cache_get(db2, "k2") == {"b": 2}
+    db2.close()
+
+def test_telegram_dry_run_and_chunking(monkeypatch):
+    from statscout.notify import telegram as T
+    monkeypatch.setenv("STATSCOUT_DRY_RUN", "1")
+    assert T.push("t", "hello") is True  # suppressed, reported sent for verify flows
+    assert T._api("getMe") is None
+    monkeypatch.delenv("STATSCOUT_DRY_RUN")
+    chunks = T._chunk("short line\n" + "x" * 120 + "\n" + "y" * 10, size=50)
+    assert all(len(c) <= 50 for c in chunks), chunks
+    assert chunks[0].startswith("short line"), chunks
+
+def test_plain_notes_flags_and_win_display():
+    from statscout.notify import telegram as T
+    notes = T._plain_notes({"live": True, "key_number": 3, "single_book_fallback": True,
+                            "best_key_alt": {"point": -3.5}}, -110)
+    joined = " · ".join(notes)
+    assert "live in-play" in joined and "key number" in joined and "only one book" in joined, joined
+    assert "better price" in joined  # missing price/book keys must not crash
+    captured, orig = [], T.push
+    T.push = lambda title, msg, **k: (captured.append(msg), True)[1]
+    try:
+        T.parlay_digest([{"legs": [{"side": "X", "market": "h2h", "point": None, "price": 100}],
+                         "true_probability": 0.61, "ev": 0.1, "same_game": True}])
+        assert "win 61%" in captured[0], captured[0]
+    finally:
+        T.push = orig
+
+def test_llm_validator_percent_equivalence_and_compliance():
+    from statscout.llm import _valid_summary
+    facts = ["Our research puts P at 59% to go over 7.5, while the odds price it closer to 46% — that gap is why we like this side."]
+    assert _valid_summary("Our research puts P at 59 in 100 to go over 7.5, well above the 46 in 100 in the odds.", facts, facts[0])
+    assert _valid_summary("Our research puts P at 0.59 to go over 7.5.", facts, facts[0])
+    assert not _valid_summary("P is almost certain to go over 7.5.", facts, facts[0])  # compliance phrase
+
+def test_summary_line_movement_and_unverified_gate():
+    from statscout.engine.picks import summary_facts
+    base = {"side_team": "Lakers", "opponent": "Celtics", "side": "Lakers", "market": "h2h",
+            "point": None, "price": -150, "implied": 0.6, "model_prob": 0.65, "edge": 0.05, "ctx": {}}
+    f = summary_facts(dict(base, _opening_price=-110), {})
+    assert any("odds shortened from -110 to -150" in x for x in f), f
+    f2 = summary_facts(dict(base, _espn_prob=0.60, _opening_price=-110), {})
+    assert any("moved this line toward" in x for x in f2), f2
+    prop = {"side_team": "P", "prop_player": "P", "_pp_player": "P", "side": "P Over", "market": "player_points",
+            "point": 20.5, "price": -110, "implied": 0.5, "model_prob": 0.6, "edge": 0.1, "sport": "basketball_nba",
+            "_prop_team": "T1", "opponent": "T2", "event_verified": False, "_pp_avg": 22.0,
+            "_espn_prob": 0.6, "_side_weather": {"wind_mph": 22}, "ctx": {}}
+    f3 = summary_facts(prop, {})
+    assert len(f3) == 1 and "averages" in f3[0], f3  # only player-stat fact survives unverified gate
+
+def test_sgp_summary_payout_conversion():
+    from statscout.engine.picks import sgp_summary
+    s = {"legs": [{"side": "A", "market": "h2h", "point": None, "price": -150}],
+         "joint_prob": 0.5, "best_price": -150, "ctx": {}}
+    out = sgp_summary(s)
+    assert "paying 1.67 to 1" in out and "150.00 to 1" not in out, out
+
+def test_espn_teams_and_scoreboard_memoized(monkeypatch):
+    from statscout.fetch import espn
+    calls = []
+    def fake_get(url, *a, **k):
+        calls.append(url)
+        if "/teams" in url:
+            return {"sports": [{"leagues": [{"teams": [{"team": {"displayName": "Boston Celtics"}}]}]}]}
+        return {"events": []}
+    monkeypatch.setattr(espn, "_get", fake_get)
+    espn._TEAMS_CACHE.clear(); espn._SCOREBOARD_CACHE.clear()
+    espn.teams("basketball_nba"); espn.teams("basketball_nba")
+    espn.scoreboard("basketball_nba", "20260101"); espn.scoreboard("basketball_nba", "20260101")
+    assert len(calls) == 2, calls
