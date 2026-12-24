@@ -153,7 +153,30 @@ class SGPEngine:
         """Build an SGP from a list of legs."""
         if len(legs) < 2:
             return None
-        
+
+        # Reject known-bad leg pairs (research: favorite+over does NOT correlate).
+        # Best Bet on Sports: favorite covers + over hit 25.53% vs fair +292 (~25.8%).
+        # Same for favorite+under (anti-correlated: favorite controlling game slows pace).
+        market_side_pairs = [
+            (l.get("market", ""), l.get("side", "")) for l in legs
+        ]
+        for i in range(len(legs)):
+            for j in range(i + 1, len(legs)):
+                m1, s1 = market_side_pairs[i]
+                m2, s2 = market_side_pairs[j]
+                # Same side h2h + total: favorite+over or favorite+under are anti-correlated
+                if {m1, m2} == {"h2h", "totals"}:
+                    _s1_fav = s1 == "home" or (legs[i].get("side_role") == "home")
+                    _s2_fav = s2 == "home" or (legs[j].get("side_role") == "home")
+                    if _s1_fav and _s2_fav:
+                        return None  # favorite + over/under: anti-correlated
+                # h2h + team_totals on same team
+                if {m1, m2} == {"h2h", "team_totals"}:
+                    _team1 = legs[i].get("prop_team") or legs[i].get("side_team", "")
+                    _team2 = legs[j].get("prop_team") or legs[j].get("side_team", "")
+                    if _team1 and _team2 and _team1 == _team2:
+                        return None  # same team h2h + team total: overpriced combo
+
         # Check correlation constraints
         avg_corr = self._compute_avg_correlation(legs)
         if avg_corr > self.max_total_correlation:
