@@ -989,7 +989,7 @@ def _player_h2h(sport, n=25):
         with ThreadPoolExecutor(max_workers=8) as ex:
             # 2026-12-10: cap at 20 boxscores — 60 x 8s timeouts / 8 workers can stall the run for
             # minutes when ESPN is slow; 20 finished games is plenty for vs-opponent splits.
-            _bfuts = {ex.submit(lambda e=eid: _e.boxscore_player_stats(sport, e) or {}, e[0]): e[0] for e in evs[:20]}
+            _bfuts = {ex.submit(_e.boxscore_player_stats, sport, e[0]): e[0] for e in evs[:20]}
             _bpending = set(_bfuts)
             _bstarted = {f: _t_h2h.time() for f in _bpending}
             from concurrent.futures import wait, FIRST_COMPLETED as _BFC
@@ -1083,8 +1083,9 @@ def _pos_defense(sport, n=10):
         import os as _os_pos
         _deadline_pos = float(_os_pos.getenv("STATSCOUT_FETCH_DEADLINE", "0") or 0)
         _p0 = _t_pos.time()
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            _bfuts = {ex.submit(lambda e=eid: _e.boxscore_player_stats(sport, e) or {}, e[0]): e[0] for e in evs[:40]}
+        ex = ThreadPoolExecutor(max_workers=8)
+        try:
+            _bfuts = {ex.submit(_e.boxscore_player_stats, sport, e[0]): e[0] for e in evs[:40]}
             _bpending = set(_bfuts)
             _bstarted = {f: _t_pos.time() for f in _bpending}
             from concurrent.futures import wait, FIRST_COMPLETED as _BFC
@@ -1103,27 +1104,29 @@ def _pos_defense(sport, n=10):
                     except Exception:
                         _boxes[_bfuts[f]] = {}
             boxes = [_boxes.get(e[0], {}) for e in evs[:40]]
-        # boxscore_player_stats is keyed by player only — need team attribution, so re-fetch raw summary per event is too costly;
-        # instead use the team blocks: we lost team mapping above, so rebuild per-event team->players via scoreboard competitors order
-        # ponytail: boxscore_player_stats flattens teams; for per-TEAM defense we need the opponent side. Use a light raw fetch of summary per event ONLY for team blocks.
-        _rfuts = {ex.submit(lambda e=eid: _e._safe(_e._get, f"{_e.WEB}/{_e.SPORT_MAP[sport][0]}/{_e.SPORT_MAP[sport][1]}/summary?event={e}") or {}, e[0]): e[0] for e in evs[:40]}
-        _rpending = set(_rfuts)
-        _rstarted = {f: _t_pos.time() for f in _rpending}
-        _raws = {}
-        while _rpending:
-            if _deadline_pos and _t_pos.time() > _deadline_pos:
-                break
-            _rdone, _rpending = wait(_rpending, timeout=30, return_when=_BFC)
-            _rnow = _t_pos.time()
-            for _rf in [f for f in _rpending if _rnow - _rstarted[f] > 120]:
-                _rf.cancel()
-                _rpending.discard(_rf)
-            for f in _rdone:
-                try:
-                    _raws[_rfuts[f]] = f.result() or {}
-                except Exception:
-                    _raws[_rfuts[f]] = {}
-        raws = [_raws.get(e[0], {}) for e in evs[:40]]
+            # boxscore_player_stats is keyed by player only — need team attribution, so re-fetch raw summary per event is too costly;
+            # instead use the team blocks: we lost team mapping above, so rebuild per-event team->players via scoreboard competitors order
+            # ponytail: boxscore_player_stats flattens teams; for per-TEAM defense we need the opponent side. Use a light raw fetch of summary per event ONLY for team blocks.
+            _rfuts = {ex.submit(lambda ev=e[0]: _e._safe(_e._get, f"{_e.WEB}/{_e.SPORT_MAP[sport][0]}/{_e.SPORT_MAP[sport][1]}/summary?event={ev}") or {}, e[0]): e[0] for e in evs[:40]}
+            _rpending = set(_rfuts)
+            _rstarted = {f: _t_pos.time() for f in _rpending}
+            _raws = {}
+            while _rpending:
+                if _deadline_pos and _t_pos.time() > _deadline_pos:
+                    break
+                _rdone, _rpending = wait(_rpending, timeout=30, return_when=_BFC)
+                _rnow = _t_pos.time()
+                for _rf in [f for f in _rpending if _rnow - _rstarted[f] > 120]:
+                    _rf.cancel()
+                    _rpending.discard(_rf)
+                for f in _rdone:
+                    try:
+                        _raws[_rfuts[f]] = f.result() or {}
+                    except Exception:
+                        _raws[_rfuts[f]] = {}
+            raws = [_raws.get(e[0], {}) for e in evs[:40]]
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
         for (eid, teams), raw in zip(evs[:40], raws):
             blocks = (raw.get("boxscore", {}).get("players") or [])
             if len(blocks) < 2 or len(teams) < 2:
@@ -1600,7 +1603,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Flags fresh injury/suspension news (<6h) per league; boosts props on affected players.
     _breaking_news = []
     try:
-        from ..fetch.context import league_rss_headlines
         _bn_kw = ("injured", "injury", "out", "suspended", "questionable", "doubtful",
                   "surgery", "rest", "inactive", "scratch", "day-to-day", "out for the season",
                   "placed on", "rule out", "will not play", "sidelined", "out indefinitely")
@@ -1611,7 +1613,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _active_sports.add(_s)
         for _sp in _active_sports:
             _hits = []
-            for _h in (league_rss_headlines(_sp, limit=20) or []):
+            for _h in (context.league_rss_headlines(_sp, limit=20) or []):
                 _t = (_h.get("title") or "").lower()
                 if any(_k in _t for _k in _bn_kw):
                     _hits.append(_h.get("title") or "")
