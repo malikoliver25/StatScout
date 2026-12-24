@@ -11,6 +11,7 @@ import os
 import time
 import uuid
 from datetime import date, timedelta
+from typing import Dict
 # Ensure ESPN athlete fetches bail after 30 min so GitHub Actions runners don't hang forever.
 # fetchers read this at call time with default "0" (disabled); set early before any fetch module imports.
 os.environ.setdefault("STATSCOUT_FETCH_DEADLINE", str(float(time.time()) + 30 * 60))
@@ -20,10 +21,11 @@ from .fetch import odds as odds_api
 from .fetch import espn, context
 from .fetch import schedule as schedule_mod
 from .engine import score, picks as picks_mod, clv as clv_mod, validate, calibrate, glicko2, game_results
+from statscout.engine.calibrate import prob_scores
 from .engine import odds_math as om
 from .engine.platt import calibrate as platt_calibrate
 from .notify import telegram
-from .kelly_sizing import kelly_fraction, decimal_odds_from_american, size_bet
+from .kelly_sizing import kelly_fraction, decimal_odds_from_american, size_bet, size_bet_edge_uncertainty
 from . import llm
 from .fetch import news_llm
 from .fetch import odds as odds_api
@@ -4564,10 +4566,27 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Item 1: Kelly criterion bet sizing - size each pick by edge confidence
     _kelly_fraction = float(cfg.get("kelly_fraction", 0.25))
     _kelly_max = float(cfg.get("kelly_max_fraction", 0.05))
+    # Per-family settled counts for edge-uncertainty-adjusted Kelly sizing:
+    # thinner sample -> wider σ_e -> smaller stake when edge is uncertain.
+    _fam_counts: Dict[str, int] = {}
+    for _fam_name in ("h2h", "spreads", "totals", "props", "parlay"):
+        try:
+            _sc = prob_scores(db, "picks", family=_fam_name, limit=500)
+            _fam_counts[_fam_name] = _sc.get("n", 0) if _sc else 0
+        except Exception:
+            _fam_counts[_fam_name] = 0
     for _c in formatted_picks:
         _price = _c.get("best_price") or 0
         _mp = _c.get("model_prob", 0)
-        _kelly = size_bet(_mp, _price, kelly_frac=_kelly_fraction, max_fraction=_kelly_max)
+        _edge = _c.get("edge", 0)
+        _mkt = _c.get("market", "h2h")
+        _fam = _mf(_mkt) if _mkt else "h2h"
+        _certified = _fam not in _wf_fail_families
+        _n_settled = _fam_counts.get(_fam, 0)
+        _kelly = size_bet_edge_uncertainty(
+            _mp, _price, edge=_edge, n_settled=_n_settled,
+            certified=_certified, kelly_frac=_kelly_fraction,
+            max_fraction=_kelly_max)
         _c["kelly_fraction"] = round(_kelly, 4)
         _c["kelly_units"] = round(_kelly * 100, 1)  # percent of bankroll
     # Correlation filter - prevent correlated picks from same game/player
