@@ -12,14 +12,16 @@ MAX_LEN = 4000
 
 
 def _win_key(p: dict):
-    """Strict win% ranking key: chance to win first (model_prob, or joint_prob
-    for parlays/SGPs), then EV/edge as tiebreak. Live picks get no boost."""
+    """Strict edge-first ranking key: edge (model_vs_market gap) first, then
+    chance to win (model_prob, or joint_prob for parlays/SGPs) as tiebreak.
+    Profit comes from price vs true probability, not raw win chance. Live
+    picks get no boost."""
+    edge = p.get("edge")
+    if edge is None:
+        edge = p.get("ev") or 0
     win = p.get("model_prob") or p.get("joint_prob") or p.get("win_prob") or p.get("true_probability") or 0
-    tie = p.get("ev")
-    if tie is None:
-        tie = p.get("edge") or 0
     try:
-        return (float(win), float(tie))
+        return (float(edge), float(win))
     except (TypeError, ValueError):
         return (0.0, 0.0)
 
@@ -216,12 +218,12 @@ def _mkt_label(mkt: str) -> str:
 
 
 def digest(picks: list[dict], fallback: bool = False) -> bool:
-    picks = _by_win(picks)  # strict win% descending regardless of caller order
+    picks = _by_win(picks)  # strict edge descending regardless of caller order
     if not picks:
         return True   # nothing to send: not a failure
     # repeated league headers IN RANK ORDER: a header prints every time the league changes, so
     # top-to-bottom reading follows config rank_by (default: win_prob then edge)
-    _hdr = "StatScout picks (FALLBACK — free odds source, ranked by win%, then edge):" if fallback else "StatScout picks (ranked by win%, then edge):"
+    _hdr = "StatScout picks (FALLBACK — free odds source, ranked by edge, then win%):" if fallback else "StatScout picks (ranked by edge, then win%):"
     parts = [_hdr]
     _last_sport = None
     for p in picks:
@@ -240,14 +242,14 @@ def digest(picks: list[dict], fallback: bool = False) -> bool:
 
 
 def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str = "win_prob", fallback: bool = False) -> bool:
-    """Player props digest, strict win% descending. Plain header per prop
+    """Player props digest, strict edge descending. Plain header per prop
     (side market line [event] @ price | over/under X% vs Y% in the odds), optional
     plain second line (odds moved, bets share, live/key flags), then summary."""
-    props = _by_win(props)[:12]  # strict win% descending; cap bounds chunk count (rank_by=edge retired)
+    props = _by_win(props)[:12]  # strict edge descending; cap bounds chunk count
     if not props:
         return True   # nothing to send: not a failure
     _fb = "FALLBACK — free odds source, " if fallback else ""
-    lines = [f"StatScout Player Props ({_fb}ranked by win%, then edge):"]
+    lines = [f"StatScout Player Props ({_fb}ranked by edge, then win%):"]
     _last_sport = None
     for p in props:
         s = (p.get("sport") or "other").replace("_", " ").upper()
@@ -284,14 +286,14 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
     return push("StatScout Player Props", _text)
 
 def parlay_digest(parlays: list[dict], teaser: dict | None = None, fallback: bool = False) -> bool:
-    """Parlays section: ranked by win% then EV. SGP legs flagged + haircut shown.
+    """Parlays section: ranked by edge then EV. SGP legs flagged + haircut shown.
     Full detailed format: each parlay has legs + summary on new line.
     Wong teaser (6pt, crosses 3 and 7 on every leg) appended when present."""
-    parlays = _by_win(parlays)  # strict win% (joint prob) descending for parlays and SGPs alike
+    parlays = _by_win(parlays)  # strict edge descending for parlays and SGPs alike
     if not parlays and not teaser:
         return True
     _fb = "FALLBACK — free odds source, " if fallback else ""
-    lines = [f"StatScout Parlays ({_fb}ranked by win%, then EV, SGP legs haircut):"]
+    lines = [f"StatScout Parlays ({_fb}ranked by edge, then EV, SGP legs haircut):"]
     for p in parlays:
         tag = " [SGP haircut]" if p.get("same_game") else ""
         _leagues = "+".join(s.replace("_", " ").upper() for s in p.get("sports") or [])
