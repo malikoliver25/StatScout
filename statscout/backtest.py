@@ -128,7 +128,7 @@ def run(db_path: str, days: int = 90, retroactive: bool = False):
     picks, props = _fetch(c, since)
     c.close()
 
-    all_rows = picks + props
+    all_rows = [dict(r) for r in (picks + props)]
     if not all_rows:
         print("No settled picks found in the last %d days." % days)
         return
