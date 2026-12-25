@@ -4400,6 +4400,27 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Hard win-prob floor — never ship coin flips (51% at -110 is below breakeven 52.38%)
         if mp < _mp_floor(c):
             continue
+        # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
+        # (betting at close = most efficient price, no edge). If we entered after the line
+        # already moved toward us, we missed the edge.
+        _open_px = c.get("_open_price")
+        _close_px = c.get("_close_price")
+        _entry_px = price
+        if _open_px is not None and _close_px is not None and _entry_px:
+            try:
+                from statscout.engine import odds_math as om
+                entry_be = om.breakeven_pct(_entry_px)
+                open_be = om.breakeven_pct(_open_px)
+                close_be = om.breakeven_pct(_close_px)
+                # entry closer to close than open = we paid the sharp price
+                if abs(entry_be - close_be) < abs(entry_be - open_be):
+                    # close gate: skip unless edge is strong enough to overcome stale price
+                    if edge < 0.10:  # need 10%+ edge to overcome late entry
+                        continue
+                    c["late_entry"] = True
+            except Exception:
+                pass  # fail-open if odds math fails
+
         # CLV gate — only ship picks in families with proven positive CLV
         _clv_gate_cfg = cfg.get("clv_pick_gate", {})
         if _clv_gate_cfg.get("enabled", True):

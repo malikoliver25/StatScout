@@ -45,6 +45,8 @@ FEATURE_NAMES = [
     "cat_context",
     "cat_roster_news",
     "cat_market_clv",
+    "cat_weather_impact",
+    "cat_market_efficiency",
 ]
 TARGET = "result"  # 'win' -> 1, 'loss' -> 0
 
@@ -63,7 +65,7 @@ def _parse_category_scores(raw):
             d = json.loads(raw)
         else:
             d = dict(raw)
-        return {k: float(d.get(k, 0.5)) for k in ("matchup", "context", "roster_news", "market_clv")}
+        return {k: float(d.get(k, 0.5)) for k in ("matchup", "context", "roster_news", "market_clv", "weather_impact", "market_efficiency")}
     except Exception:
         return {k: 0.5 for k in ("matchup", "context", "roster_news", "market_clv")}
 
@@ -117,6 +119,8 @@ def _feature_row(r):
         cs["context"],
         cs["roster_news"],
         cs["market_clv"],
+        cs["weather_impact"],
+        cs["market_efficiency"],
     ], 1 if str(r["result"]).strip().lower() == "win" else 0
 
 
