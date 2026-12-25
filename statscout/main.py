@@ -3195,6 +3195,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # digests render summaries instead of the generic "model vs market" fallback.
         for c in sport_cands:
             picks_mod.attach_reason(c, c.get("ctx", {}) or {})
+        print(f"[DIAG-SPORT {sport}] score_slate produced {len(sport_cands)} candidates", flush=True)
         cands.extend(sport_cands)
         slate_event_ids.setdefault(sport, []).extend(e.get("id") for e in events if e.get("id"))
     # Only score picks for games happening today or tomorrow (UTC). The Odds API returns
