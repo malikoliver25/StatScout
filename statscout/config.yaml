@@ -24,6 +24,11 @@ bankroll:
     scale_factor: 1.0    # multiplier on sum of pairwise correlations; 1.0 = full simultaneous-Kelly scaling
   max_exposure_per_team: 2    # max units worth of picks on ONE team per game (side+total+props)
   push_discount_factor: 0.5    # edge floor discount = push_prob * this (key-number push returns stake)
+  injury_recheck:
+    enabled: true    # re-fetch injuries right before Telegram digest, drop picks on newly-scratched players
+  prop_total_correlation:
+    enabled: true    # haircut player prop + team total same-game pairs (positive correlation)
+    haircut_factor: 0.10    # reduce joint edge by 10% for correlated prop+total pairs
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
 credit_budget_per_day: 4000  # Monthly key rotation (20 keys x 200 credits)
 watchlist_credit_cap: 45

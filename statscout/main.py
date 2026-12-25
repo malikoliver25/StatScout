@@ -3082,10 +3082,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         
         sport_cands = score.score_slate(events, ctx, sport_base_weights, db=db, market_weights=final_market_weights)
         # --- Ensemble disagreement filter ---
-        # Run a second score_slate pass with perturbed weights (matchup +5pp, context -5pp,
-        # roster +2pp, market_clv -2pp). Drop candidates where the two models disagree on
-        # direction (both >0.5 or both <0.5) or differ by more than 8pp — disagreement
-        # signals overconfidence / model instability, not a sharper edge.
+        # Run a second score_slate pass with perturbed weights. Add market-implied
+        # probability as a third vote (bookmakers' collective view). Require 2-of-3
+        # agreement — a candidate kept only if model+perturbed agree OR market agrees
+        # with at least one of them. Disagreement on all three signals overconfidence.
         _ens_en = bool(cfg.get("ensemble_disagreement", True))
         if _ens_en and sport_cands:
             _w2 = dict(sport_base_weights)
@@ -3101,27 +3101,35 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _k = (_ec.get("event_id"), _ec.get("market"), _ec.get("side"))
                 _ens_by_key[_k] = _ec.get("model_prob", 0.5)
             _kept = []
+            _third_vote_drops = 0
             for _c in sport_cands:
                 _k = (_c.get("event_id"), _c.get("market"), _c.get("side"))
-                _p2 = _ens_by_key.get(_k)
                 _p1 = _c.get("model_prob", 0.5)
+                _p2 = _ens_by_key.get(_k)
+                # Third vote: market-implied probability (devigged close/open line)
+                _implied = float(_c.get("implied", 0.5) or 0.5)
                 if _p2 is None:
-                    continue  # second model couldn't score this candidate — drop
-                # Same direction?
-                _d1 = _p1 > 0.5
-                _d2 = _p2 > 0.5
-                if _d1 != _d2:
+                    # Second model couldn't score — fall back to market-implied as second vote
+                    _p2 = _implied
+                # Count votes above 0.5 (pick side wins)
+                _votes = (1 if _p1 > 0.5 else 0) + (1 if _p2 > 0.5 else 0) + (1 if _implied > 0.5 else 0)
+                # 2-of-3 agreement: need at least 2 models to think this pick wins (>0.5).
+                # Fewer than 2 votes = disagreement on whether the pick wins at all — drop.
+                if _votes < 2:
                     _c["ensemble_drop"] = True
+                    _third_vote_drops += 1
                     continue
-                # Within tolerance?
+                # Within tolerance between the two model votes
                 if abs(_p1 - _p2) > float(cfg.get("ensemble_max_pp_diff", 0.08)):
                     _c["ensemble_drop"] = True
+                    _third_vote_drops += 1
                     continue
                 _c["ensemble_pp_diff"] = round(abs(_p1 - _p2), 4)
+                _c["ensemble_votes"] = _votes
                 _kept.append(_c)
             sport_cands = _kept
             if sport_cands:
-                print(f"[ENSEMBLE] kept {len(sport_cands)} candidates after disagreement filter", flush=True)
+                print(f"[ENSEMBLE] kept {len(sport_cands)} candidates after 2-of-3 agreement filter ({_third_vote_drops} dropped)", flush=True)
         for c in sport_cands:
             c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density"), "travel_miles": c.get("_side_travel_miles"), "form": c.get("_side_form"), "streak": c.get("_side_streak")}
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
@@ -4883,6 +4891,45 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _pick_units = float(_c.get("kelly_units", 0) or 0)
                 _team_exposure[(_game, _team)] = _team_exposure.get((_game, _team), 0.0) + _pick_units
     formatted_picks = _final_picks
+    # Item 9: Prop ↔ team total correlation haircut — a player prop Over and team total
+    # Over on the same team/game are positively correlated (stars score more when the
+    # team scores more). Reduce edge so correlated pairs don't double-count one signal.
+    _ptc_cfg = cfg.get("prop_total_correlation", {})
+    if _ptc_cfg.get("enabled", True) and formatted_picks:
+        _ptc_haircut = float(_ptc_cfg.get("haircut_factor", 0.10))
+        _total_over = set()
+        _total_under = set()
+        for _c in formatted_picks:
+            _mkt = _c.get("market", "h2h")
+            _side = str(_c.get("side", "")).lower()
+            if _mkt in ("totals", "team_totals") and _c.get("event_id"):
+                _tm = _c.get("side_team") or _c.get("team")
+                if not _tm:
+                    continue
+                if _side in ("over", "o"):
+                    _total_over.add((_c["event_id"], _tm))
+                elif _side in ("under", "u"):
+                    _total_under.add((_c["event_id"], _tm))
+        _ptc_n = 0
+        for _c in formatted_picks:
+            _mkt = _c.get("market", "h2h") or ""
+            if not _mkt.startswith("player_"):
+                continue
+            _tm = _c.get("side_team") or _c.get("team")
+            if not (_c.get("event_id") and _tm):
+                continue
+            _side = str(_c.get("side", "")).lower()
+            _correlated = False
+            if _side in ("over", "o") and (_c["event_id"], _tm) in _total_over:
+                _correlated = True
+            elif _side in ("under", "u") and (_c["event_id"], _tm) in _total_under:
+                _correlated = True
+            if _correlated:
+                _c["edge"] = round(max(0.0, _c.get("edge", 0) * (1.0 - _ptc_haircut)), 4)
+                _c["prop_total_haircut"] = round(_ptc_haircut, 4)
+                _ptc_n += 1
+        if _ptc_n:
+            print(f"[PROP-TOTAL-CORR] haircut {_ptc_n} player prop + team total pairs by {int(_ptc_haircut*100)}%", flush=True)
     # Item 7: Calibration-based market gating - Pause markets with poor calibration
     _cal_cfg = cfg.get("calibration_gating", {})
     if _cal_cfg.get("enabled", True):
@@ -4938,6 +4985,38 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         failures.append("stop-loss halted — pick/prop/parlay digests suppressed")
         _ok_digest = _ok_dfs = True
     else:
+        # --- Late injury re-check: re-fetch injuries right before pushing the digest ---
+        # Sharp books react to injury news in ~21s; soft books lag ~3 minutes (betting-forum data).
+        # Re-fetching here catches late scratches that occurred after the initial score pass.
+        _ir_cfg = cfg.get("injury_recheck", {})
+        if _ir_cfg.get("enabled", True):
+            _inj_recheck_n = 0
+            _inj_dropped = 0
+            try:
+                for _sport_key in todays:
+                    _inj = espn.injuries(_sport_key) or []
+                    if not _inj:
+                        continue
+                    _inj_recheck_n += len(_inj)
+                    _scratch_names = set()
+                    for _i in _inj:
+                        _st = str(_i.get("status", "")).lower()
+                        _ath = _i.get("athlete", {}) or {}
+                        _nm = _ath.get("displayName") or _i.get("athlete") or ""
+                        if any(w in _st for w in ("out", "ir", "injured reserve", "suspension")) and _nm:
+                            _scratch_names.add(_nm.lower())
+                    if _scratch_names:
+                        before_n = len(formatted_picks)
+                        formatted_picks = [
+                            c for c in formatted_picks
+                            if str(c.get("prop_player", c.get("side_team", ""))).lower() not in _scratch_names
+                        ]
+                        _inj_dropped += before_n - len(formatted_picks)
+            except Exception as _e:
+                import sys as _sys
+                print(f"WARN swallowed injury-recheck: {type(_e).__name__}", file=_sys.stderr)
+            if _inj_recheck_n or _inj_dropped:
+                print(f"[INJURY-RECHECK] fetched {_inj_recheck_n} injuries, dropped {_inj_dropped} scratched-player picks", flush=True)
         _ok_digest = telegram.digest(formatted_picks, fallback=_fb_label)
     print(f"[Telegram] picks digest: {'OK' if _ok_digest else 'FAILED'} ({len(formatted_picks)} picks)", flush=True)
     if not _ok_digest:
