@@ -3653,6 +3653,42 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:2754: {type(e).__name__}", file=_sys.stderr)
     cands = _calibrated
+    # CLV-weighted per-pick edge — CLV predicts realized profit 1:1 (slope 1.02, Open Family
+    # Office 98k matches). Boost picks in families with positive recent CLV, shrink picks in
+    # families with negative recent CLV. Weight grows with settled n toward 100.
+    _clvew_cfg = cfg.get("clv_edge_weight", {})
+    if _clvew_cfg.get("enabled", True) and cands:
+        _clvew_weight = float(_clvew_cfg.get("weight", 0.25))
+        _clvew_lookback = int(_clvew_cfg.get("lookback", 100))
+        _clvew_min_n = int(_clvew_cfg.get("min_n", 10))
+        try:
+            _clv_rc = clv_mod.rolling_clv(db, limit=_clvew_lookback) or {}
+            _by_mkt = _clv_rc.get("by_market") or {}
+            _fam_clv = {}  # family -> avg_delta
+            for _mk, _stats in _by_mkt.items():
+                _fam = _mf(_mk) if _mk else ""
+                if _fam not in _fam_clv:
+                    _fam_clv[_fam] = []
+                _fam_clv[_fam].append(_stats.get("avg_delta", 0.0))
+            _fam_avg_clv = {k: sum(v) / len(v) for k, v in _fam_clv.items() if len(v) > 0}
+            _clvew_n = 0
+            for _c in cands:
+                _mkt = _c.get("market", "")
+                _fam = _mf(_mkt) if _mkt else ""
+                _fam_avg = _fam_avg_clv.get(_fam)
+                if _fam_avg is None:
+                    continue
+                _fam_stats = _by_mkt.get(_mkt, {})
+                if _fam_stats.get("n", 0) < _clvew_min_n:
+                    continue
+                _c["edge"] = round(max(0.0, _c.get("edge", 0) + _clvew_weight * _fam_avg), 4)
+                _c["ev"] = om.ev_per_unit(_c.get("model_prob", 0.5), _c.get("price", 0), 0)
+                _c["clv_edge_boost"] = round(_clvew_weight * _fam_avg, 4)
+                _clvew_n += 1
+            if _clvew_n:
+                print(f"[CLV-EDGE] weighted {_clvew_n} picks by family recent CLV", flush=True)
+        except Exception as _e:
+            import sys as _sys; print(f"WARN CLV-edge weighting skipped: {_e}", file=_sys.stderr)
     # Raise edge floor for uncertified market families — degraded calibration can't be trusted.
     if _wf_fail_families:
         _wf_edge_penalty = float(cfg.get("wf_edge_penalty", 0.02))

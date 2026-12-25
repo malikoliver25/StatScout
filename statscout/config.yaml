@@ -19,6 +19,11 @@ bankroll:
     min_n: 15          # min settled picks per family before gating binds
     min_clv: 0.0       # pause shipping family if rolling CLV below this (0 = break-even)
     lookback: 100      # rolling window size
+  clv_edge_weight:
+    enabled: true      # scale each pick's edge by family recent CLV (CLV predicts profit 1:1)
+    weight: 0.25       # fraction of family CLV to add to edge (0.25 = 25% of CLV)
+    lookback: 100      # rolling window size for family CLV
+    min_n: 10          # min settled picks per family before weighting binds
   kelly_correlation:
     enabled: true
     scale_factor: 1.0    # multiplier on sum of pairwise correlations; 1.0 = full simultaneous-Kelly scaling

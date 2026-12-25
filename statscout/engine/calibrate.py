@@ -502,6 +502,13 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
         if _iso is not None and _iso != _bin_cal:
             _w_i = min(1.0, len(rows) / 100.0)
             _bin_cal = (1 - _w_i) * _bin_cal + _w_i * _iso
+        # 5th stage: bucket calibration — shrink toward this bucket's observed win rate.
+        # Catches per-bucket miscalibration that smooth curves (Platt/temp/isotonic)
+        # average away. Weight grows toward n=100 like the others.
+        _bucket = bucket_calibrate(db, _bin_cal, ledger, fam)
+        if _bucket is not None and _bucket != _bin_cal:
+            _w_b = min(1.0, len(rows) / 100.0)
+            _bin_cal = (1 - _w_b) * _bin_cal + _w_b * _bucket
         return _bin_cal
     return model_prob
 
@@ -694,6 +701,74 @@ def isotonic_calibrate(db, model_prob: float, ledger: str = "picks", market: str
     if iso is None:
         return model_prob
     return float(iso(model_prob))
+
+
+# ---------------------------------------------------------------------------
+# Bucket (reliability-diagram) calibration — 5th stage
+# ---------------------------------------------------------------------------
+# Global calibration (Platt/temperature/isotonic) fits a smooth curve, but it can
+# still miss per-bucket miscalibration: e.g. model says 60% but picks in the
+# 0.58–0.62 bucket actually win 52%. Bucket calibration remaps model_prob toward
+# the empirical win rate of its own bucket, with weight growing toward n=100.
+# Research: reliability diagrams expose bucket-level miscalibration that smooth
+# curves average away; per-bucket shrinkage is the standard fix (Statr,
+# scikit-learn calibration curves).
+_BUCKET_CACHE: dict = {}  # (id(db), ledger, family) -> (ts, bucket_map)
+
+
+def _fit_buckets(db, ledger: str, family: str):
+    """Compute per-bucket empirical win rate from settled ledger rows.
+    Returns dict {bin_index: win_rate} keyed by _bin_index. Cached 60s.
+    Only buckets with >= MIN_SAMPLES rows get an entry; thin buckets return raw p."""
+    import time as _t
+    ck = (id(db), ledger, family)
+    if ck in _BUCKET_CACHE and _t.time() - _BUCKET_CACHE[ck][0] < 60:
+        return _BUCKET_CACHE[ck][1]
+    rows = db.execute(
+        f"SELECT model_prob, result, market FROM {ledger} WHERE result IN ('win','loss') AND model_prob IS NOT NULL{_not_paper(db, ledger)}"
+    ).fetchall()
+    fam = family if family else ""
+    buckets = {}
+    counts = {}
+    for r in rows:
+        if fam and _market_family(r["market"] or "") != fam:
+            continue
+        p = max(0.50, min(0.99, float(r["model_prob"])))
+        bi = _bin_index(p, fam)
+        y = 1.0 if str(r["result"]).strip().lower() == "win" else 0.0
+        buckets[bi] = buckets.get(bi, 0.0) + y
+        counts[bi] = counts.get(bi, 0) + 1
+    win_rates = {}
+    for bi in buckets:
+        if counts[bi] >= MIN_SAMPLES:
+            win_rates[bi] = buckets[bi] / counts[bi]
+    _BUCKET_CACHE[ck] = (_t.time(), win_rates)
+    return win_rates
+
+
+def bucket_calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") -> float:
+    """Apply bucket calibration to a model_prob: shrink toward the bucket's observed
+    win rate. Weight grows toward n=100 like Platt/temperature/isotonic; thin buckets
+    keep raw p. Family-scoped."""
+    fam = _market_family(market) if market else ""
+    win_rates = _fit_buckets(db, ledger, fam)
+    bi = _bin_index(model_prob, fam)
+    bucket_rate = win_rates.get(bi)
+    if bucket_rate is None:
+        return model_prob
+    # Weight by how many samples back this bucket (more samples = more trust in empirical rate)
+    rows = db.execute(
+        f"SELECT model_prob, result, market FROM {ledger} WHERE result IN ('win','loss') AND model_prob IS NOT NULL{_not_paper(db, ledger)}"
+    ).fetchall()
+    n_bucket = 0
+    for r in rows:
+        if fam and _market_family(r["market"] or "") != fam:
+            continue
+        p = max(0.50, min(0.99, float(r["model_prob"])))
+        if _bin_index(p, fam) == bi:
+            n_bucket += 1
+    w = min(1.0, n_bucket / 100.0)
+    return (1 - w) * model_prob + w * bucket_rate
 
 
 
