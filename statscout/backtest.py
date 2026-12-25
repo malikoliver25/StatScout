@@ -55,7 +55,6 @@ def _fetch(c, since: float):
         FROM picks
         WHERE result IN ('win', 'loss')
           AND ts >= ?
-          AND paper = 0
         """,
         (since,),
     ).fetchall()
@@ -66,7 +65,6 @@ def _fetch(c, since: float):
         FROM prop_picks
         WHERE result IN ('win', 'loss')
           AND ts >= ?
-          AND paper = 0
         """,
         (since,),
     ).fetchall()

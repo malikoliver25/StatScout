@@ -77,7 +77,6 @@ def _fetch_settled(c, days_back: int = 180):
                result, sport, market, ts
         FROM picks
         WHERE result IN ('win', 'loss')
-          AND paper = 0
           AND ts >= ?
         ORDER BY ts DESC
         """,
@@ -89,7 +88,6 @@ def _fetch_settled(c, days_back: int = 180):
                result, sport, market, ts
         FROM prop_picks
         WHERE result IN ('win', 'loss')
-          AND paper = 0
           AND ts >= ?
         ORDER BY ts DESC
         """,
@@ -200,7 +198,7 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
         "n_test": int(len(yte)),
         "brier": float(brier_score_loss(yte, probs)) if len(set(yte)) > 1 else None,
         "roc_auc": float(roc_auc_score(yte, probs)) if len(set(yte)) > 1 else None,
-        "log_loss": float(log_loss(yte, probs, eps=1e-12)) if len(set(yte)) > 1 else None,
+        "log_loss": float(log_loss(yte, probs)) if len(set(yte)) > 1 else None,
         "win_rate_test": float((yte == 1).mean()),
         "feature_importance": dict(zip(FEATURE_NAMES, [float(v) for v in base.feature_importances_])),
     }
