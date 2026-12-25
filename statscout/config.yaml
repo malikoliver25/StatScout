@@ -345,7 +345,7 @@ unders_bias: 0.02    # unders +2%, overs -2% (NBA/NFL overs hit ~48.2-48.7% vs ~
 betting_window:
   enabled: true
   min_minutes_before_start: 30   # don't bet more than 30 min before start (wait for lineups)
-  max_minutes_before_start: 540  # don't bet more than 9 hours before start; covers the 00:30->09:00Z overnight cron gap so no pre-game event is missed between runs
+  max_minutes_before_start: 10080  # don't cap how far ahead we evaluate — covers multi-day-out events (Christmas slate, weekend slates) so nothing slips by between runs; other gates (edge floor, CLV, confidence) prevent bad picks from shipping early
   prefer_minutes_before_start: 60  # ideal: bet 1 hour before game time
   # If a game starts within min_minutes, still allow it (last-minute edge)
   allow_within_minutes: 15
