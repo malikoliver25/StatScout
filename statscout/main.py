@@ -4353,22 +4353,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             c["best_price"] = price
         eligible.append(c)
 
-    # Rank eligible picks by model_prob (win%) first, then edge — top-k selection
-    ranked = sorted(eligible, key=lambda c: (c.get("model_prob", 0), c.get("edge", 0)), reverse=True)
+    # Rank eligible picks by edge (EV) first, then win% — top-k selection.
+    # Profit comes from price vs true probability, not raw win chance.
+    ranked = sorted(eligible, key=lambda c: (c.get("edge", 0), c.get("model_prob", 0)), reverse=True)
 
-    # Deduplicate: keep highest model_prob per (event, side, market), then one pick per event
+    # Deduplicate: keep highest edge per (event, side, market), then one pick per event.
+    # ranked is already sorted edge-first, so first occurrence wins.
     deduped = {}
     for c in ranked:
         key = (c["event_id"], c.get("side") or c.get("outcome") or "", c.get("market", "h2h"))
-        cur = deduped.get(key)
-        if cur is None or c.get("model_prob", 0) > cur.get("model_prob", 0):
+        if key not in deduped:
             deduped[key] = c
     best_by_event = {}
     for c in deduped.values():
         cur = best_by_event.get(c["event_id"])
-        if cur is None or c.get("model_prob", 0) > cur.get("model_prob", 0):
+        if cur is None or c.get("edge", 0) > cur.get("edge", 0):
             best_by_event[c["event_id"]] = c
-    deduped = sorted(best_by_event.values(), key=lambda c: (c.get("model_prob", 0), c.get("edge", 0)), reverse=True)  # strict win% first (live picks intermix by win%)
+    deduped = sorted(best_by_event.values(), key=lambda c: (c.get("edge", 0), c.get("model_prob", 0)), reverse=True)  # strict edge first (live picks intermix by edge)
     # Ship fewer, higher-conviction picks: quality over quantity raises win rate
     max_picks = min(_picks_cfg["max_picks"], 8)
     final_picks = deduped[:max_picks]
@@ -4447,10 +4448,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _per_event.setdefault(_eid, []).append(p)
     _dfs2 = []
     for _eid, _plist in _per_event.items():
-        _plist.sort(key=lambda p: (p.get("model_prob", 0), p.get("edge", 0)), reverse=True)
+        _plist.sort(key=lambda p: (p.get("edge", 0), p.get("model_prob", 0)), reverse=True)
         _dfs2.extend(_plist[:2])
     dfs = _dfs2
-    dfs.sort(key=lambda p: (p.get("model_prob", 0), p.get("edge", 0)), reverse=True)
+    dfs.sort(key=lambda p: (p.get("edge", 0), p.get("model_prob", 0)), reverse=True)
     # Attach event context to props for dfs_digest
     # Data-driven plain-language summaries for props (LLM polish, deterministic fallback)
     for p in dfs:

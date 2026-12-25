@@ -23,10 +23,7 @@ def reason_for(cand: dict, ctx: dict) -> str:
     dens = cctx.get("density")
     if dens is not None and dens >= 3:
         parts.append(f"{dens}-in-4")
-    if cctx.get("form") is not None:
-        parts.append(f"L10 {cctx['form']:.0%}")
-    if cctx.get("streak"):
-        parts.append(f"{'W' if cctx['streak'] > 0 else 'L'}{abs(cctx['streak'])}")
+    # form/LAST-10 and streak removed: past results don't predict future outcomes
     wx = cctx.get("weather") or {}
     if wx.get("wind_mph", 0) >= 15:
         parts.append(f"wind {wx['wind_mph']}mph")
