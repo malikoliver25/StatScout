@@ -3961,11 +3961,99 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         _wteams = [_ht, _at]
                 ev_props = _gop.match_props_for_event(go_props, _wteams[0] if _wteams else "", _wteams[1] if len(_wteams) > 1 else "")
                 _ev_verified = bool(ev_props)  # unmatched slice props have no verified event/team — summaries suppress event-attributed facts for them
-                if not ev_props:
-                    # No event match (no candidate teams, or GetOdds event string differs) —
-                    # use a capped slice of the sport's props rather than shipping nothing.
-                    failures.append(f"watchlist {w.get('label')}: GetOdds props unmatched to event '{_wlabel}' — using first 20 for {w['sport']}")
-                    ev_props = go_props[:20]  # cap at 20 to avoid overload
+                if ev_props:
+                    # Matched props for this watchlist event — process them normally below.
+                    _match_msg = f"matched {len(ev_props)} props"
+                else:
+                    # No match for this watchlist event's teams. Don't ship random props from
+                    # other games — instead, build candidate events from GetOdds props grouped
+                    # by their actual game, so we ship props for games that actually have data.
+                    # Process each distinct GetOdds event as its own watchlist event entry.
+                    _by_event: dict = {}
+                    for p in go_props:
+                        _ev_name = p.get("event") or ""
+                        if not _ev_name:
+                            continue
+                        _by_event.setdefault(_ev_name, []).append(p)
+                    _matched_n = 0
+                    for _ev_name, _ev_props in _by_event.items():
+                        _ev_teams = [t.strip() for t in _ev_name.replace(" @ ", " vs ").split(" vs ") if t.strip()]
+                        _home = _ev_teams[0] if len(_ev_teams) > 0 else ""
+                        _away = _ev_teams[1] if len(_ev_teams) > 1 else ""
+                        _fb_ev = {
+                            "id": f"getodds_{w['sport']}_{_ev_name.replace(' ', '_').replace('@', 'at')}",
+                            "sport": w["sport"],
+                            "label": _ev_name,
+                            "game": {"roster": 0.5, "teams": _ev_name, "watchlist": True,
+                                     "player_stats": _stats_by_sport.get(w["sport"], {}),
+                                     "player_last5": _last5_by_sport.get(w["sport"], {}),
+                                     "player_gamelog": _gamelog_by_sport.get(w["sport"], {}),
+                                     "absence_delta": _absence_by_sport.get(w["sport"], {}),
+                                     "team_history": _team_history(w["sport"]),
+                                     "pos_def": _posdef_by_sport.get(w["sport"], {}),
+                                     "home_team": _home, "away_team": _away},
+                            "sides": [],
+                            "home_team": _home,
+                            "away_team": _away,
+                        }
+                        # Rest/density context for both teams:
+                        _rmap_f, _dmap_f = _wl_rest_density(w["sport"])
+                        for _sk_f, _tm_f in (("home_team", _home), ("away_team", _away)):
+                            _tnw_f = _nwl(_tm_f)
+                            if _tnw_f in _rmap_f:
+                                _fb_ev["game"][f"rest_{_sk_f}"] = _rmap_f[_tnw_f]
+                            if _tnw_f in _dmap_f:
+                                _fb_ev["game"][f"density_{_sk_f}"] = _dmap_f[_tnw_f]
+                        def _resolve_getodds_team(_hint, _teams=_ev_teams):
+                            # GetOdds rows carry a team hint (name/abbr-ish) — resolve to an event team or ""
+                            if not _hint or len(_teams) < 2:
+                                return ""
+                            _hn = _nwl(str(_hint))
+                            for _t in _teams:
+                                _tn = _nwl(_t)
+                                if _hn and _tn and (_hn == _tn or _hn in _tn or _tn in _hn):
+                                    return _t
+                            return ""
+                        for p in _ev_props:
+                            player = p["player"]
+                            market = p["market"]
+                            point = p["point"]
+                            _pteam = _resolve_getodds_team(p.get("team"), _ev_teams)
+                            _popp = next((t for t in _ev_teams if t and _pteam and t != _pteam), "") if _pteam else ""
+                            # Over side
+                            _fb_ev["sides"].append({
+                                "name": f"{player} Over",
+                                "price": p["price_over"], "market": market, "point": point,
+                                "prop_player": player, "prop_side": "Over",
+                                "side_team": player,
+                                "prop_team": _pteam, "opponent": _popp, "event_verified": True,
+                                "source": "getodds",
+                            })
+                            # Under side
+                            _fb_ev["sides"].append({
+                                "name": f"{player} Under",
+                                "price": p["price_under"], "market": market, "point": point,
+                                "prop_player": player, "prop_side": "Under",
+                                "side_team": player,
+                                "prop_team": _pteam, "opponent": _popp, "event_verified": True,
+                                "source": "getodds",
+                            })
+                        # Score this GetOdds-built event as a watchlist prop event
+                        _fctx = _ctx_by_sport.get(w["sport"], ctx)
+                        _sc = score.score_slate([_fb_ev], _fctx, prop_weights, db=db, market_weights=market_weights or {"h2h": prop_weights})
+                        for c in _sc:
+                            c["side_team"] = c.get("prop_player", "")
+                            c["espn_event_id"] = f"getodds_{w['sport']}_{_ev_name.replace(' ', '_').replace('@', 'at')}"
+                            c["opponent"] = c.get("_opponent_name") or c.get("opponent") or ""
+                            c["ctx"] = _fctx
+                            c["source"] = "getodds"
+                        prop_cands.extend(_sc)
+                        _matched_n += len(_ev_props)
+                    if _matched_n:
+                        print(f"[PROP-FALLBACK] {w.get('label')}: built props for {len(_by_event)} GetOdds events ({_matched_n} props)", flush=True)
+                    else:
+                        failures.append(f"watchlist {w.get('label')}: GetOdds props unmatched to event '{_wlabel}' — no usable props")
+                    continue
                 ev = {"id": w.get("event", ""), "sport": w["sport"], "label": _wlabel,
                       "game": {"roster": 0.5, "teams": _wlabel, "watchlist": True,
                                "player_stats": _stats_by_sport.get(w["sport"], {}),

@@ -963,9 +963,10 @@ def test_credit_caps_cover_full_rotation():
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
     n = len(cfg["leagues"]["rotation"])
     ds = cfg["leagues"]["daily_sports"]
-    # 2026-12-10: daily_sports is a per-run window over the rotation (rotation tail rotates in
-    # via rotation_offset), not equal to it — 16 leagues x 3cr x 3 runs exceeded the 116cr/day pool.
-    assert ds <= n
+    # 2026-12-25: daily_sports = 999 means all 16 sports evaluated every run (no rotation
+    # window) so no pre-game event is skipped between cron runs; credit cap (budget: 260/run)
+    # still limits paid Odds API spend, free fallbacks cover the rest.
+    assert ds >= n, f"daily_sports ({ds}) should cover all {n} rotation sports"
     # Affordability check against the real 3500cr/mo pool (~116cr/day pace), 3 runs/day.
     # PER-RUN costs use the daily_sports window; eu/Pinnacle closes are PER-DAY (one per sport
     # per UTC day via pin_day, main.py:_pin_due) — charge them once, not per run.

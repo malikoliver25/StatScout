@@ -307,7 +307,7 @@ leagues:
   - americanfootball_ncaaf
   - baseball_mlb
   - basketball_wnba
-  daily_sports: 999   # evaluate all sports every run — no event is skipped due to rotation; credit cap (budget: 260/run) still limits paid Odds API spend, free fallbacks cover the rest
+  daily_sports: 16   # evaluate all 16 sports every run (full rotation) — no event is skipped due to rotation; credit cap (budget: 260/run) still limits paid Odds API spend, free fallbacks cover the rest
   rotation:
   - basketball_nba
   - americanfootball_nfl
