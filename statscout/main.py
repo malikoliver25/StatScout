@@ -4211,7 +4211,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _rank_by = cfg.get("rank_by", "win_prob")
 
     # --- main picks: non-props from calibrated cands ---
-    main_cands = [c for c in cands if not c.get("market", "").startswith("player_")]
+    # teasers are multi-leg constructs built later by build_teasers(); never ship them as standalone picks
+    main_cands = [
+        c
+        for c in cands
+        if not c.get("market", "").startswith("player_")
+        and c.get("market", "") != "spreads_teaser"
+    ]
     # --- props: player_* markets ---
     prop_cands_all = [c for c in cands if c.get("market", "").startswith("player_")] + list(prop_cands)
     prop_cands_before_filter = len(prop_cands_all)
@@ -4326,6 +4332,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Hard edge floor — never ship picks the market prices as more likely than the model
         min_edge = _mkt_edge_floor(c)
         if edge < min_edge:
+            continue
+        # Hard win-prob floor — never ship coin flips (51% at -110 is below breakeven 52.38%)
+        if mp < _mp_floor(c):
             continue
         # Cap extreme longshots and extreme favorites
         if price > 500 or price < -1500:
