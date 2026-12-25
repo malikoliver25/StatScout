@@ -4323,6 +4323,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         edge = c.get("edge", 0)
         mp = c.get("model_prob", 0)
         price = c.get("best_price") or c.get("price", 0)
+        # Hard edge floor — never ship picks the market prices as more likely than the model
+        min_edge = _mkt_edge_floor(c)
+        if edge < min_edge:
+            continue
         # Cap extreme longshots and extreme favorites
         if price > 500 or price < -1500:
             continue
