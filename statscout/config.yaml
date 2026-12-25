@@ -29,9 +29,9 @@ bankroll:
     min_n: 10          # min settled picks per family before gate binds
     min_clv: 0.0       # family avg CLV must exceed this to ship
   ml_retrain:
-    enabled: false     # retrain sklearn GradientBoosting on settled results; enable after first backtest
-    blend_weight: 0.5  # how much to trust ML prob vs calibrated prob (0.0 = ignore ML, 1.0 = full ML)
-    min_n: 30          # min settled picks before training binds
+    enabled: true      # retrain sklearn GradientBoosting on settled results; enabled after backtest showed data
+    blend_weight: 0.30 # how much to trust ML prob vs calibrated prob (start conservative)
+    min_n: 30          # min settled picks before training binds (have 290)
     days_back: 180     # lookback window for training data
   kelly_correlation:
     enabled: true
