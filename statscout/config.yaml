@@ -353,7 +353,7 @@ min_parlay_prob: 0.60
 max_parlay_edge: 0.04
 min_parlay_leg_prob: 0.60
 max_parlay_leg_prob: 0.75
-max_parlay_legs: 0   # Item 5: Remove parlays/SGPs from public feed - singles only
+max_parlay_legs: 2   # Item 5 reversed: cross-game parlays back on, 2 legs max
 # Wong teasers (6-pt, cross key numbers 3 and 7) — one of the few +EV exotics
 teaser_points: 6
 max_teaser_legs: 3
