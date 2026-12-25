@@ -4335,6 +4335,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             mn = _picks_cfg["min_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["min_pick_price"])
             if mn > 0 and price > mn:
                 continue
+        # ensure best_price is set for downstream formatting
+        if not c.get("best_price"):
+            c["best_price"] = price
         eligible.append(c)
 
     # Rank eligible picks by model_prob (win%) first, then edge — top-k selection
@@ -4378,7 +4381,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             "side": c.get("side", c.get("outcome", "")),
             "model_prob": c["model_prob"],
             "edge": c["edge"],
-            "best_price": c["best_price"],
+            "best_price": c.get("best_price") or c.get("price", 0),
             "implied": c.get("implied") or c.get("implied_prob", 0),
             "point": c.get("point"),
             "book": c.get("best_price_book") or c.get("book") or c.get("bookmaker") or "",
@@ -4700,7 +4703,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         except Exception:
             _fam_counts[_fam_name] = 0
     for _c in formatted_picks:
-        _price = _c.get("best_price") or 0
+        _price = _c.get("best_price") or _c.get("price", 0)
         _mp = _c.get("model_prob", 0)
         _edge = _c.get("edge", 0)
         _mkt = _c.get("market", "h2h")
@@ -4713,6 +4716,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             max_fraction=_kelly_max)
         _c["kelly_fraction"] = round(_kelly, 4)
         _c["kelly_units"] = round(_kelly * 100, 1)  # percent of bankroll
+        if not _c.get("best_price"):
+            _c["best_price"] = _price
     # Correlation-aware Kelly sizing: positively correlated picks behave like fewer,
     # larger bets, so full one-bet stakes become an overbet. Scale each pick's Kelly
     # down by the sum of its pairwise correlations with other selected picks (same game
