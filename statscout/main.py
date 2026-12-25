@@ -4754,6 +4754,36 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _cl:
                 telegram.push("StatScout settled CLV", "\n".join(_cl[:12]), priority=3)
         prop_grading = calibrate.grade_prop_picks(db)
+
+        # Auto-retrain ML model when enough new settled picks accumulate
+        try:
+            from statscout.engine.ml_retrain import load_model, train
+            _ml_cfg = cfg.get("ml_retrain", {})
+            if _ml_cfg.get("enabled", False):
+                _retrain_min_new = int(_ml_cfg.get("retrain_min_new", 10))
+                _last_retrain_n = int(dbmod.meta_get(db, "ml_retrain_n_at_train") or 0)
+                _new_settled = int(dbmod.meta_get(db, "settled_picks_at_train") or 0)
+                _current_settled = int(dbmod.execute(
+                    "SELECT COUNT(*) FROM picks WHERE result IN ('win','loss') AND paper=0"
+                ).fetchone()[0]) + int(dbmod.execute(
+                    "SELECT COUNT(*) FROM prop_picks WHERE result IN ('win','loss') AND paper=0"
+                ).fetchone()[0])
+                if _current_settled - _last_retrain_n >= _retrain_min_new:
+                    _ret = train(db, min_n=int(_ml_cfg.get("min_n", 30)),
+                                 days_back=int(_ml_cfg.get("days_back", 180)))
+                    if _ret.get("status") == "trained":
+                        dbmod.meta_set(db, "ml_retrain_n_at_train", str(_current_settled))
+                        failures.append(f"ML retrained: n={_ret['n']}, "
+                                        f"ROC-AUC={_ret['metrics'].get('roc_auc', 0):.3f}, "
+                                        f"Brier={_ret['metrics'].get('brier', 0):.3f}")
+                    else:
+                        failures.append(f"ML retrain skipped: {_ret.get('message')}")
+                else:
+                    _remaining = _retrain_min_new - (_current_settled - _last_retrain_n)
+                    print(f"[ML-RETRAIN] need {_remaining} more settled picks before retrain", flush=True)
+        except Exception as _e:
+            failures.append(_redact(f"ML retrain error: {_e}"))
+
         # Phase 3: drain unsent line-move / disagreement alerts to Telegram before the digest
         try:
             _al = dbmod.get_unsent_alerts(db, limit=25)

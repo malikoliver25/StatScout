@@ -33,6 +33,7 @@ bankroll:
     blend_weight: 0.30 # how much to trust ML prob vs calibrated prob (start conservative)
     min_n: 30          # min settled picks before training binds (have 290)
     days_back: 180     # lookback window for training data
+    retrain_min_new: 10 # retrain when this many new settled picks accumulate
   kelly_correlation:
     enabled: true
     scale_factor: 1.0    # multiplier on sum of pairwise correlations; 1.0 = full simultaneous-Kelly scaling
