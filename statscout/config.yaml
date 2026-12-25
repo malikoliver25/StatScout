@@ -198,7 +198,7 @@ auto_market_management:
     - player_takedowns
     - player_knockdowns
   adaptive_gates:
-  enabled: false
+    enabled: false
     tune_interval_days: 3
     param_space:
       min_edge:
