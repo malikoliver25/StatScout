@@ -3619,7 +3619,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _ml_model = None
     _ml_scaler = None
     _ml_feats = None
-    if _ml_enabled and cands:
+    if _ml_enabled and _calibrated:
         try:
             from statscout.engine.ml_retrain import load_model, predict as _ml_predict
             _db_path = cfg.get("db_path", "statscout.db")
