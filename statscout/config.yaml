@@ -333,7 +333,7 @@ min_consensus: 0.5
 min_cover_prob_dog: 0.7
 # Win-rate-first gate (public-facing pick quality)
 # Primary filter: win probability, edge is secondary
-min_win_prob: 0.45   # only ship picks model says win 45%+ (underdogs win <50% but can have +EV vs implied)
+min_win_prob: 0.40   # only ship picks model says win 40%+ (underdogs win <50% but can have +EV vs implied)
 min_edge: 0.03       # require 3%+ edge (looser — edge floor + CLV confirm still prevent bad picks)
 max_edge_to_pick: 0.15   # cap outlier/bad-data picks
 max_odds: -250       # don't bet huge favorites (low ROI, high risk)
