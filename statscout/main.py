@@ -4403,7 +4403,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 continue
 
         # --- Gate 0: initialize _adj_edge before CLV gate references it ---
-        _adj_edge = mp - implied   # model-market edge, before unders-bias adjustment (Gate 2 recomputes)
+        _adj_edge = mp - c.get("implied", 0.5)   # model-market edge, before unders-bias adjustment (Gate 2 recomputes)
         # --- Gate 1: CLV confirm (config: clv_confirm) ---
         # Only ship picks beating the no-vig close — CLV is the strongest profit predictor.
         # Fallback picks use 10-min delayed odds that can't be verified against the close;
