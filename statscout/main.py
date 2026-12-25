@@ -3950,8 +3950,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     continue
                 # Filter to this watchlist event by the CANDIDATE's teams ("A vs B" label) —
                 # the watchlist label is just the league name ("NBA"), which matches nothing.
-                _wlabel = (_cev or {}).get("event_label") or w.get("label", "")
+                # Priority: candidate's _teams field ("A vs B") > event_label > watchlist label.
+                _wlabel = (_cev or {}).get("_teams") or (_cev or {}).get("event_label") or w.get("label", "")
                 _wteams = [t.strip() for t in _wlabel.replace(" @ ", " vs ").split(" vs ") if t.strip()]
+                if not _wteams and _cev:
+                    # Last resort: try home/away teams from candidate
+                    _ht = _cev.get("home_team") or _cev.get("_teams_home")
+                    _at = _cev.get("away_team") or _cev.get("_teams_away")
+                    if _ht and _at:
+                        _wteams = [_ht, _at]
                 ev_props = _gop.match_props_for_event(go_props, _wteams[0] if _wteams else "", _wteams[1] if len(_wteams) > 1 else "")
                 _ev_verified = bool(ev_props)  # unmatched slice props have no verified event/team — summaries suppress event-attributed facts for them
                 if not ev_props:
