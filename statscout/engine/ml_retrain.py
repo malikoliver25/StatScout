@@ -73,7 +73,7 @@ def _fetch_settled(c, days_back: int = 180):
     since = (datetime.now(timezone.utc) - timedelta(days=days_back)).timestamp()
     rows = c.execute(
         f"""
-        SELECT model_prob, edge, implied_prob, entry_price, category_scores,
+        SELECT id, model_prob, edge, implied_prob, entry_price, category_scores,
                result, sport, market, ts
         FROM picks
         WHERE result IN ('win', 'loss')
@@ -84,7 +84,7 @@ def _fetch_settled(c, days_back: int = 180):
     ).fetchall()
     prows = c.execute(
         f"""
-        SELECT model_prob, edge, implied_prob, price AS entry_price, category_scores,
+        SELECT id, model_prob, edge, implied_prob, price AS entry_price, category_scores,
                result, sport, market, ts
         FROM prop_picks
         WHERE result IN ('win', 'loss')

@@ -133,16 +133,21 @@ def run(db_path: str, days: int = 90, retroactive: bool = False):
         print("No settled picks found in the last %d days." % days)
         return
 
+    n = len(all_rows)
+    wins = sum(1 for r in all_rows if r["result"] == "win")
+    losses = n - wins
+    win_rate = wins / n
+
     if retroactive:
         from statscout.engine.ml_retrain import score_retroactive
         retro = score_retroactive(db_path, days_back=days)
         retro_by_id = {r["row_id"]: r for r in retro}
-        # Match rows by row_id (SQLite rowid)
+        # Build new list of dicts with ml_prob from retroactive scoring
+        probs = []
         for r in all_rows:
             rid = r["id"] if "id" in r.keys() else None
-            if rid and rid in retro_by_id:
-                r["_ml_prob"] = retro_by_id[rid]["ml_prob"]
-        probs = [r.get("_ml_prob") or r["model_prob"] or 0.5 for r in all_rows]
+            ml_p = retro_by_id.get(rid, {}).get("ml_prob")
+            probs.append(ml_p if ml_p is not None else (r["model_prob"] or 0.5))
     else:
         probs = [r["model_prob"] or 0.5 for r in all_rows]
     outcomes = [1 if r["result"] == "win" else 0 for r in all_rows]
@@ -167,26 +172,27 @@ def run(db_path: str, days: int = 90, retroactive: bool = False):
     print(f"CLV delta     : {clv:+.1%}  (positive = beat the close)")
     print()
 
+    _prob_key = "_ml_prob" if retroactive else "model_prob"
     print(f"{'model_prob bin':<18} {'n':>4} {'win_rate':>10} {'implied':>9} {'brier':>8} {'roi':>8}")
     print("-" * 70)
     for lo, hi in BINS:
-        bin_rows = [r for r in all_rows if _bin_for(r["model_prob"] or 0.5) == (lo, hi)]
+        bin_rows = [r for r in all_rows if _bin_for(r.get(_prob_key) or 0.5) == (lo, hi)]
         if not bin_rows:
             continue
         bn = len(bin_rows)
         bw = sum(1 for r in bin_rows if r["result"] == "win")
         bwr = bw / bn
         bip = sum(r["implied_prob"] or 0.5 for r in bin_rows) / bn
-        bb = _brier([r["model_prob"] or 0.5 for r in bin_rows],
+        bb = _brier([r.get(_prob_key) or 0.5 for r in bin_rows],
                     [1 if r["result"] == "win" else 0 for r in bin_rows])
         broi = _roi(bin_rows)
         print(f"[{lo:.2f}–{hi:.2f}) {bn:>4} {bwr:>9.1%} {bip:>8.1%} {bb:>7.3f} {broi:+7.1%}")
     print("-" * 70)
 
-    # Calibration check: does higher model_prob actually produce higher win rate?
+    # Calibration check: does higher prob actually produce higher win rate?
     ordered_bins = []
     for lo, hi in BINS:
-        bin_rows = [r for r in all_rows if _bin_for(r["model_prob"] or 0.5) == (lo, hi)]
+        bin_rows = [r for r in all_rows if _bin_for(r.get(_prob_key) or 0.5) == (lo, hi)]
         if bin_rows:
             ordered_bins.append(((lo + hi) / 2, sum(1 for r in bin_rows if r["result"] == "win") / len(bin_rows)))
     mono = len(ordered_bins) >= 2 and all(ordered_bins[i][1] <= ordered_bins[i + 1][1] for i in range(len(ordered_bins) - 1))
