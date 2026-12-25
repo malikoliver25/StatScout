@@ -273,6 +273,50 @@ def predict(model, scaler, features: dict) -> float | None:
         return None
 
 
+def score_retroactive(db_path: str = "statscout.db", days_back: int = 180,
+                      model=None, scaler=None) -> list[dict]:
+    """Score all settled historical picks with the ML model.
+
+    Returns a list of dicts with: row_id, model_prob (original), ml_prob,
+    result, market, sport, ts.
+    """
+    c = _connect(db_path)
+    picks, props = _fetch_settled(c, days_back)
+    c.close()
+
+    if model is None or scaler is None:
+        loaded = load_model(db_path)
+        if loaded is None:
+            return []
+        model, scaler, _ = loaded
+
+    results = []
+    for r in picks + props:
+        f, _ = _feature_row(r)
+        ml_p = predict(model, scaler, {
+            "model_prob": f[0],
+            "edge": f[1],
+            "implied_prob": f[2],
+            "entry_price_norm": f[3],
+            "cat_matchup": f[4],
+            "cat_context": f[5],
+            "cat_roster_news": f[6],
+            "cat_market_clv": f[7],
+        })
+        results.append({
+            "row_id": r["id"],
+            "model_prob": r["model_prob"],
+            "ml_prob": ml_p,
+            "result": r["result"],
+            "market": r["market"],
+            "sport": r["sport"],
+            "ts": r["ts"],
+            "edge": r["edge"],
+            "entry_price": r["entry_price"],
+        })
+    return results
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="Retrain StatScout ML model on settled picks")

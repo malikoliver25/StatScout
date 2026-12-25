@@ -50,7 +50,7 @@ def _connect(db_path: str) -> sqlite3.Connection:
 def _fetch(c, since: float):
     rows = c.execute(
         """
-        SELECT model_prob, implied_prob, edge, ev_per_unit, units, result,
+        SELECT id, model_prob, implied_prob, edge, ev_per_unit, units, result,
                pinnacle_close_price, entry_price, sport, market, paper
         FROM picks
         WHERE result IN ('win', 'loss')
@@ -60,7 +60,7 @@ def _fetch(c, since: float):
     ).fetchall()
     prows = c.execute(
         """
-        SELECT model_prob, implied_prob, edge, ev_per_unit, units, result,
+        SELECT id, model_prob, implied_prob, edge, ev_per_unit, units, result,
                pinnacle_close_price, price AS entry_price, sport, market, paper
         FROM prop_picks
         WHERE result IN ('win', 'loss')
@@ -122,7 +122,7 @@ def _bin_for(p):
     return (1.00, 1.00)
 
 
-def run(db_path: str, days: int = 90):
+def run(db_path: str, days: int = 90, retroactive: bool = False):
     c = _connect(db_path)
     since = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
     picks, props = _fetch(c, since)
@@ -133,12 +133,18 @@ def run(db_path: str, days: int = 90):
         print("No settled picks found in the last %d days." % days)
         return
 
-    n = len(all_rows)
-    wins = sum(1 for r in all_rows if r["result"] == "win")
-    losses = n - wins
-    win_rate = wins / n
-
-    probs = [r["model_prob"] or 0.5 for r in all_rows]
+    if retroactive:
+        from statscout.engine.ml_retrain import score_retroactive
+        retro = score_retroactive(db_path, days_back=days)
+        retro_by_id = {r["row_id"]: r for r in retro}
+        # Match rows by row_id (SQLite rowid)
+        for r in all_rows:
+            rid = r["id"] if "id" in r.keys() else None
+            if rid and rid in retro_by_id:
+                r["_ml_prob"] = retro_by_id[rid]["ml_prob"]
+        probs = [r.get("_ml_prob") or r["model_prob"] or 0.5 for r in all_rows]
+    else:
+        probs = [r["model_prob"] or 0.5 for r in all_rows]
     outcomes = [1 if r["result"] == "win" else 0 for r in all_rows]
     brier = _brier(probs, outcomes)
     ll = _log_loss(probs, outcomes)
@@ -215,8 +221,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Backtest StatScout model_prob vs settled results")
     ap.add_argument("db_path", nargs="?", default="statscout.db", help="Path to statscout.db")
     ap.add_argument("--days", type=int, default=90, help="Lookback window in days")
+    ap.add_argument("--retroactive", action="store_true", help="Score historical picks with ML model instead of stored model_prob")
     args = ap.parse_args(argv)
-    run(args.db_path, args.days)
+    run(args.db_path, args.days, retroactive=args.retroactive)
 
 
 if __name__ == "__main__":
