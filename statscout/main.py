@@ -3646,6 +3646,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # when CLV evidence is thin. With no settled data (w=0.5), big-odds underdogs
             # (e.g. Butler +270 at 59%) get pulled down toward the market's 26%, fixing
             # the inflated-probability problem that put bad-data picks at the top of the feed.
+            # Fallback picks already carry a dedicated 4.5c edge proxy gate (CLV confirm for
+            # fallback_degraded); skip blending to avoid double-penalizing on day 1.
+            if _c16.get("fallback_degraded"):
+                _c16["edge"] = _c16["model_prob"] - _c16.get("implied", 0.5)
+                continue
             _imp = _c16.get("implied", 0.5)
             _c16["model_prob"] = _w16 * _c16["model_prob"] + (1.0 - _w16) * _imp
             _c16["edge"] = _c16["model_prob"] - _imp
