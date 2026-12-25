@@ -4318,303 +4318,27 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             return 0.0
         return 0.02 if min(abs(abs(pt) - k) for k in keys) <= 0.5 else 0.0
 
-    # Win-rate-first gates from config.yaml (all four configured but previously unenforced)
-    _clv_confirm = cfg.get("clv_confirm", True)
-    _unders_bias = float(cfg.get("unders_bias", 0.015))
-    _lmam = float(cfg.get("line_move_against_max", 0.02))
-    _min_cover_dog = float(cfg.get("min_cover_prob_dog", 0.7))
-    _dynamic_edge = bool(cfg.get("dynamic_edge", True))
-    _market_gates = cfg.get("market_gates", {}) or {}
-
-    # Confidence shrinkage inputs: per-family settled count + walk-forward certification.
-    # Thin-sample families ship narrower edges (fewer fake +EV picks); certified families
-    # trust the model more. Computed once before the gating loop (single DB scan each).
-    _fam_counts: Dict[str, int] = {}
-    _fam_certified: Dict[str, bool] = {}
-    try:
-        from statscout.engine import calibrate as _cal
-        for _fam_name in ("h2h", "spreads", "totals", "props"):
-            _sc = _cal.prob_scores(db, "picks", family=_fam_name, limit=2000)
-            _fam_counts[_fam_name] = int(_sc.get("n", 0)) if _sc else 0
-        _wf_result = _cal.walk_forward_cert(db, min_train=30, min_test=10)
-        for _fam_name in ("h2h", "spreads", "totals", "props"):
-            _fam_certified[_fam_name] = bool(_wf_result.get(_fam_name, {}).get("ok", True)) if _wf_result else True
-    except Exception as _e:
-        import sys as _sys
-        print(f"[DIAG] confidence inputs skipped: {_e}", flush=True)
-        _fam_counts = {"h2h": 0, "spreads": 0, "totals": 0, "props": 0}
-        _fam_certified = {"h2h": True, "spreads": True, "totals": True, "props": True}
-
-    # Diagnostics: count which gate eliminates each candidate
-    _gate_counts = {"mp_floor": 0, "price_cap": 0, "price_band": 0, "price_config": 0,
-                    "clv_confirm": 0, "edge_cap": 0, "edge_floor": 0, "line_against": 0,
-                    "dog_cover": 0, "market_gate": 0}
-    from statscout.engine.calibrate import _market_family as _mf
-
     eligible = []
     for _ci, c in enumerate(main_cands):
         edge = c.get("edge", 0)
         mp = c.get("model_prob", 0)
-        print(f"[DIAG-CAND {_ci}] market={c.get('market')} side={c.get('side')} mp={mp:.4f} implied={c.get('implied',0):.4f} edge={edge:.4f} price={c.get('price')} fallback_degraded={c.get('fallback_degraded')} event={c.get('event_id')}", flush=True)
-        # --- Confidence shrinkage (Item: raise win% by shipping fewer fake +EV picks) ---
-        # Shrink model_prob toward the market implied by edge-uncertainty (sample size +
-        # walk-forward certification). Thin/unproven families pull big-odds underdogs down
-        # toward the market so they don't squeak past the min_model_prob gate on noise.
-        # Fallback picks already carry a dedicated 4.5c edge proxy gate (CLV confirm for
-        # fallback_degraded), so skip shrinkage there to avoid double-penalizing on day 1
-        # when no family has 100 settled picks yet.
-        _c_fam = _mf(c.get("market", "h2h"))
-        _c_n = _fam_counts.get(_c_fam, 0)
-        _c_cert = _fam_certified.get(_c_fam, True)
-        _c_imp = c.get("implied", 0.5)
-        if not c.get("fallback_degraded") and (_c_n < 100 or not _c_cert):
-            _w = min(1.0, max(_c_n / 100.0, 0.5)) if _c_cert else min(1.0, max(_c_n / 200.0, 0.35))
-            mp = _w * mp + (1.0 - _w) * _c_imp
-            c["model_prob"] = mp
-            c["edge"] = mp - _c_imp
-            edge = c["edge"]
-        if mp < _mp_floor(c) or mp > _mp_ceil(c):
-            _gate_counts["mp_floor"] += 1
-            continue
         price = c.get("best_price") or c.get("price", 0)
-        # Cap extreme longshots (lottery tickets) and extreme favorites — no bet beyond these
+        # Cap extreme longshots and extreme favorites
         if price > 500 or price < -1500:
-            _gate_counts["price_cap"] += 1
             continue
-        mx, mn = _price_band(c)
-        if mx is not None:
-            if (price < 0 and mx < 0 and price < mx) or (price > 0 and mx > 0 and price > mx):
-                _gate_counts["price_band"] += 1
-                continue
-        if mn is not None:
-            if (price > 0 and mn > 0 and price < mn) or (price < 0 and mn < 0 and price < mn):
-                _gate_counts["price_band"] += 1
-                continue
-        # Enforce config price bands: max_odds (no favorites beyond this) / min_odds (no dogs beyond this)
+        # Enforce config price bands: max_odds (no favorites beyond -150) / min_odds (no dogs beyond +100)
         if price < 0:
             mx = _picks_cfg["max_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["max_pick_price"])
-            if price < mx:   # more negative than max_odds (-250) -> huge favorite, skip
-                _gate_counts["price_config"] += 1
+            if price < mx:
                 continue
         else:
             mn = _picks_cfg["min_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["min_pick_price"])
-            if mn > 0 and price > mn:   # more positive than min_dog_odds -> huge dog, skip
-                _gate_counts["price_config"] += 1
+            if mn > 0 and price > mn:
                 continue
-
-        # --- Gate 0: initialize _adj_edge before CLV gate references it ---
-        _adj_edge = mp - c.get("implied", 0.5)   # model-market edge, before unders-bias adjustment (Gate 2 recomputes)
-        # --- Gate 1: CLV confirm (config: clv_confirm) ---
-        # Only ship picks beating the no-vig close — CLV is the strongest profit predictor.
-        # Fallback picks use 10-min delayed odds that can't be verified against the close;
-        # require a wider model-market edge instead.
-        if _clv_confirm and not c.get("fallback_degraded"):
-            _close = c.get("_close_price")
-            if _close is not None:
-                _entry_be = om.breakeven_pct(price)
-                _close_be = om.breakeven_pct(_close)
-                if _entry_be - _close < 0:  # didn't beat the sharp close -> negative CLV
-                    _gate_counts["clv_confirm"] += 1
-                    continue
-            else:
-                # No close reference available — fall back to model-market blend edge as proxy
-                if _adj_edge < 0.015:  # ~1.5c minimum edge proxy
-                    _gate_counts["clv_confirm"] += 1
-                    continue
-        elif c.get("fallback_degraded"):
-            # Fallback picks can't verify against close — require wider edge proxy instead
-            if _adj_edge < 0.045:  # 4.5c minimum edge for degraded fallback data
-                _gate_counts["clv_confirm"] += 1
-                continue
-
-        # --- Gate 2: unders bias (config: unders_bias) ---
-        # Public overbets overs; adjust implied prob so unders get +1.5%, overs get -1.5%.
-        # Adjusted implied feeds the edge used for floor/cap checks below.
-        _adj_implied = c.get("implied", 0.5)
-        if c.get("market") == "totals":
-            _side_l = str(c.get("side", "")).lower()
-            if _side_l == "over":
-                _adj_implied = min(1.0, _adj_implied + _unders_bias)
-            elif _side_l == "under":
-                _adj_implied = max(0.0, _adj_implied - _unders_bias)
-        _adj_edge = mp - _adj_implied
-        # Cap outlier/bad-data picks: edge above max_edge_to_pick is unreliable (15% config default)
-        if _adj_edge > _max_edge:
-            _gate_counts["edge_cap"] += 1
-            continue
-        # With no calibration data, skip edge floor — model edge is unproven,
-        # so rely on price caps + CLV confirm + market_gates + line movement
-        # Lowered 30 -> 10 so the ledger-mined edge floor binds sooner
-        if _settled_n_local >= 10:
-            _edge_floor = _mkt_edge_floor(c)
-            # Push-prob aware edge discount: a pick at/near a key number (spread 3/7/10,
-            # total 37/44/51 etc.) pushes with meaningful probability, returning stake.
-            # A push is worth half a win in EV terms (stake returned, no loss), so the
-            # raw edge needed to clear the floor is lower by ~push_prob/2. This keeps
-            # key-number picks that are genuinely +EV but sit just under the flat floor.
-            _push_disc = 0.0
-            _c_mkt = c.get("market", "h2h")
-            _c_pt = c.get("point")
-            if _c_mkt in ("spreads", "alternate_spreads", "totals", "alternate_totals",
-                          "team_totals", "alternate_team_totals") and _c_pt is not None:
-                try:
-                    _push_disc = om.get_push_prob(c.get("sport", ""), _c_mkt, float(_c_pt))
-                except Exception:
-                    _push_disc = 0.0
-            if _push_disc > 0:
-                _push_disc_factor = float(cfg.get("push_discount_factor", 0.5))
-                _edge_floor = max(0.0, _edge_floor - _push_disc_factor * _push_disc)
-                c["_push_edge_discount"] = round(_push_disc_factor * _push_disc, 4)
-            if _adj_edge < _edge_floor:
-                _gate_counts["edge_floor"] += 1
-                continue
-
-        # --- Gate 3: line moved against us (config: line_move_against_max) ---
-        # Require alignment with line movement: if line moved away from our side, skip.
-        # Line movement toward our side = steam confirmation (positive edge signal).
-        _lc = c.get("_line_change")
-        if _lc is not None:
-            if _lc < 0:  # line moved against our side
-                _gate_counts["line_against"] += 1
-                continue
-            if _lc > 0:  # line moved toward our side — steam confirmation
-                c["_line_confirmed"] = True  # bonus signal for downstream sizing/reasoning
-
-        # --- Gate 3.5: multi-book steam detection (config: steam_min_books) ---
-        # Research: steam = rapid, significant line movement across multiple books within
-        # minutes = coordinated sharp action, strongest signal in the market. Single-book
-        # moves can be slow books adjusting; multi-book convergence is sharp money.
-        # Uses book_prices() from odds_snapshots already written by Pinnacle close fetch
-        # and odds-history calls — no extra API spend.
-        _steam_min_books = int(cfg.get("steam_min_books", 2))
-        _my_books = {str(b).lower() for b in (cfg.get("my_books") or [])}
-        if _my_books and _steam_min_books >= 2:
-            try:
-                _bp = dbmod.book_prices(db, c["event_id"], c.get("market", "h2h"), c.get("side"), books=_my_books)
-                if len(_bp) >= _steam_min_books:
-                    _prices = [v["price"] for v in _bp.values() if v["price"] > 0]
-                    if len(_prices) >= _steam_min_books:
-                        _cur_imp = om.breakeven_pct(price)
-                        _steam_books_same_dir = 0
-                        for _bk, _v in _bp.items():
-                            _bk_imp = om.breakeven_pct(_v["price"])
-                            # Same direction as our side's movement: book's implied moved toward our side
-                            if (_cur_imp > _bk_imp and _lc > 0) or (_cur_imp < _bk_imp and _lc < 0):
-                                _steam_books_same_dir += 1
-                        if _steam_books_same_dir >= _steam_min_books:
-                            c["_steam_confirmed"] = True  # multiple books moving same direction
-                        elif len(_bp) >= _steam_min_books and _steam_books_same_dir == 0:
-                            # Books moving against us — divergence, reduce confidence
-                            c["_steam_divergent"] = True
-            except Exception:
-                pass  # steam detection is additive — skip on any error
-
-        # --- Gate 3.6: line velocity confidence adjustment ---
-        # Fast moves (high velocity) = sharp money urgency — boost edge. Slow moves
-        # over long time = stale/low-conviction — reduce edge. Research: velocity
-        # magnitude differs by sport; high velocity is predictive independent of
-        # direction. Applied after direction gate so only aligned-move picks get boosted.
-        _lv_cfg = cfg.get("line_velocity", {})
-        if _lv_cfg.get("enabled", True) and c.get("_line_velocity") is not None:
-            _vel = float(c["_line_velocity"])
-            _open_rec = dbmod.opening_snapshot(db, c.get("event_id"), c.get("market", "h2h"), c.get("side"))
-            _open_ts = _open_rec.get("ts") if _open_rec else None
-            if _open_ts:
-                _hours = (time.time() - float(_open_ts)) / 3600.0
-                _high = float(_lv_cfg.get("high_threshold", 0.015))
-                _low = float(_lv_cfg.get("low_threshold", 0.002))
-                _stale_h = int(_lv_cfg.get("stale_hours", 6))
-                _boost = float(_lv_cfg.get("edge_boost", 0.005))
-                _penalty = float(_lv_cfg.get("stale_penalty", 0.005))
-                if _vel >= _high:
-                    c["edge"] = round(max(0.0, c.get("edge", 0) + _boost), 4)
-                    c["velocity_adj"] = round(_boost, 4)
-                    c["velocity_tag"] = "high"
-                elif _hours >= _stale_h and _vel <= _low:
-                    c["edge"] = round(max(0.0, c.get("edge", 0) - _penalty), 4)
-                    c["velocity_adj"] = round(-_penalty, 4)
-                    c["velocity_tag"] = "stale"
-                else:
-                    c["velocity_tag"] = "normal"
-                c["velocity_hours"] = round(_hours, 2)
-
-        # --- Gate 4: dog cover probability (config: min_cover_prob_dog) ---
-        # Dogs need 70%+ cover probability — dogs cover more often than they win outright.
-        # Only applies to spread markets (dog cover > dog win on moneyline).
-        if price > 0 and c.get("market", "h2h") == "spreads" and mp < _min_cover_dog:
-            _gate_counts["dog_cover"] += 1
-            continue
-
-        # --- Gate 5: market-specific gates (config: market_gates) ---
-        # Per-market min_edge / min_model_prob / max_model_prob / price bands.
-        # Spreads/totals are most efficient -> highest edge floors; props softest.
-        _mg_key = f"{c.get('sport', '')}:{c.get('market', 'h2h')}"
-        _mg = _market_gates.get(_mg_key) or _market_gates.get(c.get("market", "h2h"), {})
-        if _mg:
-            _mg_min_mp = _mg.get("min_model_prob")
-            if _mg_min_mp is not None and _settled_n_local >= 30 and mp < float(_mg_min_mp):
-                _gate_counts["market_gate"] += 1
-                continue
-            _mg_max_mp = _mg.get("max_model_prob")
-            if _mg_max_mp is not None and _settled_n_local >= 30 and mp > float(_mg_max_mp):
-                _gate_counts["market_gate"] += 1
-                continue
-            _mg_edge = _mg.get("min_edge")
-            _mg_edge_floor = None
-            if _mg_edge is not None and _settled_n_local >= 30:
-                _mg_edge_floor = float(_mg_edge)
-                # Dynamic edge: loosen floor for markets where ledger shows model beats close
-                if _dynamic_edge:
-                    _ledger_clv = c.get("_ledger_avg_clv")
-                    if _ledger_clv is not None and _ledger_clv > 0:
-                        _mg_edge_floor = max(0.03, _mg_edge_floor - 0.02)  # proven market -> easier bar
-            if _mg_edge_floor is not None and _adj_edge < _mg_edge_floor:
-                _gate_counts["market_gate"] += 1
-                continue
-            # Efficiency-tier gate: high-efficiency markets (tight vig, sharp money) need a
-            # bigger edge to ship — even when no explicit min_edge is configured. This is the
-            # single biggest win-rate lever: h2h/spreads/totals hold 4-5% vs props 6-8%, so
-            # a model edge on an efficient market is more likely to be noise.
-            _mg_tier = _mg.get("efficiency_tier")
-            if _mg_tier == "high" and _settled_n_local >= 30:
-                _tier_floor = float(_mg.get("min_edge", _mg_edge or _picks_cfg.get("min_edge_to_pick", 0.08)))
-                if _adj_edge < max(_tier_floor, _mg_edge_floor or 0.0):
-                    _gate_counts["market_gate"] += 1
-                    continue
-            _mg_max_px = _mg.get("max_price")
-            if _mg_max_px is not None and price < 0 and price < float(_mg_max_px):
-                _gate_counts["market_gate"] += 1
-                continue
-            _mg_min_px = _mg.get("min_price")
-            if _mg_min_px is not None and price > 0 and price > float(_mg_min_px):
-                _gate_counts["market_gate"] += 1
-                continue
-            _mg_sharp = _mg.get("require_sharp_consensus", False)
-            if _mg_sharp:
-                _cons = c.get("consensus", 0.5)
-                if _cons is not None and _cons < 0.5:
-                    _gate_counts["market_gate"] += 1
-                    continue  # sources disagree -> skip
-
         eligible.append(c)
 
-    # Steam diagnostics: how many picks had multi-book confirmation vs divergence
-    _steam_n = sum(1 for c in eligible if c.get("_steam_confirmed"))
-    _div_n = sum(1 for c in eligible if c.get("_steam_divergent"))
-    print(f"[DIAG] gate counts: {_gate_counts} eligible={len(eligible)} total={len(main_cands)} steam_confirmed={_steam_n} steam_divergent={_div_n}")
-
-    # Rank eligible picks by model_prob + edge boost
-    # Prefer picks bet near prefer_minutes_before_start (better info, less stale-line risk).
-    # Small timing bonus (±0.01) so it only breaks near-ties, never overrides model_prob/edge.
-    _bw_rank = cfg.get("betting_window") or {}
-    _pref_rank = float(_bw_rank.get("prefer_minutes_before_start", 60))
-    def _timing_bonus(c):
-        _d = c.get("_bet_timing_delta")
-        if _d is None:
-            return 0.0
-        # within window already guaranteed; closer to preferred = higher bonus
-        return max(0.0, 0.01 - _d / 600.0)  # 0 at 60min off, 0.01 at preferred
-    ranked = sorted(eligible, key=lambda c: (c.get("model_prob", 0) + _key_num_boost(c) + _timing_bonus(c), c.get("edge", 0)), reverse=True)
+    # Rank eligible picks by model_prob (win%) first, then edge — top-k selection
+    ranked = sorted(eligible, key=lambda c: (c.get("model_prob", 0), c.get("edge", 0)), reverse=True)
 
     # Deduplicate: keep highest model_prob per (event, side, market), then one pick per event
     deduped = {}
@@ -4677,29 +4401,18 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Player props carry the highest market margin (7.93% vs 4.77-5.45% for straight
     # markets — betbetter.world). Discount overs more aggressively since only ~1/3 of
     # "beat the close" edge on overs is real (Upside Tools research).
-    _PROP_OVER_DISCOUNT = 0.85
-    for _pc in prop_cands_all:
-        _mkt = _pc.get("market", "")
-        _side_l = str(_pc.get("side", "")).lower()
-        if _mkt.startswith("player_") and _side_l == "over":
-            _pc["model_prob"] = _pc.get("model_prob", 0.5) * _PROP_OVER_DISCOUNT
-            _pc["edge"] = _pc["model_prob"] - _pc.get("implied", 0.5)
-            _pc["prop_over_discounted"] = True
-    _prop_min_edge = float((_picks_cfg.get("min_edge_to_pick_by_market") or {}).get("player_*", _picks_cfg.get("min_edge_to_pick", 0.08)))
-    # props_min_model_prob (config: 0.60) overrides min_win_prob for props — props hold is 6.3-6.8%, need higher bar
-    _prop_min_mp = float(cfg.get("props_min_model_prob", _picks_cfg.get("min_model_prob", 0.55)))
-    # Minimum games played: skip props whose baseline is built from too few games
-    # (small-sample baselines are noisy and overfit the line).
-    _prop_min_games = int(cfg.get("props_min_games", 8))
+    # Simple top-k for props: price band only, no min win%/edge gates
+    price_cap_lo, price_cap_hi = 500, -1500
     _dfs = []
     for c in prop_cands_all:
-        if c.get("edge", 0) < _prop_min_edge or c.get("model_prob", 0) < _prop_min_mp or c.get("model_prob", 0) > _max_mp:
+        price = c.get("best_price") or c.get("price", 0)
+        if price > price_cap_lo or price < price_cap_hi:
             continue
-        _ctx = c.get("ctx") or {}
-        _pstats = (_ctx.get("player_stats") or {}).get(str(c.get("prop_player") or "").lower()) or {}
-        _games = _pstats.get("games", 0)
-        if _games < _prop_min_games:
-            c["_prop_skip_reason"] = f"only {_games} games (min {_prop_min_games})"
+        mx = _picks_cfg["max_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["max_pick_price"])
+        mn = _picks_cfg["min_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["min_pick_price"])
+        if price < 0 and mx < 0 and price < mx:
+            continue
+        if price > 0 and mn > 0 and price > mn:
             continue
         _dfs.append(c)
     # One prop per player — keep the highest win% market for each player
