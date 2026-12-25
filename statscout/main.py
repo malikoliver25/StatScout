@@ -4333,7 +4333,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _entry = _eo[_key]
             if isinstance(_entry, dict) and _entry.get("min") is not None:
                 return float(_entry["min"])
-        return float(_picks_cfg.get("min_edge_to_pick", 0.05))
+        base_floor = float(_picks_cfg.get("min_edge_to_pick", 0.05))
+        # MARKET EFFICIENCY: inefficient markets (implied deviates from model_prob) get lower
+        # edge floor because the market is mispriced relative to our model. Efficient markets
+        # keep the normal floor.
+        _me = c.get("market_efficiency")
+        if _me is not None:
+            try:
+                _me = float(_me)
+                # inefficient market -> lower edge floor by up to 50%
+                _discount = (_me - 0.5) * 0.5  # 0.75 -> -0.125 discount (lower floor)
+                base_floor = max(0.01, base_floor - _discount)
+            except (ValueError, TypeError):
+                pass
+        return base_floor
 
     def _mp_floor(c):
         mkt = c.get("market", "")

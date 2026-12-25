@@ -1341,7 +1341,7 @@ def mark_news(db, hash_value: str, sport: str, title: str) -> None:
 
 
 def log_snapshot(db, event_id: str, sport: str, book: str, market: str, outcome: str, price: int, point: float, last_update: str, commence_time: str) -> None:
-    """Log an odds snapshot for CLV tracking."""
+    """Log an odds snapshot for CLV tracking and line-move attribution."""
     import datetime
     ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
     db.execute(
@@ -1351,6 +1351,30 @@ def log_snapshot(db, event_id: str, sport: str, book: str, market: str, outcome:
         (event_id, sport, book, market, outcome, price, point, last_update, commence_time, ts)
     )
     db.commit()
+    # Track line movement: compute move vs opening snapshot for attribution
+    try:
+        open_row = db.execute(
+            """SELECT price FROM odds_snapshots
+               WHERE event_id = ? AND market = ? AND outcome = ?
+               ORDER BY ts ASC LIMIT 1""",
+            (event_id, market, outcome)
+        ).fetchone()
+        if open_row:
+            open_price = open_row["price"] if isinstance(open_row, dict) else open_row[0]
+            if open_price and price:
+                move_bps = abs(price - open_price) / open_price * 10000
+                attribution = "sharp" if move_bps >= 50 else ("public" if move_bps >= 15 else "noise")
+                conf = min(move_bps / 100, 1.0)
+                db.execute(
+                    """INSERT INTO line_move_attributions
+                       (event_id, sport, market, move_bps, attribution, attribution_confidence, timestamp, metadata)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (event_id, sport, market, move_bps, attribution, conf, ts,
+                     __import__('json').dumps({"book": book, "outcome": outcome, "open_price": open_price}))
+                )
+                db.commit()
+    except Exception:
+        pass
 
 
 def upsert_game(db, event_id: str, sport: str, home_team: str, away_team: str, commence_time: str, venue: str = None) -> None:

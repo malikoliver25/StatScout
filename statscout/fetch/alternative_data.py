@@ -205,9 +205,30 @@ def _extract_injury_info(text: str) -> Optional[Dict]:
     injuries = [kw for kw in injury_keywords["injury"] if kw in text_lower]
     
     if injury_status != "unknown" or injuries or players:
+        # Map players to teams using context from surrounding text
+        import re as _re
+        player_teams = {}
+        for p in players[:5]:
+            p_lower = p.lower()
+            t_lower = text.lower()
+            idx = t_lower.find(p_lower)
+            if idx >= 0:
+                # Check surrounding 200 chars for team indicators
+                ctx_text = text[max(0, idx-100):idx+100]
+                team_hint = "unknown"
+                # Look for common team name patterns near player
+                team_pattern = r"([A-Z][a-z]+ [A-Z][a-z]+(?:rs|rs)|([A-Z][a-z]+ (?:City|United|Town|Rovers|Rangers|Celtic|Athletic|Albion|Wanderers|Forest|Palace|County|Borough)))"
+                tm = _re.search(team_pattern, ctx_text)
+                if tm:
+                    team_hint = tm.group(0)
+                player_teams[p] = team_hint
+            else:
+                player_teams[p] = "unknown"
+
         return {
             "status": injury_status,
             "players": players[:5],
+            "player_teams": player_teams,
             "injuries": injuries[:3],
             "source_text": text[:300]
         }

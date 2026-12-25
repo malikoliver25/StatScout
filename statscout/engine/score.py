@@ -1796,6 +1796,21 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
 
     # weather factor, sport-specific (gap fix 5)
     wx = game.get("weather") or {}
+    # weather_impact from NOAA forecast (0-1 severe impact score)
+    wi = game.get("weather_impact")
+    if wi is None:
+        wi = (ctx or {}).get("weather_impact", {}).get(game.get("event_id"), 0.0)
+    if wi:
+        try:
+            wi = float(wi)
+            if wi >= 0.30:
+                ctx_score -= 0.08  # severe weather penalizes scoring/execution
+            elif wi >= 0.15:
+                ctx_score -= 0.04
+            elif wi >= 0.05:
+                ctx_score -= 0.02
+        except (ValueError, TypeError):
+            pass
     if wx.get("wind_mph") is not None:
         wind_mph = wx["wind_mph"]
         # dome/indoor gate: stale geocoded wind on indoor venues must not take outdoor wind penalty
@@ -2204,6 +2219,11 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     # category 4 market: line movement / RLM / measured lag (gap fix 1 + 4)
     market_clv = _market_clv_score(game, ctx, db)
     s["market_clv"] = max(0.0, min(1.0, market_clv + signal_market_clv))
+    
+    # MARKET EFFICIENCY: markets where implied deviates most from model_prob are least efficient
+    model_p = s.get("matchup", 0.5)  # use matchup as base model prob estimate
+    implied = game.get("implied_prob") or game.get("implied") or 0.5
+    s["market_efficiency"] = market_efficiency_score(model_p, implied)
     return s
 
 
@@ -2939,7 +2959,40 @@ def model_prob(scores: dict, weights: dict) -> float:
         gap = abs(model_p - sharp_p)
         if gap > 0.50:  # 50pp = 0.50
             return sharp_p  # veto model, use sharp
+    # MARKET EFFICIENCY scoring: markets where implied prob deviates most from model_prob
+    # are the least efficient — the market is "wrong" relative to our model. Boost those.
+    _me = scores.get("market_efficiency")
+    if _me is not None:
+        # weight: up to +/-0.05 on model_p based on market efficiency
+        model_p += (_me - 0.5) * 0.10
+        model_p = max(0.0, min(1.0, model_p))
     return model_p
+
+def market_efficiency_score(model_prob: float, implied_prob: float) -> float:
+    """Score market efficiency: how far implied deviates from model_prob.
+    
+    Returns 0.0-1.0 where:
+    - 0.5 = market agrees with model (efficient)
+    - >0.5 = market under-rates our side vs model (inefficient = good bet)
+    - <0.5 = market over-rates our side vs model (inefficient = bad bet)
+    
+    This captures markets where the closing line diverges from our model's estimate
+    — the edge we can exploit before the market corrects.
+    """
+    if model_prob is None or implied_prob is None:
+        return 0.5
+    try:
+        mp = float(model_prob)
+        ip = float(implied_prob)
+        if mp <= 0 or mp >= 1 or ip <= 0 or ip >= 1:
+            return 0.5
+        # Deviation: positive = model says higher win prob than market implies = undervalued
+        dev = mp - ip
+        # Scale: 10% deviation = score 0.75, 20% = 0.875, cap at 1.0
+        score = 0.5 + dev * 1.25
+        return max(0.0, min(1.0, score))
+    except (ValueError, TypeError, ZeroDivisionError):
+        return 0.5
 def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_weights: dict | None = None) -> list[dict]:
     """Score each event's sides. Returns list of pick candidates with model_prob, edge, EV.
     model_prob is computed PER SIDE (side-level features fall back to event-level), so the

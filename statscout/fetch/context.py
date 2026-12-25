@@ -359,8 +359,55 @@ def get_context(sport: str) -> Dict:
         from .context import bluesky_signals
         signals = bluesky_signals(sport, limit=20)
         
+                # Compute weather_impact per event (0-1: 0 = neutral, 1 = severe impact)
+        weather_impact = {}
+        for event_id, period in weather_data.items():
+            if not period:
+                continue
+            temp = period.get("temperature")
+            wind = period.get("windSpeed")
+            precip = period.get("probabilityOfPrecipitation")
+            precip = precip.get("value") if isinstance(precip, dict) else precip
+            short_forecast = (period.get("shortForecast") or "").lower()
+            impact = 0.0
+            if wind is not None:
+                try:
+                    w = float(wind)
+                    if w >= 20:
+                        impact += 0.30
+                    elif w >= 15:
+                        impact += 0.20
+                    elif w >= 10:
+                        impact += 0.10
+                except (ValueError, TypeError):
+                    pass
+            if temp is not None:
+                try:
+                    t = float(temp)
+                    if t <= 32:
+                        impact += 0.15
+                    elif t >= 95:
+                        impact += 0.10
+                except (ValueError, TypeError):
+                    pass
+            if precip is not None:
+                try:
+                    p = float(precip)
+                    if p >= 0.60:
+                        impact += 0.20
+                    elif p >= 0.30:
+                        impact += 0.10
+                except (ValueError, TypeError):
+                    pass
+            if any(kw in short_forecast for kw in ("thunderstorm", "snow", "blizzard", "hail")):
+                impact += 0.15
+            elif any(kw in short_forecast for kw in ("rain", "showers")):
+                impact += 0.05
+            weather_impact[event_id] = min(impact, 1.0)
+
         return {
             "weather": weather_data,
+            "weather_impact": weather_impact,
             "headlines": headlines,
             "signals": signals,
             "rest_days": {},  # Would need historical schedule
