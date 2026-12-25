@@ -333,8 +333,8 @@ min_consensus: 0.5
 min_cover_prob_dog: 0.7
 # Win-rate-first gate (public-facing pick quality)
 # Primary filter: win probability, edge is secondary
-min_win_prob: 0.52   # only ship picks model says win 52%+ (breakeven at -110 is 52.38%)
-min_edge: 0.08       # require 8%+ edge (research: bigger edge = better results)
+min_win_prob: 0.45   # only ship picks model says win 45%+ (underdogs win <50% but can have +EV vs implied)
+min_edge: 0.03       # require 3%+ edge (looser — edge floor + CLV confirm still prevent bad picks)
 max_edge_to_pick: 0.15   # cap outlier/bad-data picks
 max_odds: -250       # don't bet huge favorites (low ROI, high risk)
 min_odds: -140       # don't bet huge dogs (low win rate)
@@ -419,7 +419,7 @@ min_edge_to_pick_by_market:
   player_batter_total_bases: 0.09  # total bases — counting stat
   player_batter_runs: 0.09   # runs — team-script dependent
   player_batter_rbis: 0.09   # RBIs — team-script dependent
-  player_*: 0.08        # fallback for unlisted prop types
+  player_*: 0.03        # fallback for unlisted prop types (props hold 6-8%, need lower edge floor)
 min_model_prob_spreads: 0.55
 max_model_prob_spreads: 0.80
 off_markets:
@@ -979,7 +979,7 @@ sport_overrides:
       totals: -120
 
 # Props need higher threshold due to 5-8% vig:
-props_min_model_prob: 0.60
+props_min_model_prob: 0.52
 props_max_model_prob: 0.85
 
 min_prop_price_by_market:
