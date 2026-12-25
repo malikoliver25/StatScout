@@ -1,14 +1,14 @@
 name: daily
 on:
   schedule:
-    - cron: '30 0 * * *'   # 00:30Z (7:30pm ET) — late NBA/NHL
-    - cron: '0 9 * * *'    # 09:00Z (4:00am ET) — early European soccer
-    - cron: '0 13 * * *'   # 13:00Z (8:00am ET) — morning
-    - cron: '30 15 * * *'  # 15:30Z (10:30am ET) — late morning
-    - cron: '30 16 * * *'  # 16:30Z (11:30am ET) — NEW: NFL/CFB pre-game
-    - cron: '0 19 * * *'   # 19:00Z (2:00pm ET) — early afternoon
-    - cron: '0 21 * * *'   # 21:00Z (4:00pm ET) — NEW: NBA/NHL pre-game
-    - cron: '30 23 * * *'  # 23:30Z (6:30pm ET) — late NBA/West Coast
+    - cron: '30 0 * * *'
+    - cron: '0 9 * * *'
+    - cron: '0 13 * * *'
+    - cron: '30 15 * * *'
+    - cron: '30 16 * * *'
+    - cron: '0 19 * * *'
+    - cron: '0 21 * * *'
+    - cron: '30 23 * * *'
   workflow_dispatch:
     inputs:
       pace_override:
@@ -46,18 +46,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      # Main scheduled run - uses the local entry point (python -m statscout.main ) so it matches
-      # exactly what runs on a developer's Mac: paid Odds API first, free TheRundown/GetOdds
-      # fallback when quota is exhausted, picks/props/parlays/SGPs to Telegram.
       - run: python -m statscout.main
         env:
           STATSCOUT_BUDGET_PER_RUN: "260"
           STATSCOUT_PACE_OVERRIDE: ${{ github.event.inputs.pace_override }}
           STATSCOUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
-          # auto-grading ON: every shipped pick/prop/parlay/SGP settles for free (games table -> ESPN; paid API only as last resort)
           STATSCOUT_SKIP_GRADING: "0"
-          # benign failures (quota exhausted, watchlist props unmatched, etc.)
-          # don't fail the run — picks/props still ship via fallback sources
           STATSCOUT_FAIL_ON_FAILURES: "0"
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           ODDS_API_KEYS: ${{ secrets.ODDS_API_KEYS }}
@@ -67,12 +61,11 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - run: python -m statscout.cli ledger
-      - name: Calibration report — A+ differentiator: predicted vs actual win rate by bucket
-        run: |
-          python -m statscout.cli calibrate-report --table picks --bins 10 || true
-          python -m statscout.cli calibrate-report --table prop_picks --bins 10 || true
-      - name: Durable DB backup (VACUUM INTO, committed as artifact)
-        run: |
+      - run: python -m statscout.cli calibrate-report --table picks --bins 10 || true
+      - run: python -m statscout.cli calibrate-report --table prop_picks --bins 10 || true
+      - run: python -m statscout.cli perf-report --table picks || true
+      - run: python -m statscout.cli perf-report --table prop_picks || true
+      - run: |
           python3 -c "
           import sqlite3, datetime
           src = sqlite3.connect('statscout.db')
@@ -92,7 +85,7 @@ jobs:
           path: statscout-backup-*.db
           retention-days: 7
           if-no-files-found: warn
-      - name: Liveness check — fail + Telegram alert if no DB write in 26h
+      - name: Liveness check
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

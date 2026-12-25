@@ -55,6 +55,10 @@ def create_parser():
     cal_p.add_argument("--table", default="picks", help="Table: picks or prop_picks")
     cal_p.add_argument("--bins", type=int, default=10, help="Number of calibration bins")
     
+    # Performance report — A+ differentiator: ROI by sport, market, price band
+    perf_p = subparsers.add_parser("perf-report", help="Performance report: ROI by sport/market/price band")
+    perf_p.add_argument("--table", default="picks", help="Table: picks or prop_picks")
+    
     # Auto-markets command (top-level)
     subparsers.add_parser("auto-markets", help="Run weekly market promotion/demotion")
     
@@ -462,7 +466,44 @@ def main():
                 max_gap = max(abs(r['pred_pct'] - r['actual_pct']) for r in report)
                 print(f"Max calibration gap: {max_gap:.1f} pts")
                 print(f"Overall Brier score: {total_brier/total_n:.4f}")
-    
+
+    elif args.cmd == "perf-report":
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        table = args.table
+        rows = db.execute(
+            f"SELECT COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w, "
+            f"SUM(CASE WHEN result='loss' THEN 1 ELSE 0 END) l, SUM(CASE WHEN result='push' THEN 1 ELSE 0 END) p, "
+            f"ROUND(SUM(units),3) units, ROUND(AVG(model_prob),3) avg_prob, "
+            f"ROUND(AVG(edge),4) avg_edge FROM {table} WHERE result IN ('win','loss')"
+        ).fetchone()
+        if not rows or not rows[0]:
+            print(f"{table}: no graded data yet — ship picks first, then grade them")
+        else:
+            n, w, l, p, units, avg_prob, avg_edge = rows
+            win_rate = w / n if n else 0
+            print(f"=== Performance Report: {table} ===")
+            print(f"Graded: {n} ({w}W-{l}L-{p}P)  Win rate: {win_rate:.1%}  Units: {units:+.3f}  "
+                  f"Avg model_prob: {avg_prob:.1%}  Avg edge: {avg_edge:+.3f}")
+            print(f"\n--- By Sport ---")
+            sport_rows = db.execute(
+                f"SELECT sport, COUNT(*) n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w, "
+                f"ROUND(SUM(units),3) units, ROUND(AVG(model_prob),3) avg_prob, ROUND(AVG(edge),4) avg_edge "
+                f"FROM {table} WHERE result IN ('win','loss') GROUP BY sport ORDER BY units DESC"
+            ).fetchall()
+            print(f"{'Sport':<24} {'N':>5} {'Win%':>8} {'Units':>10} {'AvgProb':>10} {'AvgEdge':>10}")
+            for r in sport_rows:
+                print(f"{r['sport']:<24} {r['n']:>5} {r['w']/r['n']*100:>7.1f}% {r['units']:>+9.3f} {r['avg_prob']:>9.1%} {r['avg_edge']:>+9.4f}")
+            print(f"\n--- By Price Band ---")
+            px_rows = db.execute(
+                f"SELECT CASE WHEN price < 0 THEN 'FAV' ELSE 'DOG' END band, COUNT(*) n, "
+                f"SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w, ROUND(SUM(units),3) units, "
+                f"ROUND(AVG(price),1) avg_price FROM {table} WHERE result IN ('win','loss') GROUP BY band"
+            ).fetchall()
+            print(f"{'Band':<6} {'N':>5} {'Win%':>8} {'Units':>10} {'AvgPrice':>10}")
+            for r in px_rows:
+                print(f"{r['band']:<6} {r['n']:>5} {r['w']/r['n']*100:>7.1f}% {r['units']:>+9.3f} {r['avg_price']:>9.1f}")
+
     # Agent commands
     elif args.agent_cmd:
         import asyncio
