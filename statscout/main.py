@@ -4540,7 +4540,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
         # --- Gate 4: dog cover probability (config: min_cover_prob_dog) ---
         # Dogs need 70%+ cover probability — dogs cover more often than they win outright.
-        if price > 0 and mp < _min_cover_dog:
+        # Only applies to spread markets (dog cover > dog win on moneyline).
+        if price > 0 and c.get("market", "h2h") == "spreads" and mp < _min_cover_dog:
             _gate_counts["dog_cover"] += 1
             continue
 
