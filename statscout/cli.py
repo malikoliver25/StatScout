@@ -49,6 +49,11 @@ def create_parser():
     
     # Grade command
     subparsers.add_parser("grade", help="Grade unsettled picks")
+
+    # Calibration report — A+ differentiator: shows actual win rate vs model_prob by bucket
+    cal_p = subparsers.add_parser("calibrate-report", help="Calibration report: predicted vs actual win rate by bucket")
+    cal_p.add_argument("--table", default="picks", help="Table: picks or prop_picks")
+    cal_p.add_argument("--bins", type=int, default=10, help="Number of calibration bins")
     
     # Auto-markets command (top-level)
     subparsers.add_parser("auto-markets", help="Run weekly market promotion/demotion")
@@ -432,6 +437,31 @@ def main():
         open_props = db.execute("SELECT COUNT(*) c FROM prop_picks WHERE result IS NULL" + clv_mod.not_paper(db, "prop_picks")).fetchone()["c"]
         print(f"picks: graded={g['graded']} skipped={g['skipped']} errors={g['errors']} | still open={open_picks}")
         print(f"props: graded={pg['graded']} skipped={pg['skipped']} errors={pg['errors']} | still open={open_props}")
+
+    elif args.cmd == "calibrate-report":
+        db = dbmod.connect()
+        dbmod.migrate(db)
+        from .engine import calibrate
+        report = calibrate.calibration_report(db, table=args.table, n_bins=args.bins)
+        if not report:
+            print(f"{args.table}: no graded data yet — ship picks first, then grade them")
+        else:
+            print(f"=== Calibration Report: {args.table} ===")
+            print(f"{'Bucket':>10} {'Pred Win%':>12} {'Actual Win%':>13} {'N':>6} {'Brier':>8}")
+            print("-" * 52)
+            total_brier = 0.0
+            total_n = 0
+            for row in report:
+                print(f"{row['bucket']:>10} {row['pred_pct']:>11.1f}% {row['actual_pct']:>12.1f}% {row['n']:>6} {row['brier']:>8.4f}")
+                total_brier += row['brier'] * row['n']
+                total_n += row['n']
+            if total_n > 0:
+                print("-" * 52)
+                print(f"{'OVERALL':>10} {'':>12} {'':>13} {total_n:>6} {total_brier/total_n:>8.4f}")
+                # Calibration gap: max absolute difference between predicted and actual
+                max_gap = max(abs(r['pred_pct'] - r['actual_pct']) for r in report)
+                print(f"Max calibration gap: {max_gap:.1f} pts")
+                print(f"Overall Brier score: {total_brier/total_n:.4f}")
     
     # Agent commands
     elif args.agent_cmd:

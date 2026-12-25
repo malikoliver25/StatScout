@@ -67,6 +67,10 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - run: python -m statscout.cli ledger
+      - name: Calibration report — A+ differentiator: predicted vs actual win rate by bucket
+        run: |
+          python -m statscout.cli calibrate-report --table picks --bins 10 || true
+          python -m statscout.cli calibrate-report --table prop_picks --bins 10 || true
       - name: Durable DB backup (VACUUM INTO, committed as artifact)
         run: |
           python3 -c "

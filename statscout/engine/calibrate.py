@@ -2185,3 +2185,38 @@ def empirical_market_rho(db, m1: str, m2: str, days_back: int = 30, sport: str =
     except Exception:
         pass
     return (rho, n)
+
+
+def calibration_report(db, ledger: str = "picks", n_bins: int = 10):
+    """Calibration report: bins graded picks by model_prob, returns predicted vs actual
+    win rate per bin plus Brier score. A+ differentiator — shows whether model_prob
+    matches reality."""
+    where = "result IN ('win','loss') AND model_prob IS NOT NULL" + _not_paper(db, ledger)
+    rows = db.execute(
+        f"SELECT model_prob, result FROM {ledger} WHERE {where}"
+    ).fetchall()
+    if len(rows) < 10:
+        return None
+    # Sort by model_prob and create equal-count bins
+    rows.sort(key=lambda r: r["model_prob"])
+    bin_size = max(1, len(rows) // n_bins)
+    report = []
+    for i in range(n_bins):
+        start = i * bin_size
+        end = start + bin_size if i < n_bins - 1 else len(rows)
+        bin_rows = rows[start:end]
+        n = len(bin_rows)
+        if n == 0:
+            continue
+        pred_pct = sum(r["model_prob"] for r in bin_rows) / n * 100
+        wins = sum(1 for r in bin_rows if r["result"] and r["result"].strip().lower() == "win")
+        actual_pct = wins / n * 100
+        brier = sum((r["model_prob"] - (1.0 if r["result"] and r["result"].strip().lower() == "win" else 0.0)) ** 2 for r in bin_rows) / n
+        report.append({
+            "bucket": f"{start*100//len(rows)}-{end*100//len(rows)}pct",
+            "pred_pct": pred_pct,
+            "actual_pct": actual_pct,
+            "n": n,
+            "brier": brier,
+        })
+    return report
