@@ -337,7 +337,7 @@ min_win_prob: 0.0   # removed: top-k by win% then edge handles selection
 min_edge: 0.0       # removed: top-k by win% then edge handles selection
 max_edge_to_pick: 0.15   # cap outlier/bad-data picks
 max_odds: -150       # don't bet favorites heavier than -150 (breakeven 60%+; above -150 juice eats profit even when favorites win)
-min_odds: 100        # don't bet dogs worse than +100 (low win rate)
+min_odds: 0          # no dog floor — top-k by win% then edge handles selection
 clv_confirm: false   # removed: top-k by win% then edge handles selection
 unders_bias: 0.02    # unders +2%, overs -2% (NBA/NFL overs hit ~48.2-48.7% vs ~49.8% implied)
 
