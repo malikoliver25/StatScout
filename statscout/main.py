@@ -4850,8 +4850,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _corr_cfg = cfg.get("correlation", {})
     _max_props_per_game = int(_corr_cfg.get("max_props_per_game", 2))
     _max_props_per_player = int(_corr_cfg.get("max_props_per_player", 1))
+    _max_exposure_per_team = float(_corr_cfg.get("max_exposure_per_team", 2.0))
     _used_players = set()
     _used_games = set()
+    _team_exposure = {}  # (event_id, team) -> cumulative kelly_units
     _final_picks = []
     for _c in formatted_picks:
         _player = _c.get("player_id") or _c.get("player_name")
@@ -4861,12 +4863,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _skip = True
         if _game and _game in _used_games:
             _skip = True
+        # Team exposure cap: skip if this pick would push a team over max_exposure_per_team units
+        if not _skip and _max_exposure_per_team > 0:
+            _team = _c.get("side_team") or _c.get("team")
+            if _team and _game:
+                _exp_key = (_game, _team)
+                _cur_exp = _team_exposure.get(_exp_key, 0.0)
+                _pick_units = float(_c.get("kelly_units", 0) or 0)
+                if _cur_exp + _pick_units > _max_exposure_per_team:
+                    _skip = True
+                    _c["_exposure_skip"] = f"team {_team} over {_max_exposure_per_team}u cap"
         if not _skip:
             _final_picks.append(_c)
             if _player:
                 _used_players.add(_player)
             if _game:
                 _used_games.add(_game)
+            if _team and _game:
+                _pick_units = float(_c.get("kelly_units", 0) or 0)
+                _team_exposure[(_game, _team)] = _team_exposure.get((_game, _team), 0.0) + _pick_units
     formatted_picks = _final_picks
     # Item 7: Calibration-based market gating - Pause markets with poor calibration
     _cal_cfg = cfg.get("calibration_gating", {})
@@ -4889,6 +4904,34 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # formatted_picks/dfs were built from eligible earlier — paused markets must not ship
         formatted_picks = [c for c in formatted_picks if c.get("market", "h2h") not in _cal_paused]
         if "props" in _cal_paused:
+            dfs = []
+    # Item 8: Family CLV gating - Pause shipping entire sport+market family when recent CLV < 0
+    _clv_fg_cfg = cfg.get("clv_family_gate", {})
+    if _clv_fg_cfg.get("enabled", True):
+        _fg_min_n = int(_clv_fg_cfg.get("min_n", 15))
+        _fg_min_clv = float(_clv_fg_cfg.get("min_clv", 0.0))
+        _fg_limit = int(_clv_fg_cfg.get("lookback", 100))
+        _fg_paused = set()
+        try:
+            from statscout.engine.clv import rolling_clv
+            _rc = rolling_clv(db, limit=_fg_limit) or {}
+            _by_mkt = _rc.get("by_market") or {}  # {market: {n, avg_delta, vol, deltas}}
+            for _mkt, _fam_stats in _by_mkt.items():
+                if _fam_stats.get("n", 0) < _fg_min_n:
+                    continue
+                # avg_delta per market: spreads/totals in points, h2h in cents —
+                # min_clv=0 means pause when family isn't beating break-even
+                if _fam_stats.get("avg_delta", 0.0) <= _fg_min_clv:
+                    _fg_paused.add(_mkt)  # pause by market name (shared across sports)
+        except Exception:
+            pass
+        if _fg_paused:
+            print(f"[CLV-FAMILY-PAUSE] Families paused: {_fg_paused}", flush=True)
+            failures.append(f"CLV-family-paused markets: {', '.join(sorted(str(f) for f in _fg_paused))}")
+        # Filter eligible picks and formatted_picks by family
+        eligible = [c for c in eligible if (c.get("sport", ""), c.get("market", "h2h")) not in _fg_paused]
+        formatted_picks = [c for c in formatted_picks if (c.get("sport", ""), c.get("market", "h2h")) not in _fg_paused]
+        if any(s == "props" for s, m in _fg_paused):
             dfs = []
     if halted:
         # stop-loss halt: picks are computed/sized but never shipped (comment at circuit breaker)

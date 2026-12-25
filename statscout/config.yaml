@@ -14,9 +14,15 @@ bankroll:
   props_kelly_fraction: 0.025
   stop_loss_day_units: 3   # weekly-equivalent daily circuit breaker (3u)
   stop_loss_week_units: 10 # halt for the week if down 10u
+  clv_family_gate:
+    enabled: true
+    min_n: 15          # min settled picks per family before gating binds
+    min_clv: 0.0       # pause shipping family if rolling CLV below this (0 = break-even)
+    lookback: 100      # rolling window size
   kelly_correlation:
     enabled: true
     scale_factor: 1.0    # multiplier on sum of pairwise correlations; 1.0 = full simultaneous-Kelly scaling
+  max_exposure_per_team: 2    # max units worth of picks on ONE team per game (side+total+props)
   push_discount_factor: 0.5    # edge floor discount = push_prob * this (key-number push returns stake)
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
 credit_budget_per_day: 4000  # Monthly key rotation (20 keys x 200 credits)
