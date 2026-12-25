@@ -42,7 +42,7 @@ nba-api==1.12.0             # Official NBA stats endpoint (play-by-play, lineups
 # pymc==5.16.0                # Bayesian hierarchical models
 # kelly==0.1.0                # Kelly, fractional Kelly, risk-of-ruin
 # backtesting==0.3.3          # Event-driven backtests
-# vectorbt==0.27.1            # Vectorized backtests
+# vectorbt==0.27.1            # Vectorized backtests — automated parameter sweeps on edge floors / Kelly fractions (not installed; native sweep implemented in backtest.py)
 # prometheus-client==0.20.0   # Metrics for Grafana Cloud free tier
 # ntfy==2.1.0                 # Push alerts to Telegram/Discord/Email/Slack
 # apprise==1.6.1              # Unified notification library

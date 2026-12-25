@@ -122,7 +122,49 @@ def _bin_for(p):
     return (1.00, 1.00)
 
 
-def run(db_path: str, days: int = 90, retroactive: bool = False):
+def _kelly_fraction(edge: float, price: float) -> float:
+    """Kelly fraction: edge / b where b = decimal_odds - 1 (net odds received)."""
+    if edge <= 0:
+        return 0.0
+    # American odds -> net payout b
+    if price < 0:
+        b = 100.0 / abs(price)
+    else:
+        b = price / 100.0
+    if b <= 0:
+        return 0.0
+    return edge / b
+
+
+def _simulate(rows, min_edge: float, kelly_frac: float):
+    """Filter by min_edge, size by Kelly fraction, return (units_risked, units_won)."""
+    risked = 0.0
+    won = 0.0
+    n = 0
+    for r in rows:
+        edge = r["edge"] or 0.0
+        if edge < min_edge:
+            continue
+        price = r["entry_price"] or -110
+        f = _kelly_fraction(edge, price) * kelly_frac
+        if f <= 0:
+            continue
+        u = f * 1.0  # 1 unit bankroll per pick
+        risked += u
+        n += 1
+        if r["result"] == "win":
+            if price < 0:
+                won += u * (100.0 / abs(price))
+            else:
+                won += u * (price / 100.0)
+        else:
+            won -= u
+    roi = (won / risked) if risked else 0.0
+    return n, risked, won, roi
+
+
+def run_sweep(db_path: str, days: int = 90, retroactive: bool = False):
+    """Parameter sweep: edge floor x Kelly fraction. Reports best combo by ROI."""
     c = _connect(db_path)
     since = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
     picks, props = _fetch(c, since)
@@ -133,36 +175,134 @@ def run(db_path: str, days: int = 90, retroactive: bool = False):
         print("No settled picks found in the last %d days." % days)
         return
 
-    n = len(all_rows)
-    wins = sum(1 for r in all_rows if r["result"] == "win")
-    losses = n - wins
-    win_rate = wins / n
-
     if retroactive:
         from statscout.engine.ml_retrain import score_retroactive
         retro = score_retroactive(db_path, days_back=days)
         retro_by_id = {r["row_id"]: r for r in retro}
-        # Build new list of dicts with ml_prob from retroactive scoring
         probs = []
         for r in all_rows:
             rid = r["id"] if "id" in r.keys() else None
             ml_p = retro_by_id.get(rid, {}).get("ml_prob")
             probs.append(ml_p if ml_p is not None else (r["model_prob"] or 0.5))
+        for r, p in zip(all_rows, probs):
+            r["_prob"] = p
     else:
-        probs = [r["model_prob"] or 0.5 for r in all_rows]
-    outcomes = [1 if r["result"] == "win" else 0 for r in all_rows]
-    brier = _brier(probs, outcomes)
-    ll = _log_loss(probs, outcomes)
+        for r in all_rows:
+            r["_prob"] = r["model_prob"] or 0.5
+
+    n = len(all_rows)
+
+    # Parameter grids
+    edge_floors = [0.00, 0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.15]
+    kelly_fracs = [0.25, 0.50, 1.00]
+
+    results = []
+    for ef in edge_floors:
+        for kf in kelly_fracs:
+            cnt, risked, won, roi = _simulate(all_rows, ef, kf)
+            results.append((ef, kf, cnt, risked, won, roi))
+
+    # Sort by ROI desc
+    results.sort(key=lambda x: x[5], reverse=True)
+
+    print("=" * 78)
+    print("STATSCOUT PARAMETER SWEEP — last %d days" % days)
+    print("=" * 78)
+    print(f"settled picks : {n}")
+    print()
+    print(f"{'edge_floor':>10} {'kelly':>7} {'n':>5} {'risked':>9} {'won':>9} {'roi':>9}")
+    print("-" * 78)
+    for ef, kf, cnt, risked, won, roi in results:
+        print(f"{ef:>10.2f} {kf:>7.2f} {cnt:>5} {risked:>9.2f} {won:>9.2f} {roi:+9.1%}")
+    print("-" * 78)
+
+    best = results[0]
+    print()
+    print("BEST: edge_floor=%.2f kelly=%.2f -> n=%d roi=%+.1f%%" % (
+        best[0], best[1], best[2], best[5] * 100))
+    print()
+
+    # Also show plain backtest with best edge floor (no kelly sizing = flat units)
+    print()
+    print("--- Flat-unit backtest at best edge floor ---")
+    ef = best[0]
+    filtered = [r for r in all_rows if (r["edge"] or 0) >= ef]
+    print(f"n={len(filtered)} min_edge={ef:.2f}")
+    run_filtered(filtered)
+
+
+def run_filtered(rows):
+    """Plain backtest on pre-filtered rows."""
+    if not rows:
+        print("No picks pass the filter.")
+        return
+    n = len(rows)
+    wins = sum(1 for r in rows if r["result"] == "win")
+    losses = n - wins
+    win_rate = wins / n
+    brier = _brier([r["_prob"] for r in rows], [1 if r["result"] == "win" else 0 for r in rows])
+    ll = _log_loss([r["_prob"] for r in rows], [1 if r["result"] == "win" else 0 for r in rows])
+    roi = _roi(rows)
+    clv = _clv(rows)
+    avg_mp = sum(r["_prob"] for r in rows) / n
+    avg_imp = sum(r["implied_prob"] or 0.5 for r in rows) / n
+    avg_edge = sum(r["edge"] or 0 for r in rows) / n
+
+    print(f"settled picks : {n}")
+    print(f"wins/losses   : {wins}W / {losses}L  win_rate={win_rate:.1%}")
+    print(f"avg model_prob: {avg_mp:.1%}  avg implied: {avg_imp:.1%}  avg edge: {avg_edge:+.1%}")
+    print(f"Brier score   : {brier:.4f}  (0.25 = coin flip, lower is better)")
+    print(f"Log loss      : {ll:.4f}")
+    print(f"ROI           : {roi:+.1%}")
+    print(f"CLV delta     : {clv:+.1%}  (positive = beat the close)")
+    print("=" * 78)
+
+
+def run(db_path: str, days: int = 90, retroactive: bool = False, sweep: bool = False):
+    if sweep:
+        run_sweep(db_path, days, retroactive)
+        return
+    c = _connect(db_path)
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
+    picks, props = _fetch(c, since)
+    c.close()
+
+    all_rows = [dict(r) for r in (picks + props)]
+    if not all_rows:
+        print("No settled picks found in the last %d days." % days)
+        return
+
+    if retroactive:
+        from statscout.engine.ml_retrain import score_retroactive
+        retro = score_retroactive(db_path, days_back=days)
+        retro_by_id = {r["row_id"]: r for r in retro}
+        probs = []
+        for r in all_rows:
+            rid = r["id"] if "id" in r.keys() else None
+            ml_p = retro_by_id.get(rid, {}).get("ml_prob")
+            probs.append(ml_p if ml_p is not None else (r["model_prob"] or 0.5))
+        for r, p in zip(all_rows, probs):
+            r["_prob"] = p
+    else:
+        for r in all_rows:
+            r["_prob"] = r["model_prob"] or 0.5
+
+    n = len(all_rows)
+    wins = sum(1 for r in all_rows if r["result"] == "win")
+    losses = n - wins
+    win_rate = wins / n
+    brier = _brier(probs, outcomes) if False else _brier([r["_prob"] for r in all_rows], [1 if r["result"] == "win" else 0 for r in all_rows])
+    ll = _log_loss([r["_prob"] for r in all_rows], [1 if r["result"] == "win" else 0 for r in all_rows])
     roi = _roi(all_rows)
     clv = _clv(all_rows)
 
-    avg_mp = sum(probs) / n
+    avg_mp = sum(r["_prob"] for r in all_rows) / n
     avg_imp = sum(r["implied_prob"] or 0.5 for r in all_rows) / n
     avg_edge = sum(r["edge"] or 0 for r in all_rows) / n
 
-    print("=" * 70)
+    print("=" * 78)
     print("STATSCOUT BACKTEST — last %d days" % days)
-    print("=" * 70)
+    print("=" * 78)
     print(f"settled picks : {n}  ({len(picks)} main + {len(props)} props)")
     print(f"wins/losses   : {wins}W / {losses}L  win_rate={win_rate:.1%}")
     print(f"avg model_prob: {avg_mp:.1%}  avg implied: {avg_imp:.1%}  avg edge: {avg_edge:+.1%}")
@@ -172,9 +312,9 @@ def run(db_path: str, days: int = 90, retroactive: bool = False):
     print(f"CLV delta     : {clv:+.1%}  (positive = beat the close)")
     print()
 
-    _prob_key = "_ml_prob" if retroactive else "model_prob"
-    print(f"{'model_prob bin':<18} {'n':>4} {'win_rate':>10} {'implied':>9} {'brier':>8} {'roi':>8}")
-    print("-" * 70)
+    _prob_key = "_prob"
+    print(f"{'prob bin':<18} {'n':>4} {'win_rate':>10} {'implied':>9} {'brier':>8} {'roi':>8}")
+    print("-" * 78)
     for lo, hi in BINS:
         bin_rows = [r for r in all_rows if _bin_for(r.get(_prob_key) or 0.5) == (lo, hi)]
         if not bin_rows:
@@ -187,9 +327,8 @@ def run(db_path: str, days: int = 90, retroactive: bool = False):
                     [1 if r["result"] == "win" else 0 for r in bin_rows])
         broi = _roi(bin_rows)
         print(f"[{lo:.2f}–{hi:.2f}) {bn:>4} {bwr:>9.1%} {bip:>8.1%} {bb:>7.3f} {broi:+7.1%}")
-    print("-" * 70)
+    print("-" * 78)
 
-    # Calibration check: does higher prob actually produce higher win rate?
     ordered_bins = []
     for lo, hi in BINS:
         bin_rows = [r for r in all_rows if _bin_for(r.get(_prob_key) or 0.5) == (lo, hi)]
@@ -198,29 +337,26 @@ def run(db_path: str, days: int = 90, retroactive: bool = False):
     mono = len(ordered_bins) >= 2 and all(ordered_bins[i][1] <= ordered_bins[i + 1][1] for i in range(len(ordered_bins) - 1))
     if len(ordered_bins) >= 2:
         print()
-        print("Calibration:", "PASS — win rate rises with model_prob" if mono else "FAIL — win rate does NOT rise with model_prob")
+        print("Calibration:", "PASS — win rate rises with prob" if mono else "FAIL — win rate does NOT rise with prob")
     else:
         print()
         print("Calibration: INSUFFICIENT BINS — need more settled picks")
 
     print()
-    # Edge check
     edge_pos = [r for r in all_rows if (r["edge"] or 0) > 0]
     edge_neg = [r for r in all_rows if (r["edge"] or 0) < 0]
     print(f"Positive-edge picks: {len(edge_pos)}  win_rate={sum(1 for r in edge_pos if r['result']=='win')/len(edge_pos):.1%}" if edge_pos else "Positive-edge picks: 0")
     print(f"Negative-edge picks: {len(edge_neg)}  win_rate={sum(1 for r in edge_neg if r['result']=='win')/len(edge_neg):.1%}" if edge_neg else "Negative-edge picks: 0")
 
     print()
-    # Verdict
-    print("=" * 70)
+    print("=" * 78)
     if clv > 0.005 and mono and win_rate > avg_imp + 0.02:
         print("VERDICT: Model shows edge — beats close, calibrated, beats implied.")
     elif clv <= 0 and not mono:
-        print("VERDICT: NO DETECTABLE EDGE — model_prob does not predict outcomes.")
+        print("VERDICT: NO DETECTABLE EDGE — prob does not predict outcomes.")
         print("         Do not bet real money until the model is proven on history.")
     else:
         print("VERDICT: INCONCLUSIVE — more settled data needed.")
-    print("=" * 70)
 
 
 def main(argv=None):
@@ -228,8 +364,9 @@ def main(argv=None):
     ap.add_argument("db_path", nargs="?", default="statscout.db", help="Path to statscout.db")
     ap.add_argument("--days", type=int, default=90, help="Lookback window in days")
     ap.add_argument("--retroactive", action="store_true", help="Score historical picks with ML model instead of stored model_prob")
+    ap.add_argument("--sweep", action="store_true", help="Parameter sweep: edge floor x Kelly fraction to find best combo")
     args = ap.parse_args(argv)
-    run(args.db_path, args.days, retroactive=args.retroactive)
+    run(args.db_path, args.days, retroactive=args.retroactive, sweep=args.sweep)
 
 
 if __name__ == "__main__":
