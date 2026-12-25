@@ -497,7 +497,11 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
         if _T is not None and _T != 1.0:
             _w_t = min(1.0, len(rows) / 100.0)
             _p_temp = _temperature_scale(_bin_cal, _T)
-            return (1 - _w_t) * _bin_cal + _w_t * _p_temp
+            _bin_cal = (1 - _w_t) * _bin_cal + _w_t * _p_temp
+        _iso = isotonic_calibrate(db, _bin_cal, ledger, fam)
+        if _iso is not None and _iso != _bin_cal:
+            _w_i = min(1.0, len(rows) / 100.0)
+            _bin_cal = (1 - _w_i) * _bin_cal + _w_i * _iso
         return _bin_cal
     return model_prob
 
@@ -580,6 +584,116 @@ def temperature_calibrate(db, model_prob: float, ledger: str = "picks", market: 
         return model_prob
     return _temperature_scale(model_prob, T)
 
+
+# ---------------------------------------------------------------------------
+# Isotonic regression calibration — complement to Platt + temperature
+# ---------------------------------------------------------------------------
+# Platt assumes a logistic calibration curve; temperature only softens/sharpens.
+# Isotonic regression fits a non-decreasing step function mapping predicted
+# probability -> observed win frequency, with no shape assumption. Research on
+# betting calibration (datafield.dev ch.30 case study) shows isotonic cuts ECE
+# from 0.042 to 0.014 vs raw, beating Platt when the miscalibration isn't
+# logistic. Used as a THIRD blend stage (after Platt+bins, before/with
+# temperature), weight grows with n toward 100 like the others.
+_ISOTONIC_CACHE: dict = {}  # (id(db), ledger, family) -> (ts, calibrator)
+
+
+def _fit_isotonic(db, ledger: str, family: str):
+    """Fit an isotonic (non-decreasing step) calibrator on settled ledger rows.
+    Returns a callable f(p) -> calibrated p, or None when < MIN_LEDGER rows.
+    Implementation: pool-adjacent-violators algorithm (PAVA) on binned (p, y)
+    points weighted by bin count, then linear interpolation with clamping.
+    Cached 60s."""
+    import time as _ttime
+    ck = (id(db), ledger, family)
+    if ck in _ISOTONIC_CACHE and _ttime.time() - _ISOTONIC_CACHE[ck][0] < 60:
+        return _ISOTONIC_CACHE[ck][1]
+    rows = db.execute(
+        f"SELECT model_prob, result, market FROM {ledger} WHERE result IN ('win','loss') AND model_prob IS NOT NULL{_not_paper(db, ledger)}"
+    ).fetchall()
+    pts = []
+    for r in rows:
+        if family and _market_family(r["market"] or "") != family and family != "":
+            continue
+        p = max(1e-4, min(1 - 1e-4, float(r["model_prob"])))
+        y = 1.0 if str(r["result"]).strip().lower() == "win" else 0.0
+        pts.append((p, y))
+    if len(pts) < MIN_LEDGER:
+        _ISOTONIC_CACHE[ck] = (_ttime.time(), None)
+        return None
+    _yw = sum(y for _, y in pts)
+    if _yw == 0 or _yw == len(pts):
+        _ISOTONIC_CACHE[ck] = (_ttime.time(), None)
+        return None
+    # PAVA: bin points into 20 equal-width bins, compute observed rate per bin,
+    # then enforce monotonicity by merging adjacent violators.
+    n_bins = 20
+    bins = [[] for _ in range(n_bins)]
+    for p, y in pts:
+        bi = min(int(p * n_bins), n_bins - 1)
+        bins[bi].append(y)
+    xs, ws, ys = [], [], []
+    for bi, bucket in enumerate(bins):
+        if not bucket:
+            continue
+        xs.append((bi + 0.5) / n_bins)
+        ys.append(sum(bucket) / len(bucket))
+        ws.append(len(bucket))
+    if len(xs) < 2:
+        _ISOTONIC_CACHE[ck] = (_ttime.time(), None)
+        return None
+    # PAVA over (x, y) with weights w
+    blocks = list(zip(xs, ys, ws))
+    i = 0
+    while i < len(blocks) - 1:
+        if blocks[i][1] <= blocks[i + 1][1]:
+            i += 1
+        else:
+            # merge blocks i and i+1 -> weighted average
+            x1, y1, w1 = blocks[i]
+            x2, y2, w2 = blocks[i + 1]
+            w = w1 + w2
+            blocks[i] = ((x1 * w1 + x2 * w2) / w, (y1 * w1 + y2 * w2) / w, w)
+            del blocks[i + 1]
+            i = max(i - 1, 0)
+    xs = [b[0] for b in blocks]
+    ys = [b[1] for b in blocks]
+    ws = [b[2] for b in blocks]
+
+    def _iso_scale(prob: float) -> float:
+        p = max(1e-6, min(1 - 1e-6, prob))
+        # linear interp over block midpoints, clamp to [first, last]
+        if p <= xs[0]:
+            return ys[0]
+        if p >= xs[-1]:
+            return ys[-1]
+        # find segment
+        lo, hi = 0, len(xs) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if xs[mid] <= p:
+                lo = mid
+            else:
+                hi = mid
+        x0, x1 = xs[lo], xs[hi]
+        y0, y1 = ys[lo], ys[hi]
+        t = (p - x0) / (x1 - x0) if x1 > x0 else 0.0
+        return y0 + t * (y1 - y0)
+
+    _ISOTONIC_CACHE[ck] = (_ttime.time(), _iso_scale)
+    return _iso_scale
+
+
+def isotonic_calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") -> float:
+    """Apply isotonic regression calibration to a model_prob. Family-scoped
+    (h2h/spreads/totals/props), cached 60s. Returns identity when < MIN_LEDGER
+    settled rows or the fitted curve is degenerate. Weight of blend is handled
+    by the caller (grows with n toward 100)."""
+    fam = _market_family(market) if market else ""
+    iso = _fit_isotonic(db, ledger, fam)
+    if iso is None:
+        return model_prob
+    return float(iso(model_prob))
 
 
 

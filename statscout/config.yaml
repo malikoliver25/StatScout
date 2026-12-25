@@ -14,6 +14,10 @@ bankroll:
   props_kelly_fraction: 0.025
   stop_loss_day_units: 3   # weekly-equivalent daily circuit breaker (3u)
   stop_loss_week_units: 10 # halt for the week if down 10u
+  kelly_correlation:
+    enabled: true
+    scale_factor: 1.0    # multiplier on sum of pairwise correlations; 1.0 = full simultaneous-Kelly scaling
+  push_discount_factor: 0.5    # edge floor discount = push_prob * this (key-number push returns stake)
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
 credit_budget_per_day: 4000  # Monthly key rotation (20 keys x 200 credits)
 watchlist_credit_cap: 45
@@ -243,6 +247,9 @@ auto_market_management:
 cross_check:
   agree_tol: 0.04
   enabled: true
+  sharp_divergence_enabled: true    # money% vs ticket% divergence = sharp money on other side
+  sharp_divergence_threshold: 0.15  # >=15pp divergence triggers fade
+  sharp_divergence_nudge: 0.02      # model_prob nudge when sharp money on our side
 extra_markets:
   soccer_epl:
   - btts
@@ -1021,6 +1028,9 @@ pinnacle_pregame_min: 10
 pinnacle_region: eu
 props_min_edge: 0.05
 props_max_edge: 0.20
+props_min_games: 8    # skip player props whose baseline is built from fewer than 8 season games
+props_regression_shrink: 0.25    # shrink extreme season averages toward league mean by this fraction
+props_regression_league_mean:    # optional per-stat league mean override (empty = auto from all players)
 props_max_raw_edge: 0.20
 max_edge_raw: 0.20
 props_max_cv: 0.45

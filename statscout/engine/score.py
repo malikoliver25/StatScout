@@ -9,6 +9,7 @@ import math
 from . import odds_math as om
 from .. import db as dbmod
 from .calibrate import _normalize_team, calibrate
+from .constants import _get_home_field_advantage as _hfa
 
 def load_team_ratings(csv_path="data/raptor.csv"):
     """Team ratings from the cached 538 player-level RAPTOR CSV: mean raptor_total per team,
@@ -273,6 +274,28 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                     "player_fouls": "FOULS", "player_to_receive_card": "CARDS",
                     "points": "PTS", "rebounds": "REB", "assists": "AST", "receptions": "REC"}.get(base_mkt, "")
         avg = pstats.get(stat_key) if stat_key else None
+        # 2026-12-24: regression-to-mean shrinkage of extreme season averages toward league
+        # mean. An extreme avg (very high or very low) mixes true skill with luck; luck does not
+        # persist. Shrink toward the league/position mean so hot/cold streaks don't overprice props.
+        # Weight grows with games played; small samples get more shrinkage.
+        _raw_avg = avg
+        if game.get("prop_player"):
+            _all_stats = game.get("player_stats") or {}
+            _league_vals = [
+                float(s.get(stat_key))
+                for s in _all_stats.values()
+                if s.get(stat_key) is not None and isinstance(s.get(stat_key), (int, float))
+            ]
+            _league_mean = (sum(_league_vals) / len(_league_vals)) if _league_vals else None
+            _games_played = pstats.get("games", 0) if isinstance(pstats, dict) else 0
+            _shrink = 0.25  # props_regression_shrink default (cfg not in scope at category_scores level)
+            if _league_mean is not None and _games_played > 0 and _raw_avg is not None:
+                # shrinkage weight: more games = less shrinkage. Cap games at 30 for the weight.
+                _shrink_w = _shrink * max(0.0, 1.0 - min(_games_played, 30) / 30.0)
+                avg = _raw_avg + _shrink_w * (_league_mean - _raw_avg)
+                if abs(avg - _raw_avg) > 0.01:
+                    pstats[f"{stat_key}_raw"] = _raw_avg
+                    pstats[f"{stat_key}_shrunk"] = avg
         pt = game.get("point")
         side = (game.get("prop_side") or "").lower()
         # side "o/u" (ESPN fallback, no over/under discriminator in the payload): apply the
@@ -659,8 +682,43 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             _proj = float(_eff_fga) * float(_threepct)
             base += 0.10 * max(-1.0, min(1.0, (_proj - pt) / 1.5)) * (1 if side == "over" else -1)
     if l5 is not None and avg is not None and pt is not None and side in ("over", "under") and last5.get("games", 0) >= 3:
-        blended = 0.6 * avg + 0.4 * l5
-        diff = blended - pt
+        _l5_games = last5.get("games", 0)
+        # Sample-size adaptive recency: trust last-5 more as its own sample grows.
+        # 3 games -> weight 0.30; 5+ games -> weight 0.50 (max). Never let last5 alone
+        # override season average on tiny samples.
+        _l5_w = min(0.50, 0.30 + 0.05 * min(_l5_games, 5))
+        blended = (1.0 - _l5_w) * avg + _l5_w * l5
+        # Normal approximation: Expected Stat = Minutes x Rate x Matchup x Pace x Rest.
+        # Research is unanimous — minutes creates the ceiling, recency-weighted rate sets
+        # the level. P(over line) = 1 - CDF((line - mean)/std) using per-game std from
+        # the gamelog; floor std at 15% of mean so a flatliner doesn't print ~1.0 probs.
+        _gl = (game.get("player_gamelog") or {}).get(_pp.lower()) or {}
+        _std_key = "std_" + stat_key
+        _std = _gl.get(_std_key)
+        if _std is None:
+            # fall back to sample std of the log if precomputed std missing
+            _log = _gl.get("log_" + stat_key) or []
+            if len(_log) >= 3:
+                _mu_l = sum(_log) / len(_log)
+                _std = (sum((v - _mu_l) ** 2 for v in _log) / max(len(_log) - 1, 1)) ** 0.5
+        if _std is not None and _std > 0:
+            _std = max(_std, 0.15 * max(blended, 1.0))
+            import math as _m
+            _z = (float(pt) - blended) / _std
+            # P(stat > line) = 1 - Phi(z)
+            _p_over = 0.5 * (1.0 - _m.erf(_z / _m.sqrt(2.0)))
+            # Blend normal-prob nudge (max ±0.10) with the existing diff-based nudge so a
+            # player whose average sits right on the line but is volatile gets a smaller
+            # nudge than a consistent one. Weight grows with last5 sample size.
+            _norm_nudge = (_p_over - 0.5) * 2.0  # [-1, 1] -> signed strength
+            _n_w = min(0.40, 0.10 + 0.05 * min(_l5_games, 6))  # up to 0.40 at 6+ games
+            base += 0.10 * _n_w * _norm_nudge * (1 if side == "over" else -1)
+        else:
+            diff = blended - pt
+            base += 0.20 * max(-1.0, min(1.0, diff / 1.5)) * (1 if side == "over" else -1)
+    elif l5 is not None and avg is not None and pt is not None and side in ("over", "under") and last5.get("games", 0) < 3:
+        # not enough last5 games — fall back to season avg only
+        diff = avg - pt
         base += 0.20 * max(-1.0, min(1.0, diff / 1.5)) * (1 if side == "over" else -1)
     # 2026-12-03: minutes/role trend — last-5 MIN vs season MIN. A usage jump (trade, teammate
     # out, coach change) lifts counting-stat overs; a role cut suppresses them. Data already in
@@ -679,8 +737,12 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _opp_hist = ((game.get("team_history") or {}).get(_opp) or (game.get("team_history") or {}).get(opp) or {})
     dr = _opp_hist.get("def_rating")
     if dr is not None and pt is not None and side in ("over", "under") and stat_key in ("PTS", "REB", "AST"):
-        # dr 0.9 = good defense, 1.1 = bad; shift ±0.05 at the extremes
-        base += 0.05 * max(-1.0, min(1.0, (dr - 1.0) * 5.0)) * (1 if side == "over" else -1)
+        # dr 0.9 = good defense, 1.1 = bad. Scale by opponent games_seen: a DvP read on
+        # 2 games is noise; 10+ games is a real scouting report. Cap shift at ±0.10.
+        _opp_games = _opp_hist.get("games_seen") or 0
+        if _opp_games >= 3:
+            _dvp_w = min(1.0, _opp_games / 10.0)  # full weight at 10 games
+            base += 0.10 * _dvp_w * max(-1.0, min(1.0, (dr - 1.0) * 5.0)) * (1 if side == "over" else -1)
     # 2026-12-03: per-position defense (G/F/C) from ESPN boxscores — sharper than all-position
     # def_rating. Ratio of opponent's allowed stat at the player's position vs league average.
     _pd = game.get("pos_def") or {}
@@ -694,20 +756,53 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         _a, _l = _opp_slot.get(stat_key), _lg_slot.get(stat_key)
         if _a is not None and _l and _l > 0:
             _ratio = _a / _l
-            base += 0.05 * max(-1.0, min(1.0, (_ratio - 1.0) * 5.0)) * (1 if side == "over" else -1)
+            base += 0.10 * max(-1.0, min(1.0, (_ratio - 1.0) * 5.0)) * (1 if side == "over" else -1)
     # hockey goalie matchup: opponent's pts_against vs league avg — a weak opposing goalie
     # inflates shooter props (SHOTS/GOALS) and goalie-over/under accordingly
     _pa = _opp_hist.get("pts_against")
     if _pa is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "SAVES"):
         base += 0.05 * max(-1.0, min(1.0, (_pa - 3.0) / 1.5)) * (1 if side == "over" else -1)  # NHL avg ~3.0 GA
-    # teammate-out impact: if a starter on the prop's team is Out/IR, the usage shifts to this
-    # player — bump the over side; if THIS player is out, the prop is void/moot (drop upstream)
+    # teammate-out impact: usage vacuum from absence_delta per-36 baselines.
+    # When a starter sits, his share redistributes to remaining players — bump over for players
+    # who historically produce MORE without that teammate (positive delta), using per-36 rates.
     _team_norms = {_normalize_team(t) for t in str(game.get("teams", "")).split(" vs ") if t}
     team_flags = [f for f in (ctx.get("injury_flags") or []) if _team_norms and _normalize_team(f.split(":")[0]) in _team_norms]
-    if team_flags and pt is not None and side in ("over", "under"):
-        out_w = sum(1 for f in team_flags if any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")))
-        if out_w > 0:
-            base += 0.04 * out_w * (1 if side == "over" else -1)  # capped by final clamp
+    _absence = game.get("absence_delta") or {}
+    _abs = _absence.get(_pp.lower()) if _pp else {}
+    _abs_delta_nudge = 0.0
+    if side in ("over", "under") and pt is not None:
+        for f in team_flags:
+            _tname = f.split(":")[0]
+            _tn = _normalize_team(_tname)
+            if not any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")):
+                continue
+            _pair = _abs.get(_tn) if _abs else None
+            if not _pair:
+                continue
+            _pair_stat = _pair.get(stat_key) if stat_key else None
+            if not _pair_stat:
+                continue
+            _delta = _pair_stat.get("delta")
+            _n_without = _pair_stat.get("n_without", 0)
+            if _delta is None or _n_without < 3:
+                continue
+            # Scale nudge by delta magnitude and confidence (n_without >= 3 floor already).
+            # delta is in per-game units; convert to base-prob via per-unit scale (~4 pts/1.0 base).
+            _abs_delta_nudge += max(-1.0, min(1.0, _delta / 4.0)) * min(1.0, _n_without / 5.0)
+        if side == "over":
+            base += 0.06 * _abs_delta_nudge
+        else:
+            base -= 0.06 * _abs_delta_nudge
+    # opponent defensive adjustment scale for usage redistribution: a weak opponent defense
+    # amplifies the usage-vacuum bump (more easy buckets to redistribute), a strong one mutes it.
+    if _abs_delta_nudge != 0 and stat_key in ("PTS", "REB", "AST"):
+        _th = game.get("team_history") or {}
+        _opp_hist = _th.get(_opp) or _th.get(game.get("opponent") or "") or {}
+        _dr = _opp_hist.get("def_rating")
+        if _dr is not None:
+            # dr > 1 = bad defense -> amplify; dr < 1 = good defense -> mute
+            _amp = 0.25 * (_dr - 1.0)
+            base += 0.03 * _amp * _abs_delta_nudge * (1 if side == "over" else -1)
     # ponytail: the prop branch previously ignored most of ctx; wire it all in here.
     # 1) own injury status — prop voids at zero minutes; hard-zero the prob (upstream filter
     #    also drops these, this is the model-side backstop)
@@ -889,6 +984,39 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         #     +48 (elite-vs-worst) -> 0.87 — a routine gap never saturates the category
         diff = ratings[st_key] - ratings[opp_key]
         div = {"elo": 350.0, "off_rtg": 25.0, "epa_x100": 25.0, "nhl_gd_x10": 25.0, "soccer_xg_x50": 60.0}.get(game.get("rating_scale") or "", 3.0)  # default raptor. elo div was 100 — a 500-pt CFBD diff saturated win_prob at 0.993, then mu=sigma*logit(wp) exploded and cover_prob printed 0.99 on -7.5 favorites (all 13 graded NCAAF picks were losses, every one mp>0.68 edge>0.17 on a 3-21pt favorite). div 350 maps 500 diff -> wp 0.80 -> cover ~0.75, 300 diff -> 0.58. epa_x100/nhl_gd_x10: points-ish diffs, div 25 maps +15 -> wp 0.73. soccer_xg_x50: rating is NET xG/game x50 (xGF-xGA); measured EPL matchup diffs p50 26.5 / p90 55.9 / max 80.7 -> div 60 maps those to wp 0.61 / 0.72 / 0.79 — consistent, never saturates.
+        # 2026-12-24: strength-of-schedule (SOS-lite) adjustment — a team's rating is only as
+        # good as its opponents. Average opponent win_pct over today's slate; shrink each
+        # team's rating toward league mean by the SOS delta so a team that played a soft
+        # schedule isn't overrated vs one that played a hard one. ±0.10 cap on the rating diff
+        # shift keeps it a nudge, not a rewrite.
+        _standings = game.get("standings") or {}
+        _norm_standings = {_normalize_team(k): v for k, v in _standings.items()}
+        _slate = game.get("slate_teams") or []
+        if _standings and _slate:
+            _norm_slate = {_normalize_team(t) for t in _slate if t}
+            _ss = {k: v for k, v in _norm_standings.items() if k in _norm_slate}
+            _league_avg_wp = sum(t.get("win_pct", 0.5) for t in _ss.values()) / max(len(_ss), 1)
+            def _sos_adj(tkey):
+                _rec = _ss.get(tkey)
+                if not _rec or _rec.get("win_pct") is None:
+                    return 0.0
+                _opp_wps = []
+                _hist = (game.get("team_history") or {}).get(tkey) or {}
+                # use last-10 opponents' win_pct from standings if available
+                for _opp_name in _slate:
+                    _o_rec = _ss.get(_normalize_team(_opp_name)) or {}
+                    if _o_rec.get("win_pct") is not None:
+                        _opp_wps.append(_o_rec["win_pct"])
+                if not _opp_wps:
+                    return 0.0
+                _sos = sum(_opp_wps) / len(_opp_wps)
+                # easier schedule (lower SOS) = overrated -> reduce rating diff in our favor
+                return _sos - _league_avg_wp
+            _st_sos = _sos_adj(st_key)
+            _opp_sos = _sos_adj(opp_key)
+            # easier schedule (lower SOS) = overrated -> reduce rating diff in our favor
+            diff += (_st_sos - _opp_sos) * 0.10
+            diff = max(-1.0, min(1.0, diff))  # cap total SOS rating shift at ±1.0
         base = 1 / (1 + math.exp(-diff / div))
         # Apply matchup signals (rest, travel, weather, venue, etc.) computed by the signal
         # registry — ratings alone don't capture schedule/context edges. Nudge the ratings
@@ -902,6 +1030,15 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             ln_prob = 1 / (1 + math.exp(-(ln - (game.get("lineup_net_opp") or 0)) / 10.0)) if game.get("lineup_net_opp") is not None else None
             if ln_prob is not None:
                 base = 0.7 * base + 0.3 * ln_prob
+        # 2026-12-24: static home field advantage bump per sport (constants.py).
+        # Home teams win ~53-54% in NFL/NHL/MLB, ~56-57% in NBA — apply as matchup base nudge.
+        # Removed on neutral sites (neutral_site already zeroes role-based home edges below).
+        if not game.get("neutral_site"):
+            _sport_hfa = _hfa(game.get("sport", ""))
+            if game.get("side_role") == "home":
+                base = max(0.05, min(0.95, base + _sport_hfa))
+            elif game.get("side_role") == "away":
+                base = max(0.05, min(0.95, base - _sport_hfa))
         _pre_stack = base  # the ratings logistic IS the base — the ±0.20 stack clamp below applies to the SOS/h2h/form adjustments only, not to it
         # 2026-12-04: free-source confirmation nudge — blends ONE external signal into the
         # ratings logistic (±0.06 max, clamped). These are confirmations of the model's own
@@ -2114,6 +2251,34 @@ def _market_clv_score(game: dict, ctx: dict, db=None) -> float:
             result = max(0.0, min(1.0, score))
             cache[cache_key] = result
             return result
+        # 2026-12-24: sharp money money-ticket divergence — if money% is >=15pp on the opponent
+        # while tickets lean our way, the line hasn't moved yet but smart money is against us.
+        # If money% is on our side while tickets lean opponent, we're with the sharp.
+        # Money% > ticket% on our side = sharp agreement (positive CLV signal).
+        _cc = (ctx or {}).get("_cross_check") or {}
+        if _cc.get("sharp_divergence_enabled", True):
+            _thresh = float(_cc.get("sharp_divergence_threshold", 0.15))
+            _nudge = float(_cc.get("sharp_divergence_nudge", 0.02))
+            _ticket_pct = game.get("ticket_pct")  # 0-100 from score_slate
+            _handle_pct = game.get("handle_pct")  # 0-100 from score_slate
+            _side_role = str(game.get("side_role") or "").lower()
+            if _ticket_pct is not None and _handle_pct is not None:
+                # ticket_pct/handle_pct are stored as 0-100 percentages for our side
+                _ticket = _ticket_pct / 100.0
+                _money = _handle_pct / 100.0
+                _div = _money - _ticket  # positive = sharp on our side relative to public
+                if _div >= _thresh:
+                    # sharp money with us -> boost
+                    score = 0.5 + _nudge
+                    result = max(0.0, min(1.0, score))
+                    cache[cache_key] = result
+                    return result
+                elif _div <= -_thresh:
+                    # sharp money against us -> penalize
+                    score = 0.5 - _nudge
+                    result = max(0.0, min(1.0, score))
+                    cache[cache_key] = result
+                    return result
     point = game.get("point")
     latest_price = game.get("price")
     latest_point = point
@@ -3009,6 +3174,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 side_game["ratings"] = game.get("ratings")               # carry cached team ratings into per-side scoring
                 side_game["standings"] = game.get("standings") or {}
                 side_game["rating_name_map"] = game.get("rating_name_map")
+                side_game["_cross_check"] = game.get("_cross_check") or {}
                 side_game["rating_scale"] = game.get("rating_scale", "")
                 side_game["understat"] = game.get("understat") or {}
                 side_game["fotmob_xg"] = game.get("fotmob_xg") or {}

@@ -1821,6 +1821,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         _scraped.setdefault(ev["id"], {})[_mkt] = dict(_row)
             _map.update(_scraped)
             ctx["public_betting_pct"] = _map
+            # Wire sharp-money divergence config into ctx so market_clv_score can read it
+            ctx["_cross_check"] = {
+                "sharp_divergence_enabled": bool((cfg.get("cross_check") or {}).get("sharp_divergence_enabled", True)),
+                "sharp_divergence_threshold": float((cfg.get("cross_check") or {}).get("sharp_divergence_threshold", 0.15)),
+                "sharp_divergence_nudge": float((cfg.get("cross_check") or {}).get("sharp_divergence_nudge", 0.02)),
+            }
         except Exception as e:
             import sys as _sys; print(f"WARN swallowed at main.py:1005: {type(e).__name__}", file=_sys.stderr)
         # 2026-12-04: per-sport free context (all zero-credit, cached 6-24h in fetch_cache).
@@ -3214,11 +3220,37 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         try:
             ct_dt = datetime.datetime.fromisoformat(ct.replace("Z", "+00:00"))
             now = datetime.datetime.now(datetime.timezone.utc)
-            if ct_dt < now:
-                c["live"] = _is_actually_live(c)  # [LIVE in-play] only when ESPN confirms in-progress
-                if now - ct_dt > datetime.timedelta(hours=3):
-                    c["final"] = True  # started >3h ago: game is over for betting purposes — never pick or prop it
-                return True
+            # --- Betting-window timing enforcement (config: betting_window) ---
+            # Bet closer to game time for better info (lineups/injuries/weather known).
+            # Too early = stale info; too close = may miss late news / can't get down.
+            _bw = cfg.get("betting_window") or {}
+            if _bw.get("enabled", True):
+                _min_min = float(_bw.get("min_minutes_before_start", 30))
+                _max_min = float(_bw.get("max_minutes_before_start", 180))
+                _pref_min = float(_bw.get("prefer_minutes_before_start", 60))
+                _allow_within = float(_bw.get("allow_within_minutes", 15))
+                _mins_until = (ct_dt - now).total_seconds() / 60.0
+                if ct_dt < now:
+                    # game already started — mark live/final as before
+                    c["live"] = _is_actually_live(c)
+                    if now - ct_dt > datetime.timedelta(hours=3):
+                        c["final"] = True
+                    return True
+                # last-minute edge: always allow within allow_within_minutes
+                if _mins_until <= _allow_within:
+                    c["_bet_timing"] = "last_minute"
+                elif _mins_until < _min_min:
+                    # too close to start (outside last-minute edge) — skip
+                    c["_bet_timing"] = "too_close"
+                    return False
+                elif _mins_until > _max_min:
+                    # too early — stale info, skip
+                    c["_bet_timing"] = "too_early"
+                    return False
+                else:
+                    # within the window; note how close to the preferred minute
+                    c["_bet_timing"] = "window"
+                    c["_bet_timing_delta"] = abs(_mins_until - _pref_min)
             d = ct_dt.date()
             return _today <= d <= _today + datetime.timedelta(days=1)
         except Exception:
@@ -4142,15 +4174,49 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _dynamic_edge = bool(cfg.get("dynamic_edge", True))
     _market_gates = cfg.get("market_gates", {}) or {}
 
+    # Confidence shrinkage inputs: per-family settled count + walk-forward certification.
+    # Thin-sample families ship narrower edges (fewer fake +EV picks); certified families
+    # trust the model more. Computed once before the gating loop (single DB scan each).
+    _fam_counts: Dict[str, int] = {}
+    _fam_certified: Dict[str, bool] = {}
+    try:
+        from statscout.engine import calibrate as _cal
+        for _fam_name in ("h2h", "spreads", "totals", "props"):
+            _sc = _cal.prob_scores(db, "picks", family=_fam_name, limit=2000)
+            _fam_counts[_fam_name] = int(_sc.get("n", 0)) if _sc else 0
+        _wf_result = _cal.walk_forward_cert(db, min_train=30, min_test=10)
+        for _fam_name in ("h2h", "spreads", "totals", "props"):
+            _fam_certified[_fam_name] = bool(_wf_result.get(_fam_name, {}).get("ok", True)) if _wf_result else True
+    except Exception as _e:
+        import sys as _sys
+        print(f"[DIAG] confidence inputs skipped: {_e}", flush=True)
+        _fam_counts = {"h2h": 0, "spreads": 0, "totals": 0, "props": 0}
+        _fam_certified = {"h2h": True, "spreads": True, "totals": True, "props": True}
+
     # Diagnostics: count which gate eliminates each candidate
     _gate_counts = {"mp_floor": 0, "price_cap": 0, "price_band": 0, "price_config": 0,
                     "clv_confirm": 0, "edge_cap": 0, "edge_floor": 0, "line_against": 0,
                     "dog_cover": 0, "market_gate": 0}
+    from statscout.engine.calibrate import _market_family as _mf
 
     eligible = []
     for c in main_cands:
         edge = c.get("edge", 0)
         mp = c.get("model_prob", 0)
+        # --- Confidence shrinkage (Item: raise win% by shipping fewer fake +EV picks) ---
+        # Shrink model_prob toward the market implied by edge-uncertainty (sample size +
+        # walk-forward certification). Thin/unproven families pull big-odds underdogs down
+        # toward the market so they don't squeak past the min_model_prob gate on noise.
+        _c_fam = _mf(c.get("market", "h2h"))
+        _c_n = _fam_counts.get(_c_fam, 0)
+        _c_cert = _fam_certified.get(_c_fam, True)
+        _c_imp = c.get("implied", 0.5)
+        if _c_n < 100 or not _c_cert:
+            _w = min(1.0, max(_c_n / 100.0, 0.5)) if _c_cert else min(1.0, max(_c_n / 200.0, 0.35))
+            mp = _w * mp + (1.0 - _w) * _c_imp
+            c["model_prob"] = mp
+            c["edge"] = mp - _c_imp
+            edge = c["edge"]
         if mp < _mp_floor(c) or mp > _mp_ceil(c):
             _gate_counts["mp_floor"] += 1
             continue
@@ -4223,6 +4289,24 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Lowered 30 -> 10 so the ledger-mined edge floor binds sooner
         if _settled_n_local >= 10:
             _edge_floor = _mkt_edge_floor(c)
+            # Push-prob aware edge discount: a pick at/near a key number (spread 3/7/10,
+            # total 37/44/51 etc.) pushes with meaningful probability, returning stake.
+            # A push is worth half a win in EV terms (stake returned, no loss), so the
+            # raw edge needed to clear the floor is lower by ~push_prob/2. This keeps
+            # key-number picks that are genuinely +EV but sit just under the flat floor.
+            _push_disc = 0.0
+            _c_mkt = c.get("market", "h2h")
+            _c_pt = c.get("point")
+            if _c_mkt in ("spreads", "alternate_spreads", "totals", "alternate_totals",
+                          "team_totals", "alternate_team_totals") and _c_pt is not None:
+                try:
+                    _push_disc = om.get_push_prob(c.get("sport", ""), _c_mkt, float(_c_pt))
+                except Exception:
+                    _push_disc = 0.0
+            if _push_disc > 0:
+                _push_disc_factor = float(cfg.get("push_discount_factor", 0.5))
+                _edge_floor = max(0.0, _edge_floor - _push_disc_factor * _push_disc)
+                c["_push_edge_discount"] = round(_push_disc_factor * _push_disc, 4)
             if _adj_edge < _edge_floor:
                 _gate_counts["edge_floor"] += 1
                 continue
@@ -4299,6 +4383,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _mg_edge_floor is not None and _adj_edge < _mg_edge_floor:
                 _gate_counts["market_gate"] += 1
                 continue
+            # Efficiency-tier gate: high-efficiency markets (tight vig, sharp money) need a
+            # bigger edge to ship — even when no explicit min_edge is configured. This is the
+            # single biggest win-rate lever: h2h/spreads/totals hold 4-5% vs props 6-8%, so
+            # a model edge on an efficient market is more likely to be noise.
+            _mg_tier = _mg.get("efficiency_tier")
+            if _mg_tier == "high" and _settled_n_local >= 30:
+                _tier_floor = float(_mg.get("min_edge", _mg_edge or _picks_cfg.get("min_edge_to_pick", 0.08)))
+                if _adj_edge < max(_tier_floor, _mg_edge_floor or 0.0):
+                    _gate_counts["market_gate"] += 1
+                    continue
             _mg_max_px = _mg.get("max_price")
             if _mg_max_px is not None and price < 0 and price < float(_mg_max_px):
                 _gate_counts["market_gate"] += 1
@@ -4322,7 +4416,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     print(f"[DIAG] gate counts: {_gate_counts} eligible={len(eligible)} total={len(main_cands)} steam_confirmed={_steam_n} steam_divergent={_div_n}")
 
     # Rank eligible picks by model_prob + edge boost
-    ranked = sorted(eligible, key=lambda c: (c.get("model_prob", 0) + _key_num_boost(c), c.get("edge", 0)), reverse=True)
+    # Prefer picks bet near prefer_minutes_before_start (better info, less stale-line risk).
+    # Small timing bonus (±0.01) so it only breaks near-ties, never overrides model_prob/edge.
+    _bw_rank = cfg.get("betting_window") or {}
+    _pref_rank = float(_bw_rank.get("prefer_minutes_before_start", 60))
+    def _timing_bonus(c):
+        _d = c.get("_bet_timing_delta")
+        if _d is None:
+            return 0.0
+        # within window already guaranteed; closer to preferred = higher bonus
+        return max(0.0, 0.01 - _d / 600.0)  # 0 at 60min off, 0.01 at preferred
+    ranked = sorted(eligible, key=lambda c: (c.get("model_prob", 0) + _key_num_boost(c) + _timing_bonus(c), c.get("edge", 0)), reverse=True)
 
     # Deduplicate: keep highest model_prob per (event, side, market), then one pick per event
     deduped = {}
@@ -4396,7 +4500,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _prop_min_edge = float((_picks_cfg.get("min_edge_to_pick_by_market") or {}).get("player_*", _picks_cfg.get("min_edge_to_pick", 0.08)))
     # props_min_model_prob (config: 0.60) overrides min_win_prob for props — props hold is 6.3-6.8%, need higher bar
     _prop_min_mp = float(cfg.get("props_min_model_prob", _picks_cfg.get("min_model_prob", 0.55)))
-    _dfs = [c for c in prop_cands_all if c.get("edge", 0) >= _prop_min_edge and c.get("model_prob", 0) >= _prop_min_mp and c.get("model_prob", 0) <= _max_mp]
+    # Minimum games played: skip props whose baseline is built from too few games
+    # (small-sample baselines are noisy and overfit the line).
+    _prop_min_games = int(cfg.get("props_min_games", 8))
+    _dfs = []
+    for c in prop_cands_all:
+        if c.get("edge", 0) < _prop_min_edge or c.get("model_prob", 0) < _prop_min_mp or c.get("model_prob", 0) > _max_mp:
+            continue
+        _ctx = c.get("ctx") or {}
+        _pstats = (_ctx.get("player_stats") or {}).get(str(c.get("prop_player") or "").lower()) or {}
+        _games = _pstats.get("games", 0)
+        if _games < _prop_min_games:
+            c["_prop_skip_reason"] = f"only {_games} games (min {_prop_min_games})"
+            continue
+        _dfs.append(c)
     # One prop per player — keep the highest win% market for each player
     _best_prop_per_player = {}
     for p in _dfs:
@@ -4695,6 +4812,40 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             max_fraction=_kelly_max)
         _c["kelly_fraction"] = round(_kelly, 4)
         _c["kelly_units"] = round(_kelly * 100, 1)  # percent of bankroll
+    # Correlation-aware Kelly sizing: positively correlated picks behave like fewer,
+    # larger bets, so full one-bet stakes become an overbet. Scale each pick's Kelly
+    # down by the sum of its pairwise correlations with other selected picks (same game
+    # or correlated markets). Research: pairwise rho 0.10 across 10 games cuts card growth
+    # materially; same-game legs are far more correlated.
+    _kelly_corr_cfg = cfg.get("kelly_correlation", {})
+    _kelly_corr_enabled = bool(_kelly_corr_cfg.get("enabled", True))
+    _kelly_corr_scale = float(_kelly_corr_cfg.get("scale_factor", 1.0))  # multiplier on sum(rho)
+    if _kelly_corr_enabled and formatted_picks:
+        from statscout.engine.odds_math import market_pair_correlation as _mpc
+        _db_for_corr = db
+        for _i, _ci in enumerate(formatted_picks):
+            _ei = _ci.get("event_id")
+            _mi = _ci.get("market", "h2h")
+            _si = _ci.get("side", "")
+            _rho_sum = 0.0
+            for _j, _cj in enumerate(formatted_picks):
+                if _j == _i:
+                    continue
+                _ej = _cj.get("event_id")
+                _mj = _cj.get("market", "h2h")
+                _sj = _cj.get("side", "")
+                _rho = 0.0
+                if _ei and _ej and _ei == _ej:
+                    # same game: market-pair correlation prior
+                    _rho = _mpc(_mi, _mj, db=_db_for_corr, sport=_ci.get("sport", ""))
+                elif _mi == _mj and _si == _sj and (_ci.get("prop_player") or _cj.get("prop_player")):
+                    # same player prop across games: player-level correlation
+                    _rho = 0.15
+                _rho_sum += abs(_rho)
+            _adj = 1.0 / (1.0 + _kelly_corr_scale * _rho_sum)
+            _ci["kelly_fraction"] = round(max(0.0, _ci["kelly_fraction"] * _adj), 4)
+            _ci["kelly_units"] = round(max(0.0, _ci["kelly_fraction"] * 100), 1)
+            _ci["kelly_corr_rho_sum"] = round(_rho_sum, 3)
     # Correlation filter - prevent correlated picks from same game/player
     _corr_cfg = cfg.get("correlation", {})
     _max_props_per_game = int(_corr_cfg.get("max_props_per_game", 2))
