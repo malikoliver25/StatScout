@@ -4395,6 +4395,35 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             except Exception:
                 pass  # steam detection is additive — skip on any error
 
+        # --- Gate 3.6: line velocity confidence adjustment ---
+        # Fast moves (high velocity) = sharp money urgency — boost edge. Slow moves
+        # over long time = stale/low-conviction — reduce edge. Research: velocity
+        # magnitude differs by sport; high velocity is predictive independent of
+        # direction. Applied after direction gate so only aligned-move picks get boosted.
+        _lv_cfg = cfg.get("line_velocity", {})
+        if _lv_cfg.get("enabled", True) and c.get("_line_velocity") is not None:
+            _vel = float(c["_line_velocity"])
+            _open_rec = dbmod.opening_snapshot(db, c.get("event_id"), c.get("market", "h2h"), c.get("side"))
+            _open_ts = _open_rec.get("ts") if _open_rec else None
+            if _open_ts:
+                _hours = (time.time() - float(_open_ts)) / 3600.0
+                _high = float(_lv_cfg.get("high_threshold", 0.015))
+                _low = float(_lv_cfg.get("low_threshold", 0.002))
+                _stale_h = int(_lv_cfg.get("stale_hours", 6))
+                _boost = float(_lv_cfg.get("edge_boost", 0.005))
+                _penalty = float(_lv_cfg.get("stale_penalty", 0.005))
+                if _vel >= _high:
+                    c["edge"] = round(max(0.0, c.get("edge", 0) + _boost), 4)
+                    c["velocity_adj"] = round(_boost, 4)
+                    c["velocity_tag"] = "high"
+                elif _hours >= _stale_h and _vel <= _low:
+                    c["edge"] = round(max(0.0, c.get("edge", 0) - _penalty), 4)
+                    c["velocity_adj"] = round(-_penalty, 4)
+                    c["velocity_tag"] = "stale"
+                else:
+                    c["velocity_tag"] = "normal"
+                c["velocity_hours"] = round(_hours, 2)
+
         # --- Gate 4: dog cover probability (config: min_cover_prob_dog) ---
         # Dogs need 70%+ cover probability — dogs cover more often than they win outright.
         if price > 0 and mp < _min_cover_dog:

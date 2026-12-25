@@ -371,6 +371,15 @@ max_implied_prob_prop: 0.85
 line_favor_bonus: 0.02
 # Max line move against us before skipping
 line_move_against_max: 0.02
+# Line velocity: probability-points per hour from open to now.
+# Fast moves = sharp money urgency (predictive, research-backed).
+# High velocity (>0.015pts/hr) boosts edge; low velocity over long time = stale.
+line_velocity_enabled: true
+line_velocity_high_threshold: 0.015    # pts/hr above this = sharp urgency boost
+line_velocity_low_threshold: 0.002     # pts/hr below this over 6h+ = stale, reduce edge
+line_velocity_stale_hours: 6           # hours after which low velocity counts as stale
+line_velocity_edge_boost: 0.005        # edge boost for high-velocity picks
+line_velocity_stale_penalty: 0.005     # edge penalty for stale picks
 dynamic_edge: true
 min_model_prob: 0.55    # require 55%+ model confidence (breakeven at -110 is 52.38%)
 max_model_prob: 0.88    # avoid overconfident bad data
