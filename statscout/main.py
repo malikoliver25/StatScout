@@ -4522,6 +4522,41 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             print(f"[Main] SGP build failed: {_e}")
             sgps = []
 
+    # Build SGPs from same-game player props (e.g. Brooks + Jacobs on Bears-Packers)
+    # SGPEngine already handles player-prop correlations (QB+WR, teammates, same-player).
+    prop_sgps = []
+    if dfs:
+        from collections import defaultdict
+        _prop_by_event = defaultdict(list)
+        for p in dfs:
+            _prop_by_event[p.get("event_id")].append(p)
+        try:
+            _sgp_eng = SGPEngine(db=db, min_legs=2, max_legs=3)
+            for _eid, _legs in _prop_by_event.items():
+                if len(_legs) >= 2:
+                    _ev_props = _sgp_eng.build_sgps_for_event(
+                        _eid, _legs[0].get("sport", ""), _legs, max_sgps=5
+                    )
+                    for s in _ev_props:
+                        s["event_id"] = _eid
+                        s["event_label"] = _legs[0].get("event_label", "")
+                        s["same_game"] = True
+                        s["from_props"] = True
+                        prop_sgps.append(s)
+            prop_sgps.sort(
+                key=lambda s: (s.get("joint_prob") or s.get("model_prob") or 0, s.get("ev") or s.get("edge") or 0),
+                reverse=True,
+            )
+        except Exception as _e:
+            print(f"[Main] prop SGP build failed: {_e}")
+            prop_sgps = []
+    # Merge prop SGPs into the shared sgps list so they reach the parlay digest
+    sgps.extend(prop_sgps)
+    sgps.sort(
+        key=lambda s: (s.get("joint_prob") or s.get("model_prob") or 0, s.get("ev") or s.get("edge") or 0),
+        reverse=True,
+    )
+
     # Build Wong teasers from gated final picks (crosses key numbers 3 and 7)
     teasers = []
     if final_picks:
