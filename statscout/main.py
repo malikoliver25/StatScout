@@ -3946,6 +3946,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 failures.append(f"watchlist {w.get('label')}: no paid prop data (budget-skip or empty books) — GetOdds free props fallback")
                 from statscout.fetch import getodds_props as _gop
                 go_props = _gop.fetch_sport_props(w["sport"], use_cache=True)
+                print(f"[PROP-FETCH] {w.get('label')}: GetOdds returned {len(go_props) if go_props else 0} props for {w['sport']}", flush=True)
                 if not go_props:
                     continue
                 # Filter to this watchlist event by the CANDIDATE's teams ("A vs B" label) —
