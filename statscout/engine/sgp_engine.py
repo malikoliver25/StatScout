@@ -236,15 +236,18 @@ class SGPEngine:
         if joint_prob <= 0:
             return None
         
-        # Get best available prices
-        # American odds: max() picks the best price for BOTH favorites (-150 > -200) and dogs (+150 > +120).
-        # min() was picking the WORST price, understating every SGP edge.
-        prices = [leg.get("price", 0) for leg in legs]
+        # SGP payout = product of leg decimal odds (independent-leg parlay price).
+        # best_price is the SGP payout in American odds, NOT the max single-leg price.
+        # min() understated every SGP edge; max() of single legs was a units error.
+        sgp_decimal = 1.0
+        for p in [leg.get("price", 0) for leg in legs]:
+            if p != 0:
+                sgp_decimal *= om.american_to_decimal(p)
+        best_price = om.decimal_to_american(sgp_decimal)
         fair_price = self._joint_prob_to_price(joint_prob)
-        best_price = max(p for p in prices if p != 0)
         
-        # Calculate edge and EV
-        implied = 1.0 / (best_price / 100 + 1) if best_price > 0 else 1.0 / (1 - best_price / 100)
+        # Calculate edge and EV against the true SGP implied probability
+        implied = 1.0 / sgp_decimal
         edge = joint_prob - implied
         
         if edge < self.min_joint_edge:
