@@ -4461,11 +4461,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Build parlays from main picks (gated by max_parlay_legs; 0 = disabled per config)
     parlays = []
     _max_parlay_legs = int(cfg.get("max_parlay_legs", 0))
-    if _max_parlay_legs >= 2 and final_picks:
+    if _max_parlay_legs >= 2 and (final_picks or dfs):
         try:
+            # Combine main picks and player props into one parlay pool — legs can mix
+            # h2h/spreads/totals with player props, across leagues/sports, but never two
+            # legs from the same event (SGPs handle same-game combos).
+            parlay_pool = list(final_picks) + [p for p in dfs if p.get("event_id")]
             # full candidates (not slim formatted_picks) so leg summaries carry ctx/_pp context
             parlays = picks_mod.build_parlays(
-                final_picks,
+                parlay_pool,
                 max_legs=_max_parlay_legs,
                 min_prob=float(cfg.get("min_parlay_leg_prob", 0.60)),
                 max_leg_edge=float(cfg.get("max_parlay_edge", 0.08)),
