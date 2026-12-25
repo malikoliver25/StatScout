@@ -333,11 +333,11 @@ min_consensus: 0.5
 min_cover_prob_dog: 0.7
 # Win-rate-first gate (public-facing pick quality)
 # Primary filter: win probability, edge is secondary
-min_win_prob: 0.40   # only ship picks model says win 40%+ (underdogs win <50% but can have +EV vs implied)
-min_edge: 0.03       # require 3%+ edge (looser — edge floor + CLV confirm still prevent bad picks)
+min_win_prob: 0.55   # only ship picks model says win 55%+ (high win rate, low juice)
+min_edge: 0.04       # require 4%+ edge (real edge, not noise)
 max_edge_to_pick: 0.15   # cap outlier/bad-data picks
-max_odds: -250       # don't bet huge favorites (low ROI, high risk)
-min_odds: -140       # don't bet huge dogs (low win rate)
+max_odds: -180       # don't bet favorites heavier than -180 (juice eats profit)
+min_odds: 100        # don't bet dogs worse than +100 (low win rate)
 clv_confirm: true    # only ship picks beating the no-vig close (CLV is the strongest profit predictor)
 unders_bias: 0.02    # unders +2%, overs -2% (NBA/NFL overs hit ~48.2-48.7% vs ~49.8% implied)
 
