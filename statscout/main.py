@@ -4766,7 +4766,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _current_settled = int(dbmod.execute(
                     "SELECT COUNT(*) FROM picks WHERE result IN ('win','loss') AND paper=0"
                 ).fetchone()[0]) + int(dbmod.execute(
-                    "SELECT COUNT(*) FROM prop_picks WHERE result IN ('win','loss') AND paper=0"
+                    "SELECT COUNT(*) FROM prop_picks WHERE result IN ('win','loss')"
                 ).fetchone()[0])
                 if _current_settled - _last_retrain_n >= _retrain_min_new:
                     _ret = train(db, min_n=int(_ml_cfg.get("min_n", 30)),
