@@ -4249,9 +4249,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     from statscout.engine.calibrate import _market_family as _mf
 
     eligible = []
-    for c in main_cands:
+    for _ci, c in enumerate(main_cands):
         edge = c.get("edge", 0)
         mp = c.get("model_prob", 0)
+        print(f"[DIAG-CAND {_ci}] market={c.get('market')} side={c.get('side')} mp={mp:.4f} implied={c.get('implied',0):.4f} edge={edge:.4f} price={c.get('price')} fallback_degraded={c.get('fallback_degraded')} event={c.get('event_id')}", flush=True)
         # --- Confidence shrinkage (Item: raise win% by shipping fewer fake +EV picks) ---
         # Shrink model_prob toward the market implied by edge-uncertainty (sample size +
         # walk-forward certification). Thin/unproven families pull big-odds underdogs down
