@@ -4561,6 +4561,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         reverse=True,
     )
 
+    # Cap parlays/SGPs — high-vig exotics, ship only the best few.
+    # max 3 parlays + max 3 SGPs = max 6 exotics per digest.
+    _max_parlays = 3
+    _max_sgps = 3
+    parlays = parlays[:_max_parlays]
+    _sgp_only = [s for s in sgps if s.get("same_game")]
+    sgps = _sgp_only[:_max_sgps]
+
     # Build Wong teasers from gated final picks (crosses key numbers 3 and 7)
     teasers = []
     if final_picks:
