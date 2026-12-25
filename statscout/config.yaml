@@ -24,6 +24,15 @@ bankroll:
     weight: 0.25       # fraction of family CLV to add to edge (0.25 = 25% of CLV)
     lookback: 100      # rolling window size for family CLV
     min_n: 10          # min settled picks per family before weighting binds
+  clv_pick_gate:
+    enabled: true      # only ship picks in families with proven positive CLV
+    min_n: 10          # min settled picks per family before gate binds
+    min_clv: 0.0       # family avg CLV must exceed this to ship
+  ml_retrain:
+    enabled: false     # retrain sklearn GradientBoosting on settled results; enable after first backtest
+    blend_weight: 0.5  # how much to trust ML prob vs calibrated prob (0.0 = ignore ML, 1.0 = full ML)
+    min_n: 30          # min settled picks before training binds
+    days_back: 180     # lookback window for training data
   kelly_correlation:
     enabled: true
     scale_factor: 1.0    # multiplier on sum of pairwise correlations; 1.0 = full simultaneous-Kelly scaling

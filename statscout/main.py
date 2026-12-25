@@ -3609,6 +3609,56 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as _e:
         import sys as _sys
         print(f"WARN temperature calibration skipped: {_e}", file=_sys.stderr)
+    # ML retraining loop — sklearn GradientBoostingClassifier trained on settled
+    # results (model_prob, edge, implied, entry_price, category_scores) with
+    # isotonic calibration. Blends ML probability with calibrated probability
+    # to replace hand-tuned weights with data-learned probabilities.
+    _ml_cfg = cfg.get("ml_retrain", {})
+    _ml_enabled = bool(_ml_cfg.get("enabled", False))
+    _ml_blend = float(_ml_cfg.get("blend_weight", 0.5))
+    _ml_model = None
+    _ml_scaler = None
+    _ml_feats = None
+    if _ml_enabled and cands:
+        try:
+            from statscout.engine.ml_retrain import load_model, predict as _ml_predict
+            _loaded = load_model(db)
+            if _loaded:
+                _ml_model, _ml_scaler, _ml_feats = _loaded
+        except Exception:
+            _ml_model = None
+    if _ml_model is not None and _ml_scaler is not None:
+        _ml_n = 0
+        for _c in _calibrated:
+            _cs = _c.get("category_scores") or {}
+            _price = _c.get("entry_price") or _c.get("best_price") or _c.get("price") or 0
+            try:
+                if _price > 0:
+                    _ip = 100.0 / (_price + 100.0)
+                else:
+                    _ip = abs(_price) / (abs(_price) + 100.0)
+            except Exception:
+                _ip = 0.5
+            _ml_feats_dict = {
+                "model_prob": _c.get("model_prob", 0.5),
+                "edge": _c.get("edge", 0.0),
+                "implied_prob": _c.get("implied", _ip),
+                "entry_price_norm": _ip,
+                "cat_matchup": float((_cs.get("matchup") if isinstance(_cs, dict) else 0.5) or 0.5),
+                "cat_context": float((_cs.get("context") if isinstance(_cs, dict) else 0.5) or 0.5),
+                "cat_roster_news": float((_cs.get("roster_news") if isinstance(_cs, dict) else 0.5) or 0.5),
+                "cat_market_clv": float((_cs.get("market_clv") if isinstance(_cs, dict) else 0.5) or 0.5),
+            }
+            _ml_p = _ml_predict(_ml_model, _ml_scaler, _ml_feats_dict)
+            if _ml_p is not None:
+                # Blend ML prob with calibrated prob: blend_weight controls trust in ML
+                _c["model_prob"] = (1.0 - _ml_blend) * _c.get("model_prob", 0.5) + _ml_blend * _ml_p
+                _c["edge"] = _c["model_prob"] - _c.get("implied", 0.5)
+                _c["ev"] = om.ev_per_unit(_c["model_prob"], _c["price"], 0.0)
+                _c["ml_blended"] = True
+                _ml_n += 1
+        if _ml_n:
+            print(f"[ML-RETRAIN] blended {_ml_n} picks with sklearn model (blend={_ml_blend})", flush=True)
     # 2026-12-20: walk-forward certification gate (arXiv 2303.06021: WF certification > in-sample).
     # Fit Platt on pre-split rows, measure held-out Brier per market family. Families whose held-out
     # Brier does NOT beat raw baseline have no proven calibration — raise their edge floor so
@@ -4336,6 +4386,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Hard win-prob floor — never ship coin flips (51% at -110 is below breakeven 52.38%)
         if mp < _mp_floor(c):
             continue
+        # CLV gate — only ship picks in families with proven positive CLV
+        _clv_gate_cfg = cfg.get("clv_pick_gate", {})
+        if _clv_gate_cfg.get("enabled", True):
+            _clv_gate_min_n = int(_clv_gate_cfg.get("min_n", 10))
+            _clv_gate_min_clv = float(_clv_gate_cfg.get("min_clv", 0.0))
+            try:
+                from statscout.engine.clv import rolling_clv
+                _clv_rc = rolling_clv(db, limit=100) or {}
+                _clv_by_mkt = _clv_rc.get("by_market") or {}
+                _clv_gate_family = _mf(c.get("market", "")) if c.get("market") else ""
+                _clv_stats = _clv_by_mkt.get(c.get("market", ""))
+                if _clv_stats and _clv_stats.get("n", 0) >= _clv_gate_min_n:
+                    if _clv_stats.get("avg_delta", 0.0) <= _clv_gate_min_clv:
+                        continue
+                    _c["clv_gate_passed"] = True
+            except Exception:
+                pass  # fail-open: if CLV lookup fails, don't block the pick
         # Cap extreme longshots and extreme favorites
         if price > 500 or price < -1500:
             continue
