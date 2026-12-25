@@ -3945,9 +3945,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # updated every 5 min. Replaces ESPN propBets fallback (which had no O/U side).
                 failures.append(f"watchlist {w.get('label')}: no paid prop data (budget-skip or empty books) — GetOdds free props fallback")
                 from statscout.fetch import getodds_props as _gop
-                go_props = _gop.fetch_sport_props(w["sport"], use_cache=True)
+                print(f"[PROP-FETCH] {w.get('label')}: about to fetch GetOdds props for {w['sport']}", flush=True)
+                try:
+                    go_props = _gop.fetch_sport_props(w["sport"], use_cache=True)
+                except Exception as _e:
+                    failures.append(f"watchlist {w.get('label')}: GetOdds fetch error: {type(_e).__name__}")
+                    go_props = []
                 print(f"[PROP-FETCH] {w.get('label')}: GetOdds returned {len(go_props) if go_props else 0} props for {w['sport']}", flush=True)
                 if not go_props:
+                    failures.append(f"watchlist {w.get('label')}: GetOdds returned 0 props — API down, rate-limited, or no props for {w['sport']} today")
                     continue
                 # Filter to this watchlist event by the CANDIDATE's teams ("A vs B" label) —
                 # the watchlist label is just the league name ("NBA"), which matches nothing.
