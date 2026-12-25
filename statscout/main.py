@@ -4251,11 +4251,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Shrink model_prob toward the market implied by edge-uncertainty (sample size +
         # walk-forward certification). Thin/unproven families pull big-odds underdogs down
         # toward the market so they don't squeak past the min_model_prob gate on noise.
+        # Fallback picks already carry a dedicated 4.5c edge proxy gate (CLV confirm for
+        # fallback_degraded), so skip shrinkage there to avoid double-penalizing on day 1
+        # when no family has 100 settled picks yet.
         _c_fam = _mf(c.get("market", "h2h"))
         _c_n = _fam_counts.get(_c_fam, 0)
         _c_cert = _fam_certified.get(_c_fam, True)
         _c_imp = c.get("implied", 0.5)
-        if _c_n < 100 or not _c_cert:
+        if not c.get("fallback_degraded") and (_c_n < 100 or not _c_cert):
             _w = min(1.0, max(_c_n / 100.0, 0.5)) if _c_cert else min(1.0, max(_c_n / 200.0, 0.35))
             mp = _w * mp + (1.0 - _w) * _c_imp
             c["model_prob"] = mp
