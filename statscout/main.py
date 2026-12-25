@@ -4408,7 +4408,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _entry_px = price
         if _open_px is not None and _close_px is not None and _entry_px:
             try:
-                from statscout.engine import odds_math as om
                 entry_be = om.breakeven_pct(_entry_px)
                 open_be = om.breakeven_pct(_open_px)
                 close_be = om.breakeven_pct(_close_px)
