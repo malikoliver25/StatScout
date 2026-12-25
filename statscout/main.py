@@ -3622,7 +3622,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     if _ml_enabled and cands:
         try:
             from statscout.engine.ml_retrain import load_model, predict as _ml_predict
-            _loaded = load_model(db)
+            _db_path = cfg.get("db_path", "statscout.db")
+            _loaded = load_model(_db_path)
             if _loaded:
                 _ml_model, _ml_scaler, _ml_feats = _loaded
         except Exception:
