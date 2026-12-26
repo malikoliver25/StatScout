@@ -4346,6 +4346,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 base_floor = max(0.01, base_floor - _discount)
             except (ValueError, TypeError):
                 pass
+        # FALLBACK SOURCE: free odds (TheRundown) are ~10 min stale — raise edge floor
+        # so fallback picks need a wider margin to ship.
+        if c.get("fallback_source"):
+            base_floor = min(0.15, base_floor + 0.05)  # +5% edge floor, capped at 15%
         return base_floor
 
     def _mp_floor(c):
