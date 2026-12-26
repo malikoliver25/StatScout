@@ -4528,6 +4528,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Props need both edge floor AND min win probability — no coin flips (50% at -110
     # is below breakeven 52.38%).
     price_cap_lo, price_cap_hi = 500, -1500
+    _prop_edge_skipped = 0
+    _prop_prob_skipped = 0
+    _prop_min_prob = float(cfg.get("props", {}).get("min_prop_prob", 0.55))
     _dfs = []
     for c in prop_cands_all:
         price = c.get("best_price") or c.get("price", 0)
@@ -4543,18 +4546,26 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         prop_edge = float(_picks_cfg.get("min_edge_to_pick_by_market", {}).get(c.get("market", ""), _min_edge))
         if c.get("edge", 0) < prop_edge:
             continue
+        _prop_edge_skipped += 1
         # Prop win-prob floor — require 55%+ model prob per config
-        if c.get("model_prob", 0) < float(cfg.get("props", {}).get("min_prop_prob", 0.55)):
+        if c.get("model_prob", 0) < _prop_min_prob:
+            _prop_prob_skipped += 1
             continue
         _dfs.append(c)
-    # One prop per player — keep the highest win% market for each player
+
+    _prop_floor_skipped = _prop_edge_skipped + _prop_prob_skipped
+    if _prop_floor_skipped:
+        print(f"[DIAG] props filtered by edge/prob floor: {_prop_floor_skipped} skipped of {prop_cands_before_filter}", flush=True)
+    # One prop per player globally — dedup by player name regardless of matchup orientation
+    # (e.g. "Seattle vs LA Rams" and "LA Rams @ Seattle" are the same game, different event_id)
     _best_prop_per_player = {}
     for p in _dfs:
         _pl = p.get("prop_player") or p.get("side") or p.get("player")
-        _key = (p.get("event_id"), _pl)
-        _cur = _best_prop_per_player.get(_key)
+        if not _pl:
+            continue
+        _cur = _best_prop_per_player.get(_pl)
         if _cur is None or p.get("model_prob", 0) > _cur.get("model_prob", 0):
-            _best_prop_per_player[_key] = p
+            _best_prop_per_player[_pl] = p
     _dfs1 = list(_best_prop_per_player.values())
     # Max 2 players per event, ranked by win% then edge
     _per_event = {}
