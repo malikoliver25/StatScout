@@ -4293,6 +4293,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         "max_picks": cfg.get("max_picks", 15),
         "rank_by": _rank_by,
     }
+    # Directional over/under prop gates per market type.
+    # Research: NBA unders hit ~51.3% vs overs ~48.7%; overs systematically overpriced.
+    # Adjust floors per market/direction so overs need higher bar than unders.
+    _prop_dir_adjust = (cfg.get("props", {}) or {}).get("prop_direction_adjust", {}) or {}
     # min_win_prob conditional on calibration evidence
     _settled_n_local = 0
     try:
@@ -4314,26 +4318,33 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _min_edge = _picks_cfg["min_edge_to_pick"]
     _max_edge = _picks_cfg["max_edge_to_pick"]
 
-    def _mkt_edge_floor(c):
+    def _mkt_edge_floor(c, side=None):
         mkt = c.get("market", "")
         sport = c.get("sport", "")
         by_mkt = _picks_cfg.get("min_edge_to_pick_by_market") or {}
         # Exact stat-type keys first (player_pts, player_reb, etc.) before wildcard player_*
         if mkt in by_mkt:
-            return float(by_mkt[mkt])
-        for prefix, val in by_mkt.items():
-            if prefix.endswith("*") and mkt.startswith(prefix[:-1]):
-                return float(val)
-            if prefix == mkt:
-                return float(val)
-        # ledger-mined edge_overrides: sport:market -> {min, max}
-        _eo = _picks_cfg.get("edge_overrides") or {}
-        _key = f"{sport}:{mkt}"
-        if _key in _eo:
-            _entry = _eo[_key]
-            if isinstance(_entry, dict) and _entry.get("min") is not None:
-                return float(_entry["min"])
-        base_floor = float(_picks_cfg.get("min_edge_to_pick", 0.05))
+            base_floor = float(by_mkt[mkt])
+        else:
+            for prefix, val in by_mkt.items():
+                if prefix.endswith("*") and mkt.startswith(prefix[:-1]):
+                    base_floor = float(val)
+                    break
+                if prefix == mkt:
+                    base_floor = float(val)
+                    break
+            else:
+                # ledger-mined edge_overrides: sport:market -> {min, max}
+                _eo = _picks_cfg.get("edge_overrides") or {}
+                _key = f"{sport}:{mkt}"
+                if _key in _eo:
+                    _entry = _eo[_key]
+                    if isinstance(_entry, dict) and _entry.get("min") is not None:
+                        base_floor = float(_entry["min"])
+                    else:
+                        base_floor = float(_picks_cfg.get("min_edge_to_pick", 0.05))
+                else:
+                    base_floor = float(_picks_cfg.get("min_edge_to_pick", 0.05))
         # MARKET EFFICIENCY: inefficient markets (implied deviates from model_prob) get lower
         # edge floor because the market is mispriced relative to our model. Efficient markets
         # keep the normal floor.
@@ -4350,21 +4361,62 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # so fallback picks need a wider margin to ship.
         if c.get("fallback_source"):
             base_floor = min(0.15, base_floor + 0.05)  # +5% edge floor, capped at 15%
+        # DIRECTIONAL OVER/UNDER ADJUSTMENT: overs systematically overpriced — need higher bar
+        # than unders (NBA unders hit ~51.3% vs overs ~48.7%). Apply per-market, per-direction.
+        if side and mkt.startswith("player_") and _prop_dir_adjust:
+            side_key = str(side).lower()
+            if side_key in ("over", "o"):
+                side_key = "over"
+            elif side_key in ("under", "u"):
+                side_key = "under"
+            else:
+                side_key = None
+            if side_key:
+                dir_cfg = None
+                # Exact market match first
+                if mkt in _prop_dir_adjust:
+                    dir_cfg = _prop_dir_adjust[mkt].get(side_key)
+                # Fallback to default
+                if dir_cfg is None and "default" in _prop_dir_adjust:
+                    dir_cfg = _prop_dir_adjust["default"].get(side_key)
+                if dir_cfg:
+                    edge_adj = float(dir_cfg.get("edge_adj", 0.0))
+                    base_floor = max(0.01, base_floor + edge_adj)
         return base_floor
 
-    def _mp_floor(c):
+    def _mp_floor(c, side=None):
         mkt = c.get("market", "")
         # _min_win_prob_effective is 0.525 when <30 settled picks (just above -110 breakeven),
         # otherwise uses config min_win_prob (0.58). Never return 0.0 — that ships coin flips.
         if _settled_n_local < 30:
-            return _min_win_prob_effective
-        if "total" in mkt:
-            return _min_mp_totals
-        if "spread" in mkt:
-            return _min_mp_spreads
-        if mkt.startswith("player_"):
-            return float(cfg.get("props", {}).get("min_prop_prob", 0.55))  # props need 55%+
-        return _min_mp
+            base_floor = _min_win_prob_effective
+        elif "total" in mkt:
+            base_floor = _min_mp_totals
+        elif "spread" in mkt:
+            base_floor = _min_mp_spreads
+        elif mkt.startswith("player_"):
+            base_floor = float(cfg.get("props", {}).get("min_prop_prob", 0.55))  # props need 55%+
+        else:
+            base_floor = _min_mp
+        # DIRECTIONAL OVER/UNDER ADJUSTMENT: overs need higher bar than unders
+        if side and mkt.startswith("player_") and _prop_dir_adjust:
+            side_key = str(side).lower()
+            if side_key in ("over", "o"):
+                side_key = "over"
+            elif side_key in ("under", "u"):
+                side_key = "under"
+            else:
+                side_key = None
+            if side_key:
+                dir_cfg = None
+                if mkt in _prop_dir_adjust:
+                    dir_cfg = _prop_dir_adjust[mkt].get(side_key)
+                if dir_cfg is None and "default" in _prop_dir_adjust:
+                    dir_cfg = _prop_dir_adjust["default"].get(side_key)
+                if dir_cfg:
+                    win_prob_adj = float(dir_cfg.get("win_prob_adj", 0.0))
+                    base_floor = max(0.01, min(0.99, base_floor + win_prob_adj))
+        return base_floor
 
     def _mp_ceil(c):
         mkt = c.get("market", "")
@@ -4428,12 +4480,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         edge = c.get("edge", 0)
         mp = c.get("model_prob", 0)
         price = c.get("best_price") or c.get("price", 0)
+        _side = c.get("side", c.get("outcome", ""))
         # Hard edge floor — never ship picks the market prices as more likely than the model
-        min_edge = _mkt_edge_floor(c)
+        min_edge = _mkt_edge_floor(c, _side)
         if edge < min_edge:
             continue
         # Hard win-prob floor — never ship coin flips (51% at -110 is below breakeven 52.38%)
-        if mp < _mp_floor(c):
+        if mp < _mp_floor(c, _side):
             continue
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
         # (betting at close = most efficient price, no edge). If we entered after the line
@@ -4580,13 +4633,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             continue
         if price > 0 and mn > 0 and price > mn:
             continue
-        # Prop edge floor — require 8%+ edge per config
-        prop_edge = float(_picks_cfg.get("min_edge_to_pick_by_market", {}).get(c.get("market", ""), _min_edge))
+        # Prop edge floor — require 8%+ edge per config, with directional over/under adjustment
+        _prop_side = c.get("side", c.get("outcome", ""))
+        prop_edge = _mkt_edge_floor(c, _prop_side)
         if c.get("edge", 0) < prop_edge:
+            _prop_edge_skipped += 1
             continue
-        _prop_edge_skipped += 1
-        # Prop win-prob floor — require 55%+ model prob per config
-        if c.get("model_prob", 0) < _prop_min_prob:
+        # Prop win-prob floor — require 55%+ model prob per config, with directional adjustment
+        if c.get("model_prob", 0) < _mp_floor(c, _prop_side):
             _prop_prob_skipped += 1
             continue
         _dfs.append(c)

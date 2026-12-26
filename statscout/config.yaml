@@ -6,6 +6,31 @@ picks:
 props:
   max_props_per_event: 2
   min_prop_prob: 0.55   # props need 55%+ win prob — no coin flips (50% at -110 is below breakeven)
+  # Directional over/under gates by market type.
+  # Research: NBA unders hit ~51.3% vs overs ~48.7%; overs are systematically overpriced
+  # (only ~1/3 of "beat the close" edge on overs is real). Adjust floors per market/direction.
+  prop_direction_adjust:
+    player_points:
+      over: {win_prob_adj: +0.02, edge_adj: +0.02}   # overs need higher bar
+      under: {win_prob_adj: -0.02, edge_adj: -0.02}  # unders get slight break
+    player_rebounds:
+      over: {win_prob_adj: +0.015, edge_adj: +0.015}
+      under: {win_prob_adj: -0.015, edge_adj: -0.015}
+    player_assists:
+      over: {win_prob_adj: +0.01, edge_adj: +0.01}
+      under: {win_prob_adj: -0.01, edge_adj: -0.01}
+    player_shots_on_goal:
+      over: {win_prob_adj: +0.015, edge_adj: +0.015}
+      under: {win_prob_adj: -0.015, edge_adj: -0.015}
+    player_receiving_yards:
+      over: {win_prob_adj: +0.02, edge_adj: +0.02}
+      under: {win_prob_adj: -0.02, edge_adj: -0.02}
+    player_rushing_yards:
+      over: {win_prob_adj: +0.02, edge_adj: +0.02}
+      under: {win_prob_adj: -0.02, edge_adj: -0.02}
+    default:
+      over: {win_prob_adj: +0.01, edge_adj: +0.01}
+      under: {win_prob_adj: -0.01, edge_adj: -0.01}
 bankroll:
   bankroll_units: 100
   cap_pct_of_bankroll: 0.03
