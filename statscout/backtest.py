@@ -259,9 +259,137 @@ def run_filtered(rows):
     print("=" * 78)
 
 
-def run(db_path: str, days: int = 90, retroactive: bool = False, sweep: bool = False):
+def run_pipeline_backtest(db_path: str, days: int = 90,
+                          min_edge: float = 0.08,
+                          kelly_frac: float = 0.25,
+                          min_win_prob: float = 0.55,
+                          max_edge: float = 0.15):
+    """
+    Item 6: Full pipeline backtest simulation.
+    Simulates the actual pipeline gates on historical settled picks:
+    1. Edge floor gate (min_edge)
+    2. Win-prob gate (min_win_prob)
+    3. Max edge cap (max_edge)
+    4. Kelly sizing
+    Reports ROI as if the pipeline had run historically on settled picks.
+    """
+    c = _connect(db_path)
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
+    picks, props = _fetch(c, since)
+    c.close()
+
+    all_rows = [dict(r) for r in (picks + props)]
+    if not all_rows:
+        print(f"No settled picks found in the last {days} days.")
+        return
+
+    print("=" * 78)
+    print(f"STATSCOUT PIPELINE BACKTEST — last {days} days")
+    print("=" * 78)
+    print(f"settled picks : {len(all_rows)}")
+    print(f"min_edge: {min_edge:.2f}  min_win_prob: {min_win_prob:.2f}  max_edge: {max_edge:.2f}  kelly: {kelly_frac:.2f}")
+    print("-" * 78)
+
+    shipped = 0
+    risked = 0.0
+    won = 0.0
+    skipped_edge = 0
+    skipped_prob = 0
+    skipped_edge_cap = 0
+    results_by_bin = defaultdict(lambda: {"n": 0, "w": 0, "risked": 0.0, "won": 0.0})
+
+    for r in all_rows:
+        edge = r["edge"] or 0.0
+        mp = r["model_prob"] or 0.5
+        price = r["entry_price"] or -110
+        result = r["result"]
+
+        # Gate 1: Edge floor
+        if edge < min_edge:
+            skipped_edge += 1
+            continue
+        # Gate 2: Max edge cap (outlier/bad-data filter)
+        if edge > max_edge:
+            skipped_edge_cap += 1
+            continue
+        # Gate 3: Win-prob floor
+        if mp < min_win_prob:
+            skipped_prob += 1
+            continue
+
+        # Gate 4: Kelly sizing
+        f = _kelly_fraction(edge, price) * kelly_frac
+        if f <= 0:
+            continue
+
+        u = f * 1.0
+        risked += u
+        shipped += 1
+        if result == "win":
+            if price < 0:
+                won += u * (100.0 / abs(price))
+            else:
+                won += u * (price / 100.0)
+        else:
+            won -= u
+
+        bin_key = _bin_for(mp)
+        b = results_by_bin[bin_key]
+        b["n"] += 1
+        b["risked"] += u
+        if result == "win":
+            b["w"] += 1
+            if price < 0:
+                b["won"] += u * (100.0 / abs(price))
+            else:
+                b["won"] += u * (price / 100.0)
+        else:
+            b["won"] -= u
+
+    roi = (won / risked) if risked else 0.0
+    total_shipped_wins = sum(b["w"] for b in results_by_bin.values())
+    total_shipped_n = sum(b["n"] for b in results_by_bin.values())
+    actual_win_rate = total_shipped_wins / total_shipped_n if total_shipped_n else 0.0
+
+    print(f"skipped_edge  : {skipped_edge}  (edge < {min_edge:.2f})")
+    print(f"skipped_edge_cap: {skipped_edge_cap}  (edge > {max_edge:.2f})")
+    print(f"skipped_prob  : {skipped_prob}  (prob < {min_win_prob:.2f})")
+    print(f"shipped       : {shipped}")
+    print(f"shipped W/L   : {total_shipped_wins}W / {total_shipped_n - total_shipped_wins}L  win_rate={actual_win_rate:.1%}")
+    print(f"risked        : {risked:+.2f}u")
+    print(f"won           : {won:+.2f}u")
+    print(f"ROI           : {roi:+.1%}")
+    print("-" * 78)
+    print(f"{'prob bin':<18} {'n':>4} {'win_rate':>10} {'risked':>9} {'won':>9} {'roi':>8}")
+    print("-" * 78)
+    for lo, hi in BINS:
+        b = results_by_bin.get((lo, hi), {})
+        bn = b.get("n", 0)
+        if not bn:
+            continue
+        bw = b.get("w", 0)
+        bw_r = bw / bn
+        br = b.get("risked", 0.0)
+        bw_won = b.get("won", 0.0)
+        broi = (bw_won / br) if br else 0.0
+        print(f"[{lo:.2f}–{hi:.2f}) {bn:>4} {bw_r:>9.1%} {br:>9.2f} {bw_won:>9.2f} {broi:+7.1%}")
+    print("-" * 78)
+
+    verdict = "PASS" if roi > 0.05 and actual_win_rate > 0.525 else "FAIL"
+    print()
+    print(f"Pipeline verdict: {verdict} — "
+          f"{'EDGE DETECTED' if verdict == 'PASS' else 'NO EDGE — do not bet real money'}")
+    print("=" * 78)
+    return roi
+
+
+def run(db_path: str, days: int = 90, retroactive: bool = False, sweep: bool = False,
+        pipeline_backtest: bool = False):
     if sweep:
         run_sweep(db_path, days, retroactive)
+        return
+    if pipeline_backtest:
+        run_pipeline_backtest(db_path, days)
         return
     c = _connect(db_path)
     since = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
@@ -366,8 +494,10 @@ def main(argv=None):
     ap.add_argument("--days", type=int, default=90, help="Lookback window in days")
     ap.add_argument("--retroactive", action="store_true", help="Score historical picks with ML model instead of stored model_prob")
     ap.add_argument("--sweep", action="store_true", help="Parameter sweep: edge floor x Kelly fraction to find best combo")
+    ap.add_argument("--pipeline-backtest", action="store_true", help="Simulate full pipeline gates on historical settled picks")
     args = ap.parse_args(argv)
-    run(args.db_path, args.days, retroactive=args.retroactive, sweep=args.sweep)
+    run(args.db_path, args.days, retroactive=args.retroactive, sweep=args.sweep,
+        pipeline_backtest=args.pipeline_backtest)
 
 
 if __name__ == "__main__":

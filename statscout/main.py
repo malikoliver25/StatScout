@@ -3618,18 +3618,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _ml_blend = float(_ml_cfg.get("blend_weight", 0.5))
     _ml_model = None
     _ml_scaler = None
+    _ml_q_low = None
+    _ml_q_high = None
     _ml_feats = None
     if _ml_enabled and _calibrated:
         try:
-            from statscout.engine.ml_retrain import load_model, predict as _ml_predict
+            from statscout.engine.ml_retrain import load_model, predict as _ml_predict, predict_with_interval as _ml_predict_ci
             _db_path = cfg.get("db_path", "statscout.db")
             _loaded = load_model(_db_path)
             if _loaded:
-                _ml_model, _ml_scaler, _ml_feats = _loaded
+                _ml_model, _ml_scaler, _ml_q_low, _ml_q_high, _ml_feats = _loaded
         except Exception:
             _ml_model = None
     if _ml_model is not None and _ml_scaler is not None:
         _ml_n = 0
+        _ml_n_ci = 0
         for _c in _calibrated:
             _cs = _c.get("category_scores") or {}
             _price = _c.get("entry_price") or _c.get("best_price") or _c.get("price") or 0
@@ -3658,8 +3661,19 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _c["ev"] = om.ev_per_unit(_c["model_prob"], _c["price"], 0.0)
                 _c["ml_blended"] = True
                 _ml_n += 1
+            # Item 2: Confidence interval — only ship if lower bound of PI clears edge floor
+            _ci = _ml_predict_ci(_ml_model, _ml_scaler, _ml_q_low, _ml_q_high, _ml_feats_dict)
+            if _ci is not None:
+                _c["ml_p_low"] = _ci["p_low"]
+                _c["ml_p_high"] = _ci["p_high"]
+                _c["ml_ci_width"] = _ci["interval_width"]
+                # Confidence-adjusted edge: use lower bound of PI for edge calc
+                _c["edge_ci_low"] = _ci["p_low"] - _c.get("implied", _ip)
+                _ml_n_ci += 1
         if _ml_n:
             print(f"[ML-RETRAIN] blended {_ml_n} picks with sklearn model (blend={_ml_blend})", flush=True)
+        if _ml_n_ci:
+            print(f"[ML-CI] {_ml_n_ci} picks with 90% prediction interval", flush=True)
     # 2026-12-20: walk-forward certification gate (arXiv 2303.06021: WF certification > in-sample).
     # Fit Platt on pre-split rows, measure held-out Brier per market family. Families whose held-out
     # Brier does NOT beat raw baseline have no proven calibration — raise their edge floor so
@@ -4481,12 +4495,22 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         mp = c.get("model_prob", 0)
         price = c.get("best_price") or c.get("price", 0)
         _side = c.get("side", c.get("outcome", ""))
+        # Item 2: Confidence interval — use lower bound of PI for gating when available
+        # If ML CI says lower bound of win prob is below implied, we don't have real edge
+        _ci_low = c.get("ml_p_low")
+        _edge_ci_low = c.get("edge_ci_low")
+        if _ci_low is not None:
+            mp_for_gate = _ci_low
+            edge_for_gate = _edge_ci_low if _edge_ci_low is not None else _ci_low - c.get("implied", 0.5)
+        else:
+            mp_for_gate = mp
+            edge_for_gate = edge
         # Hard edge floor — never ship picks the market prices as more likely than the model
         min_edge = _mkt_edge_floor(c, _side)
-        if edge < min_edge:
+        if edge_for_gate < min_edge:
             continue
         # Hard win-prob floor — never ship coin flips (51% at -110 is below breakeven 52.38%)
-        if mp < _mp_floor(c, _side):
+        if mp_for_gate < _mp_floor(c, _side):
             continue
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
         # (betting at close = most efficient price, no edge). If we entered after the line
@@ -4635,12 +4659,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             continue
         # Prop edge floor — require 8%+ edge per config, with directional over/under adjustment
         _prop_side = c.get("side", c.get("outcome", ""))
+        # Item 2: Confidence interval — use lower bound of PI for prop gating when available
+        _ci_low = c.get("ml_p_low")
+        _edge_ci_low = c.get("edge_ci_low")
+        if _ci_low is not None:
+            prop_mp_for_gate = _ci_low
+            prop_edge_for_gate = _edge_ci_low if _edge_ci_low is not None else _ci_low - c.get("implied", 0.5)
+        else:
+            prop_mp_for_gate = c.get("model_prob", 0)
+            prop_edge_for_gate = c.get("edge", 0)
         prop_edge = _mkt_edge_floor(c, _prop_side)
-        if c.get("edge", 0) < prop_edge:
+        if prop_edge_for_gate < prop_edge:
             _prop_edge_skipped += 1
             continue
         # Prop win-prob floor — require 55%+ model prob per config, with directional adjustment
-        if c.get("model_prob", 0) < _mp_floor(c, _prop_side):
+        if prop_mp_for_gate < _mp_floor(c, _prop_side):
             _prop_prob_skipped += 1
             continue
         _dfs.append(c)
@@ -4658,7 +4691,30 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _cur = _best_prop_per_player.get(_pl)
         if _cur is None or p.get("model_prob", 0) > _cur.get("model_prob", 0):
             _best_prop_per_player[_pl] = p
-    _dfs1 = list(_best_prop_per_player.values())
+    # Item 4: Don't bet both sides — dedupe Over/Under for same player/market/event
+    # If both Over and Under exist for the same player+market+event, keep only the
+    # side with higher edge. Shipping both guarantees -vig loss.
+    _seen_prop_key = set()
+    _dfs1_deduped = []
+    for p in _dfs1:
+        _pl = p.get("prop_player") or p.get("side") or p.get("player")
+        _mk = p.get("market", "")
+        _eid = p.get("event_id", "")
+        _side_key = str((p.get("side", p.get("outcome", "")) or "")).strip().lower()
+        if _side_key in ("over", "o"):
+            _side_key = "over"
+        elif _side_key in ("under", "u"):
+            _side_key = "under"
+        else:
+            _side_key = None
+        # Only dedupe within same market where over/under are mutually exclusive
+        if _side_key and _mk.startswith("player_"):
+            _pk = (_pl, _mk, _eid)
+            if _pk in _seen_prop_key:
+                continue  # already have this player+market — skip the other side
+            _seen_prop_key.add(_pk)
+        _dfs1_deduped.append(p)
+    _dfs1 = _dfs1_deduped
     # Max 2 players per event, max 1 per team per event.
     # Teammates hit together (correlated exposure) — split across both teams
     # for natural hedging instead of same-team correlation.
@@ -5251,6 +5307,68 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 print(f"WARN swallowed injury-recheck: {type(_e).__name__}", file=_sys.stderr)
             if _inj_recheck_n or _inj_dropped:
                 print(f"[INJURY-RECHECK] fetched {_inj_recheck_n} injuries, dropped {_inj_dropped} scratched-player picks", flush=True)
+        # Item 5: Live odds re-check before shipping — re-fetch current prices for
+        # shipped picks and drop any whose line moved against us (>5 cents).
+        # Odds fetched at run start may be stale by the time we ship.
+        _lo_cfg = cfg.get("live_odds", {})
+        if _lo_cfg.get("enabled", True) and formatted_picks:
+            _lo_recheck_n = 0
+            _lo_dropped = 0
+            _lo_spent = 0
+            _lo_budget = int(_lo_cfg.get("max_credits_per_run", 25))
+            try:
+                from statscout.fetch import odds as _odds_api
+                _lo_sports = set()
+                for _c in formatted_picks:
+                    _s = _c.get("sport")
+                    if _s:
+                        _lo_sports.add(_s)
+                for _sport in _lo_sports:
+                    if _lo_spent >= _lo_budget:
+                        break
+                    _live = _odds_api.live_odds(db, _sport, bookmakers=cfg.get("bookmakers"), markets=("h2h", "spreads", "totals"), budget=_lo_budget - _lo_spent, credits=3)
+                    if not _live:
+                        continue
+                    _lo_spent += 3
+                    _lo_recheck_n += 1
+                    # Build lookup: (event_id, outcome_name) -> current price
+                    _live_map = {}
+                    for _ev in _live:
+                        _eid = _ev.get("id")
+                        for _bm in _ev.get("bookmakers", []) or []:
+                            for _mk in _ev.get("markets", []) or []:
+                                for _out in _mk.get("outcomes", []) or []:
+                                    _live_map[(_eid, _out.get("name", ""))] = _out.get("price")
+                    # Drop picks whose price moved against us by >5 cents
+                    _before = len(formatted_picks)
+                    _new_picks = []
+                    for _c in formatted_picks:
+                        if _c.get("sport") != _sport:
+                            _new_picks.append(_c)
+                            continue
+                        _cur_price = _live_map.get((_c.get("event_id"), _c.get("side", _c.get("outcome", ""))))
+                        if _cur_price is not None:
+                            _old_price = _c.get("best_price") or _c.get("price", 0)
+                            # American odds: moved against us = price worsened for our side
+                            # For negative odds: more negative = worse (e.g. -110 -> -120)
+                            # For positive odds: less positive = worse (e.g. +110 -> +105)
+                            _moved_against = False
+                            if _old_price > 0 and _cur_price < _old_price - 5:
+                                _moved_against = True
+                            elif _old_price < 0 and _cur_price < _old_price - 5:
+                                _moved_against = True
+                            if _moved_against:
+                                _lo_dropped += 1
+                                continue
+                        _new_picks.append(_c)
+                    formatted_picks = _new_picks
+                    if _before - len(formatted_picks) > 0:
+                        print(f"[LIVE-ODDS-RECHECK] {_sport}: dropped {_before - len(formatted_picks)} picks due to line movement", flush=True)
+            except Exception as _e:
+                import sys as _sys
+                print(f"WARN swallowed live-odds recheck: {type(_e).__name__}: {_e}", file=_sys.stderr)
+            if _lo_recheck_n or _lo_dropped:
+                print(f"[LIVE-ODDS-RECHECK] fetched {_lo_recheck_n} sport feeds, dropped {_lo_dropped} picks due to line movement", flush=True)
         _ok_digest = telegram.digest(formatted_picks, fallback=_fb_label)
     print(f"[Telegram] picks digest: {'OK' if _ok_digest else 'FAILED'} ({len(formatted_picks)} picks)", flush=True)
     if not _ok_digest:

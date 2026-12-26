@@ -30,7 +30,7 @@ from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 
 import numpy as np
-from sklearn.ensemble import GradientBoostingClassifier
+from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import brier_score_loss, roc_auc_score, log_loss
@@ -181,8 +181,28 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
         subsample=0.8,
         random_state=42,
     )
-    # Calibrate with isotonic on the train set (CalibratedClassifierCV uses cv internally;
-    # we fit base on train, then calibrate on a held-out slice to avoid leakage)
+    # Quantile regressors for prediction interval (5th/95th percentile of win prob)
+    q_low = GradientBoostingRegressor(
+        loss="quantile",
+        alpha=0.05,
+        n_estimators=100,
+        learning_rate=0.05,
+        max_depth=3,
+        min_samples_leaf=max(2, len(ytr) // 50),
+        subsample=0.8,
+        random_state=42,
+    )
+    q_high = GradientBoostingRegressor(
+        loss="quantile",
+        alpha=0.95,
+        n_estimators=100,
+        learning_rate=0.05,
+        max_depth=3,
+        min_samples_leaf=max(2, len(ytr) // 50),
+        subsample=0.8,
+        random_state=42,
+    )
+    # Calibrate classifier with isotonic on held-out slice
     try:
         Xtr2, Xcal, ytr2, ycal = train_test_split(
             Xtr, ytr, test_size=0.25, random_state=43, stratify=ytr
@@ -193,6 +213,9 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
     except Exception:
         base.fit(Xtr, ytr)
         cal = base
+    # Fit quantile regressors on standardized train features
+    q_low.fit(Xtr, ytr.astype(float))
+    q_high.fit(Xtr, ytr.astype(float))
 
     # Metrics
     probs = cal.predict_proba(Xte)[:, 1]
@@ -207,8 +230,8 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
         "feature_importance": dict(zip(FEATURE_NAMES, [float(v) for v in base.feature_importances_])),
     }
 
-    # Persist model + scaler + config
-    _persist(model=cal, scaler=scaler, metrics=metrics, db_path=db_path)
+    # Persist model + scaler + quantile regressors + config
+    _persist(model=cal, scaler=scaler, q_low=q_low, q_high=q_high, metrics=metrics, db_path=db_path)
 
     return {
         "status": "trained",
@@ -217,15 +240,15 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
     }
 
 
-def _persist(model, scaler, metrics, db_path: str):
+def _persist(model, scaler, q_low, q_high, metrics, db_path: str):
     """Persist trained model weights to config.yaml under [ml_retrain] and save
-    the model/scaler via joblib to statscout/ml_model.joblib."""
+    the model/scaler/quantile regressors via joblib to statscout/ml_model.joblib."""
     import os
     import joblib
 
     model_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)))
     model_path = os.path.join(model_dir, "ml_model.joblib")
-    joblib.dump({"model": model, "scaler": scaler, "features": FEATURE_NAMES}, model_path)
+    joblib.dump({"model": model, "scaler": scaler, "q_low": q_low, "q_high": q_high, "features": FEATURE_NAMES}, model_path)
 
     # Update config.yaml [ml_retrain] block
     cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config.yaml")
@@ -251,7 +274,8 @@ def _persist(model, scaler, metrics, db_path: str):
 
 
 def load_model(db_path: str = "statscout.db"):
-    """Load persisted model + scaler. Returns (model, scaler, feature_names) or None."""
+    """Load persisted model + scaler + quantile regressors.
+    Returns (model, scaler, q_low, q_high, feature_names) or None."""
     import os, joblib
     model_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)))
     model_path = os.path.join(model_dir, "ml_model.joblib")
@@ -259,7 +283,7 @@ def load_model(db_path: str = "statscout.db"):
         return None
     try:
         bundle = joblib.load(model_path)
-        return bundle["model"], bundle["scaler"], bundle["features"]
+        return bundle.get("model"), bundle.get("scaler"), bundle.get("q_low"), bundle.get("q_high"), bundle.get("features")
     except Exception:
         return None
 
@@ -273,6 +297,32 @@ def predict(model, scaler, features: dict) -> float | None:
     try:
         proba = model.predict_proba(xs)[0, 1]
         return float(min(max(proba, 0.0), 1.0))
+    except Exception:
+        return None
+
+
+def predict_with_interval(model, scaler, q_low, q_high, features: dict) -> dict | None:
+    """Predict win probability with 90% prediction interval.
+    Returns dict {prob, p_low, p_high, interval_width} or None."""
+    if model is None or scaler is None or q_low is None or q_high is None:
+        return None
+    x = np.array([[features.get(f, 0.5) for f in FEATURE_NAMES]], dtype=float)
+    xs = scaler.transform(x)
+    try:
+        proba = float(min(max(model.predict_proba(xs)[0, 1], 0.0), 1.0))
+        p_lo = float(min(max(q_low.predict(xs)[0], 0.0), 1.0))
+        p_hi = float(min(max(q_high.predict(xs)[0], 0.0), 1.0))
+        # Ensure ordering: p_lo <= proba <= p_hi
+        if p_lo > proba:
+            p_lo = proba
+        if p_hi < proba:
+            p_hi = proba
+        return {
+            "prob": proba,
+            "p_low": p_lo,
+            "p_high": p_hi,
+            "interval_width": p_hi - p_lo,
+        }
     except Exception:
         return None
 
@@ -292,7 +342,7 @@ def score_retroactive(db_path: str = "statscout.db", days_back: int = 180,
         loaded = load_model(db_path)
         if loaded is None:
             return []
-        model, scaler, _ = loaded
+        model, scaler, q_low, q_high, _ = loaded
 
     results = []
     for r in picks + props:
