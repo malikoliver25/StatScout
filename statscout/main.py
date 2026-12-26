@@ -4659,7 +4659,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _cur is None or p.get("model_prob", 0) > _cur.get("model_prob", 0):
             _best_prop_per_player[_pl] = p
     _dfs1 = list(_best_prop_per_player.values())
-    # Max 2 players per event, ranked by win% then edge
+    # Max 2 players per event, max 1 per team per event.
+    # Teammates hit together (correlated exposure) — split across both teams
+    # for natural hedging instead of same-team correlation.
     _per_event = {}
     for p in _dfs1:
         _eid = p.get("event_id")
@@ -4667,7 +4669,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _dfs2 = []
     for _eid, _plist in _per_event.items():
         _plist.sort(key=lambda p: (p.get("edge", 0), p.get("model_prob", 0)), reverse=True)
-        _dfs2.extend(_plist[:2])
+        _selected = []
+        _teams_seen = set()
+        for p in _plist:
+            _team = p.get("side_team") or p.get("prop_player") or ""
+            if _team in _teams_seen:
+                continue  # already have this team's player — avoid correlated exposure
+            _teams_seen.add(_team)
+            _selected.append(p)
+            if len(_selected) >= 2:
+                break
+        _dfs2.extend(_selected)
     dfs = _dfs2
     dfs.sort(key=lambda p: (p.get("edge", 0), p.get("model_prob", 0)), reverse=True)
     # Attach event context to props for dfs_digest
