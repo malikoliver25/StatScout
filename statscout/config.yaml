@@ -5,6 +5,7 @@ picks:
   max_picks: 15
 props:
   max_props_per_event: 2
+  min_prop_prob: 0.55   # props need 55%+ win prob — no coin flips (50% at -110 is below breakeven)
 bankroll:
   bankroll_units: 100
   cap_pct_of_bankroll: 0.03

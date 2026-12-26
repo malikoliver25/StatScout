@@ -4362,6 +4362,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             return _min_mp_totals
         if "spread" in mkt:
             return _min_mp_spreads
+        if mkt.startswith("player_"):
+            return float(cfg.get("props", {}).get("min_prop_prob", 0.55))  # props need 55%+
         return _min_mp
 
     def _mp_ceil(c):
@@ -4523,7 +4525,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Player props carry the highest market margin (7.93% vs 4.77-5.45% for straight
     # markets — betbetter.world). Discount overs more aggressively since only ~1/3 of
     # "beat the close" edge on overs is real (Upside Tools research).
-    # Simple top-k for props: price band only, no min win%/edge gates
+    # Props need both edge floor AND min win probability — no coin flips (50% at -110
+    # is below breakeven 52.38%).
     price_cap_lo, price_cap_hi = 500, -1500
     _dfs = []
     for c in prop_cands_all:
@@ -4535,6 +4538,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if price < 0 and mx < 0 and price < mx:
             continue
         if price > 0 and mn > 0 and price > mn:
+            continue
+        # Prop edge floor — require 8%+ edge per config
+        prop_edge = float(_picks_cfg.get("min_edge_to_pick_by_market", {}).get(c.get("market", ""), _min_edge))
+        if c.get("edge", 0) < prop_edge:
+            continue
+        # Prop win-prob floor — require 55%+ model prob per config
+        if c.get("model_prob", 0) < float(cfg.get("props", {}).get("min_prop_prob", 0.55)):
             continue
         _dfs.append(c)
     # One prop per player — keep the highest win% market for each player
