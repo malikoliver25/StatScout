@@ -5111,15 +5111,127 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     print(f"[Telegram] picks digest: {'OK' if _ok_digest else 'FAILED'} ({len(formatted_picks)} picks)", flush=True)
     if not _ok_digest:
         failures.append("Telegram digest push failed")
+    else:
+        # Paper-trade every shipped pick: record with paper=1 so it's graded later
+        try:
+            now_ts = time.time()
+            for _c in formatted_picks:
+                dbmod.log_pick(db, {
+                    "ts": _c.get("ts", now_ts),
+                    "event_id": _c.get("event_id"),
+                    "event_label": _c.get("event_label", _c.get("_teams", "")),
+                    "side_role": _c.get("side", ""),
+                    "market": _c.get("market", "h2h"),
+                    "outcome": _c.get("side", ""),
+                    "book": _c.get("book", ""),
+                    "entry_price": _c.get("best_price") or _c.get("price", 0),
+                    "entry_point": _c.get("point"),
+                    "commence_time": _c.get("commence_time", ""),
+                    "live": int(_c.get("live", 0)),
+                    "model_prob": _c.get("model_prob"),
+                    "win_prob": _c.get("model_prob"),
+                    "implied_prob": _c.get("implied") or _c.get("implied_prob", 0),
+                    "fallback_no_edge": int(_c.get("fallback_no_edge", 0)),
+                    "edge": _c.get("edge", 0),
+                    "ev_per_unit": _c.get("ev", 0),
+                    "venues": "{}",
+                    "confidence": _c.get("confidence", ""),
+                    "kelly_frac": _c.get("kelly_frac", 0),
+                    "stake": _c.get("stake", 0),
+                    "units": _c.get("units", 0),
+                    "pinnacle_close_price": None,
+                    "pinnacle_close_ts": None,
+                    "clv_delta": None,
+                    "result": None,
+                    "clv_excluded": 0,
+                    "model_version": _c.get("model_name", "1.0"),
+                    "sport": _c.get("sport", ""),
+                    "category_scores": _c.get("category_scores", "{}"),
+                    "paper": 1,
+                    "result_graded_ts": None,
+                })
+        except Exception as _e:
+            import sys as _sys
+            print(f"WARN swallowed paper-pick log: {_e}", file=_sys.stderr)
     _ok_dfs = telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label) if not halted else True
     print(f"[Telegram] props digest: {'OK' if _ok_dfs else 'FAILED'} ({len(dfs)} props)", flush=True)
     if not _ok_dfs:
         failures.append("Telegram props digest push failed")
+    else:
+        # Paper-trade every shipped prop: record with paper=1 so it's graded later
+        try:
+            now_ts = time.time()
+            for _p in dfs:
+                dbmod.log_prop_pick(db, {
+                    "ts": _p.get("ts", now_ts),
+                    "event_id": _p.get("event_id"),
+                    "event_label": _p.get("event_label", ""),
+                    "side": _p.get("side", ""),
+                    "market": _p.get("market", "player_unknown"),
+                    "price": _p.get("best_price") or _p.get("price", 0),
+                    "point": _p.get("point"),
+                    "model_prob": _p.get("model_prob"),
+                    "implied_prob": _p.get("implied") or _p.get("implied_prob", 0),
+                    "edge": _p.get("edge", 0),
+                    "confidence": _p.get("confidence", ""),
+                    "category_scores": _p.get("category_scores", "{}"),
+                    "stake": _p.get("stake", 0),
+                    "espn_event_id": _p.get("espn_event_id") or "",
+                    "player": _p.get("prop_player") or _p.get("side", ""),
+                    "min_at_pick": _p.get("min_at_pick"),
+                    "live": int(_p.get("live", 0)),
+                    "paper": 1,
+                })
+        except Exception as _e:
+            import sys as _sys
+            print(f"WARN swallowed prop paper-pick log: {_e}", file=_sys.stderr)
     if (parlays or sgps or _teaser) and not halted:
         _ok_parlay = telegram.parlay_digest(list(parlays) + list(sgps), teaser=_teaser, fallback=_fb_label)
         print(f"[Telegram] parlay/sgp digest: {'OK' if _ok_parlay else 'FAILED'} ({len(parlays) + len(sgps)} parlay/sgp)", flush=True)
         if not _ok_parlay:
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
+        # Paper-trade every parlay/SGP: record with paper=1 so it's graded later
+        try:
+            now_ts = time.time()
+            for _par in list(parlays) + list(sgps):
+                _legs = _par.get("legs", [])
+                dbmod.log_pick(db, {
+                    "ts": now_ts,
+                    "event_id": _par.get("event_id", f"parlay_{uuid.uuid4().hex[:8]}"),
+                    "event_label": _par.get("event_label", "parlay/sgp"),
+                    "side_role": "parlay",
+                    "market": "parlay",
+                    "outcome": "parlay",
+                    "book": "",
+                    "entry_price": _par.get("odds_decimal") or _par.get("payout") or 2.0,
+                    "entry_point": None,
+                    "commence_time": "",
+                    "live": 0,
+                    "model_prob": _par.get("joint_prob") or 0.5,
+                    "win_prob": _par.get("joint_prob") or 0.5,
+                    "implied_prob": 1.0 / max(_par.get("odds_decimal") or _par.get("payout") or 2.0, 1.0),
+                    "fallback_no_edge": 0,
+                    "edge": (_par.get("joint_prob") or 0.5) - (1.0 / max(_par.get("odds_decimal") or _par.get("payout") or 2.0, 1.0)),
+                    "ev_per_unit": 0,
+                    "venues": "{}",
+                    "confidence": "",
+                    "kelly_frac": 0,
+                    "stake": 0,
+                    "units": 0,
+                    "pinnacle_close_price": None,
+                    "pinnacle_close_ts": None,
+                    "clv_delta": None,
+                    "result": None,
+                    "clv_excluded": 0,
+                    "model_version": "1.0",
+                    "sport": ",".join(_par.get("sports", []) or ["mixed"]),
+                    "category_scores": "{}",
+                    "paper": 1,
+                    "result_graded_ts": None,
+                })
+        except Exception as _e:
+            import sys as _sys
+            print(f"WARN swallowed parlay paper-pick log: {_e}", file=_sys.stderr)
     if not formatted_picks and not dfs and not quota_out and _funded:
         if halted:
             import datetime as _dt_h
