@@ -4395,7 +4395,36 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         return 0.02 if min(abs(abs(pt) - k) for k in keys) <= 0.5 else 0.0
 
     eligible = []
+    # Guard: don't re-ship picks already paper-traded and pending settlement
+    _open_pick_keys = set()
+    try:
+        _open_rows = db.execute(
+            "SELECT sport, market, side, event_id FROM picks WHERE paper=1 AND result IS NULL"
+        ).fetchall()
+        for _r in _open_rows:
+            _open_pick_keys.add((_r["sport"], _r["market"], _r["side"], _r["event_id"]))
+    except Exception:
+        _open_pick_keys = set()
+    # Also block re-shipping props already paper-traded and pending settlement
+    _open_prop_keys = set()
+    try:
+        _open_prop_rows = db.execute(
+            "SELECT sport, market, prop_player, event_id FROM prop_picks WHERE paper=1 AND result IS NULL"
+        ).fetchall()
+        for _r in _open_prop_rows:
+            _open_prop_keys.add((_r["sport"], _r["market"], _r["prop_player"], _r["event_id"]))
+    except Exception:
+        _open_prop_keys = set()
     for _ci, c in enumerate(main_cands):
+        # Skip picks already paper-traded and pending settlement
+        _c_key = (
+            c.get("sport", ""),
+            c.get("market", ""),
+            c.get("side", c.get("outcome", "")),
+            c.get("event_id", ""),
+        )
+        if _c_key in _open_pick_keys:
+            continue
         edge = c.get("edge", 0)
         mp = c.get("model_prob", 0)
         price = c.get("best_price") or c.get("price", 0)
@@ -4533,6 +4562,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _prop_min_prob = float(cfg.get("props", {}).get("min_prop_prob", 0.55))
     _dfs = []
     for c in prop_cands_all:
+        # Skip props already paper-traded and pending settlement
+        _p_key = (
+            c.get("sport", ""),
+            c.get("market", ""),
+            c.get("prop_player", c.get("player", "")),
+            c.get("event_id", ""),
+        )
+        if _p_key in _open_prop_keys:
+            continue
         price = c.get("best_price") or c.get("price", 0)
         if price > price_cap_lo or price < price_cap_hi:
             continue
