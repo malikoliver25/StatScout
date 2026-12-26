@@ -4817,6 +4817,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         except Exception as _e:
             failures.append(_redact(f"ML retrain error: {_e}"))
 
+        # Auto backtest: retroactive ML sweep each run so edge is tracked automatically
+        try:
+            from statscout.backtest import run_sweep as backtest_sweep
+            _bt_cfg = cfg.get("backtest", {})
+            if _bt_cfg.get("enabled", True):
+                _bt_result = backtest_sweep(db_path="statscout.db", days=int(_bt_cfg.get("days", 90)),
+                                            retroactive=True)
+                # run_sweep prints results; parse best from return
+                if _bt_result and isinstance(_bt_result, tuple) and len(_bt_result) >= 6:
+                    _edge_floor, _kelly, _n, _risked, _won, _roi = _bt_result[:6]
+                    failures.append(f"Backtest sweep: best edge_floor={_edge_floor} "
+                                    f"kelly={_kelly} n={_n} ROI={_roi:+.1%}")
+        except Exception as _e:
+            failures.append(_redact(f"Backtest error: {_e}"))
+
         # Phase 3: drain unsent line-move / disagreement alerts to Telegram before the digest
         try:
             _al = dbmod.get_unsent_alerts(db, limit=25)

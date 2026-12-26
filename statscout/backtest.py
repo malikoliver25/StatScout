@@ -221,6 +221,7 @@ def run_sweep(db_path: str, days: int = 90, retroactive: bool = False):
     print("BEST: edge_floor=%.2f kelly=%.2f -> n=%d roi=%+.1f%%" % (
         best[0], best[1], best[2], best[5] * 100))
     print()
+    return best
 
     # Also show plain backtest with best edge floor (no kelly sizing = flat units)
     print()
