@@ -2222,7 +2222,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     
     # MARKET EFFICIENCY: markets where implied deviates most from model_prob are least efficient
     model_p = s.get("matchup", 0.5)  # use matchup as base model prob estimate
-    implied = game.get("implied_prob") or game.get("implied") or 0.5
+    implied = game.get("_devigged_implied") or game.get("implied_prob") or game.get("implied") or 0.5
     s["market_efficiency"] = market_efficiency_score(model_p, implied)
     return s
 
@@ -3405,6 +3405,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 side_game["team_strength_home_team"] = game.get("team_strength_home_team")
                 side_game["team_strength_away_team"] = game.get("team_strength_away_team")
                 _mk = side.get("market", "h2h")
+                side_game["market"] = side.get("market", "h2h")
+                _side_name = side.get("name", "")
+                side_game["_devigged_implied"] = ev.get("_devigged", {}).get((side.get("market", "h2h"), _side_name))
                 _w = (market_weights or {}).get(_mk) or (market_weights or {}).get("h2h") or weights  # exact market -> h2h fallback -> global; never None
                 scores = category_scores(side_game, ctx, _w, db=db)
                 mp = model_prob(scores, _w)
