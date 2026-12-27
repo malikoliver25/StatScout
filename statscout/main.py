@@ -5638,8 +5638,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _cal_paused:
             print(f"[CALIBRATION-PAUSE] Markets paused: {_cal_paused}", flush=True)
             failures.append(f"Calibration-paused markets: {', '.join(sorted(_cal_paused))}")
-        # Don't pause fallback props for calibration — they can't build
-        # history without shipping. Only pause picks (paid path).
+        # Don't pause fallback picks for calibration — they can't build history
+        # without shipping. Only pause paid-path markets.
         _fb_markets = set()
         for c in eligible:
             if c.get('fallback_source'):
@@ -5647,8 +5647,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _cal_paused_for_filter = _cal_paused - _fb_markets
         eligible = [c for c in eligible if c.get("market", "h2h") not in _cal_paused_for_filter]
         formatted_picks = [c for c in formatted_picks if c.get("market", "h2h") not in _cal_paused_for_filter]
-        # Don't pause props for calibration — fallback picks can't build
-        # history without shipping. Only pause picks (paid path).
+        # Don't pause fallback props for calibration — they can't build
+        # history without shipping. Only pause paid-path picks.
         if "props" in _cal_paused and not any(c.get('fallback_source') for c in dfs):
             dfs = []
     # Item 8: Family CLV gating - Pause shipping entire sport+market family when recent CLV < 0
@@ -5674,8 +5674,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _fg_paused:
             print(f"[CLV-FAMILY-PAUSE] Families paused: {_fg_paused}", flush=True)
             failures.append(f"CLV-family-paused markets: {', '.join(sorted(str(f) for f in _fg_paused))}")
-        # Don't pause fallback props for family CLV — they can't build
-        # history without shipping. Only pause picks (paid path).
+        # Don't pause fallback picks for family CLV — they can't build history
+        # without shipping. Only pause paid-path markets.
         _fb_pairs = set()
         for c in eligible:
             if c.get('fallback_source'):
@@ -5683,7 +5683,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _fg_paused_for_filter = _fg_paused - _fb_pairs
         eligible = [c for c in eligible if (c.get("sport", ""), c.get("market", "h2h")) not in _fg_paused_for_filter]
         formatted_picks = [c for c in formatted_picks if (c.get("sport", ""), c.get("market", "h2h")) not in _fg_paused_for_filter]
-        if any(s == "props" for s, m in _fg_paused):
+        # Don't pause fallback props for family CLV — they can't build history
+        # without shipping. Only pause paid-path picks.
+        if any(m == "props" for s, m in _fg_paused):
             dfs = []
     if halted:
         # stop-loss halt: picks are computed/sized but never shipped (comment at circuit breaker)
