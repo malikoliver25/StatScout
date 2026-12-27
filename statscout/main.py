@@ -4748,7 +4748,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # side with higher edge. Shipping both guarantees -vig loss.
     _seen_prop_key = set()
     _dfs1_deduped = []
-    for p in _dfs1:
+    for p in _dfs:
         _pl = p.get("prop_player") or p.get("side") or p.get("player")
         _mk = p.get("market", "")
         _eid = p.get("event_id", "")
