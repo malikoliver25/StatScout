@@ -4714,7 +4714,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # entry closer to close than open = we paid the sharp price
                 if abs(entry_be - close_be) < abs(entry_be - open_be):
                     # close gate: skip unless edge is strong enough to overcome stale price
-                    if edge < 0.10:  # need 10%+ edge to overcome late entry
+                    # Fallback picks: delayed free odds — skip timing gate, MC gate decides
+                    if _is_fb:
+                        c["late_entry"] = True
+                        c["late_entry_reason"] = "fallback delayed odds"
+                    elif edge < 0.10:  # need 10%+ edge to overcome late entry
                         continue
                     c["late_entry"] = True
             except Exception:
