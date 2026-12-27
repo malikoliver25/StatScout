@@ -4646,7 +4646,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     _c["mc_reject_reason"] = _lag_check["reason"]
                     continue
                 _mc_result = _mc_gate_ctx(
-                    {"model_prob": mp_for_gate, "price": price, **c},
+                    {**c, "model_prob": mp_for_gate, "price": price},
                     c.get("ctx") or {},
                     min_edge=(-1.0 if _is_fb else float(_mkt_edge_floor(c, _side))),
                     min_prob_profit=_mc_min_prob_profit,
@@ -4944,7 +4944,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     continue
                 print(f"[PROP-MC-BEFORE] player={c.get('prop_player','')} sport={c.get('sport','')} market={c.get('market','')} price={price} mp={prop_mp_for_gate:.3f} edge={prop_edge_for_gate:.3f} fb={_prop_is_fallback}", flush=True)
                 _mc_result = _mc_gate_ctx(
-                    {"model_prob": prop_mp_for_gate, "price": price, **c},
+                    {**c, "model_prob": prop_mp_for_gate, "price": price},
                     c.get("ctx") or {},
                     min_edge=prop_edge,
                     min_prob_profit=_mc_min_prob_profit,
