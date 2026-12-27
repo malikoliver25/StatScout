@@ -4692,7 +4692,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _is_fb:
             # Fallback picks: delayed free odds already penalized at pick formation.
             # Don't gate on raw model_prob — MC gate already applies Beta uncertainty.
-            _mp_floor_val = 0.40
+            # Also model_prob may not be set for TheRundown fallback picks (default 0).
+            _mp_floor_val = 0.0
         if mp_for_gate < _mp_floor_val:
             continue
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
