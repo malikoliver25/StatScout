@@ -3128,6 +3128,32 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _c["ensemble_votes"] = _votes
                 _kept.append(_c)
             sport_cands = _kept
+            # Item 8: Data quality checks — skip picks from markets with stale prices,
+            # missing books, or invalid odds.
+            _dq_cfg = cfg.get("data_quality", {})
+            if _dq_cfg.get("enabled", True):
+                _dq_max_age = int(_dq_cfg.get("max_odds_age_minutes", 60))
+                _dq_max_books_missing = int(_dq_cfg.get("max_books_missing", 2))
+                _dq_reject_alt = bool(_dq_cfg.get("reject_alt_lines", True))
+                _dq_dropped = 0
+                _dq_kept = []
+                for _c in sport_cands:
+                    _skip_dq = False
+                    _age_min = _c.get("odds_age_min")
+                    if _age_min is not None and _age_min > _dq_max_age:
+                        _skip_dq = True
+                    _books_missing = _c.get("books_missing", 0)
+                    if _books_missing is not None and _books_missing > _dq_max_books_missing:
+                        _skip_dq = True
+                    if _dq_reject_alt and _c.get("is_alt_line"):
+                        _skip_dq = True
+                    if _skip_dq:
+                        _dq_dropped += 1
+                        continue
+                    _dq_kept.append(_c)
+                sport_cands = _dq_kept
+                if _dq_dropped:
+                    print(f"[DATA-QUALITY] dropped {_dq_dropped} candidates failing data quality checks", flush=True)
             if sport_cands:
                 print(f"[ENSEMBLE] kept {len(sport_cands)} candidates after 2-of-3 agreement filter ({_third_vote_drops} dropped)", flush=True)
         for c in sport_cands:
@@ -4900,6 +4926,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         reverse=True,
     )
 
+    # Item 6: Apply distinct edge floors for parlays/SGPs (multi-leg compound vig)
+    # Parlays need higher edge than singles because vig compounds.
+    _parlay_edge_floor = float(cfg.get("max_parlay_edge_floor", 0.10))
+    _sgp_edge_floor = float(cfg.get("max_sgp_edge_floor", 0.12))
+    parlays = [p for p in parlays if p.get("edge", 0) >= _parlay_edge_floor]
+    sgps = [s for s in sgps if s.get("edge", s.get("joint_edge", 0)) >= _sgp_edge_floor]
+
     # Cap parlays/SGPs — high-vig exotics, ship only the best few.
     # max 3 parlays + max 3 SGPs = max 6 exotics per digest.
     _max_parlays = 3
@@ -5246,7 +5279,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _team and _game:
                 _pick_units = float(_c.get("kelly_units", 0) or 0)
                 _team_exposure[(_game, _team)] = _team_exposure.get((_game, _team), 0.0) + _pick_units
-    formatted_picks = _final_picks
+    # Item 5: Max exposure per sport across multiple props — cumulative kelly cap per
+    # sport to prevent over-concentration in any single sport's props.
+    _max_exposure_per_sport_units = float(_corr_cfg.get("max_exposure_per_sport_units", 4.0))
+    _sport_exposure = {}  # sport -> cumulative kelly_units
+    _final_picks2 = []
+    for _c in _final_picks:
+        _sport = _c.get("sport", "")
+        _pick_units = float(_c.get("kelly_units", 0) or 0)
+        _cur_sport = _sport_exposure.get(_sport, 0.0)
+        if _cur_sport + _pick_units > _max_exposure_per_sport_units:
+            _c["_exposure_skip"] = f"sport {_sport} over {_max_exposure_per_sport_units}u cap"
+            continue
+        _final_picks2.append(_c)
+        _sport_exposure[_sport] = _cur_sport + _pick_units
+    formatted_picks = _final_picks2
     # Item 9: Prop ↔ team total correlation haircut — a player prop Over and team total
     # Over on the same team/game are positively correlated (stars score more when the
     # team scores more). Reduce edge so correlated pairs don't double-count one signal.

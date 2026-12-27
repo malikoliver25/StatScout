@@ -390,6 +390,20 @@ max_parlay_edge: 0.08
 min_parlay_leg_prob: 0.55
 max_parlay_leg_prob: 0.85
 max_parlay_legs: 2
+# Item 6: Distinct edge floor for parlays/SGPs (multi-leg compound vig)
+# Parlays need higher edge than singles because vig compounds.
+max_parlay_edge_floor: 0.10
+max_sgp_edge_floor: 0.12
+# Item 5: Max exposure per sport across multiple props
+# Prevents over-concentration in a single sport's props.
+max_exposure_per_sport_units: 4.0
+# Item 8: Data quality checks for odds feeds
+# Skip picks from markets with stale prices, missing lines, or invalid odds.
+data_quality:
+  enabled: true
+  max_odds_age_minutes: 60
+  max_books_missing: 2
+  reject_alt_lines: true
 teaser_points: 6
 max_teaser_legs: 3
 min_teaser_leg_prob: 0.6
