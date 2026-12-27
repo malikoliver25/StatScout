@@ -842,6 +842,12 @@ def contextual_win_prob(
     ctx = ctx or {}
     logit_p = _logit(model_prob)
 
+    # For fallback picks, return raw model_prob unchanged: delayed odds can't
+    # be mixed with current context (injuries may have occurred, live score
+    # is stale). Context adjustments would crush the probability incorrectly.
+    if is_fallback:
+        return max(1e-6, min(1 - 1e-6, model_prob))
+
     # --- Injuries / scratches: pick's side hurts, opponent's side helps ---
     # Injury flags look like "Team: Athlete (POS) Status" or "SCRATCH: Name".
     # For player props, side_team is the player name; match against their team.
