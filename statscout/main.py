@@ -4681,7 +4681,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         min_edge = _mkt_edge_floor(c, _side)
         _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
         if _is_fb:
-            min_edge = min_edge * 0.5  # halve edge floor for fallback picks
+            # Fallback picks: delayed free odds carry edge uncertainty already penalized
+            # at pick formation (-0.03 at pick formation). Don't double-penalize with floor.
+            min_edge = 0.0
         if edge_for_gate < min_edge:
             continue
         # Hard win-prob floor — never ship coin flips (51% at -110 is below breakeven 52.38%)
