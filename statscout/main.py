@@ -26,6 +26,14 @@ from .engine import odds_math as om
 from .engine.platt import calibrate as platt_calibrate
 from .notify import telegram
 from .kelly_sizing import kelly_fraction, decimal_odds_from_american, size_bet, size_bet_edge_uncertainty
+from statscout.engine.mc_simulate import (
+    gate_monte_carlo as _mc_gate,
+    gate_parlay_monte_carlo as _mc_gate_parlay,
+    kelly_from_mc as _kelly_from_mc,
+    price_moved_against as _price_moved_against,
+    simulate_single_pick as _mc_simulate_single,
+    apply_correlation as _mc_apply_correlation,
+)
 from . import llm
 from .fetch import news_llm
 from .fetch import odds as odds_api
@@ -4542,7 +4550,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _mc_dropped = 0
         if _mc_enabled and mp_for_gate is not None and price is not None:
             try:
-                from statscout.engine.mc_simulate import gate_monte_carlo as _mc_gate
+                # Item 3: Live odds sensitivity — skip if line moved against model since it fired
+                _live_check = _price_moved_against(
+                    c.get("model_price", price),
+                    price,
+                    max_move_cents=float(_mc_cfg.get("max_move_cents", 10)),
+                )
+                if _live_check and _live_check["moved_against"]:
+                    _mc_dropped += 1
+                    _c["mc_reject_reason"] = f"live odds moved {_live_check['move_cents']:+.1f}c against model"
+                    continue
                 _mc_result = _mc_gate(
                     {"model_prob": mp_for_gate, "price": price},
                     min_edge=float(_mkt_edge_floor(c, _side)),
@@ -4558,6 +4575,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _c["mc_edge"] = _mc_result["sim"]["edge"]
                 _c["mc_prob_profit"] = _mc_result["sim"]["prob_profit"]
                 _c["mc_expected_value"] = _mc_result["sim"]["expected_value"]
+                # Item 4: Kelly sizing from Monte Carlo variance — size smaller when uncertainty is high
+                _kelly_result = _kelly_from_mc(
+                    _mc_result["sim"],
+                    price,
+                    kelly_fraction=float(_mc_cfg.get("kelly_fraction", 0.25)),
+                    max_kelly=float(_mc_cfg.get("max_kelly", 0.05)),
+                )
+                _c["kelly_fraction"] = round(_kelly_result["kelly_fraction"], 4)
+                _c["kelly_units"] = round(_kelly_result["kelly_units"], 4)
+                _c["kelly_from_mc"] = True
             except Exception as _e:
                 import sys as _sys
                 print(f"WARN swallowed Monte Carlo gate: {_e}", file=_sys.stderr)
@@ -4735,7 +4762,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Item 8: Monte Carlo gate for props
         if _mc_enabled and prop_mp_for_gate is not None and price is not None:
             try:
-                from statscout.engine.mc_simulate import gate_monte_carlo as _mc_gate
+                # Item 3: Live odds sensitivity — skip if line moved against model since it fired
+                _live_check = _price_moved_against(
+                    c.get("model_price", price),
+                    price,
+                    max_move_cents=float(_mc_cfg.get("max_move_cents", 10)),
+                )
+                if _live_check and _live_check["moved_against"]:
+                    _mc_dropped += 1
+                    _c["mc_reject_reason"] = f"live odds moved {_live_check['move_cents']:+.1f}c against model"
+                    continue
                 _mc_result = _mc_gate(
                     {"model_prob": prop_mp_for_gate, "price": price},
                     min_edge=prop_edge,
@@ -4751,6 +4787,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _c["mc_edge"] = _mc_result["sim"]["edge"]
                 _c["mc_prob_profit"] = _mc_result["sim"]["prob_profit"]
                 _c["mc_expected_value"] = _mc_result["sim"]["expected_value"]
+                # Item 4: Kelly sizing from Monte Carlo variance — size smaller when uncertainty is high
+                _kelly_result = _kelly_from_mc(
+                    _mc_result["sim"],
+                    price,
+                    kelly_fraction=float(_mc_cfg.get("kelly_fraction", 0.25)),
+                    max_kelly=float(_mc_cfg.get("max_kelly", 0.05)),
+                )
+                _c["kelly_fraction"] = round(_kelly_result["kelly_fraction"], 4)
+                _c["kelly_units"] = round(_kelly_result["kelly_units"], 4)
+                _c["kelly_from_mc"] = True
             except Exception as _e:
                 import sys as _sys
                 print(f"WARN swallowed MC prop gate: {_e}", file=_sys.stderr)
@@ -4869,6 +4915,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         try:
             from statscout.engine.sgp_engine import SGPEngine
             _sgp_eng = SGPEngine(db=db, min_legs=2, max_legs=3)
+            _mc_cfg = cfg.get("monte_carlo", {})
+            _mc_apply_corr = bool(_mc_cfg.get("apply_correlation", True))
             for _eid, legs in by_event.items():
                 if len(legs) >= 2:
                     _event_sgps = _sgp_eng.build_sgps_for_event(_eid, legs[0].get("sport", ""), legs, max_sgps=5)
@@ -4885,7 +4933,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             except Exception:
                                 s["summary"] = _sfb
                         sgps.append(s)
-            # strict win% across events: joint probability first, EV tiebreak
+                    # Apply correlation matrix to SGP legs (QB+WR positive correlation)
+                    if _mc_apply_corr and len(legs) >= 2:
+                        correlated_legs = _mc_apply_corr_func([
+                            {
+                                "model_prob": l.get("model_prob", 0),
+                                "price": l.get("price", -110),
+                                "player": l.get("player", ""),
+                                "team": l.get("team", ""),
+                                "position": l.get("position", ""),
+                                "market": l.get("market", ""),
+                            }
+                            for l in legs
+                        ])
+                        # Update model_probs in SGP legs after correlation adjustment
+                        for i, l in enumerate(s.get("legs", [])):
+                            if i < len(correlated_legs):
+                                l["model_prob_corr"] = correlated_legs[i]["model_prob"]
             sgps.sort(key=lambda s: (s.get("joint_prob") or s.get("model_prob") or 0, s.get("ev") or s.get("edge") or 0), reverse=True)
         except Exception as _e:
             print(f"[Main] SGP build failed: {_e}")

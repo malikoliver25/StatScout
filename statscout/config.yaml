@@ -78,8 +78,12 @@ bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prize
 # Simulates thousands of game outcomes per pick to verify EV > 0 with confidence
 monte_carlo:
   enabled: true
-  n_simulations: 5000   # number of Monte Carlo trials per pick
+  n_simulations: 50000  # number of Monte Carlo trials per pick
   min_prob_profit: 0.55 # P(EV > 0) must exceed this to ship
+  kelly_fraction: 0.25   # fraction of Kelly to use (default 0.25 = quarter Kelly)
+  max_kelly: 0.05        # maximum Kelly fraction to ever bet (5% of bankroll)
+  max_move_cents: 10     # max line movement against model before skipping (cents)
+  apply_correlation: true # apply same-game correlation matrix for SGPs
 credit_budget_per_day: 4000
 watchlist_credit_cap: 45
 budget_pacing:
