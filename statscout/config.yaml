@@ -74,6 +74,12 @@ bankroll:
     enabled: true
     haircut_factor: 0.1
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
+# Item 8: Monte Carlo simulation config
+# Simulates thousands of game outcomes per pick to verify EV > 0 with confidence
+monte_carlo:
+  enabled: true
+  n_simulations: 5000   # number of Monte Carlo trials per pick
+  min_prob_profit: 0.55 # P(EV > 0) must exceed this to ship
 credit_budget_per_day: 4000
 watchlist_credit_cap: 45
 budget_pacing:

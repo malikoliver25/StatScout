@@ -4505,6 +4505,36 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         else:
             mp_for_gate = mp
             edge_for_gate = edge
+        # Item 8: Monte Carlo simulation gate — simulate thousands of outcomes
+        # based on model-implied win probability. Only ship picks where MC shows
+        # positive expected value with high confidence (P(profit) > 55%).
+        _mc_cfg = cfg.get("monte_carlo", {})
+        _mc_enabled = bool(_mc_cfg.get("enabled", True))
+        _mc_min_prob_profit = float(_mc_cfg.get("min_prob_profit", 0.55))
+        _mc_n_sims = int(_mc_cfg.get("n_simulations", 5000))
+        _mc_n = 0
+        _mc_dropped = 0
+        if _mc_enabled and mp_for_gate is not None and price is not None:
+            try:
+                from statscout.engine.mc_simulate import gate_monte_carlo as _mc_gate
+                _mc_result = _mc_gate(
+                    {"model_prob": mp_for_gate, "price": price},
+                    min_edge=float(_mkt_edge_floor(c, _side)),
+                    min_prob_profit=_mc_min_prob_profit,
+                    n_simulations=_mc_n_sims,
+                )
+                _mc_n += 1
+                if not _mc_result["pass"]:
+                    _mc_dropped += 1
+                    _c["mc_reject_reason"] = _mc_result["reason"]
+                    continue
+                _c["mc_sim"] = _mc_result["sim"]
+                _c["mc_edge"] = _mc_result["sim"]["edge"]
+                _c["mc_prob_profit"] = _mc_result["sim"]["prob_profit"]
+                _c["mc_expected_value"] = _mc_result["sim"]["expected_value"]
+            except Exception as _e:
+                import sys as _sys
+                print(f"WARN swallowed Monte Carlo gate: {_e}", file=_sys.stderr)
         # Hard edge floor — never ship picks the market prices as more likely than the model
         min_edge = _mkt_edge_floor(c, _side)
         if edge_for_gate < min_edge:
@@ -4676,6 +4706,28 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if prop_mp_for_gate < _mp_floor(c, _prop_side):
             _prop_prob_skipped += 1
             continue
+        # Item 8: Monte Carlo gate for props
+        if _mc_enabled and prop_mp_for_gate is not None and price is not None:
+            try:
+                from statscout.engine.mc_simulate import gate_monte_carlo as _mc_gate
+                _mc_result = _mc_gate(
+                    {"model_prob": prop_mp_for_gate, "price": price},
+                    min_edge=prop_edge,
+                    min_prob_profit=_mc_min_prob_profit,
+                    n_simulations=_mc_n_sims,
+                )
+                _mc_n += 1
+                if not _mc_result["pass"]:
+                    _mc_dropped += 1
+                    _c["mc_reject_reason"] = _mc_result["reason"]
+                    continue
+                _c["mc_sim"] = _mc_result["sim"]
+                _c["mc_edge"] = _mc_result["sim"]["edge"]
+                _c["mc_prob_profit"] = _mc_result["sim"]["prob_profit"]
+                _c["mc_expected_value"] = _mc_result["sim"]["expected_value"]
+            except Exception as _e:
+                import sys as _sys
+                print(f"WARN swallowed MC prop gate: {_e}", file=_sys.stderr)
         _dfs.append(c)
 
     _prop_floor_skipped = _prop_edge_skipped + _prop_prob_skipped
