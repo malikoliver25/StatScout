@@ -4565,8 +4565,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         mp_for_gate = mp
         edge_for_gate = edge
         if _is_fb:
-            # Fallback picks: raw model_prob/edge (CI bounds create negative edges)
-            pass
+            # Fallback picks: raw model_prob/edge (CI bounds create negative edges).
+            # Fallback picks from TheRundown may not have model_prob set (default 0),
+            # which would make MC gate compute adj_prob≈0 and reject everything.
+            # Set to breakeven+0.05 so MC gate evaluates them; Beta uncertainty decides.
+            if mp <= 0.0:
+                mp_for_gate = min(0.99, om.breakeven_pct(price) + 0.05)
         elif _ci_low is not None:
             # For paid picks with CI bounds, still use raw edge for pre-filter --
             # the MC gate applies Beta uncertainty (conservative 5th percentile)
