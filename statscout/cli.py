@@ -446,7 +446,7 @@ def main():
         db = dbmod.connect()
         dbmod.migrate(db)
         from .engine import calibrate
-        report = calibrate.calibration_report(db, table=args.table, n_bins=args.bins)
+        report = calibrate.calibration_report(db, ledger=args.table, n_bins=args.bins)
         if not report:
             print(f"{args.table}: no graded data yet — ship picks first, then grade them")
         else:

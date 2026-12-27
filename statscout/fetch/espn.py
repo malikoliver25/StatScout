@@ -1198,3 +1198,80 @@ def player_gamelog(league_key: str, n: int = 20) -> Dict:
             pass
     
     return out
+
+
+# ---------------------------------------------------------------------------
+# Live game state for context-aware Monte Carlo
+# ---------------------------------------------------------------------------
+
+
+def live_game_state(league_key: str, espn_event_id: str) -> dict | None:
+    """Return the live game state for an in-play event from the free ESPN scoreboard.
+
+    Returns a dict with:
+      - state: ESPN status dict (period, displayClock, status.type.state)
+      - sport: league_key
+      - event_id: espn_event_id
+      - home_score, away_score: current scores (float or None)
+      - home_team, away_team: display names
+      - clock: raw displayClock string
+      - period: current period (int)
+      - state_text: e.g. "in", "halftime", "final"
+
+    Returns None if the event is not live / not found / unreadable.
+    Cached 60s in-process (live scores change quickly).
+    """
+    import time as _t
+    _ck = (league_key, str(espn_event_id))
+    _hit = _LIVE_GAME_STATE_CACHE.get(_ck)
+    if _hit and _t.time() - _hit[1] < 60:
+        return _hit[0]
+
+    try:
+        sb = scoreboard(league_key) or {}
+    except Exception:
+        sb = {}
+    out = None
+    try:
+        for ev in (sb or {}).get("events") or []:
+            if str(ev.get("id")) != str(espn_event_id):
+                continue
+            comp = (ev.get("competitions") or [{}])[0]
+            st = comp.get("status") or {}
+            stype = st.get("type") or {}
+            comps = comp.get("competitors") or []
+            home = away = None
+            home_team = away_team = None
+            for c in comps:
+                t = (c.get("team") or {}).get("displayName", "")
+                s = c.get("score")
+                if c.get("homeAway") == "home":
+                    home_team = t
+                    home = float(s) if s is not None else None
+                elif c.get("homeAway") == "away":
+                    away_team = t
+                    away = float(s) if s is not None else None
+            out = {
+                "sport": league_key,
+                "event_id": str(espn_event_id),
+                "state": st,
+                "state_text": stype.get("state"),
+                "period": st.get("period"),
+                "clock": st.get("displayClock"),
+                "home_team": home_team,
+                "away_team": away_team,
+                "home_score": home,
+                "away_score": away,
+            }
+            break
+    except Exception:
+        out = None
+
+    try:
+        _LIVE_GAME_STATE_CACHE[_ck] = (out, _t.time())
+    except Exception:
+        pass
+    return out
+
+
+_LIVE_GAME_STATE_CACHE: dict = {}

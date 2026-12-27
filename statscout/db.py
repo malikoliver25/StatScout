@@ -637,8 +637,10 @@ def init_schema(db):
         ("picks", "win_prob", "REAL"),
         ("picks", "fallback_no_edge", "REAL"),
         ("picks", "espn_event_id", "TEXT"),
+        ("picks", "model_price", "REAL"),
         ("picks", "result_graded_ts", "REAL"),
         ("picks", "clv_excluded", "INTEGER DEFAULT 0"),
+        ("prop_picks", "model_price", "REAL"),
         ("picks", "model_version", "TEXT"),
         ("picks", "category_scores", "TEXT"),
         ("picks", "sport", "TEXT"),
@@ -1623,6 +1625,13 @@ def ensure_picks_schema(db) -> None:
         except sqlite3.OperationalError as e:
             if "duplicate column" not in str(e).lower():
                 raise
+    if "model_price" not in col_names:
+        try:
+            db.execute("ALTER TABLE picks ADD COLUMN model_price REAL")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
 
 
 def ensure_cache_table(db) -> None:
@@ -1763,8 +1772,8 @@ def log_pick(db, pick_data: dict) -> None:
             ev_per_unit, venues, confidence, kelly_frac, stake, units,
             pinnacle_close_price, pinnacle_close_ts, clv_delta, result,
             clv_excluded, model_version, sport, category_scores, paper,
-            result_graded_ts
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            result_graded_ts, model_price
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             pick_data.get("ts", datetime.datetime.now(datetime.timezone.utc).isoformat()),
             pick_data.get("event_id"),

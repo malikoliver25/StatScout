@@ -3863,6 +3863,7 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                 out.append({
                     "event_id": ev["id"], "side": side["name"], "price": price, "side_role": side.get("side_role", side["name"]), "commence_time": ev.get("commence_time", ""),
                     "all_prices": side.get("all_prices", []), "best_price": _best_price, "best_price_book": side.get("best_price_book") or side.get("book") or "",
+                    "book_prices": side.get("book_prices") or {},
                     "_overround_pct": (ev.get("_overround") or {}).get(market if market != "team_totals" else (market, str(side.get("side_team") or ""))),  # team_totals juice is per (market, team)
                     "event_label": ev.get("game", {}).get("teams") or ev.get("label") or ((ev.get("home_team") or "") + " vs " + (ev.get("away_team") or "")).strip(" vs"),
                     "_teams": ev.get("_teams") or ev.get("game", {}).get("teams") or "",

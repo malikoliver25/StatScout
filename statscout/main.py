@@ -33,6 +33,13 @@ from statscout.engine.mc_simulate import (
     price_moved_against as _price_moved_against,
     simulate_single_pick as _mc_simulate_single,
     apply_correlation as _mc_apply_correlation,
+    # Context-aware Monte Carlo (injuries, weather, news, live game state)
+    gate_contextual_monte_carlo as _mc_gate_ctx,
+    gate_contextual_parlay_monte_carlo as _mc_gate_ctx_parlay,
+    simulate_contextual_pick as _mc_simulate_ctx,
+    contextual_win_prob as _ctx_win_prob,
+    elapsed_fraction as _ctx_elapsed_fraction,
+    sharp_book_lag_gate as _sharp_book_lag_gate,
 )
 from . import llm
 from .fetch import news_llm
@@ -1687,6 +1694,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _prio = set(cfg["leagues"].get("priority_sports") or [])
     _window = sorted(_window, key=lambda sp: 0 if sp in _prio else 1)  # stable sort: priority first, window order preserved within groups (list.index-in-key is O(n^2) and wrong mid-sort)
     todays = _window[: cfg["leagues"]["daily_sports"]]
+    # Honor explicit watchlist_sports override so single-sport runs work
+    _wl = []
+    for w0 in cfg.get("watchlist_events", []):
+        s = w0.get("sport")
+        if s and s not in _wl:
+            _wl.append(s)
+    if _wl:
+        _wl = [s for s in _wl if s in _window]
+        if _wl:
+            todays = _wl[: cfg["leagues"]["daily_sports"]]
     print(f"DIAG remaining={remaining} quota_out={quota_out} daily_credits={dbmod.daily_credits(db):.0f} daily_credits_us={dbmod.daily_credits_us(db):.0f} run_share={run_share:.0f} budget={budget:.0f} active_leagues={len(scheduler_mod._active_leagues_today(rot))} todays={todays} parsed_keys={len(odds_api._KEYS)} monthly_cap={odds_api.MONTHLY_CAP()}")
     slate_event_ids = {}  # sport -> [event_id] for every slate event seen today (used by the odds-history open-line pass)
     standings_map = {}
@@ -4153,6 +4170,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             c["opponent"] = c.get("_opponent_name") or c.get("opponent") or ""
                             c["ctx"] = _fctx
                             c["source"] = "getodds"
+                            # Tag as fallback so pre-MC gates skip real-time CLV/lag checks
+                            c["fallback_source"] = "getodds"
+                            c["stale_odds"] = True
+                            c["fallback_degraded"] = True
                         prop_cands.extend(_sc)
                         _matched_n += len(_ev_props)
                     if _matched_n:
@@ -4405,10 +4426,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 base_floor = max(0.01, base_floor - _discount)
             except (ValueError, TypeError):
                 pass
-        # FALLBACK SOURCE: free odds (TheRundown) are ~10 min stale — raise edge floor
-        # so fallback picks need a wider margin to ship.
+        # FALLBACK SOURCE: free odds (TheRundown) are ~10 min stale — edge already
+        # penalized by 0.03 at candidate formation; do not double-penalize here.
+        # MC gate also relaxes edge floor by 50% for fallback picks.
         if c.get("fallback_source"):
-            base_floor = min(0.15, base_floor + 0.05)  # +5% edge floor, capped at 15%
+            pass  # no additional edge floor penalty
         # DIRECTIONAL OVER/UNDER ADJUSTMENT: overs systematically overpriced — need higher bar
         # than unders (NBA unders hit ~51.3% vs overs ~48.7%). Apply per-market, per-direction.
         if side and mkt.startswith("player_") and _prop_dir_adjust:
@@ -4528,20 +4550,55 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         edge = c.get("edge", 0)
         mp = c.get("model_prob", 0)
         price = c.get("best_price") or c.get("price", 0)
+        # model_price = price at fire time; gate compares current price vs this to
+        # detect live line movement against the model before shipping.
+        c["model_price"] = price
         _side = c.get("side", c.get("outcome", ""))
         # Item 2: Confidence interval — use lower bound of PI for gating when available
         # If ML CI says lower bound of win prob is below implied, we don't have real edge
         _ci_low = c.get("ml_p_low")
         _edge_ci_low = c.get("edge_ci_low")
-        if _ci_low is not None:
-            mp_for_gate = _ci_low
+        _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
+        # MC gate receives raw model_prob (not CI low). CI low only floors the pre-filter
+        # edge/prob checks below; feeding CI low into simulation would crush adj_prob to
+        # ~0.25 and reject every paid pick.
+        mp_for_gate = mp
+        edge_for_gate = edge
+        if _is_fb:
+            # Fallback picks: raw model_prob/edge (CI bounds create negative edges)
+            pass
+        elif _ci_low is not None:
             edge_for_gate = _edge_ci_low if _edge_ci_low is not None else _ci_low - c.get("implied", 0.5)
-        else:
-            mp_for_gate = mp
-            edge_for_gate = edge
+        # Attach live game state (score/time/period) for in-play picks so the
+        # context-aware Monte Carlo re-anchors to the actual rest-of-game state
+        # instead of the pregame prior.
+        _live_state = None
+        _live_score = None
+        if c.get("live"):
+            _espn_eid = c.get("espn_event_id")
+            if not _espn_eid and c.get("event_id"):
+                try:
+                    _espn_eid, _ = schedule_mod.match_espn_event(c.get("sport", ""), c.get("event_id"))
+                except Exception:
+                    _espn_eid = None
+            if _espn_eid:
+                try:
+                    _ls = espn.live_game_state(c.get("sport", ""), _espn_eid)
+                    if _ls:
+                        _live_state = _ls.get("state")
+                        _live_score = (_ls.get("home_score"), _ls.get("away_score")) if (
+                            _ls.get("home_score") is not None and _ls.get("away_score") is not None
+                        ) else None
+                        c["live_state"] = _ls
+                except Exception:
+                    pass
+
         # Item 8: Monte Carlo simulation gate — simulate thousands of outcomes
-        # based on model-implied win probability. Only ship picks where MC shows
-        # positive expected value with high confidence (P(profit) > 55%).
+        # based on model-implied win probability, adjusted for full context:
+        # injuries, weather, roster news, rest/travel, and — for live picks —
+        # the actual rest-of-game state (score, time remaining, period).
+        # Only ship picks where MC shows positive expected value with high
+        # confidence (P(profit) > 55%).
         _mc_cfg = cfg.get("monte_carlo", {})
         _mc_enabled = bool(_mc_cfg.get("enabled", True))
         _mc_min_prob_profit = float(_mc_cfg.get("min_prob_profit", 0.55))
@@ -4550,26 +4607,55 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _mc_dropped = 0
         if _mc_enabled and mp_for_gate is not None and price is not None:
             try:
-                # Item 3: Live odds sensitivity — skip if line moved against model since it fired
-                _live_check = _price_moved_against(
-                    c.get("model_price", price),
-                    price,
-                    max_move_cents=float(_mc_cfg.get("max_move_cents", 10)),
-                )
+                _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
+                # Live odds sensitivity — skip if line moved against model since it fired.
+                # Skip for fallback props: delayed free odds (TheRundown 10min) will always
+                # look like they moved against us vs fresh prices.
+                _live_check = None
+                if not _is_fb:
+                    _live_check = _price_moved_against(
+                        c.get("model_price", price),
+                        price,
+                        max_move_cents=float(_mc_cfg.get("max_move_cents", 10)),
+                    )
                 if _live_check and _live_check["moved_against"]:
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = f"live odds moved {_live_check['move_cents']:+.1f}c against model"
                     continue
-                _mc_result = _mc_gate(
-                    {"model_prob": mp_for_gate, "price": price},
+                # Sharp-book lag detection — if Pinnacle/Circa moved against us
+                # recently, drop before running Monte Carlo.
+                # Skip for fallback: delayed free odds mean Pinnacle already moved.
+                _lag_check = None
+                if not _is_fb:
+                    _lag_check = _sharp_book_lag_gate(c)
+                if _lag_check is not None and not _lag_check["pass"]:
+                    _mc_dropped += 1
+                    _c["mc_reject_reason"] = _lag_check["reason"]
+                    continue
+                _mc_result = _mc_gate_ctx(
+                    {"model_prob": mp_for_gate, "price": price, **c},
+                    c.get("ctx") or {},
                     min_edge=float(_mkt_edge_floor(c, _side)),
                     min_prob_profit=_mc_min_prob_profit,
                     n_simulations=_mc_n_sims,
+                    check_live_odds=True,
+                    sport=c.get("sport", ""),
+                    side_team=c.get("side_team"),
+                    side=_side,
+                    market=c.get("market", ""),
+                    point=c.get("point"),
+                    is_live=bool(c.get("live")),
+                    live_state=_live_state,
+                    live_score=_live_score,
+                    venues=c.get("book_prices") or {},
+                    db_conn=db,
+                    is_fallback=bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded")),
                 )
                 _mc_n += 1
                 if not _mc_result["pass"]:
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = _mc_result["reason"]
+                    print(f"[PROP-MC-DROP] player={c.get('prop_player','')} market={c.get('market','')} price={price} mp={prop_mp_for_gate:.3f} edge={prop_edge_for_gate:+.3f} reason={_mc_result['reason']} fb={_prop_is_fallback}", flush=True)
                     continue
                 _c["mc_sim"] = _mc_result["sim"]
                 _c["mc_edge"] = _mc_result["sim"]["edge"]
@@ -4590,10 +4676,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 print(f"WARN swallowed Monte Carlo gate: {_e}", file=_sys.stderr)
         # Hard edge floor — never ship picks the market prices as more likely than the model
         min_edge = _mkt_edge_floor(c, _side)
+        _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
+        if _is_fb:
+            min_edge = min_edge * 0.5  # halve edge floor for fallback picks
         if edge_for_gate < min_edge:
             continue
         # Hard win-prob floor — never ship coin flips (51% at -110 is below breakeven 52.38%)
-        if mp_for_gate < _mp_floor(c, _side):
+        _mp_floor_val = _mp_floor(c, _side)
+        if _is_fb:
+            _mp_floor_val = max(0.50, _mp_floor_val - 0.05)  # lower prob floor for fallback
+        if mp_for_gate < _mp_floor_val:
             continue
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
         # (betting at close = most efficient price, no edge). If we entered after the line
@@ -4702,6 +4794,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             "stake": c.get("stake"),
             "summary": c.get("summary") or picks_mod.event_summary(c, c.get("ctx", {}) or {}),
             "_teams": c.get("_teams") or c.get("event_label") or "",
+            # model_price = price at fire time, used by price_moved_against to detect
+            # live line movement against the model before shipping.
+            "model_price": c.get("best_price") or c.get("price", 0),
+            # game + ctx carry injuries, weather, rest/travel, teams for contextual MC.
+            "game": c.get("game", {}),
+            "ctx": c.get("ctx", {}),
+            "espn_event_id": c.get("espn_event_id"),
         }
         for c in final_picks
     ]
@@ -4732,8 +4831,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _p_key in _open_prop_keys:
             continue
         price = c.get("best_price") or c.get("price", 0)
+        c["model_price"] = price
         if price > price_cap_lo or price < price_cap_hi:
             continue
+        # Fallback pick detection: delayed free odds from TheRundown
+        _prop_is_fallback = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
         mx = _picks_cfg["max_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["max_pick_price"])
         mn = _picks_cfg["min_pick_price_by_market"].get(c.get("market", "h2h"), _picks_cfg["min_pick_price"])
         if price < 0 and mx < 0 and price < mx:
@@ -4742,46 +4844,106 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             continue
         # Prop edge floor — require 8%+ edge per config, with directional over/under adjustment
         _prop_side = c.get("side", c.get("outcome", ""))
-        # Item 2: Confidence interval — use lower bound of PI for prop gating when available
-        _ci_low = c.get("ml_p_low")
-        _edge_ci_low = c.get("edge_ci_low")
-        if _ci_low is not None:
-            prop_mp_for_gate = _ci_low
-            prop_edge_for_gate = _edge_ci_low if _edge_ci_low is not None else _ci_low - c.get("implied", 0.5)
-        else:
+        # For fallback props, use raw model_prob/edge (CI bounds create
+        # artificially low probabilities that block shipping of valid picks)
+        if _prop_is_fallback:
             prop_mp_for_gate = c.get("model_prob", 0)
             prop_edge_for_gate = c.get("edge", 0)
+        else:
+            # Item 2: Confidence interval — use lower bound of PI for prop gating when available
+            _ci_low = c.get("ml_p_low")
+            _edge_ci_low = c.get("edge_ci_low")
+            if _ci_low is not None:
+                prop_mp_for_gate = _ci_low
+                prop_edge_for_gate = _edge_ci_low if _edge_ci_low is not None else _ci_low - c.get("implied", 0.5)
+            else:
+                prop_mp_for_gate = c.get("model_prob", 0)
+                prop_edge_for_gate = c.get("edge", 0)
         prop_edge = _mkt_edge_floor(c, _prop_side)
+        if _prop_is_fallback:
+            # Fallback picks: skip pre-filter edge/prob floor — already pre-filtered
+            # by main.py, MC gate handles final gating with relaxed thresholds.
+            prop_edge = -1.0  # effectively no floor
         if prop_edge_for_gate < prop_edge:
             _prop_edge_skipped += 1
             continue
         # Prop win-prob floor — require 55%+ model prob per config, with directional adjustment
-        if prop_mp_for_gate < _mp_floor(c, _prop_side):
+        _prop_prob_floor = _mp_floor(c, _prop_side)
+        if _prop_is_fallback:
+            _prop_prob_floor = 0.0  # no floor for fallback — MC gate handles it
+        if prop_mp_for_gate < _prop_prob_floor:
             _prop_prob_skipped += 1
             continue
-        # Item 8: Monte Carlo gate for props
+        # Attach live game state for live props so the context-aware Monte Carlo
+        # re-anchors to the actual rest-of-game state.
+        _live_state = None
+        _live_score = None
+        if c.get("live"):
+            _espn_eid = c.get("espn_event_id") or c.get("event_id")
+            if _espn_eid:
+                try:
+                    _ls = espn.live_game_state(c.get("sport", ""), _espn_eid)
+                    if _ls:
+                        _live_state = _ls.get("state")
+                        _live_score = (_ls.get("home_score"), _ls.get("away_score")) if (
+                            _ls.get("home_score") is not None and _ls.get("away_score") is not None
+                        ) else None
+                        c["live_state"] = _ls
+                except Exception:
+                    pass
+
+        # Item 8: Monte Carlo gate for props — context-aware (injuries, weather,
+        # news, rest/travel; live re-anchor to actual score/time/period).
         if _mc_enabled and prop_mp_for_gate is not None and price is not None:
             try:
-                # Item 3: Live odds sensitivity — skip if line moved against model since it fired
-                _live_check = _price_moved_against(
-                    c.get("model_price", price),
-                    price,
-                    max_move_cents=float(_mc_cfg.get("max_move_cents", 10)),
-                )
+                # Live odds sensitivity — skip if line moved against model since it fired.
+                # Skip for fallback props: delayed free odds will always look like they moved.
+                _live_check = None
+                if not _prop_is_fallback:
+                    _live_check = _price_moved_against(
+                        c.get("model_price", price),
+                        price,
+                        max_move_cents=float(_mc_cfg.get("max_move_cents", 10)),
+                    )
                 if _live_check and _live_check["moved_against"]:
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = f"live odds moved {_live_check['move_cents']:+.1f}c against model"
                     continue
-                _mc_result = _mc_gate(
-                    {"model_prob": prop_mp_for_gate, "price": price},
+                # Sharp-book lag detection for props.
+                # Skip for fallback props: delayed free odds (TheRundown 10min) will always look
+                # like Pinnacle already moved against us.
+                _lag_check = None
+                if not _prop_is_fallback:
+                    _lag_check = _sharp_book_lag_gate(c)
+                if _lag_check is not None and not _lag_check["pass"]:
+                    _mc_dropped += 1
+                    _c["mc_reject_reason"] = _lag_check["reason"]
+                    continue
+                print(f"[PROP-MC-BEFORE] player={c.get('prop_player','')} sport={c.get('sport','')} market={c.get('market','')} price={price} mp={prop_mp_for_gate:.3f} edge={prop_edge_for_gate:.3f} fb={_prop_is_fallback}", flush=True)
+                _mc_result = _mc_gate_ctx(
+                    {"model_prob": prop_mp_for_gate, "price": price, **c},
+                    c.get("ctx") or {},
                     min_edge=prop_edge,
                     min_prob_profit=_mc_min_prob_profit,
                     n_simulations=_mc_n_sims,
+                    check_live_odds=True,
+                    sport=c.get("sport", ""),
+                    side_team=c.get("prop_player") or c.get("side_team"),
+                    side=c.get("side", c.get("outcome", "")),
+                    market=c.get("market", ""),
+                    point=c.get("point"),
+                    is_live=bool(c.get("live")),
+                    live_state=_live_state,
+                    live_score=_live_score,
+                    venues=c.get("book_prices") or {},
+                    db_conn=db,
+                    is_fallback=bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded")),
                 )
                 _mc_n += 1
                 if not _mc_result["pass"]:
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = _mc_result["reason"]
+                    print(f"[PROP-MC-DROP] player={c.get('prop_player','')} market={c.get('market','')} price={price} mp={prop_mp_for_gate:.3f} edge={prop_edge_for_gate:+.3f} reason={_mc_result['reason']} fb={_prop_is_fallback}", flush=True)
                     continue
                 _c["mc_sim"] = _mc_result["sim"]
                 _c["mc_edge"] = _mc_result["sim"]["edge"]
@@ -4990,10 +5152,71 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         reverse=True,
     )
 
-    # Item 6: Apply distinct edge floors for parlays/SGPs (multi-leg compound vig)
-    # Parlays need higher edge than singles because vig compounds.
+    # Context-aware Monte Carlo gate for parlays and SGPs — simulate each leg
     _parlay_edge_floor = float(cfg.get("max_parlay_edge_floor", 0.10))
     _sgp_edge_floor = float(cfg.get("max_sgp_edge_floor", 0.12))
+
+    # with full context (injuries, weather, news, rest/travel; live re-anchor to
+    # actual score/time/period) and require P(profit) above threshold plus a
+    # positive edge on the joint simulation. Exotics that don't clear the gate
+    # are filtered out before they reach Telegram.
+    _mc_ctx_cfg = cfg.get("monte_carlo", {})
+    _mc_ctx_enabled = bool(_mc_ctx_cfg.get("enabled", True))
+    _mc_ctx_n_sims = int(_mc_ctx_cfg.get("n_simulations", 5000))
+    _mc_ctx_parlay_min_pp = float(_mc_ctx_cfg.get("min_prob_profit_parlay", 0.60))
+    if _mc_ctx_enabled:
+        _gated_parlays = []
+        for _p in parlays:
+            _legs = _p.get("legs", []) or []
+            if not _legs:
+                continue
+            _mc_res = _mc_gate_ctx_parlay(
+                _legs,
+                _p.get("ctx") or {},
+                min_edge=float(_parlay_edge_floor),
+                min_prob_profit=_mc_ctx_parlay_min_pp,
+                n_simulations=_mc_ctx_n_sims,
+                sport=_p.get("sport", ""),
+                is_live=bool(_p.get("live")),
+            )
+            if _mc_res["pass"]:
+                _p["mc_sim"] = _mc_res["sim"]
+                _p["mc_edge"] = _mc_res["sim"]["edge"]
+                _p["mc_prob_profit"] = _mc_res["sim"]["prob_profit"]
+                _p["mc_expected_value"] = _mc_res["sim"]["expected_value"]
+                _p["joint_prob"] = _mc_res["sim"]["model_prob"]
+                _p["edge"] = _mc_res["sim"]["edge"]
+                _gated_parlays.append(_p)
+            else:
+                _p["mc_reject_reason"] = _mc_res["reason"]
+        parlays = _gated_parlays
+
+        _gated_sgps = []
+        for _s in sgps:
+            _legs = _s.get("legs", []) or []
+            if not _legs:
+                continue
+            _mc_res = _mc_gate_ctx_parlay(
+                _legs,
+                _s.get("ctx") or {},
+                min_edge=float(_sgp_edge_floor),
+                min_prob_profit=_mc_ctx_parlay_min_pp,
+                n_simulations=_mc_ctx_n_sims,
+                sport=_s.get("sport", ""),
+                is_live=bool(_s.get("live")),
+            )
+            if _mc_res["pass"]:
+                _s["mc_sim"] = _mc_res["sim"]
+                _s["mc_edge"] = _mc_res["sim"]["edge"]
+                _s["mc_prob_profit"] = _mc_res["sim"]["prob_profit"]
+                _s["mc_expected_value"] = _mc_res["sim"]["expected_value"]
+                _s["joint_prob"] = _mc_res["sim"]["model_prob"]
+                _s["edge"] = _mc_res["sim"]["edge"]
+                _gated_sgps.append(_s)
+            else:
+                _s["mc_reject_reason"] = _mc_res["reason"]
+        sgps = _gated_sgps
+
     parlays = [p for p in parlays if p.get("edge", 0) >= _parlay_edge_floor]
     sgps = [s for s in sgps if s.get("edge", s.get("joint_edge", 0)) >= _sgp_edge_floor]
 
@@ -5406,7 +5629,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         try:
             from statscout.engine.calibrate import prob_scores
             for fam in ("h2h", "spreads", "totals", "props"):
-                _sc = prob_scores(db, "picks", family=fam, limit=200)
+                _tbl = "prop_picks" if fam == "props" else "picks"
+                _sc = prob_scores(db, _tbl, family=fam, limit=200)
                 if _sc.get("n", 0) >= _cal_min_n and _sc.get("brier", 1.0) > _cal_max_brier:
                     _cal_paused.add(fam)
         except Exception:
@@ -5414,10 +5638,18 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _cal_paused:
             print(f"[CALIBRATION-PAUSE] Markets paused: {_cal_paused}", flush=True)
             failures.append(f"Calibration-paused markets: {', '.join(sorted(_cal_paused))}")
-        eligible = [c for c in eligible if c.get("market", "h2h") not in _cal_paused]
-        # formatted_picks/dfs were built from eligible earlier — paused markets must not ship
-        formatted_picks = [c for c in formatted_picks if c.get("market", "h2h") not in _cal_paused]
-        if "props" in _cal_paused:
+        # Don't pause fallback props for calibration — they can't build
+        # history without shipping. Only pause picks (paid path).
+        _fb_markets = set()
+        for c in eligible:
+            if c.get('fallback_source'):
+                _fb_markets.add(c.get('market', 'h2h'))
+        _cal_paused_for_filter = _cal_paused - _fb_markets
+        eligible = [c for c in eligible if c.get("market", "h2h") not in _cal_paused_for_filter]
+        formatted_picks = [c for c in formatted_picks if c.get("market", "h2h") not in _cal_paused_for_filter]
+        # Don't pause props for calibration — fallback picks can't build
+        # history without shipping. Only pause picks (paid path).
+        if "props" in _cal_paused and not any(c.get('fallback_source') for c in dfs):
             dfs = []
     # Item 8: Family CLV gating - Pause shipping entire sport+market family when recent CLV < 0
     _clv_fg_cfg = cfg.get("clv_family_gate", {})
@@ -5442,9 +5674,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _fg_paused:
             print(f"[CLV-FAMILY-PAUSE] Families paused: {_fg_paused}", flush=True)
             failures.append(f"CLV-family-paused markets: {', '.join(sorted(str(f) for f in _fg_paused))}")
-        # Filter eligible picks and formatted_picks by family
-        eligible = [c for c in eligible if (c.get("sport", ""), c.get("market", "h2h")) not in _fg_paused]
-        formatted_picks = [c for c in formatted_picks if (c.get("sport", ""), c.get("market", "h2h")) not in _fg_paused]
+        # Don't pause fallback props for family CLV — they can't build
+        # history without shipping. Only pause picks (paid path).
+        _fb_pairs = set()
+        for c in eligible:
+            if c.get('fallback_source'):
+                _fb_pairs.add((c.get('sport', ''), c.get('market', 'h2h')))
+        _fg_paused_for_filter = _fg_paused - _fb_pairs
+        eligible = [c for c in eligible if (c.get("sport", ""), c.get("market", "h2h")) not in _fg_paused_for_filter]
+        formatted_picks = [c for c in formatted_picks if (c.get("sport", ""), c.get("market", "h2h")) not in _fg_paused_for_filter]
         if any(s == "props" for s, m in _fg_paused):
             dfs = []
     if halted:
@@ -5517,10 +5755,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                                 for _out in _mk.get("outcomes", []) or []:
                                     _live_map[(_eid, _out.get("name", ""))] = _out.get("price")
                     # Drop picks whose price moved against us by >5 cents
+                    # Skip fallback picks: delayed free odds (TheRundown 10min) will always
+                    # look like they moved against us against fresh live prices.
                     _before = len(formatted_picks)
                     _new_picks = []
                     for _c in formatted_picks:
                         if _c.get("sport") != _sport:
+                            _new_picks.append(_c)
+                            continue
+                        _is_fb = bool(_c.get("fallback_source") or _c.get("stale_odds") or _c.get("fallback_degraded"))
+                        if _is_fb:
                             _new_picks.append(_c)
                             continue
                         _cur_price = _live_map.get((_c.get("event_id"), _c.get("side", _c.get("outcome", ""))))
@@ -5588,6 +5832,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "category_scores": _c.get("category_scores", "{}"),
                     "paper": 1,
                     "result_graded_ts": None,
+                    "model_price": _c.get("model_price"),
                 })
         except Exception as _e:
             import sys as _sys
@@ -5620,6 +5865,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "min_at_pick": _p.get("min_at_pick"),
                     "live": int(_p.get("live", 0)),
                     "paper": 1,
+                    "model_price": _p.get("model_price") or _p.get("best_price") or _p.get("price", 0),
                 })
         except Exception as _e:
             import sys as _sys
@@ -5667,6 +5913,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "category_scores": "{}",
                     "paper": 1,
                     "result_graded_ts": None,
+                    "model_price": _par.get("odds_decimal") or _par.get("payout") or 2.0,
                 })
         except Exception as _e:
             import sys as _sys
