@@ -4568,7 +4568,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # Fallback picks: raw model_prob/edge (CI bounds create negative edges)
             pass
         elif _ci_low is not None:
-            edge_for_gate = _edge_ci_low if _edge_ci_low is not None else _ci_low - c.get("implied", 0.5)
+            # For paid picks with CI bounds, still use raw edge for pre-filter --
+            # the MC gate applies Beta uncertainty (conservative 5th percentile)
+            # so double-penalizing with CI low rejects everything.
+            edge_for_gate = edge
         # Attach live game state (score/time/period) for in-play picks so the
         # context-aware Monte Carlo re-anchors to the actual rest-of-game state
         # instead of the pregame prior.
