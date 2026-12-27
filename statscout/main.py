@@ -5149,9 +5149,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _max_props_per_game = int(_corr_cfg.get("max_props_per_game", 2))
     _max_props_per_player = int(_corr_cfg.get("max_props_per_player", 1))
     _max_exposure_per_team = float(_corr_cfg.get("max_exposure_per_team", 2.0))
+    # Item 6: Maximum bet per event across multiple props - cumulative kelly cap per
+    # (event_id, player). Prevents overexposure to a single game via multiple player props.
+    _max_prop_exposure_per_event_player = float(_corr_cfg.get("max_prop_exposure_per_event_player", 1.0))
     _used_players = set()
     _used_games = set()
     _team_exposure = {}  # (event_id, team) -> cumulative kelly_units
+    _event_player_exposure = {}  # (event_id, player) -> cumulative kelly_units
     _final_picks = []
     for _c in formatted_picks:
         _player = _c.get("player_id") or _c.get("player_name")
@@ -5161,6 +5165,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _skip = True
         if _game and _game in _used_games:
             _skip = True
+        # Item 6: per-event-player exposure cap
+        if _player and _game:
+            _ep_key = (_game, _player)
+            _cur_ep = _event_player_exposure.get(_ep_key, 0.0)
+            _pick_units = float(_c.get("kelly_units", 0) or 0)
+            if _cur_ep + _pick_units > _max_prop_exposure_per_event_player:
+                _skip = True
+                _c["_exposure_skip"] = f"player {_player} over {_max_prop_exposure_per_event_player}u event cap"
         # Team exposure cap: skip if this pick would push a team over max_exposure_per_team units
         if not _skip and _max_exposure_per_team > 0:
             _team = _c.get("side_team") or _c.get("team")
@@ -5175,6 +5187,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _final_picks.append(_c)
             if _player:
                 _used_players.add(_player)
+                if _game:
+                    _event_player_exposure[(_game, _player)] = _event_player_exposure.get((_game, _player), 0.0) + float(_c.get("kelly_units", 0) or 0)
             if _game:
                 _used_games.add(_game)
             if _team and _game:
@@ -5546,6 +5560,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             pp = sum(1 for s in prop_settled if s["result"] == "push")
             punits = sum(s["units"] or 0 for s in prop_settled)
             lines.append(f"props: {pw}W-{pl}L-{pp}P, units {punits:+.2f} (last 30)")
+        # Item 7: CLV tracking by prop market type
+        prop_clv = clv_mod.rolling_clv(db, ledger="prop_picks")
+        if prop_clv.get("n", 0) > 0:
+            by_mkt = prop_clv.get("by_market") or {}
+            pm_lines = []
+            for m, st in sorted(by_mkt.items()):
+                pm_lines.append(f"CLV {m}: {st['avg_delta']:+.2f}pt (n={st['n']})")
+            if pm_lines:
+                lines.append("prop CLV: " + "; ".join(pm_lines))
         if sgps:
             lines.append(f"SGPs built: {len(sgps)} (this run)")
         if parlays:

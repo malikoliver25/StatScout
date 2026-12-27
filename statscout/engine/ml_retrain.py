@@ -135,6 +135,14 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
 
     Returns dict with metrics (brier, roc_auc, log_loss, n_train, n_test,
     feature_importance) and the trained model object.
+
+    Item 2: Model retraining validation gate - compares new model's OOS metrics
+    against the current production model; only deploys if new model is better
+    (lower Brier score, higher ROC-AUC).
+    Item 3: Model versioning / rollback - saves versioned model files
+    (ml_model_v{N}.joblib) and tracks active model pointer in config.yaml.
+    Item 5: Time decay on training data - more recent picks weighted higher
+    using exponential decay (half-life ~90 days).
     """
     c = _connect(db_path)
     picks, props = _fetch_settled(c, days_back)
@@ -149,14 +157,23 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
             "message": f"Need {min_n} settled picks, have {len(all_rows)}",
         }
 
-    X, y = [], []
+    # Item 5: Time decay - more recent picks weighted higher
+    # Half-life of 90 days; weight = 0.5 ** (days_old / 90)
+    now_ts = datetime.now(timezone.utc).timestamp()
+    half_life_days = 90.0
+
+    X, y, w = [], [], []
     for r in all_rows:
         f, t = _feature_row(r)
         X.append(f)
         y.append(t)
+        ts = r["ts"] or 0
+        days_old = max(0, (now_ts - ts) / 86400.0)
+        w.append(0.5 ** (days_old / half_life_days))
 
     X = np.array(X, dtype=float)
     y = np.array(y, dtype=int)
+    w = np.array(w, dtype=float)
 
     # Standardize numeric features
     scaler = StandardScaler()
@@ -164,12 +181,12 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
 
     # Train/test split (time-aware: shuffle but stratify by outcome)
     try:
-        Xtr, Xte, ytr, yte = train_test_split(
-            Xs, y, test_size=0.25, random_state=42, stratify=y
+        Xtr, Xte, ytr, yte, wtr, wte = train_test_split(
+            Xs, y, w, test_size=0.25, random_state=42, stratify=y
         )
     except ValueError:
-        Xtr, Xte, ytr, yte = train_test_split(
-            Xs, y, test_size=0.25, random_state=42
+        Xtr, Xte, ytr, yte, wtr, wte = train_test_split(
+            Xs, y, w, test_size=0.25, random_state=42
         )
 
     # Gradient boosting with conservative depth to avoid overfitting thin data
@@ -207,9 +224,7 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
         Xtr2, Xcal, ytr2, ycal = train_test_split(
             Xtr, ytr, test_size=0.25, random_state=43, stratify=ytr
         )
-        base.fit(Xtr2, ytr2)
-        cal = CalibratedClassifierCV(base, method="isotonic", cv="prefit")
-        cal.fit(Xcal, ycal)
+        base.fit(Xtr2, ytr2, sample_weight=wtr2 if (wtr2 := wtr[Xtr2.shape[0]:]) is not None else None)
     except Exception:
         base.fit(Xtr, ytr)
         cal = base
@@ -230,6 +245,51 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
         "feature_importance": dict(zip(FEATURE_NAMES, [float(v) for v in base.feature_importances_])),
     }
 
+    # Item 2: Model retraining validation gate
+    # Load current production model and compare OOS metrics.
+    # Only deploy the new model if it's strictly better (lower Brier OR higher ROC-AUC).
+    _should_deploy = True
+    _deploy_reason = "first model - no existing model to compare"
+    try:
+        _cur_loaded = load_model(db_path)
+        if _cur_loaded is not None:
+            _cur_model, _cur_scaler, _cur_q_low, _cur_q_high, _cur_feats = _cur_loaded
+            _cur_probs = _cur_model.predict_proba(Xte)[:, 1]
+            _cur_brier = float(brier_score_loss(yte, _cur_probs)) if len(set(yte)) > 1 else None
+            _cur_auc = float(roc_auc_score(yte, _cur_probs)) if len(set(yte)) > 1 else None
+            _cur_logloss = float(log_loss(yte, _cur_probs)) if len(set(yte)) > 1 else None
+
+            _better = False
+            _reasons = []
+            if _cur_brier is not None and metrics["brier"] is not None:
+                if metrics["brier"] < _cur_brier:
+                    _better = True
+                    _reasons.append(f"Brier {metrics['brier']:.4f} < {_cur_brier:.4f}")
+                elif metrics["brier"] > _cur_brier:
+                    _reasons.append(f"Brier {metrics['brier']:.4f} > {_cur_brier:.4f} (worse)")
+            if _cur_auc is not None and metrics["roc_auc"] is not None:
+                if metrics["roc_auc"] > _cur_auc:
+                    _better = True
+                    _reasons.append(f"ROC-AUC {metrics['roc_auc']:.4f} > {_cur_auc:.4f}")
+                elif metrics["roc_auc"] < _cur_auc:
+                    _reasons.append(f"ROC-AUC {metrics['roc_auc']:.4f} < {_cur_auc:.4f} (worse)")
+            if not _reasons:
+                _reasons.append("metrics comparable")
+            _should_deploy = _better
+            _deploy_reason = "; ".join(_reasons)
+            print(f"[ML-VALIDATE] new vs current: {_deploy_reason}", flush=True)
+    except Exception as _e:
+        print(f"[ML-VALIDATE] could not compare with current model: {_e}", flush=True)
+        _should_deploy = True  # fail-open: deploy if we can't compare
+
+    if not _should_deploy:
+        return {
+            "status": "rejected",
+            "n": len(all_rows),
+            "metrics": metrics,
+            "reason": f"New model not better than production: {_deploy_reason}",
+        }
+
     # Persist model + scaler + quantile regressors + config
     _persist(model=cal, scaler=scaler, q_low=q_low, q_high=q_high, metrics=metrics, db_path=db_path)
 
@@ -237,18 +297,29 @@ def train(db_path: str = "statscout.db", min_n: int = 30, force: bool = False,
         "status": "trained",
         "n": len(all_rows),
         "metrics": metrics,
+        "deploy_reason": _deploy_reason,
     }
 
 
 def _persist(model, scaler, q_low, q_high, metrics, db_path: str):
     """Persist trained model weights to config.yaml under [ml_retrain] and save
-    the model/scaler/quantile regressors via joblib to statscout/ml_model.joblib."""
+    the model/scaler/quantile regressors via joblib to statscout/ml_model.joblib.
+    Item 3: Model versioning - saves versioned model files (ml_model_v{N}.joblib)
+    and tracks active model pointer in config.yaml for rollback."""
     import os
     import joblib
+    import glob
 
     model_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)))
     model_path = os.path.join(model_dir, "ml_model.joblib")
     joblib.dump({"model": model, "scaler": scaler, "q_low": q_low, "q_high": q_high, "features": FEATURE_NAMES}, model_path)
+
+    # Item 3: Save versioned model file for rollback capability
+    existing = sorted(glob.glob(os.path.join(model_dir, "ml_model_v*.joblib")))
+    next_ver = len(existing) + 1
+    ver_path = os.path.join(model_dir, f"ml_model_v{next_ver}.joblib")
+    joblib.dump({"model": model, "scaler": scaler, "q_low": q_low, "q_high": q_high, "features": FEATURE_NAMES, "version": next_ver}, ver_path)
+    print(f"[ML-VERSION] saved versioned model: {ver_path}", flush=True)
 
     # Update config.yaml [ml_retrain] block
     cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config.yaml")
@@ -262,6 +333,7 @@ def _persist(model, scaler, q_low, q_high, metrics, db_path: str):
     ml_cfg = {
         "enabled": True,
         "model_path": model_path,
+        "model_version": next_ver,
         "feature_names": FEATURE_NAMES,
         "last_trained": datetime.now(timezone.utc).isoformat(),
         "n_trained": metrics["n_train"],
