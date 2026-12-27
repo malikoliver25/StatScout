@@ -4642,7 +4642,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _mc_result = _mc_gate_ctx(
                     {"model_prob": mp_for_gate, "price": price, **c},
                     c.get("ctx") or {},
-                    min_edge=float(_mkt_edge_floor(c, _side)),
+                    min_edge=(-1.0 if _is_fb else float(_mkt_edge_floor(c, _side))),
                     min_prob_profit=_mc_min_prob_profit,
                     n_simulations=_mc_n_sims,
                     check_live_odds=True,
