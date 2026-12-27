@@ -4689,7 +4689,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Hard win-prob floor — never ship coin flips (51% at -110 is below breakeven 52.38%)
         _mp_floor_val = _mp_floor(c, _side)
         if _is_fb:
-            _mp_floor_val = max(0.50, _mp_floor_val - 0.05)  # lower prob floor for fallback
+            # Fallback picks: delayed free odds already penalized at pick formation.
+            # Don't gate on raw model_prob — MC gate already applies Beta uncertainty.
+            _mp_floor_val = 0.40
         if mp_for_gate < _mp_floor_val:
             continue
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
