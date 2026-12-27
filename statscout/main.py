@@ -3198,8 +3198,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # Fallback degradation: Pinnacle lines move 6.35% pre-match->close and 44.5%
                 # move 5%+. A 10-min delayed free source is meaningfully degraded — penalize
                 # edge so fallback picks need a wider margin to ship.
+                # Set model_prob = breakeven+0.05 so calibration (calibrate.calibrate(db, mp)) 
+                # doesn't crush a 0 default and zero all fallback edges. Beta uncertainty in 
+                # the MC gate decides if they actually ship.
+                _price_for_mp = _c.get("price", 0)
+                if _price_for_mp:
+                    c["model_prob"] = om.breakeven_pct(_price_for_mp) + 0.05
                 _c["edge"] = max(_c.get("edge", 0) - 0.03, 0)
-                _c["ev"] = om.ev_per_unit(_c.get("model_prob", 0.5), _c.get("price", 0), 0)
+                _c["ev"] = om.ev_per_unit(c.get("model_prob", 0.5), _c.get("price", 0), 0)
                 _c["fallback_degraded"] = True
             try:
                 lag = dbmod.book_lag_minutes(db, c["event_id"], c.get("market", "h2h"), c["side"], books=cfg.get("my_books"))
