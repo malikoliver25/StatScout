@@ -144,6 +144,11 @@ def cross_check(db, cand: dict, agree_tol: float = 0.04) -> dict:
       cross_check: 'agree' | 'disagree' | 'no_espn_data'
       espn_implied: float or None
     """
+    # Fallback picks (TheRundown free odds, ~10 min delayed): no second live source
+    # to cross-check against — ESPN will disagree with stale lines. Return neutral
+    # consensus so consensus_filter doesn't drop all fallback picks.
+    if cand.get("fallback_source") or cand.get("fallback_degraded"):
+        return {"consensus": 0.5, "cross_check": "no_espn_data", "espn_implied": None}
     espn_imp = espn_implied_for(db, cand["event_id"], cand["market"], cand["side"])
     model_imp = cand["implied"]
 
