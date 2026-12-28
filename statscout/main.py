@@ -3624,6 +3624,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # displayed win% matches historical reality, not just the model's opinion.
     _calibrated = []
     for c in cands:
+        # Fallback picks: keep model_prob = breakeven+0.05 set at tagging time.
+        # Don't run calibration (ledger-trained mapping would crush 0.57 -> ~0.387
+        # because fallback odds come from 10-min-delayed TheRundown with no settled
+        # history). MC gate + Beta uncertainty decide if they actually ship.
+        if c.get("fallback_source") or c.get("fallback_degraded"):
+            _calibrated.append(dict(c, edge=c.get("edge", 0) - c.get("implied", 0.5),
+                                    ev=om.ev_per_unit(c["model_prob"], c["price"], 0.0)))
+            continue
         _cal = calibrate.calibrate(db, c["model_prob"], market=c.get("market", ""))  # one ledger scan per candidate, not three; per-market-family bins
         # 2026-12-11: push probability for key numbers
         _push = 0.0
@@ -3644,6 +3652,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     try:
         from statscout.engine.platt import calibrate as _platt_calibrate
         for _c in _calibrated:
+            if _c.get("fallback_source") or _c.get("fallback_degraded"):
+                continue
             _mp = _c.get("model_prob", 0.5)
             _mkt = _c.get("market", "")
             _c["model_prob"] = _platt_calibrate(_mp, _mkt)
@@ -3658,6 +3668,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     try:
         from statscout.engine.calibrate import temperature_calibrate as _temp_cal, _market_family as _mf
         for _c in _calibrated:
+            if _c.get("fallback_source") or _c.get("fallback_degraded"):
+                continue
             _mp = _c.get("model_prob", 0.5)
             _mkt = _c.get("market", "")
             _c["model_prob"] = _temp_cal(db, _mp, _mkt)
