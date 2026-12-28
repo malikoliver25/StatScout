@@ -502,6 +502,63 @@ edge_overrides:
   icehockey_nhl:spreads:
     min: 0.08
     max: 0.15
+
+# League-specific pick win prob adjustments by market/direction.
+# NHL: overs hit less (goaltending/low scoring), unders better value
+# MLB: high variance, totals unders hit more
+# NBA: overs systematically overpriced (~48.7% vs 49.4% fair)
+# NFL: unders slightly better value in recent seasons
+pick_direction_adjust:
+  basketball_nba:
+    totals:
+      over: {win_prob_adj: +0.02}
+      under: {win_prob_adj: -0.01}
+    spreads:
+      over: {win_prob_adj: 0.0}
+      under: {win_prob_adj: 0.0}
+    h2h:
+      over: {win_prob_adj: 0.0}
+      under: {win_prob_adj: 0.0}
+  icehockey_nhl:
+    totals:
+      over: {win_prob_adj: +0.03}
+      under: {win_prob_adj: -0.02}
+    spreads:
+      over: {win_prob_adj: +0.01}
+      under: {win_prob_adj: -0.01}
+    h2h:
+      over: {win_prob_adj: 0.0}
+      under: {win_prob_adj: 0.0}
+  baseball_mlb:
+    totals:
+      over: {win_prob_adj: +0.02}
+      under: {win_prob_adj: -0.01}
+    spreads:
+      over: {win_prob_adj: +0.01}
+      under: {win_prob_adj: -0.01}
+    h2h:
+      over: {win_prob_adj: 0.0}
+      under: {win_prob_adj: 0.0}
+  americanfootball_nfl:
+    totals:
+      over: {win_prob_adj: +0.015}
+      under: {win_prob_adj: -0.01}
+    spreads:
+      over: {win_prob_adj: 0.0}
+      under: {win_prob_adj: 0.0}
+    h2h:
+      over: {win_prob_adj: 0.0}
+      under: {win_prob_adj: 0.0}
+  default:
+    totals:
+      over: {win_prob_adj: +0.01}
+      under: {win_prob_adj: -0.005}
+    spreads:
+      over: {win_prob_adj: 0.0}
+      under: {win_prob_adj: 0.0}
+    h2h:
+      over: {win_prob_adj: 0.0}
+      under: {win_prob_adj: 0.0}
 max_pick_price_by_market:
   h2h: -130
   spreads: -120
