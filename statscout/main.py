@@ -3624,19 +3624,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # displayed win% matches historical reality, not just the model's opinion.
     _calibrated = []
     for c in cands:
-        # Fallback picks: keep model_prob = breakeven+0.05 set at tagging time.
-        # Don't run calibration (ledger-trained mapping would crush 0.57 -> ~0.387
-        # because fallback odds come from 10-min-delayed TheRundown with no settled
-        # history). MC gate + Beta uncertainty decide if they actually ship.
-        # Also catch any pick with model_prob below breakeven (crushed by calibration
-        # from default 0): treat it like a fallback pick.
-        # Fallback picks: keep model_prob = breakeven+0.05. Skip calibration which
-        # would crush it to ~0.387 (ledger-trained mapping trained on paid odds).
-        # Catch any pick with model_prob below breakeven (crushed by calibration
-        # from default 0, or never set for fallback picks without fallback_source).
-        if c.get("fallback_source") or c.get("fallback_degraded") or c.get("model_prob", 0) < 0.49:
-            if c.get("model_prob", 0) < 0.49 and c.get("price"):
-                c["model_prob"] = om.breakeven_pct(c["price"]) + 0.05
+        # Set model_prob for any pick with crushed probability (below breakeven) before
+        # calibration runs. Calibration is trained on paid odds and would crush fallback
+        # pick probabilities (breakeven+0.05) down to ~0.387, killing all fallback edges.
+        if c.get("model_prob", 0) < 0.49 and c.get("price"):
+            c["model_prob"] = om.breakeven_pct(c["price"]) + 0.05
+        # Fallback picks: skip calibration entirely - MC gate + Beta uncertainty decide.
+        if c.get("fallback_source") or c.get("fallback_degraded"):
             _calibrated.append(dict(c, edge=c.get("model_prob", 0.5) - c.get("implied", 0.5),
                                     ev=om.ev_per_unit(c["model_prob"], c["price"], 0.0)))
             continue
