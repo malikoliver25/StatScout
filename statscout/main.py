@@ -4996,10 +4996,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     _prop_prob_floor_eff = max(0.35, min(0.80, _prop_prob_floor_eff + _wp_adj))
             # Variance-based adjustment: high variance props (blocks, steals, TDs, yards)
             # need higher over floor; low variance props (points) need less.
-            _var_bucket = (cfg.get("props", {}) or {}).get("prop_variance_map", {}).get(
-                _prop_mkt,
-                (cfg.get("props", {}) or {}).get("prop_variance_map", {}).get("default", "medium"),
-            )
+            # League override takes priority: NHL/MLB are high variance regardless of stat type.
+            _league_var_override = (cfg.get("props", {}) or {}).get("prop_variance_league_override", {})
+            _league = c.get("sport", "").lower()
+            if _league in _league_var_override:
+                _var_bucket = _league_var_override[_league]
+            else:
+                _var_bucket = (cfg.get("props", {}) or {}).get("prop_variance_map", {}).get(
+                    _prop_mkt,
+                    (cfg.get("props", {}) or {}).get("prop_variance_map", {}).get("default", "medium"),
+                )
             _var_cfg = (cfg.get("props", {}) or {}).get("prop_variance_adjust", {}).get(_var_bucket, {})
             if _var_cfg and _prop_side_key:
                 _var_side_cfg = _var_cfg.get(_prop_side_key, {})
