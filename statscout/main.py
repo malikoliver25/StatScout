@@ -1765,6 +1765,26 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         from statscout.fetch import free_confidence as _fc
                     except Exception:
                         _fc = None
+                    # Also fetch ParlayAPI free live in-play odds — real-time alternative
+                    # to delayed TheRundown for CLV/sharp-lag gates on fallback picks.
+                    try:
+                        from statscout.fetch import parlayapi as _ppa
+                        _ppa_count = _ppa.write_live_odds_to_db(db, sport, use_cache=True)
+                        if _ppa_count:
+                            print(f"[Main] {sport}: ParlayAPI live odds fetched {_ppa_count} events (free, in-play)", flush=True)
+                    except Exception as _ppa_e:
+                        print(f"[Main] {sport}: ParlayAPI live odds failed: {_ppa_e}", flush=True)
+                    # Also fetch PropLine free live player props — real-time player props
+                    # for fallback path when GetOdds has no live data.
+                    try:
+                        from statscout.fetch import propline as _pl
+                        _pl_count = _pl.write_live_props_to_db(db, sport, use_cache=True)
+                        if _pl_count:
+                            print(f"[Main] {sport}: PropLine live props fetched {_pl_count} events (free, in-play)", flush=True)
+                    except Exception as _pl_e:
+                        print(f"[Main] {sport}: PropLine live props failed: {_pl_e}", flush=True)
+                    except Exception:
+                        _fc = None
                 except Exception as _tr_e:
                     print(f"[Main] {sport}: TheRundown fallback failed: {_tr_e}", flush=True)
                     events = []
