@@ -4994,6 +4994,18 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 if _dir_cfg:
                     _wp_adj = float(_dir_cfg.get("win_prob_adj", 0.0))
                     _prop_prob_floor_eff = max(0.35, min(0.80, _prop_prob_floor_eff + _wp_adj))
+            # Variance-based adjustment: high variance props (blocks, steals, TDs, yards)
+            # need higher over floor; low variance props (points) need less.
+            _var_bucket = (cfg.get("props", {}) or {}).get("prop_variance_map", {}).get(
+                _prop_mkt,
+                (cfg.get("props", {}) or {}).get("prop_variance_map", {}).get("default", "medium"),
+            )
+            _var_cfg = (cfg.get("props", {}) or {}).get("prop_variance_adjust", {}).get(_var_bucket, {})
+            if _var_cfg and _prop_side_key:
+                _var_side_cfg = _var_cfg.get(_prop_side_key, {})
+                if _var_side_cfg:
+                    _var_wp_adj = float(_var_side_cfg.get("win_prob_adj", 0.0))
+                    _prop_prob_floor_eff = max(0.35, min(0.80, _prop_prob_floor_eff + _var_wp_adj))
         else:
             _prop_prob_floor_eff = _mp_floor(c, _prop_side)
         if prop_mp_for_gate < _prop_prob_floor_eff:

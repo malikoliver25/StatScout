@@ -31,6 +31,35 @@ props:
     default:
       over: {win_prob_adj: +0.01, edge_adj: +0.01}
       under: {win_prob_adj: -0.01, edge_adj: -0.01}
+
+  # Variance-based prop floors by stat type.
+  # High variance props (blocks, steals, TDs, yards) need higher over floor.
+  # Low variance props (points) need less cushion.
+  prop_variance_adjust:
+    high:   # blocks, steals, TDs, receiving/rushing yards
+      over: {win_prob_adj: +0.03, edge_adj: +0.03}
+      under: {win_prob_adj: -0.01, edge_adj: -0.01}
+    medium: # points, yards medium variance
+      over: {win_prob_adj: +0.02, edge_adj: +0.02}
+      under: {win_prob_adj: -0.01, edge_adj: -0.01}
+    low:    # points in small samples
+      over: {win_prob_adj: +0.01, edge_adj: +0.01}
+      under: {win_prob_adj: 0.0, edge_adj: 0.0}
+  # Stat type to variance bucket mapping
+  prop_variance_map:
+    player_blocks: high
+    player_steals: high
+    player_touchdowns: high
+    player_passing_tds: high
+    player_rushing_tds: high
+    player_receiving_yards: high
+    player_rushing_yards: high
+    player_passing_yards: high
+    player_points: low
+    player_rebounds: low
+    player_assists: low
+    player_shots_on_goal: low
+    default: medium
 bankroll:
   bankroll_units: 100
   cap_pct_of_bankroll: 0.03
