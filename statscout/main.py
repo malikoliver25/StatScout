@@ -3654,7 +3654,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     try:
         from statscout.engine.platt import calibrate as _platt_calibrate
         for _c in _calibrated:
-            if _c.get("fallback_source") or _c.get("fallback_degraded"):
+            if _c.get("fallback_source") or _c.get("fallback_degraded") or _c.get("model_prob", 0) < 0.49:
                 continue
             _mp = _c.get("model_prob", 0.5)
             _mkt = _c.get("market", "")
@@ -3670,7 +3670,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     try:
         from statscout.engine.calibrate import temperature_calibrate as _temp_cal, _market_family as _mf
         for _c in _calibrated:
-            if _c.get("fallback_source") or _c.get("fallback_degraded"):
+            if _c.get("fallback_source") or _c.get("fallback_degraded") or _c.get("model_prob", 0) < 0.49:
                 continue
             _mp = _c.get("model_prob", 0.5)
             _mkt = _c.get("market", "")
