@@ -559,6 +559,26 @@ pick_direction_adjust:
     h2h:
       over: {win_prob_adj: 0.0}
       under: {win_prob_adj: 0.0}
+# Max line movement (in points) allowed from open to current before blocking a pick.
+# Delayed fallback odds can't react to steam — blocking on large moves prevents
+# betting stale lines after sharp books have already adjusted.
+max_line_move_points:
+  basketball_nba: 2.0
+  icehockey_nhl: 1.5
+  baseball_mlb: 1.0
+  americanfootball_nfl: 3.0
+  americanfootball_ncaaf: 3.0
+  basketball_wnba: 2.0
+  basketball_ncaab: 2.0
+  soccer_epl: 0.25
+  soccer_italy_serie_a: 0.25
+  soccer_spain_la_liga: 0.25
+  soccer_germany_bundesliga: 0.25
+  soccer_france_ligue_one: 0.25
+  soccer_uefa_champs_league: 0.25
+  mma_mixed_martial_arts: 0.5
+  boxing_boxing: 0.5
+  default: 2.0
 max_pick_price_by_market:
   h2h: -130
   spreads: -120

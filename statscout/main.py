@@ -3906,6 +3906,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _c["edge"] = max(_c.get("edge", 0) - _wf_edge_penalty, 0)
                 _c["ev"] = om.ev_per_unit(_c.get("model_prob", 0.5), _c.get("price", 0), 0)
                 _c["wf_uncertified"] = True
+    # Max line movement allowed from open to current — blocks stale delayed odds
+    _max_line_move_cfg = cfg.get("max_line_move_points") or {}
+    _default_max_move = float(_max_line_move_cfg.get("default", 2.0))
+
     # Attach CLV close price and line-movement direction to candidates BEFORE gating so the
     # clv_confirm and line_against gates actually fire (they were showing 0 because the fields
     # were never populated). Uses latest/opening snapshots already in odds_snapshots from the
@@ -3926,6 +3930,26 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _open and _open.get("price") is not None:
                 _c["_open_price"] = _open["price"]
                 _c["_line_change"] = om.breakeven_pct(_c.get("price") or 0) - om.breakeven_pct(_open["price"])
+                # Block if line moved more than max allowed for this league (delayed odds can't react)
+                _sport = _c.get("sport", "")
+                _max_move = float(_max_line_move_cfg.get(_sport, _default_max_move))
+                # Convert line movement to points: for spreads/totals, compare point directly
+                # for moneylines, convert price move to implied prob diff
+                if _mkt in ("spreads", "totals"):
+                    _cur_point = float(_c.get("point") or 0)
+                    _open_point = float(_open.get("point") or 0)
+                    _point_diff = abs(_cur_point - _open_point)
+                    if _point_diff > _max_move:
+                        _c["_line_move_blocked"] = True
+                        _c["_line_move_reason"] = f"line moved {_point_diff:.1f}pts from open {_open_point} (max {_max_move})"
+                elif _mkt == "h2h":
+                    # For h2h, price move > 20 cents is significant
+                    _cur_price = float(_c.get("price") or 0)
+                    _open_price = float(_open.get("price") or 0)
+                    _price_diff = abs(_cur_price - _open_price)
+                    if _price_diff >= 20:
+                        _c["_line_move_blocked"] = True
+                        _c["_line_move_reason"] = f"line moved {_price_diff:.0f}c from open {_open_price} (max 20c)"
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:clv-attach: {type(e).__name__}", file=_sys.stderr)
     # fixed-Pinnacle CLV closes on cadence (eu), budget-guarded. ROTATE which leagues get a close
@@ -4417,14 +4441,18 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
     # --- main picks: non-props from calibrated cands ---
     # teasers are multi-leg constructs built later by build_teasers(); never ship them as standalone picks
+    # Block picks whose line moved more than max allowed from open (delayed odds can't react)
     main_cands = [
         c
         for c in cands
         if not c.get("market", "").startswith("player_")
         and c.get("market", "") != "spreads_teaser"
+        and not c.get("_line_move_blocked")
     ]
     # --- props: player_* markets ---
-    prop_cands_all = [c for c in cands if c.get("market", "").startswith("player_")] + list(prop_cands)
+    prop_cands_all = [
+        c for c in cands if c.get("market", "").startswith("player_") and not c.get("_line_move_blocked")
+    ] + [p for p in prop_cands if not p.get("_line_move_blocked")]
     prop_cands_before_filter = len(prop_cands_all)
 
     # Inline pick generation (replaces PicksAgent — avoids importing broken agents package)
