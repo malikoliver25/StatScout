@@ -1760,6 +1760,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             print(f"[Main] {sport}: Pinnapi sharp lines fetched {len(_pp_events)} events (free, real-time)", flush=True)
                     except Exception as _pp_e:
                         print(f"[Main] {sport}: Pinnapi fetch failed: {_pp_e}", flush=True)
+                    # Also fetch MatchPrior free win-probability for confidence cross-check
+                    try:
+                        from statscout.fetch import free_confidence as _fc
+                    except Exception:
+                        _fc = None
                 except Exception as _tr_e:
                     print(f"[Main] {sport}: TheRundown fallback failed: {_tr_e}", flush=True)
                     events = []
@@ -3664,10 +3669,31 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             c["model_prob"] = om.breakeven_pct(c["price"]) + 0.05
             c["fallback_degraded"] = True  # mark so Platt/temp skip it too
         # Fallback picks: skip calibration entirely - MC gate + Beta uncertainty decide.
-        if c.get("fallback_source") or c.get("fallback_degraded"):
-            _calibrated.append(dict(c, edge=c.get("model_prob", 0.5) - c.get("implied", 0.5),
-                                    ev=om.ev_per_unit(c["model_prob"], c["price"], 0.0)))
-            continue
+        # Apply free MatchPrior external confidence cross-check to boost/reduce prob.
+        _mp_conf = None
+        if _fc:
+            try:
+                _mp_res = _fc.fetch_match_prior(c.get("sport", ""), c.get("home_team", ""), c.get("away_team", ""))
+                if _mp_res:
+                    _mp_conf = _mp_res.get("confidence")
+                    if c.get("market", "") == "h2h":
+                        _pick_side = c.get("side_team", "").lower()
+                        _home = c.get("home_team", "").lower()
+                        if _pick_side == _home:
+                            _mp_mp = _mp_res.get("home_win", 0.5)
+                        elif _pick_side == c.get("away_team", "").lower():
+                            _mp_mp = _mp_res.get("away_win", 0.5)
+                        else:
+                            _mp_mp = None
+                        if _mp_mp is not None:
+                            _mp_boost = _fc.confidence_boost(_mp_mp, _mp_conf)
+                            c["mp_confidence"] = _mp_conf
+                            c["model_prob"] = max(c.get("model_prob", 0.5), _mp_boost)
+            except Exception:
+                pass
+        _calibrated.append(dict(c, edge=c.get("model_prob", 0.5) - c.get("implied", 0.5),
+                                ev=om.ev_per_unit(c["model_prob"], c["price"], 0.0)))
+        continue
         _cal = calibrate.calibrate(db, c["model_prob"], market=c.get("market", ""))  # one ledger scan per candidate, not three; per-market-family bins
         # 2026-12-11: push probability for key numbers
         _push = 0.0
