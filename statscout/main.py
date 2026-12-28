@@ -1750,6 +1750,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         print(f"[Main] {sport}: TheRundown fallback fetched {len(events)} events (free, no quota, 10-min delay)", flush=True)
                     else:
                         print(f"[Main] {sport}: TheRundown fallback returned 0 events (sport not covered or no games)", flush=True)
+                    # Also fetch Pinnacle sharp lines (free, real-time) so CLV and sharp-lag
+                    # gates can run on fallback picks — same as paid path.
+                    try:
+                        from statscout.fetch import pinnapi as _pp
+                        _pp_events = _pp.fetch_sport_odds(sport, use_cache=True)
+                        if _pp_events:
+                            _pp.write_to_db(db, sport, _pp_events)
+                            print(f"[Main] {sport}: Pinnapi sharp lines fetched {len(_pp_events)} events (free, real-time)", flush=True)
+                    except Exception as _pp_e:
+                        print(f"[Main] {sport}: Pinnapi fetch failed: {_pp_e}", flush=True)
                 except Exception as _tr_e:
                     print(f"[Main] {sport}: TheRundown fallback failed: {_tr_e}", flush=True)
                     events = []
@@ -2718,7 +2728,27 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 import sys as _sys; print(f"WARN swallowed at main.py:1259: {type(e).__name__}", file=_sys.stderr)
         inj = espn.injuries(sport) or []
         # real schema: flat list of {team, athlete, status, short}
-        ctx["injury_flags"] = [f"{i['team']}: {i['athlete']} ({i.get('position','')}) {i['status']}" + (f" @{i.get('updateDate','')}" if i.get("updateDate") else "") for i in inj if i.get("status") and any(w in i["status"].lower() for w in ("out", "doubtful", "questionable", "ir", "day-to-day", "day to day", "game time decision", "suspension"))]
+        # Recency decay: injuries older than 24h get flagged as stale so MC contextual_win_prob
+        # can weight them less (delayed odds + stale injury = weaker signal).
+        import time as _ttime
+        _now_ts = _ttime.time()
+        _inj_flags = []
+        for i in inj:
+            if not i.get("status") or not any(w in i["status"].lower() for w in ("out", "doubtful", "questionable", "ir", "day-to-day", "day to day", "game time decision", "suspension")):
+                continue
+            _flag = f"{i['team']}: {i['athlete']} ({i.get('position','')}) {i['status']}" + (f" @{i.get('updateDate','')}" if i.get("updateDate") else "")
+            _stale = False
+            try:
+                if i.get("updateDate"):
+                    from datetime import datetime as _dtm
+                    _upd = _dtm.fromisoformat(i["updateDate"].replace("Z", "+00:00"))
+                    _age_h = (_now_ts - _upd.timestamp()) / 3600.0
+                    if _age_h > 24:
+                        _stale = True
+            except Exception:
+                pass
+            _inj_flags.append(_flag + (" [STALE]" if _stale else ""))
+        ctx["injury_flags"] = _inj_flags
         ctx["injuries_raw"] = inj
         # 2026-12-05: per-game scratch lists (game-time decisions) collected in the slate batch above
         _scratches = [s for ev in events for s in (ev.get("game", {}).get("inactives") or [])]
@@ -3112,7 +3142,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # agreement — a candidate kept only if model+perturbed agree OR market agrees
         # with at least one of them. Disagreement on all three signals overconfidence.
         _ens_en = bool(cfg.get("ensemble_disagreement", True))
-        if _ens_en and sport_cands:
+        _third_vote_drops = 0
+        if _ens_en and sport_cands and not any(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded") for c in sport_cands):
             _w2 = dict(sport_base_weights)
             _w2["matchup"] = min(1.0, _w2.get("matchup", 0.35) + 0.05)
             _w2["context"] = max(0.0, _w2.get("context", 0.24) - 0.05)
@@ -3153,34 +3184,36 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _c["ensemble_votes"] = _votes
                 _kept.append(_c)
             sport_cands = _kept
-            # Item 8: Data quality checks — skip picks from markets with stale prices,
-            # missing books, or invalid odds.
-            _dq_cfg = cfg.get("data_quality", {})
-            if _dq_cfg.get("enabled", True):
-                _dq_max_age = int(_dq_cfg.get("max_odds_age_minutes", 60))
-                _dq_max_books_missing = int(_dq_cfg.get("max_books_missing", 2))
-                _dq_reject_alt = bool(_dq_cfg.get("reject_alt_lines", True))
-                _dq_dropped = 0
-                _dq_kept = []
-                for _c in sport_cands:
-                    _skip_dq = False
-                    _age_min = _c.get("odds_age_min")
-                    if _age_min is not None and _age_min > _dq_max_age:
-                        _skip_dq = True
-                    _books_missing = _c.get("books_missing", 0)
-                    if _books_missing is not None and _books_missing > _dq_max_books_missing:
-                        _skip_dq = True
-                    if _dq_reject_alt and _c.get("is_alt_line"):
-                        _skip_dq = True
-                    if _skip_dq:
-                        _dq_dropped += 1
-                        continue
-                    _dq_kept.append(_c)
-                sport_cands = _dq_kept
-                if _dq_dropped:
-                    print(f"[DATA-QUALITY] dropped {_dq_dropped} candidates failing data quality checks", flush=True)
-            if sport_cands:
-                print(f"[ENSEMBLE] kept {len(sport_cands)} candidates after 2-of-3 agreement filter ({_third_vote_drops} dropped)", flush=True)
+        # Item 8: Data quality checks — skip picks from markets with stale prices,
+        # missing books, or invalid odds. Fallback picks: delayed free odds are
+        # pre-labeled stale and already penalized at candidate formation; do not
+        # re-penalize here — the MC gate applies Beta uncertainty before shipping.
+        _dq_cfg = cfg.get("data_quality", {})
+        if _dq_cfg.get("enabled", True) and not any(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded") for c in sport_cands):
+            _dq_max_age = int(_dq_cfg.get("max_odds_age_minutes", 60))
+            _dq_max_books_missing = int(_dq_cfg.get("max_books_missing", 2))
+            _dq_reject_alt = bool(_dq_cfg.get("reject_alt_lines", True))
+            _dq_dropped = 0
+            _dq_kept = []
+            for _c in sport_cands:
+                _skip_dq = False
+                _age_min = _c.get("odds_age_min")
+                if _age_min is not None and _age_min > _dq_max_age:
+                    _skip_dq = True
+                _books_missing = _c.get("books_missing", 0)
+                if _books_missing is not None and _books_missing > _dq_max_books_missing:
+                    _skip_dq = True
+                if _dq_reject_alt and _c.get("is_alt_line"):
+                    _skip_dq = True
+                if _skip_dq:
+                    _dq_dropped += 1
+                    continue
+                _dq_kept.append(_c)
+            sport_cands = _dq_kept
+            if _dq_dropped:
+                print(f"[DATA-QUALITY] dropped {_dq_dropped} candidates failing data quality checks", flush=True)
+        if sport_cands:
+            print(f"[ENSEMBLE] kept {len(sport_cands)} candidates after 2-of-3 agreement filter ({_third_vote_drops} dropped)", flush=True)
         for c in sport_cands:
             c["ctx"] = {**ctx, "rest_days": c.get("_side_rest_days"), "weather": c.get("_side_weather") or {}, "altitude_ft": c.get("_side_altitude") or 0, "density": c.get("_side_density"), "travel_miles": c.get("_side_travel_miles"), "form": c.get("_side_form"), "streak": c.get("_side_streak")}
             teams = [t for t in (c.get("_teams") or "").split(" vs ") if t]
@@ -3706,6 +3739,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _ml_n = 0
         _ml_n_ci = 0
         for _c in _calibrated:
+            # Fallback picks: ML model trained on paid odds would crush fallback
+            # probabilities (breakeven+0.05) down below breakeven, killing all
+            # fallback pick edges — skip blending, keep formation-time prob.
+            if _c.get("fallback_source") or _c.get("fallback_degraded"):
+                continue
             _cs = _c.get("category_scores") or {}
             _price = _c.get("entry_price") or _c.get("best_price") or _c.get("price") or 0
             try:
@@ -4637,25 +4675,22 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             try:
                 _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
                 # Live odds sensitivity — skip if line moved against model since it fired.
-                # Skip for fallback props: delayed free odds (TheRundown 10min) will always
-                # look like they moved against us vs fresh prices.
-                _live_check = None
-                if not _is_fb:
-                    _live_check = _price_moved_against(
-                        c.get("model_price", price),
-                        price,
-                        max_move_cents=float(_mc_cfg.get("max_move_cents", 10)),
-                    )
+                # Now runs on fallback too: Pinnacle sharp lines are real-time, so a
+                # line move is a real signal regardless of odds source.
+                _live_check = _price_moved_against(
+                    c.get("model_price", price),
+                    price,
+                    max_move_cents=float(_mc_cfg.get("max_move_cents", 10)),
+                )
                 if _live_check and _live_check["moved_against"]:
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = f"live odds moved {_live_check['move_cents']:+.1f}c against model"
                     continue
                 # Sharp-book lag detection — if Pinnacle/Circa moved against us
-                # recently, drop before running Monte Carlo.
-                # Skip for fallback: delayed free odds mean Pinnacle already moved.
-                _lag_check = None
-                if not _is_fb:
-                    _lag_check = _sharp_book_lag_gate(c)
+                # recently, drop before running Monte Carlo. Pinnapi now feeds
+                # real-time Pinnacle lines to odds_snapshots on fallback, so the
+                # gate runs identically for paid and fallback picks.
+                _lag_check = _sharp_book_lag_gate(c)
                 if _lag_check is not None and not _lag_check["pass"]:
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = _lag_check["reason"]
@@ -4663,7 +4698,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _mc_result = _mc_gate_ctx(
                     {**c, "model_prob": mp_for_gate, "price": price},
                     c.get("ctx") or {},
-                    min_edge=(-1.0 if _is_fb else float(_mkt_edge_floor(c, _side))),
+                    min_edge=float(_mkt_edge_floor(c, _side)),
                     min_prob_profit=_mc_min_prob_profit,
                     n_simulations=_mc_n_sims,
                     check_live_odds=True,
@@ -4677,13 +4712,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     live_score=_live_score,
                     venues=c.get("book_prices") or {},
                     db_conn=db,
-                    is_fallback=bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded")),
                 )
                 _mc_n += 1
                 if not _mc_result["pass"]:
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = _mc_result["reason"]
-                    print(f"[PROP-MC-DROP] player={c.get('prop_player','')} market={c.get('market','')} price={price} mp={prop_mp_for_gate:.3f} edge={prop_edge_for_gate:+.3f} reason={_mc_result['reason']} fb={_prop_is_fallback}", flush=True)
+                    print(f"[PICK-MC-DROP] event={c.get('event_id','')} market={c.get('market','')} price={price} mp={mp_for_gate:.3f} edge={edge_for_gate:+.3f} reason={_mc_result['reason']}", flush=True)
                     continue
                 _c["mc_sim"] = _mc_result["sim"]
                 _c["mc_edge"] = _mc_result["sim"]["edge"]
@@ -4880,35 +4914,24 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             continue
         if price > 0 and mn > 0 and price > mn:
             continue
-        # Prop edge floor — require 8%+ edge per config, with directional over/under adjustment
+        # Prop edge floor — require 8%+ edge per config, identical for paid and fallback.
         _prop_side = c.get("side", c.get("outcome", ""))
-        # For fallback props, use raw model_prob/edge (CI bounds create
-        # artificially low probabilities that block shipping of valid picks)
-        if _prop_is_fallback:
+        # Item 2: Confidence interval — use lower bound of PI for prop gating when available.
+        # Runs identically for paid and fallback now that Pinnacle real-time lines exist.
+        _ci_low = c.get("ml_p_low")
+        _edge_ci_low = c.get("edge_ci_low")
+        if _ci_low is not None:
+            prop_mp_for_gate = _ci_low
+            prop_edge_for_gate = _edge_ci_low if _edge_ci_low is not None else _ci_low - c.get("implied", 0.5)
+        else:
             prop_mp_for_gate = c.get("model_prob", 0)
             prop_edge_for_gate = c.get("edge", 0)
-        else:
-            # Item 2: Confidence interval — use lower bound of PI for prop gating when available
-            _ci_low = c.get("ml_p_low")
-            _edge_ci_low = c.get("edge_ci_low")
-            if _ci_low is not None:
-                prop_mp_for_gate = _ci_low
-                prop_edge_for_gate = _edge_ci_low if _edge_ci_low is not None else _ci_low - c.get("implied", 0.5)
-            else:
-                prop_mp_for_gate = c.get("model_prob", 0)
-                prop_edge_for_gate = c.get("edge", 0)
         prop_edge = _mkt_edge_floor(c, _prop_side)
-        if _prop_is_fallback:
-            # Fallback picks: skip pre-filter edge/prob floor — already pre-filtered
-            # by main.py, MC gate handles final gating with relaxed thresholds.
-            prop_edge = -1.0  # effectively no floor
         if prop_edge_for_gate < prop_edge:
             _prop_edge_skipped += 1
             continue
-        # Prop win-prob floor — require 55%+ model prob per config, with directional adjustment
+        # Prop win-prob floor — require 55%+ model prob per config, identical for paid and fallback.
         _prop_prob_floor = _mp_floor(c, _prop_side)
-        if _prop_is_fallback:
-            _prop_prob_floor = 0.0  # no floor for fallback — MC gate handles it
         if prop_mp_for_gate < _prop_prob_floor:
             _prop_prob_skipped += 1
             continue
@@ -4932,32 +4955,28 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
         # Item 8: Monte Carlo gate for props — context-aware (injuries, weather,
         # news, rest/travel; live re-anchor to actual score/time/period).
+        # Runs identically for paid and fallback now that Pinnacle real-time lines exist.
         if _mc_enabled and prop_mp_for_gate is not None and price is not None:
             try:
                 # Live odds sensitivity — skip if line moved against model since it fired.
-                # Skip for fallback props: delayed free odds will always look like they moved.
-                _live_check = None
-                if not _prop_is_fallback:
-                    _live_check = _price_moved_against(
-                        c.get("model_price", price),
-                        price,
-                        max_move_cents=float(_mc_cfg.get("max_move_cents", 10)),
-                    )
+                _live_check = _price_moved_against(
+                    c.get("model_price", price),
+                    price,
+                    max_move_cents=float(_mc_cfg.get("max_move_cents", 10)),
+                )
                 if _live_check and _live_check["moved_against"]:
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = f"live odds moved {_live_check['move_cents']:+.1f}c against model"
                     continue
-                # Sharp-book lag detection for props.
-                # Skip for fallback props: delayed free odds (TheRundown 10min) will always look
-                # like Pinnacle already moved against us.
-                _lag_check = None
-                if not _prop_is_fallback:
-                    _lag_check = _sharp_book_lag_gate(c)
+                # Sharp-book lag detection for props. Pinnapi now feeds real-time
+                # Pinnacle lines to odds_snapshots on fallback, so the gate runs
+                # identically for paid and fallback props.
+                _lag_check = _sharp_book_lag_gate(c)
                 if _lag_check is not None and not _lag_check["pass"]:
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = _lag_check["reason"]
                     continue
-                print(f"[PROP-MC-BEFORE] player={c.get('prop_player','')} sport={c.get('sport','')} market={c.get('market','')} price={price} mp={prop_mp_for_gate:.3f} edge={prop_edge_for_gate:.3f} fb={_prop_is_fallback}", flush=True)
+                print(f"[PROP-MC-BEFORE] player={c.get('prop_player','')} sport={c.get('sport','')} market={c.get('market','')} price={price} mp={prop_mp_for_gate:.3f} edge={prop_edge_for_gate:.3f}", flush=True)
                 _mc_result = _mc_gate_ctx(
                     {**c, "model_prob": prop_mp_for_gate, "price": price},
                     c.get("ctx") or {},
@@ -4975,13 +4994,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     live_score=_live_score,
                     venues=c.get("book_prices") or {},
                     db_conn=db,
-                    is_fallback=bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded")),
                 )
                 _mc_n += 1
                 if not _mc_result["pass"]:
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = _mc_result["reason"]
-                    print(f"[PROP-MC-DROP] player={c.get('prop_player','')} market={c.get('market','')} price={price} mp={prop_mp_for_gate:.3f} edge={prop_edge_for_gate:+.3f} reason={_mc_result['reason']} fb={_prop_is_fallback}", flush=True)
+                    print(f"[PROP-MC-DROP] player={c.get('prop_player','')} market={c.get('market','')} price={price} mp={prop_mp_for_gate:.3f} edge={prop_edge_for_gate:+.3f} reason={_mc_result['reason']}", flush=True)
                     continue
                 _c["mc_sim"] = _mc_result["sim"]
                 _c["mc_edge"] = _mc_result["sim"]["edge"]
@@ -5255,9 +5273,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _s["mc_reject_reason"] = _mc_res["reason"]
         sgps = _gated_sgps
 
-    parlays = [p for p in parlays if p.get("edge", 0) >= _parlay_edge_floor]
-    sgps = [s for s in sgps if s.get("edge", s.get("joint_edge", 0)) >= _sgp_edge_floor]
-
     # Cap parlays/SGPs — high-vig exotics, ship only the best few.
     # max 3 parlays + max 3 SGPs = max 6 exotics per digest.
     _max_parlays = 3
@@ -5491,7 +5506,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             failures.append(_redact(f"stop-loss expiry clear error: {_e}"))
     # 2026-12-20: fallback picks get a "FALLBACK" label in the digest header so the user
     # knows these came from the free odds source (TheRundown), not the paid Odds API.
-    _fb_label = _fallback_odds and os.getenv("STATSCOUT_NO_FALLBACK") != "1"
+    _fb_label = bool(_fallback_odds) and os.getenv("STATSCOUT_NO_FALLBACK") != "1"
     # Item 1: Kelly criterion bet sizing - size each pick by edge confidence
     _kelly_fraction = float(cfg.get("kelly_fraction", 0.25))
     _kelly_max = float(cfg.get("kelly_max_fraction", 0.05))
@@ -5869,7 +5884,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "clv_excluded": 0,
                     "model_version": _c.get("model_name", "1.0"),
                     "sport": _c.get("sport", ""),
-                    "category_scores": _c.get("category_scores", "{}"),
+                    "category_scores": str(_c.get("category_scores", "{}")),
                     "paper": 1,
                     "result_graded_ts": None,
                     "model_price": _c.get("model_price"),
@@ -5889,7 +5904,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 dbmod.log_prop_pick(db, {
                     "ts": _p.get("ts", now_ts),
                     "event_id": _p.get("event_id"),
-                    "event_label": _p.get("event_label", ""),
+                    "sport": _p.get("sport", ""),
                     "side": _p.get("side", ""),
                     "market": _p.get("market", "player_unknown"),
                     "price": _p.get("best_price") or _p.get("price", 0),
@@ -5898,14 +5913,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "implied_prob": _p.get("implied") or _p.get("implied_prob", 0),
                     "edge": _p.get("edge", 0),
                     "confidence": _p.get("confidence", ""),
-                    "category_scores": _p.get("category_scores", "{}"),
+                    "category_scores": str(_p.get("category_scores", "{}")),
                     "stake": _p.get("stake", 0),
-                    "espn_event_id": _p.get("espn_event_id") or "",
-                    "player": _p.get("prop_player") or _p.get("side", ""),
                     "min_at_pick": _p.get("min_at_pick"),
-                    "live": int(_p.get("live", 0)),
                     "paper": 1,
-                    "model_price": _p.get("model_price") or _p.get("best_price") or _p.get("price", 0),
                 })
         except Exception as _e:
             import sys as _sys

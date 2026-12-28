@@ -861,10 +861,13 @@ def contextual_win_prob(
     _opp_team = away_team if _side_lower == home_team else (home_team if _side_lower == away_team else "")
     # For player props: side_team is the player name; their team is the game side they play for.
     # Try to infer from side_team containing team name, else fall back to home/away match below.
-    inj_own = 0   # count of injuries on our side
-    inj_opp = 0   # count of injuries on opponent side
+    inj_own = 0.0   # weighted count of injuries on our side (stale flags decayed)
+    inj_opp = 0.0   # weighted count of injuries on opponent side
     for flag in inj_flags:
         fl = str(flag).lower()
+        # Stale injuries (>24h old) count half — delayed odds + old news = weaker signal.
+        stale = "[stale]" in fl
+        weight = 0.5 if stale else 1.0
         # Does this flag mention the picked side's team/player?
         our_hit = False
         if _side_lower and _side_lower in fl:
@@ -878,13 +881,13 @@ def contextual_win_prob(
         ):
             our_hit = True
         if our_hit:
-            inj_own += 1
+            inj_own += weight
             continue
         # Does this flag mention the opponent's team?
         if _opp_team:
             _opp_nick = _opp_team.split()[-1] if len(_opp_team.split()[-1]) >= 5 else ""
             if _opp_team in fl or (_opp_nick and _opp_nick in fl):
-                inj_opp += 1
+                inj_opp += weight
                 continue
         # Generic team-name substrings: flag like "lakers: lebron (out)" vs side_team "Lakers"
         for _t in (home_team, away_team):

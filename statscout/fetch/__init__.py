@@ -19,10 +19,11 @@ from . import kaggle_pinnacle
 from . import nba_stats
 from . import backtestbuddy
 from . import player_id_resolver
+from . import pinnapi
 
 __all__ = [
     "espn", "free_sources", "league_apis", "schedule", "odds", "context",
     "news_llm", "public_betting", "park_factors", "soccer_referee",
     "nba_referee", "nhl_goalies", "lineups", "congestion", "csv_cache", "async_client",
-    "prop_history", "kaggle_pinnacle", "nba_stats", "backtestbuddy", "player_id_resolver"
+    "prop_history", "kaggle_pinnacle", "nba_stats", "backtestbuddy", "player_id_resolver", "pinnapi"
 ]
