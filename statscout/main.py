@@ -3628,7 +3628,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Don't run calibration (ledger-trained mapping would crush 0.57 -> ~0.387
         # because fallback odds come from 10-min-delayed TheRundown with no settled
         # history). MC gate + Beta uncertainty decide if they actually ship.
-        if c.get("fallback_source") or c.get("fallback_degraded"):
+        # Also catch any pick with model_prob below breakeven (crushed by calibration
+        # from default 0): treat it like a fallback pick.
+        if c.get("fallback_source") or c.get("fallback_degraded") or c.get("model_prob", 0) < 0.49:
             _calibrated.append(dict(c, edge=c.get("edge", 0) - c.get("implied", 0.5),
                                     ev=om.ev_per_unit(c["model_prob"], c["price"], 0.0)))
             continue
