@@ -4793,6 +4793,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _mp_floor_val = max(0.40, min(0.90, _mp_floor_val))
         else:
             _mp_floor_val = _mp_floor(c, _side)
+            # Apply league-specific directional over/under adjustment to paid picks too
+            # CLV alone is insufficient — sportsbooks overprice overs (~only a third of edge is real)
+            _pick_dir_adjust = (cfg.get("picks", {}) or {}).get("pick_direction_adjust", {})
+            if _pick_dir_adjust:
+                _pick_mkt = c.get("market", "")
+                _pick_side_key = str(c.get("side", c.get("outcome", ""))).lower()
+                if _pick_side_key in ("over", "o"):
+                    _pick_side_key = "over"
+                elif _pick_side_key in ("under", "u"):
+                    _pick_side_key = "under"
+                if _pick_side_key and _pick_mkt in ("totals", "spreads", "h2h"):
+                    _pd_cfg = None
+                    if _pick_mkt in _pick_dir_adjust:
+                        _pd_cfg = _pick_dir_adjust[_pick_mkt].get(_pick_side_key)
+                    if _pd_cfg is None and "default" in _pick_dir_adjust:
+                        _pd_cfg = _pick_dir_adjust["default"].get(_pick_side_key)
+                    if _pd_cfg:
+                        _pd_wp_adj = float(_pd_cfg.get("win_prob_adj", 0.0))
+                        _mp_floor_val = max(0.40, min(0.90, _mp_floor_val + _pd_wp_adj))
         if mp_for_gate < _mp_floor_val:
             continue
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
