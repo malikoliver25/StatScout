@@ -4674,9 +4674,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _mc_enabled and mp_for_gate is not None and price is not None:
             try:
                 _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
+                # Fallback picks: looser MC gate — delayed free odds can't hit paid
+                # edge/profit bars; Beta uncertainty applied inside simulator.
+                _pick_min_edge = 0.0 if _is_fb else float(_mkt_edge_floor(c, _side))
+                _pick_min_pp = 0.30 if _is_fb else _mc_min_prob_profit
                 # Live odds sensitivity — skip if line moved against model since it fired.
-                # Now runs on fallback too: Pinnacle sharp lines are real-time, so a
-                # line move is a real signal regardless of odds source.
+                # Pinnacle sharp lines are real-time, so a line move is real signal.
                 _live_check = _price_moved_against(
                     c.get("model_price", price),
                     price,
@@ -4686,10 +4689,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     _mc_dropped += 1
                     _c["mc_reject_reason"] = f"live odds moved {_live_check['move_cents']:+.1f}c against model"
                     continue
-                # Sharp-book lag detection — if Pinnacle/Circa moved against us
-                # recently, drop before running Monte Carlo. Pinnapi now feeds
-                # real-time Pinnacle lines to odds_snapshots on fallback, so the
-                # gate runs identically for paid and fallback picks.
+                # Sharp-book lag detection — pass-through when no Pinnacle data.
                 _lag_check = _sharp_book_lag_gate(c)
                 if _lag_check is not None and not _lag_check["pass"]:
                     _mc_dropped += 1
@@ -4698,8 +4698,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _mc_result = _mc_gate_ctx(
                     {**c, "model_prob": mp_for_gate, "price": price},
                     c.get("ctx") or {},
-                    min_edge=float(_mkt_edge_floor(c, _side)),
-                    min_prob_profit=_mc_min_prob_profit,
+                    min_edge=_pick_min_edge,
+                    min_prob_profit=_pick_min_pp,
                     n_simulations=_mc_n_sims,
                     check_live_odds=True,
                     sport=c.get("sport", ""),
@@ -4914,10 +4914,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             continue
         if price > 0 and mn > 0 and price > mn:
             continue
-        # Prop edge floor — require 8%+ edge per config, identical for paid and fallback.
+        # Prop edge floor — fallback picks get 0 floor (delayed free odds can't hit
+        # paid bars; Beta uncertainty applied in MC gate).
         _prop_side = c.get("side", c.get("outcome", ""))
+        _prop_is_fallback = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
+        _prop_edge_floor_eff = 0.0 if _prop_is_fallback else _mkt_edge_floor(c, _prop_side)
         # Item 2: Confidence interval — use lower bound of PI for prop gating when available.
-        # Runs identically for paid and fallback now that Pinnacle real-time lines exist.
         _ci_low = c.get("ml_p_low")
         _edge_ci_low = c.get("edge_ci_low")
         if _ci_low is not None:
@@ -4926,13 +4928,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         else:
             prop_mp_for_gate = c.get("model_prob", 0)
             prop_edge_for_gate = c.get("edge", 0)
-        prop_edge = _mkt_edge_floor(c, _prop_side)
-        if prop_edge_for_gate < prop_edge:
+        if prop_edge_for_gate < _prop_edge_floor_eff:
             _prop_edge_skipped += 1
             continue
-        # Prop win-prob floor — require 55%+ model prob per config, identical for paid and fallback.
-        _prop_prob_floor = _mp_floor(c, _prop_side)
-        if prop_mp_for_gate < _prop_prob_floor:
+        # Prop win-prob floor — fallback gets 30% (delayed free odds can't clear 55%).
+        _prop_prob_floor_eff = 0.30 if _prop_is_fallback else _mp_floor(c, _prop_side)
+        if prop_mp_for_gate < _prop_prob_floor_eff:
             _prop_prob_skipped += 1
             continue
         # Attach live game state for live props so the context-aware Monte Carlo
@@ -4980,8 +4981,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _mc_result = _mc_gate_ctx(
                     {**c, "model_prob": prop_mp_for_gate, "price": price},
                     c.get("ctx") or {},
-                    min_edge=prop_edge,
-                    min_prob_profit=_mc_min_prob_profit,
+                    min_edge=_prop_edge_floor_eff,
+                    min_prob_profit=_prop_prob_floor_eff,
                     n_simulations=_mc_n_sims,
                     check_live_odds=True,
                     sport=c.get("sport", ""),
@@ -5226,11 +5227,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _legs = _p.get("legs", []) or []
             if not _legs:
                 continue
+            # Fallback picks: looser parlay gate — delayed free odds can't hit paid bars.
+            _p_is_fb = bool(
+                any(
+                    l.get("fallback_source") or l.get("stale_odds") or l.get("fallback_degraded")
+                    for l in _legs
+                )
+            )
+            _parlay_edge_floor_eff = 0.0 if _p_is_fb else float(_parlay_edge_floor)
+            _parlay_min_pp_eff = 0.30 if _p_is_fb else _mc_ctx_parlay_min_pp
             _mc_res = _mc_gate_ctx_parlay(
                 _legs,
                 _p.get("ctx") or {},
-                min_edge=float(_parlay_edge_floor),
-                min_prob_profit=_mc_ctx_parlay_min_pp,
+                min_edge=_parlay_edge_floor_eff,
+                min_prob_profit=_parlay_min_pp_eff,
                 n_simulations=_mc_ctx_n_sims,
                 sport=_p.get("sport", ""),
                 is_live=bool(_p.get("live")),
@@ -5252,11 +5262,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _legs = _s.get("legs", []) or []
             if not _legs:
                 continue
+            # Fallback picks: looser SGP gate — delayed free odds can't hit paid bars.
+            _s_is_fb = bool(
+                any(
+                    l.get("fallback_source") or l.get("stale_odds") or l.get("fallback_degraded")
+                    for l in _legs
+                )
+            )
+            _sgp_edge_floor_eff = 0.0 if _s_is_fb else float(_sgp_edge_floor)
+            _sgp_min_pp_eff = 0.30 if _s_is_fb else _mc_ctx_parlay_min_pp
             _mc_res = _mc_gate_ctx_parlay(
                 _legs,
                 _s.get("ctx") or {},
-                min_edge=float(_sgp_edge_floor),
-                min_prob_profit=_mc_ctx_parlay_min_pp,
+                min_edge=_sgp_edge_floor_eff,
+                min_prob_profit=_sgp_min_pp_eff,
                 n_simulations=_mc_ctx_n_sims,
                 sport=_s.get("sport", ""),
                 is_live=bool(_s.get("live")),
