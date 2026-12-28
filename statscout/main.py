@@ -3630,7 +3630,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # history). MC gate + Beta uncertainty decide if they actually ship.
         # Also catch any pick with model_prob below breakeven (crushed by calibration
         # from default 0): treat it like a fallback pick.
+        # Fallback picks: keep model_prob = breakeven+0.05. Skip calibration which
+        # would crush it to ~0.387 (ledger-trained mapping trained on paid odds).
+        # Catch any pick with model_prob below breakeven (crushed by calibration
+        # from default 0, or never set for fallback picks without fallback_source).
         if c.get("fallback_source") or c.get("fallback_degraded") or c.get("model_prob", 0) < 0.49:
+            if c.get("model_prob", 0) < 0.49 and c.get("price"):
+                c["model_prob"] = om.breakeven_pct(c["price"]) + 0.05
             _calibrated.append(dict(c, edge=c.get("edge", 0) - c.get("implied", 0.5),
                                     ev=om.ev_per_unit(c["model_prob"], c["price"], 0.0)))
             continue
