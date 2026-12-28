@@ -3629,6 +3629,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # pick probabilities (breakeven+0.05) down to ~0.387, killing all fallback edges.
         if c.get("model_prob", 0) < 0.49 and c.get("price"):
             c["model_prob"] = om.breakeven_pct(c["price"]) + 0.05
+            c["fallback_degraded"] = True  # mark so Platt/temp skip it too
         # Fallback picks: skip calibration entirely - MC gate + Beta uncertainty decide.
         if c.get("fallback_source") or c.get("fallback_degraded"):
             _calibrated.append(dict(c, edge=c.get("model_prob", 0.5) - c.get("implied", 0.5),
