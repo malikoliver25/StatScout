@@ -3304,6 +3304,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         if age_min > 30 and not (c.get("live") and c.get("_from_live_call")):
                             c["stale_odds"] = True
                             c["ctx"]["stale_odds_min"] = round(age_min, 1)
+                        # Block live/in-play picks when we only have pre-game odds (TheRundown
+                        # free tier = pre-match only; ParlayAPI/PropLine need API keys). A
+                        # pre-game price on a now-live game is stale — the line may have moved
+                        # significantly (e.g., Arizona -12.5 pre-game -> -7 live).
+                        if c.get("live") and not c.get("_from_live_call"):
+                            c["stale_odds"] = True
+                            c["ctx"]["stale_odds_min"] = "live_no_live_odds"
+                            c["stale_odds"] = True
+                            c["ctx"]["stale_odds_min"] = round(age_min, 1)
             except Exception as e:
                 import sys as _sys; print(f"WARN swallowed at main.py:1480: {type(e).__name__}", file=_sys.stderr)
         # Attach 2-3 sentence rationale + one-line why to every candidate so Telegram picks/props
