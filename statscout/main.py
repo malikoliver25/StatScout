@@ -4971,11 +4971,29 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if prop_edge_for_gate < _prop_edge_floor_eff:
             _prop_edge_skipped += 1
             continue
-        # Prop win-prob floor — market-specific breakeven + cushion for fallback.
-        # Flat 40% blocks +EV plus-money props (e.g., Noah Fifita +158 needs 38.8%).
+        # Prop win-prob floor — market-specific breakeven + cushion + directional
+        # over/under adjustment for fallback props.
+        # Overs are systematically overpriced across all leagues (NBA 46.7% vs 49.4% fair,
+        # NHL 31.0% vs 32.9% fair), so overs need higher floor, unders get slight break.
         if _prop_is_fallback:
             _be = om.breakeven_pct(price) if price else 0.50
             _prop_prob_floor_eff = max(0.35, min(0.80, _be + 0.03))
+            # Apply directional adjustment (same config as paid path)
+            _prop_mkt = c.get("market", "")
+            _prop_side_key = str(c.get("side", c.get("outcome", ""))).lower()
+            if _prop_side_key in ("over", "o"):
+                _prop_side_key = "over"
+            elif _prop_side_key in ("under", "u"):
+                _prop_side_key = "under"
+            if _prop_side_key and _prop_dir_adjust:
+                _dir_cfg = None
+                if _prop_mkt in _prop_dir_adjust:
+                    _dir_cfg = _prop_dir_adjust[_prop_mkt].get(_prop_side_key)
+                if _dir_cfg is None and "default" in _prop_dir_adjust:
+                    _dir_cfg = _prop_dir_adjust["default"].get(_prop_side_key)
+                if _dir_cfg:
+                    _wp_adj = float(_dir_cfg.get("win_prob_adj", 0.0))
+                    _prop_prob_floor_eff = max(0.35, min(0.80, _prop_prob_floor_eff + _wp_adj))
         else:
             _prop_prob_floor_eff = _mp_floor(c, _prop_side)
         if prop_mp_for_gate < _prop_prob_floor_eff:
