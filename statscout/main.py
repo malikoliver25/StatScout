@@ -4772,13 +4772,27 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             min_edge = -1.0
         if edge_for_gate < min_edge:
             continue
-        # Hard win-prob floor — never ship coin flips (51% at -110 is below breakeven 52.38%)
-        _mp_floor_val = _mp_floor(c, _side)
+        # Market-specific win-prob floor: compare against each bet's own breakeven + cushion.
+        # Flat 50% blocks +EV underdogs (Brighton +135 needs only 42.6%) and under-protects
+        # heavy favorites (-200 needs 66.7%). Fallback gets +1-3pt cushion for stale odds.
         if _is_fb:
-            # Fallback picks: delayed free odds already penalized at pick formation.
-            # Don't gate on raw model_prob — MC gate already applies Beta uncertainty.
-            # Also model_prob may not be set for TheRundown fallback picks (default 0).
-            _mp_floor_val = 0.0
+            _be = om.breakeven_pct(price) if price else 0.50
+            _mkt = c.get("market", "")
+            if mkt in ("spread", "total"):
+                _floor_adj = 0.02      # standard vig cushion
+            elif mkt == "h2h":
+                _floor_adj = 0.03 if price < 0 else 0.01  # favorites need more, underdogs less
+            elif mkt.startswith("player_"):
+                _floor_adj = 0.03      # props more volatile
+            else:
+                _floor_adj = 0.02
+            # League adjustment: lower variance leagues need less cushion
+            _league_adj = {"nhl": -0.01, "mlb": -0.01, "ncaab": -0.005}.get(c.get("sport", ""), 0.0)
+            _mp_floor_val = _be + _floor_adj + _league_adj
+            # Never below 40% (no coin flips even at plus money)
+            _mp_floor_val = max(0.40, min(0.90, _mp_floor_val))
+        else:
+            _mp_floor_val = _mp_floor(c, _side)
         if mp_for_gate < _mp_floor_val:
             continue
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
@@ -4957,8 +4971,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if prop_edge_for_gate < _prop_edge_floor_eff:
             _prop_edge_skipped += 1
             continue
-        # Prop win-prob floor — fallback gets 30% (delayed free odds can't clear 55%).
-        _prop_prob_floor_eff = 0.30 if _prop_is_fallback else _mp_floor(c, _prop_side)
+        # Prop win-prob floor — market-specific breakeven + cushion for fallback.
+        # Flat 40% blocks +EV plus-money props (e.g., Noah Fifita +158 needs 38.8%).
+        if _prop_is_fallback:
+            _be = om.breakeven_pct(price) if price else 0.50
+            _prop_prob_floor_eff = max(0.35, min(0.80, _be + 0.03))
+        else:
+            _prop_prob_floor_eff = _mp_floor(c, _prop_side)
         if prop_mp_for_gate < _prop_prob_floor_eff:
             _prop_prob_skipped += 1
             continue
