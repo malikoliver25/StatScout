@@ -405,8 +405,8 @@ max_prop_price: 180
 min_prop_price: -150
 min_consensus: 0.5
 min_cover_prob_dog: 0.7
-min_win_prob: 0.0
-min_edge: 0.0
+min_win_prob: 0.55
+min_edge: 0.08
 max_edge_to_pick: 0.15
 max_odds: -150
 min_odds: 0

@@ -3418,6 +3418,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         _opp = dbmod.opening_snapshot(db, _eid, _mkt, _opp_side)
                         _opp_price = (_opp.get("price") if _opp else None)
                         _opp_point = (_opp.get("point") if _opp else None)
+                        _mprob = c.get("model_prob", 0.5)
+                        _price = c.get("price") or 0
+                        _d = om.american_to_decimal(_price) if _price else 2.0
                         _middles.append({
                             "event_id": _eid,
                             "sport": c.get("sport", ""),
@@ -3425,10 +3428,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             "side": _side,
                             "point": _cur_point,
                             "price": c.get("price"),
-                            "model_prob": c.get("model_prob", 0.5),
+                            "model_prob": _mprob,
                             "implied": c.get("implied", 0.5),
-                            "edge": 0.0,
-                            "ev": 0.0,
+                            "edge": _mprob - (1.0 / _d),
+                            "ev": _mprob * _d - 1.0,
                             "key_number_middle": True,
                             "middle_key": float(_k),
                             "middle_open_point": float(_open_point),
@@ -3536,6 +3539,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # Count key numbers crossed between original and teased line
                 _crossed = [float(k) for k in _kn if (_pt - k) * (_teased_pt - k) < 0]
                 if len(_crossed) >= 1:
+                    _tprob = c.get("model_prob", 0.5)
+                    _tprice = c.get("price") or 0
+                    _td = om.american_to_decimal(_tprice) if _tprice else 2.0
                     _teasers.append({
                         "event_id": _eid,
                         "sport": c.get("sport", ""),
@@ -3547,8 +3553,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         "price": c.get("price"),
                         "model_prob": c.get("model_prob", 0.5),
                         "implied": c.get("implied", 0.5),
-                        "edge": 0.0,
-                        "ev": 0.0,
+                        "edge": _tprob - (1.0 / _td),
+                        "ev": _tprob * _td - 1.0,
                         "teaser_keys_crossed": _crossed,
                         "teaser_eligible": True,
                         "event_label": c.get("event_label") or f"{c.get('home_team','')} vs {c.get('away_team','')}",
@@ -5374,7 +5380,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         for i, l in enumerate(s.get("legs", [])):
                             if i < len(correlated_legs):
                                 l["model_prob_corr"] = correlated_legs[i]["model_prob"]
-            sgps.sort(key=lambda s: (s.get("joint_prob") or s.get("model_prob") or 0, s.get("ev") or s.get("edge") or 0), reverse=True)
+            sgps.sort(key=lambda s: (s.get("edge") or 0, s.get("ev") or 0, s.get("joint_prob") or s.get("model_prob") or 0), reverse=True)
         except Exception as _e:
             print(f"[Main] SGP build failed: {_e}")
             sgps = []
@@ -5401,7 +5407,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         s["from_props"] = True
                         prop_sgps.append(s)
             prop_sgps.sort(
-                key=lambda s: (s.get("joint_prob") or s.get("model_prob") or 0, s.get("ev") or s.get("edge") or 0),
+                key=lambda s: (s.get("edge") or 0, s.get("ev") or 0, s.get("joint_prob") or s.get("model_prob") or 0),
                 reverse=True,
             )
         except Exception as _e:
@@ -5410,7 +5416,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Merge prop SGPs into the shared sgps list so they reach the parlay digest
     sgps.extend(prop_sgps)
     sgps.sort(
-        key=lambda s: (s.get("joint_prob") or s.get("model_prob") or 0, s.get("ev") or s.get("edge") or 0),
+        key=lambda s: (s.get("edge") or 0, s.get("ev") or 0, s.get("joint_prob") or s.get("model_prob") or 0),
         reverse=True,
     )
 
@@ -6174,7 +6180,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "implied_prob": 1.0 / max(_par.get("odds_decimal") or _par.get("payout") or 2.0, 1.0),
                     "fallback_no_edge": 0,
                     "edge": (_par.get("joint_prob") or 0.5) - (1.0 / max(_par.get("odds_decimal") or _par.get("payout") or 2.0, 1.0)),
-                    "ev_per_unit": 0,
+                    "ev_per_unit": (_par.get("joint_prob") or 0.5) * max(_par.get("odds_decimal") or _par.get("payout") or 2.0, 1.0) - 1.0,
                     "venues": "{}",
                     "confidence": "",
                     "kelly_frac": 0,
