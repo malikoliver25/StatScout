@@ -641,6 +641,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _temp = _wx.get("temp")
     if _temp is not None and _temp < 32 and stat_key in ("REC_YDS", "PASS_YDS", "RUSH_YDS", "HITS", "TB") and sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
         base -= 0.03 * (1 if side == "over" else -1)  # frozen ball = fewer yards/hits
+    # MLB bullpen fatigue for player props — a gassed pen means starters pitch deeper,
+    # fewer relief innings, fewer strikeouts/relief props available, and opponents face
+    # a rested starter longer. Applied to counting props for both teams.
+    _bf = game.get("bullpen_fatigue_home_team") if game.get("side_role") == "home" else game.get("bullpen_fatigue_away_team")
+    if _bf and sport == "baseball_mlb" and stat_key in ("K", "PASS_YDS", "PASS_ATT", "COMP", "REC", "REC_YDS", "RUSH_YDS", "TD", "SHOTS", "SHOTS_ON_GOAL", "SHOTS_ON_TARGET") and pt is not None and side in ("over", "under"):
+        _rip = float(_bf.get("relief_ip") or 0.0)
+        _rapp = int(_bf.get("relief_app") or 0)
+        _fat = min(1.0, max(0.0, (_rip - 4.0) / 4.0) * 0.7 + min(1.0, max(0.0, (_rapp - 3) / 2.0)) * 0.3)
+        if _fat >= 0.5:
+            # tired bullpen -> starters go deeper -> fewer Ks/volume vs a rested starter -> under lean on K/volume props
+            base -= 0.05 * _fat * (1 if side == "over" else -1)
     # NHL: per-60 rate vs line (skater stats from api.nhle.com carry TOI + rates)
     _toi = pstats.get("TOI")
     if _toi and avg is not None and pt is not None and side in ("over", "under") and stat_key in ("SHOTS", "GOALS", "PTS"):
