@@ -157,13 +157,19 @@ def summary_facts(cand: dict, ctx: dict) -> list[str]:
         _label = _STAT_LABELS.get(_sk, _sk.lower() if _sk else "that number")
         bits = []
         if _avg is not None and pt is not None:
-            bits.append(f"{player} averages {_fmt_num(_avg)} {_label} a game against a line of {pt:g}")
+            if under:
+                bits.append(f"{player} averages {_fmt_num(_avg)} {_label} a game — under {pt:g} is the play if he trends below that.")
+            else:
+                bits.append(f"{player} averages {_fmt_num(_avg)} {_label} a game — over {pt:g} is the play if he keeps that pace.")
         _l5games = _l5.get("games") if isinstance(_l5, dict) else None
         _l5stat = _l5.get(_sk) if isinstance(_l5, dict) else None
         _show_l5 = bool(_l5games and _l5games >= 3 and _l5stat is not None and (
             _avg is None or not float(_avg) or abs(float(_l5stat) - float(_avg)) / max(abs(float(_avg)), 1e-9) >= 0.15))
         if _show_l5:
-            bits.append(f"{_fmt_num(_l5stat)} a game over the last {_l5games} games")
+            if under:
+                bits.append(f"he's at {_fmt_num(_l5stat)} a game over the last {_l5games}, trending under the line.")
+            else:
+                bits.append(f"he's at {_fmt_num(_l5stat)} a game over the last {_l5games}, trending over the line.")
         _log = [v for v in (cand.get("_pp_log") or []) if isinstance(v, (int, float))]
         if pt is not None and len(_log) >= 3:
             def _rate(_vals):
@@ -210,10 +216,16 @@ def summary_facts(cand: dict, ctx: dict) -> list[str]:
                 if _own_best is None or _r > _own_best[0]:
                     _own_best = (_r, _who)
         if _opp_best and opponent:
-            scored.append((2, f"{opponent} will be without {_opp_best[1]}, which should open up chances for {subject}."))
+            if under:
+                scored.append((2, f"{opponent} will be without {_opp_best[1]} — their defense is weaker, which makes staying under {pt:g} harder."))
+            else:
+                scored.append((2, f"{opponent} will be without {_opp_best[1]}, which should open up chances for {subject}."))
         elif _own_best and team_label:
             if is_prop:
-                scored.append((3, f"{team_label} are also without {_own_best[1]}, so {player}'s role is worth watching."))
+                if under:
+                    scored.append((3, f"{team_label} are also without {_own_best[1]}, meaning fewer created looks — supports staying under {pt:g}."))
+                else:
+                    scored.append((3, f"{team_label} are also without {_own_best[1]}, so {player} could see more usage."))
             else:
                 scored.append((3, f"{team_label} are dealing with {_own_best[1]} being out, which tempers the case a little."))
 

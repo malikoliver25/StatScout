@@ -687,7 +687,7 @@ def test_event_summary_window_selection():
     assert "cleared this line in 4 of the last 5 games" in s, s
     # hot last-5 diverges >=15%: surfaces
     s2 = event_summary(_cand(_pp_avg=20.0, _pp_last5={"games": 5, "PTS": 26.0}, _pp_log=[26, 25, 27, 24, 26]), {})
-    assert "26.0 a game over the last 5 games" in s2, s2
+    assert "26.0" in s2 and "trending over" in s2, s2
 
 def test_event_summary_team_last30_divergent():
     """Team last-30 win% is mentioned only when it diverges >=20pp from last-10."""
