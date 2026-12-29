@@ -2246,7 +2246,7 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     
     # MARKET EFFICIENCY: markets where implied deviates most from model_prob are least efficient
     model_p = s.get("matchup", 0.5)  # use matchup as base model prob estimate
-    implied = game.get("_devigged_implied") or game.get("implied_prob") or game.get("implied") or 0.5
+    implied = game.get("_devigged_implied") or game.get("implied_prob") or game.get("implied") or om.breakeven_pct(game.get("price", 0))
     s["market_efficiency"] = market_efficiency_score(model_p, implied)
     return s
 
@@ -3514,7 +3514,9 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     except Exception:
                         pass
                 key = (market, side["name"])
-                implied = ev.get("_devigged", {}).get(key, om.breakeven_pct(price))
+                implied = ev.get("_devigged", {}).get(key)
+                if implied is None:
+                    implied = om.breakeven_pct(price)
                 cand_raw = key in ev.get("_raw_keys", set())
                 # P(cover) conversion: model_prob is P(win); the spread market prices P(cover).
                 # Comparing them raw is a units error that manufactures +15-23% fake edge on spreads.
