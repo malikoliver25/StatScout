@@ -4841,6 +4841,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             except (TypeError, ValueError):
                 pass
         _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
+        # Fallback picks already had edge penalized 0.03 at formation (TheRundown delayed odds).
+        # Don't double-penalize with the full floor — use half floor instead.
+        if _is_fb:
+            min_edge = max(0.02, min_edge / 2)
         if edge_for_gate < min_edge:
             continue
         # Market-specific win-prob floor: compare against each bet's own breakeven + cushion.
