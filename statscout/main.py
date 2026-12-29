@@ -4759,7 +4759,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
                 # Fallback picks: looser MC gate — delayed free odds can't hit paid
                 # edge/profit bars; Beta uncertainty applied inside simulator.
-                _pick_min_edge = 0.0 if _is_fb else float(_mkt_edge_floor(c, _side))
+                _pick_min_edge = float(_mkt_edge_floor(c, _side))
                 _pick_min_pp = 0.30 if _is_fb else _mc_min_prob_profit
                 # Live odds sensitivity — skip if line moved against model since it fired.
                 # Pinnacle sharp lines are real-time, so a line move is real signal.
@@ -4822,11 +4822,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Hard edge floor — never ship picks the market prices as more likely than the model
         min_edge = _mkt_edge_floor(c, _side)
         _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
-        if _is_fb:
-            # Fallback picks: delayed free odds carry edge uncertainty already penalized
-            # at pick formation (-0.03 at pick formation). Skip floor entirely — MC gate
-            # applies Beta uncertainty (conservative 5th percentile) before shipping.
-            min_edge = -1.0
         if edge_for_gate < min_edge:
             continue
         # Market-specific win-prob floor: compare against each bet's own breakeven + cushion.
@@ -5047,7 +5042,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # paid bars; Beta uncertainty applied in MC gate).
         _prop_side = c.get("side", c.get("outcome", ""))
         _prop_is_fallback = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
-        _prop_edge_floor_eff = 0.0 if _prop_is_fallback else _mkt_edge_floor(c, _prop_side)
+        _prop_edge_floor_eff = _mkt_edge_floor(c, _prop_side)
         # Item 2: Confidence interval — use lower bound of PI for prop gating when available.
         _ci_low = c.get("ml_p_low")
         _edge_ci_low = c.get("edge_ci_low")
