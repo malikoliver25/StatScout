@@ -3720,9 +3720,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             c["model_prob"] = max(c.get("model_prob", 0.5), _mp_boost)
             except Exception:
                 pass
-        _calibrated.append(dict(c, edge=c.get("model_prob", 0.5) - c.get("implied", 0.5),
-                                ev=om.ev_per_unit(c["model_prob"], c["price"], 0.0)))
-        continue
         _cal = calibrate.calibrate(db, c["model_prob"], market=c.get("market", ""))  # one ledger scan per candidate, not three; per-market-family bins
         # 2026-12-11: push probability for key numbers
         _push = 0.0
