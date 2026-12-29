@@ -218,6 +218,10 @@ def summary_facts(cand: dict, ctx: dict) -> list[str]:
         if _opp_best and opponent:
             if not under:
                 scored.append((2, f"{opponent} will be without {_opp_best[1]}, which should open up chances for {subject}."))
+            else:
+                # Opponent injury for UNDER pick: frame directionally — missing player weakens their team,
+                # which reduces scoring chances for our side.
+                scored.append((2, f"{opponent} will be without {_opp_best[1]} — fewer scoring chances for them means less to work with for {subject}."))
         elif _own_best and team_label:
             if is_prop:
                 if under:
