@@ -4807,11 +4807,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _c["mc_prob_profit"] = _mc_result["sim"]["prob_profit"]
                 _c["mc_expected_value"] = _mc_result["sim"]["expected_value"]
                 # Item 4: Kelly sizing from Monte Carlo variance — size smaller when uncertainty is high
+                # Item 4b: High-variance NCAAB spreads size smaller — extreme spreads
+                # (>10 pts) have higher margin prediction error, so cap kelly lower.
+                _max_kelly = float(_mc_cfg.get("max_kelly", 0.05))
+                _mkt = c.get("market", "")
+                _sport = c.get("sport", "")
+                _point = c.get("point")
+                if _sport == "americanfootball_ncaaf" and _mkt == "spreads" and _point is not None:
+                    try:
+                        if abs(float(_point)) >= 10.0:
+                            _max_kelly = min(_max_kelly, 0.025)  # half Kelly for large NCAAB spreads
+                    except (TypeError, ValueError):
+                        pass
                 _kelly_result = _kelly_from_mc(
                     _mc_result["sim"],
                     price,
                     kelly_fraction=float(_mc_cfg.get("kelly_fraction", 0.25)),
-                    max_kelly=float(_mc_cfg.get("max_kelly", 0.05)),
+                    max_kelly=_max_kelly,
                 )
                 _c["kelly_fraction"] = round(_kelly_result["kelly_fraction"], 4)
                 _c["kelly_units"] = round(_kelly_result["kelly_units"], 4)
@@ -4821,6 +4833,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 print(f"WARN swallowed Monte Carlo gate: {_e}", file=_sys.stderr)
         # Hard edge floor — never ship picks the market prices as more likely than the model
         min_edge = _mkt_edge_floor(c, _side)
+        # Item 4c: High-spread penalty — extreme spreads (>10 pts) have higher margin
+        # prediction error, so require a wider edge to ship (ODU -14.5 lost at +8.3% edge).
+        _spread_mkt = c.get("market", "")
+        _spread_point = c.get("point")
+        if _spread_mkt == "spreads" and _spread_point is not None:
+            try:
+                if abs(float(_spread_point)) >= 10.0:
+                    min_edge = max(min_edge, 0.10)
+            except (TypeError, ValueError):
+                pass
         _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
         if edge_for_gate < min_edge:
             continue
@@ -4889,6 +4911,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     if _is_fb:
                         c["late_entry"] = True
                         c["late_entry_reason"] = "fallback delayed odds"
+                        continue  # stale fallback odds — don't ship late entry without sharp edge
                     elif edge < 0.10:  # need 10%+ edge to overcome late entry
                         continue
                     c["late_entry"] = True
@@ -5172,11 +5195,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _c["mc_prob_profit"] = _mc_result["sim"]["prob_profit"]
                 _c["mc_expected_value"] = _mc_result["sim"]["expected_value"]
                 # Item 4: Kelly sizing from Monte Carlo variance — size smaller when uncertainty is high
+                # Item 4b: High-variance NCAAB spreads size smaller — extreme spreads
+                # (>10 pts) have higher margin prediction error, so cap kelly lower.
+                _max_kelly = float(_mc_cfg.get("max_kelly", 0.05))
+                _mkt = c.get("market", "")
+                _sport = c.get("sport", "")
+                _point = c.get("point")
+                if _sport == "americanfootball_ncaaf" and _mkt == "spreads" and _point is not None:
+                    try:
+                        if abs(float(_point)) >= 10.0:
+                            _max_kelly = min(_max_kelly, 0.025)  # half Kelly for large NCAAB spreads
+                    except (TypeError, ValueError):
+                        pass
                 _kelly_result = _kelly_from_mc(
                     _mc_result["sim"],
                     price,
                     kelly_fraction=float(_mc_cfg.get("kelly_fraction", 0.25)),
-                    max_kelly=float(_mc_cfg.get("max_kelly", 0.05)),
+                    max_kelly=_max_kelly,
                 )
                 _c["kelly_fraction"] = round(_kelly_result["kelly_fraction"], 4)
                 _c["kelly_units"] = round(_kelly_result["kelly_units"], 4)
