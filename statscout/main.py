@@ -4756,7 +4756,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
                 # Fallback picks: looser MC gate — delayed free odds can't hit paid
                 # edge/profit bars; Beta uncertainty applied inside simulator.
+                # Edge already penalized 0.03 at formation — use half floor to avoid
+                # double-penalizing fallback picks.
                 _pick_min_edge = float(_mkt_edge_floor(c, _side))
+                if _is_fb:
+                    _pick_min_edge = max(0.02, _pick_min_edge / 2)
                 _pick_min_pp = 0.30 if _is_fb else _mc_min_prob_profit
                 # Live odds sensitivity — skip if line moved against model since it fired.
                 # Pinnacle sharp lines are real-time, so a line move is real signal.
