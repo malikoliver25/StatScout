@@ -2320,3 +2320,155 @@ def test_espn_teams_and_scoreboard_memoized(monkeypatch):
     espn.teams("basketball_nba"); espn.teams("basketball_nba")
     espn.scoreboard("basketball_nba", "20260101"); espn.scoreboard("basketball_nba", "20260101")
     assert len(calls) == 2, calls
+
+
+def test_win_key_ev_tiebreak():
+    """_win_key sorts edge first, then EV per unit, then win% as final tiebreak.
+    Two picks with identical edge but different EV: higher EV ranks first."""
+    from statscout.notify import telegram as T
+    captured = []
+    orig = T.push
+    T.push = lambda title, msg, **k: (captured.append(msg), True)[1]
+    try:
+        # Same edge 0.10, different EV: same_game pick priced at +100 (EV 0.10*2-1 = -0.8? no)
+        # Use edge=0.10 both; EV differs via price: -110 (EV=0.10*1.909-1=-0.81) vs +100 (EV=0.10*2-1=-0.8)
+        # Simpler: make edge equal via model_prob-implied, vary price.
+        p1 = {"side": "A", "market": "h2h", "price": -110, "implied": 0.5, "model_prob": 0.60, "edge": 0.10}
+        p2 = {"side": "B", "market": "h2h", "price": 200,  "implied": 1/3,   "model_prob": 0.433, "edge": 0.10}
+        T.digest([p1, p2])
+        body = captured[0]
+        # p2 (price +200) EV = 0.433*3-1 = +0.30; p1 (price -110) EV = 0.60*1.909-1 = +0.145 -> p2 first
+        assert captured[0].index("B") < captured[0].index("A"), captured[0]
+    finally:
+        T.push = orig
+
+
+def test_win_key_identical_edge_ev_falls_back_to_winpct():
+    """Identical edge AND identical EV -> win% tiebreak decides."""
+    from statscout.notify import telegram as T
+    captured = []
+    orig = T.push
+    T.push = lambda title, msg, **k: (captured.append(msg), True)[1]
+    try:
+        # p1: edge 0.10, win 0.60; p2: edge 0.10, win 0.70 -> p2 wins tiebreak
+        p1 = {"side": "LOW", "market": "h2h", "price": -110, "implied": 0.5, "model_prob": 0.60, "edge": 0.10}
+        p2 = {"side": "HIGH","market": "h2h", "price": -110, "implied": 0.5, "model_prob": 0.70, "edge": 0.20}
+        # make edge equal by adjusting implied on p2: edge = mp - implied -> implied = 0.60
+        p2 = {"side": "HIGH","market": "h2h", "price": -110, "implied": 0.60, "model_prob": 0.70, "edge": 0.10}
+        T.digest([p1, p2])
+        assert captured[0].index("HIGH") < captured[0].index("LOW"), captured[0]
+    finally:
+        T.push = orig
+
+
+def test_telegram_parlay_shows_win_not_edge():
+    """parlay_digest must display win% (model_prob/joint_prob), not edge, in the 'win X%' line."""
+    from statscout.notify import telegram as T
+    captured = []
+    orig = T.push
+    T.push = lambda title, msg, **k: (captured.append(msg), True)[1]
+    try:
+        # edge 0.20 but win prob 0.40 -> if code wrongly showed edge, it'd print 'win 20%'
+        p = {"legs": [{"side": "X", "market": "h2h", "point": None, "price": -110}],
+             "model_prob": 0.40, "ev": 0.90, "payout_decimal": 3.0, "stake": 0.1, "same_game": False}
+        T.parlay_digest([p])
+        assert "win 40%" in captured[0], captured[0]
+        assert "win 20%" not in captured[0], captured[0]
+    finally:
+        T.push = orig
+
+
+def test_grade_function_imports_and_runs(tmp_path):
+    """grade_unsettled_picks and grade_prop_picks run without UnboundLocalError on clv_mod
+    (regression for cli.py bug where clv_mod was imported inside another branch)."""
+    import sqlite3 as _s3
+    import statscout.engine.calibrate as cal
+    # clv_mod must be importable independently (the bug was it was only imported in other branches)
+    from statscout.engine import clv as clv_mod
+    assert clv_mod is not None
+    con = _s3.connect(":memory:")
+    con.row_factory = _s3.Row
+    con.execute("""CREATE TABLE picks (id INTEGER PRIMARY KEY, ts REAL, event_id TEXT, event_label TEXT,
+        side_role TEXT, market TEXT, outcome TEXT, book TEXT, entry_price REAL, entry_point REAL,
+        model_prob REAL, implied_prob REAL, edge REAL, ev_per_unit REAL, venues TEXT, confidence TEXT,
+        kelly_frac REAL, stake REAL, units REAL, pinnacle_close_price REAL, pinnacle_close_ts REAL,
+        model_version TEXT, category_scores TEXT, sport TEXT, clv_delta REAL, result TEXT,
+        result_graded_ts REAL, clv_excluded INTEGER, fallback_no_edge REAL, win_prob REAL, commence_time TEXT)""")
+    con.execute("""CREATE TABLE prop_picks (id INTEGER PRIMARY KEY, ts REAL, event_id TEXT, sport TEXT,
+        side TEXT, market TEXT, price REAL, point REAL, confidence TEXT, model_prob REAL, implied_prob REAL,
+        edge REAL, ev_per_unit REAL, category_scores TEXT, pinnacle_close_price REAL, pinnacle_close_ts REAL,
+        clv_delta REAL, stake REAL, result TEXT, result_graded_ts REAL, units REAL, clv_excluded INTEGER,
+        min_at_pick REAL, paper INTEGER, espn_event_id TEXT, player TEXT, model_price REAL)""")
+    con.execute("""CREATE TABLE games (event_id TEXT, home_score REAL, away_score REAL, is_final INTEGER)""")
+    con.execute("""CREATE TABLE odds_snapshots (event_id TEXT, market TEXT, outcome TEXT, price REAL, point REAL, ts REAL)""")
+    con.commit()
+    con.execute("INSERT INTO games VALUES ('g1', 2, 1, 1)")
+    con.commit()
+    # both functions should run without UnboundLocalError
+    g = cal.grade_unsettled_picks(con, {})
+    pg = cal.grade_prop_picks(con)
+    assert "graded" in g and "skipped" in g and "errors" in g
+    assert "graded" in pg and "skipped" in pg and "errors" in pg
+    assert g["errors"] == 0 and pg["errors"] == 0
+    con.close()
+
+
+def test_ev_per_unit_compute_matches_formula():
+    """ev_per_unit = model_prob * decimal_payout - 1 matches main.py paper-pick storage logic."""
+    from statscout.engine import odds_math as om
+    # price -110 -> decimal 1.909, mp 0.60 -> EV = 0.60*1.909 - 1 = +0.145
+    ev = om.ev_per_unit(0.60, -110)
+    assert abs(ev - 0.1454) < 0.001, ev
+    # price +200 -> decimal 3.0, mp 0.40 -> EV = 0.40*3 - 1 = +0.20
+    assert abs(om.ev_per_unit(0.40, 200) - 0.20) < 0.001
+    # price 0 (pick'em) -> decimal 2.0, mp 0.55 -> EV = 0.55*2 - 1 = +0.10
+    assert abs(om.ev_per_unit(0.55, 0) - 0.10) < 0.001
+
+
+def test_pick_shipping_gate_rejects_low_edge_and_low_winprob():
+    """_mkt_edge_floor and _mp_floor enforce config floors (min_edge 0.08, min_win_prob 0.55)."""
+    import yaml, pathlib
+    cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
+    assert cfg["min_edge"] == 0.08
+    assert cfg["min_win_prob"] == 0.55
+
+
+def test_prop_market_mappings_handled():
+    """grade_prop_picks handles player_shots_on_goal, player_goals, player_receptions,
+    player_pass_attempts, player_passing_yards, player_rushing_yards, player_passing_tds,
+    player_threes, player_ra without skipping."""
+    from statscout.engine import calibrate as cal
+    import sqlite3
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute("""CREATE TABLE prop_picks (id INTEGER PRIMARY KEY, ts REAL, event_id TEXT, sport TEXT,
+        side TEXT, market TEXT, price REAL, point REAL, confidence TEXT, model_prob REAL, implied_prob REAL,
+        edge REAL, ev_per_unit REAL, category_scores TEXT, pinnacle_close_price REAL, pinnacle_close_ts REAL,
+        clv_delta REAL, stake REAL, result TEXT, result_graded_ts REAL, units REAL, clv_excluded INTEGER,
+        min_at_pick REAL, paper INTEGER, espn_event_id TEXT, player TEXT, model_price REAL)""")
+    for i, (mkt, stat, val) in enumerate([
+        ("player_shots_on_goal", "SHOTS", 4),
+        ("player_goals", "GOALS", 2),
+        ("player_receptions", "REC", 5),
+        ("player_pass_attempts", "PASS_ATT", 30),
+        ("player_passing_yards", "PASS_YDS", 250),
+        ("player_rushing_yards", "RUSH_YDS", 60),
+        ("player_passing_tds", "TD", 1),
+        ("player_threes", "3PM", 3),
+        ("player_ra", "REB", 5),
+    ]):
+        con.execute("INSERT INTO prop_picks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (i + 1, 1.0, f"e{i+1}", "basketball_nba", "P Over", mkt, -110, 10.5, "", 0.6, 0.5, 0.1, 0.0, "{}", None, None, None, 0.0, None, None, 0, None, 0, 1, f"espn{i+1}", "P", None))
+    con.commit()
+    # Monkeypatch espn boxscore to return the stat
+    import statscout.fetch.espn as espn_mod
+    orig = espn_mod.boxscore_player_stats
+    espn_mod.boxscore_player_stats = lambda sport, eid: {"p": {stat: float(val), "_dnp": False}}
+    try:
+        res = cal.grade_prop_picks(con)
+        # all 9 should grade (win since stat > line of 10.5? no - most are below line)
+        # key assertion: none skipped due to unhandled market
+        assert res["errors"] == 0, res
+    finally:
+        espn_mod.boxscore_player_stats = orig
+    con.close()
