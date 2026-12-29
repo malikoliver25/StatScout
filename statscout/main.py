@@ -1213,7 +1213,19 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _os2.environ["STATSCOUT_FETCH_DEADLINE"] = str(_t.time() + min(cfg.get("max_run_seconds", 30 * 60), 30))
     db = dbmod.connect()
     dbmod.migrate(db)   # add model_version column to existing DBs
-    
+
+    # Auto-grade unsettled picks and props at the START of every run so the ledger
+    # stays current even if the run hits the wall-clock deadline before shipping.
+    try:
+        g = calibrate.grade_unsettled_picks(db, cfg)
+        pg = calibrate.grade_prop_picks(db)
+        dbmod.commit(db)
+        print(f"[AUTO-GRADE] picks: graded={g['graded']} skipped={g['skipped']} errors={g['errors']} | "
+              f"props: graded={pg['graded']} skipped={pg['skipped']} errors={pg['errors']}", flush=True)
+    except Exception as _e:
+        import sys as _sys
+        print(f"WARN auto-grade failed: {_e}", file=_sys.stderr)
+
     _regime_override = None  # regime adjustments to apply to gate params this run
     # Agents archived (agent/): not used in production run path.
     backfill = cfg.get("backfill_results", True)
@@ -1593,6 +1605,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     write_edge_overrides_to_config(db, cfg, failures)
     # per-league auto weight tuning (gap fix 3)
     # include_paper=True adds paper ledger rows for additional win/loss signal
+    league_weights = {}
     try:
         league_weights = calibrate.tune_weights_by_league(db, weights, include_paper=True)
         if league_weights:
@@ -6336,19 +6349,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             telegram.push("StatScout: 3 slots shipped nothing today", f"All 3 slots on {_day} UTC were funded but produced 0 picks/props — check quota, slate emptiness, or filter floors.", priority=5, tags="warning")
     elif notify and (formatted_picks or dfs):
         dbmod.meta_set(db, _zk, "0")
-
-    # Auto-grade unsettled picks and props after every run so the ledger
-    # stays current without a separate `grade` CLI invocation. Best-effort:
-    # a grading failure never blocks the run.
-    try:
-        g = calibrate.grade_unsettled_picks(db, cfg)
-        pg = calibrate.grade_prop_picks(db)
-        dbmod.commit(db)
-        print(f"[AUTO-GRADE] picks: graded={g['graded']} skipped={g['skipped']} errors={g['errors']} | "
-              f"props: graded={pg['graded']} skipped={pg['skipped']} errors={pg['errors']}", flush=True)
-    except Exception as _e:
-        import sys as _sys
-        print(f"WARN auto-grade failed: {_e}", file=_sys.stderr)
 
     # Persist failures so they survive a crashed process or a down Telegram
     # endpoint — the end-of-run Telegram push is the only delivery path today.
