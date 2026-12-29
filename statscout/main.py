@@ -4933,13 +4933,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Profit comes from price vs true probability, not raw win chance.
     ranked = sorted(eligible, key=lambda c: (c.get("edge", 0), c.get("model_prob", 0)), reverse=True)
 
-    # Deduplicate: keep highest edge per (event, side, market), then one pick per event.
-    # ranked is already sorted edge-first, so first occurrence wins.
+    # Deduplicate: keep highest edge per (event, side, market) in this run, AND skip any
+    # event/market/side already shipped in a prior run (paper or real). Without the DB
+    # check, the same side ships repeatedly across runs — Tottenham spreads x6, etc.
+    already_shipped = set()
+    if db is not None:
+        for _row in db.execute(
+            "SELECT event_id, market, outcome FROM picks WHERE result IS NULL OR result IN ('win','loss','push','void')"
+        ).fetchall():
+            already_shipped.add((_row[0], _row[1], _row[2]))
     deduped = {}
     for c in ranked:
         key = (c["event_id"], c.get("side") or c.get("outcome") or "", c.get("market", "h2h"))
-        if key not in deduped:
-            deduped[key] = c
+        if key in deduped or key in already_shipped:
+            continue
+        deduped[key] = c
     best_by_event = {}
     for c in deduped.values():
         cur = best_by_event.get(c["event_id"])
@@ -5646,7 +5654,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _day_loss = 0.0
             _week_loss = 0.0
             for _r in db.execute(
-                "SELECT units, ts FROM picks WHERE result IS NOT NULL AND result != 'void' AND units IS NOT NULL" + clv_mod.not_paper(db, "picks")
+                "SELECT units, ts FROM picks WHERE result IS NOT NULL AND result != 'void' AND units IS NOT NULL"
             ).fetchall():
                 _u = float(_r["units"] or 0)
                 if _u >= 0:
