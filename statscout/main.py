@@ -6092,6 +6092,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "category_scores": str(_p.get("category_scores", "{}")),
                     "stake": _p.get("stake", 0),
                     "min_at_pick": _p.get("min_at_pick"),
+                    "player": _p.get("prop_player") or _p.get("player", ""),
+                    "espn_event_id": _p.get("espn_event_id") or _p.get("event_id", ""),
                     "paper": 1,
                 })
         except Exception as _e:
