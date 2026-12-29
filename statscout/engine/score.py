@@ -3010,6 +3010,10 @@ def market_efficiency_score(model_prob: float, implied_prob: float) -> float:
         ip = float(implied_prob)
         if mp <= 0 or mp >= 1 or ip <= 0 or ip >= 1:
             return 0.5
+        # implied_prob == 0.5 is the sentinel meaning "no real market data" — treat as neutral
+        # instead of manufacturing a fake deviation vs model_prob.
+        if abs(ip - 0.5) < 1e-9:
+            return 0.5
         # Deviation: positive = model says higher win prob than market implies = undervalued
         dev = mp - ip
         # Scale: 10% deviation = score 0.75, 20% = 0.875, cap at 1.0
