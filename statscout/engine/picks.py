@@ -216,9 +216,7 @@ def summary_facts(cand: dict, ctx: dict) -> list[str]:
                 if _own_best is None or _r > _own_best[0]:
                     _own_best = (_r, _who)
         if _opp_best and opponent:
-            if under:
-                scored.append((2, f"{opponent} will be without {_opp_best[1]} — their defense is weaker, which makes staying under {pt:g} harder."))
-            else:
+            if not under:
                 scored.append((2, f"{opponent} will be without {_opp_best[1]}, which should open up chances for {subject}."))
         elif _own_best and team_label:
             if is_prop:
