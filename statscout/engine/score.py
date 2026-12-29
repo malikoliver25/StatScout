@@ -768,15 +768,28 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _team_norms = {_normalize_team(t) for t in str(game.get("teams", "")).split(" vs ") if t}
     team_flags = [f for f in (ctx.get("injury_flags") or []) if _team_norms and _normalize_team(f.split(":")[0]) in _team_norms]
     _absence = game.get("absence_delta") or {}
-    _abs = _absence.get(_pp.lower()) if _pp else {}
+    _abs = _absence.get(_pp.lower()) or _absence.get(_pp) or {}  # try both cases for prop-player key
     _abs_delta_nudge = 0.0
-    if side in ("over", "under") and pt is not None:
+    if side in ("over", "under") and pt is not None and _abs:
         for f in team_flags:
             _tname = f.split(":")[0]
             _tn = _normalize_team(_tname)
             if not any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")):
                 continue
-            _pair = _abs.get(_tn) if _abs else None
+            # Parse player name from "Jalen Smith Out" portion of flag
+            _rest = str(f).split(": ", 1)[1] if ": " in str(f) else ""
+            _out_who = _re.sub(r"\s+(Out|Doubtful|Questionable|Day-To-Day|Day to Day|Game Time Decision|IR|Suspension).*$", "", _rest, flags=_re.I).strip()
+            if not _out_who:
+                continue
+            # Skip if the prop player themselves are out — hard-zeroed at :810
+            if _same_team(_tn, player_team if is_prop else side_team) and _out_who.lower() == _pp.lower():
+                continue
+            # Look up how this prop player performs when THIS teammate/opponent is out
+            _pair = None
+            for _key in (_out_who, _out_who.lower(), _out_who.title()):
+                if _abs.get(_key):
+                    _pair = _abs[_key]
+                    break
             if not _pair:
                 continue
             _pair_stat = _pair.get(stat_key) if stat_key else None
