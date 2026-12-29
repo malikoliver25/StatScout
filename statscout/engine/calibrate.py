@@ -357,7 +357,7 @@ def _calibration_bins(db, ledger: str = "picks", family: str = "") -> tuple[list
     cached = _BIN_CACHE.get(ck)
     if cached and now - cached[0] < 60 and cached[1] is not None:
         return cached[1]
-    where = "result IN ('win','loss') AND model_prob IS NOT NULL" + _not_paper(db, ledger)  # 2026-12-09: void/push excluded, not folded into losses
+    where = "result IN ('win','loss') AND model_prob IS NOT NULL"  # 2026-12-09: void/push excluded, not folded into losses; calibration uses all settled graded rows (paper included) since predictive accuracy is identical regardless of stake
     if family:
         # family predicates mirror _market_family without importing at module scope cycle
         if family == "h2h":
@@ -422,7 +422,7 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
     # must not inherit the spreads' (or parlays') observed lift. market column exists on both
     # picks and prop_picks.
     rows = db.execute(
-        f"SELECT model_prob, implied_prob, result, market FROM {ledger} WHERE result IN ('win','loss') AND model_prob IS NOT NULL AND implied_prob IS NOT NULL{_not_paper(db, ledger)}"
+        f"SELECT model_prob, implied_prob, result, market FROM {ledger} WHERE result IN ('win','loss') AND model_prob IS NOT NULL AND implied_prob IS NOT NULL"
     ).fetchall()
     lift = {}   # default: empty lift when < MIN_LEDGER rows (no calibration signal)
     bin_be = {}

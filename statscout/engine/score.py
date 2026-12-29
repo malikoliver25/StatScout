@@ -3775,6 +3775,15 @@ def score_slate(events: list[dict], ctx: dict, weights: dict, db=None, market_we
                     _se = max(0.02, 0.06 - min(0.04, (_cats.get("matchup", 0.5) - 0.5) * 0.2))
                 else:
                     _se = max(0.015, 0.03 - min(0.025, abs(_cats.get("matchup", 0.5) - 0.5) * 0.2))
+                # Win-rate calibration: pulls overconfident model_prob toward the
+                # empirically observed rate per market family. Props use prop_picks
+                # (287 graded rows -> bin/Platt/temp/bucket stages activate); game
+                # picks fall back to raw mp when the ledger is thin (< MIN_LEDGER).
+                # db=None (tests / pre-warm runs) -> skip, keep raw mp.
+                if db is not None:
+                    _ledger = "prop_picks" if market.startswith("player_") else "picks"
+                    mp = calibrate(db, mp, ledger=_ledger, market=market)
+                    mp = max(0.0, min(1.0, mp))
                 # Shrink edge toward 0 by uncertainty: a 0.08 edge with SE=0.04 shrinks to ~0.04
                 _raw_edge = mp - implied
                 _edge_se = _se
