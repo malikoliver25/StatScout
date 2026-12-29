@@ -351,18 +351,21 @@ def prob_scores(db, ledger: str = "picks", family: str = "", limit: int = 1000) 
     return out
 
 
-def _calibration_bins(db, ledger: str = "picks", family: str = "") -> tuple[list[int], list[int]] | None:
+def _calibration_bins(db, ledger: str = "picks", family: str = "", exact_market: str = "") -> tuple[list[int], list[int]] | None:
     """One ledger scan -> per-bin (wins, total). 2026-12-03: when `family` is given the bins
-    cover only that market family (h2h/spreads/totals/props/parlay); if the family's settled
-    rows are below MIN_LEDGER the all-ledger bins are returned instead. Process-cached 60s."""
+    cover only that market family (h2h/spreads/totals/props/parlay); if `exact_market` is given
+    the bins cover only that specific market; if the family's settled rows are below MIN_LEDGER
+    the all-ledger bins are returned instead. Process-cached 60s."""
     import time as _t
     now = _t.time()
-    ck = ("bins", ledger, family)
+    ck = ("bins", ledger, family, exact_market)
     cached = _BIN_CACHE.get(ck)
     if cached and now - cached[0] < 60 and cached[1] is not None:
         return cached[1]
     where = "result IN ('win','loss') AND model_prob IS NOT NULL"  # 2026-12-09: void/push excluded, not folded into losses; calibration uses all settled graded rows (paper included) since predictive accuracy is identical regardless of stake
-    if family:
+    if exact_market:
+        where += " AND market=?"
+    elif family:
         # family predicates mirror _market_family without importing at module scope cycle
         if family == "h2h":
             where += " AND (market='h2h' OR market LIKE 'h2h_%')"
@@ -374,23 +377,26 @@ def _calibration_bins(db, ledger: str = "picks", family: str = "") -> tuple[list
             where += " AND market='parlay'"
         elif family == "props":
             where += " AND market LIKE 'player_%'"
+    params = []
+    if exact_market:
+        params.append(exact_market)
     rows = db.execute(
         # bin on model_prob against each market's own graded outcome: spreads grade on COVER and
         # since c015856 model_prob on spreads IS P(cover) — self-consistent; h2h grades on win and
         # model_prob is P(win). win_prob column is analysis-only, never binned here.
         f"SELECT model_prob, result FROM {ledger} WHERE {where}"  # manual 'took' rows have NULL model_prob; _bin_index(None) raises
-    ).fetchall()
+    , tuple(params)).fetchall()
     if len(rows) < MIN_LEDGER and family:
-        return _calibration_bins(db, ledger, "")  # thin family -> global bins
+        return _calibration_bins(db, ledger, "", exact_market)  # thin family -> global bins
     if len(rows) < MIN_LEDGER:
         _BIN_CACHE[ck] = (now, None)
         return None
     # Use the correct number of bins for this family
-    edges = MARKET_BIN_EDGES.get(family, BIN_EDGES)
+    edges = MARKET_BIN_EDGES.get(family or exact_market, BIN_EDGES)
     wins = [0] * (len(edges) - 1)
     total = [0] * (len(edges) - 1)
     for r in rows:
-        bi = _bin_index(r["model_prob"], family)
+        bi = _bin_index(r["model_prob"], family or exact_market)
         total[bi] += 1
         if r["result"] and r["result"].strip().lower() == "win":
             wins[bi] += 1
@@ -412,6 +418,24 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
     if bt is None:
         return model_prob
     wins, total = bt
+    # 2026-12-28: per-market calibration. Pooling all props into one "props" family inflated
+    # thin markets (e.g. NHL player_goals, 50% actual, n=6) to the pooled family rate (0.8389).
+    # Calibrate only when the specific market has its own settled history; otherwise ship raw.
+    if market:
+        _mkt_rows = db.execute(
+            f"SELECT count(*), sum(result='win') FROM {ledger} WHERE result IN ('win','loss') AND model_prob IS NOT NULL AND market=?",
+            (market,),
+        ).fetchone()
+        if _mkt_rows and _mkt_rows[0] >= MIN_LEDGER:
+            bt = _calibration_bins(db, ledger, exact_market=market)
+            if bt is not None:
+                wins, total = bt
+                bi = _bin_index(model_prob, market)
+                edges = MARKET_BIN_EDGES.get(market, BIN_EDGES)
+                if total[bi] >= MIN_SAMPLES:
+                    return min(1.0, max(0.0, wins[bi] / total[bi]))
+        # thin specific market: ship raw rather than inheriting the pooled family rate
+        return model_prob
     bi = _bin_index(model_prob, fam)
     # Use family-specific edges for array bounds
     edges = MARKET_BIN_EDGES.get(fam, BIN_EDGES)
