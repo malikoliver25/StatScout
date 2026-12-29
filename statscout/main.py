@@ -6337,6 +6337,19 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     elif notify and (formatted_picks or dfs):
         dbmod.meta_set(db, _zk, "0")
 
+    # Auto-grade unsettled picks and props after every run so the ledger
+    # stays current without a separate `grade` CLI invocation. Best-effort:
+    # a grading failure never blocks the run.
+    try:
+        g = calibrate.grade_unsettled_picks(db, cfg)
+        pg = calibrate.grade_prop_picks(db)
+        dbmod.commit(db)
+        print(f"[AUTO-GRADE] picks: graded={g['graded']} skipped={g['skipped']} errors={g['errors']} | "
+              f"props: graded={pg['graded']} skipped={pg['skipped']} errors={pg['errors']}", flush=True)
+    except Exception as _e:
+        import sys as _sys
+        print(f"WARN auto-grade failed: {_e}", file=_sys.stderr)
+
     # Persist failures so they survive a crashed process or a down Telegram
     # endpoint — the end-of-run Telegram push is the only delivery path today.
     try:
