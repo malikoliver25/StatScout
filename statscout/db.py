@@ -1245,8 +1245,15 @@ def edge_profit_bins_by_sport_market(db, days_back=90, min_n=8):
 
 
 def log_prop_pick(db, pick):
-    """Log a prop pick to the ledger."""
-    cols = ", ".join(pick.keys())
+  """Log a prop pick to the ledger."""
+  # Dedupe against already-shipped props for same event/market/side
+  exists = db.execute(
+    "SELECT 1 FROM prop_picks WHERE event_id=? AND market=? AND side=?",
+    (pick.get("event_id"), pick.get("market"), pick.get("side")),
+  ).fetchone()
+  if exists:
+    return
+  cols = ", ".join(pick.keys())
     placeholders = ", ".join("?" for _ in pick)
     sql = f"INSERT INTO prop_picks ({cols}) VALUES ({','.join(['?']*len(pick))})"
     db.execute(sql, tuple(pick.values()))
@@ -1762,9 +1769,16 @@ MODEL_VERSION = "1.0"
 
 
 def log_pick(db, pick_data: dict) -> None:
-    """Log a pick to the database."""
-    import datetime
-    db.execute(
+  """Log a pick to the database."""
+  import datetime
+  # Dedupe against already-shipped picks for same event/market/outcome
+  exists = db.execute(
+    "SELECT 1 FROM picks WHERE event_label=? AND market=? AND outcome=?",
+    (pick_data.get("event_label", ""), pick_data.get("market", "h2h"), pick_data.get("outcome", pick_data.get("side", ""))),
+  ).fetchone()
+  if exists:
+    return
+  db.execute(
         """INSERT INTO picks (
             ts, event_id, event_label, side_role, market, outcome,
             book, entry_price, entry_point, commence_time, live,
