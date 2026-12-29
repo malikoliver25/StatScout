@@ -3430,6 +3430,49 @@ def fotmob_lineups(match_id: str) -> Optional[Dict]:
         return None
 
 
+# --- Combat sports results (Best Fight Odds CSV) - free, no key ---
+# Grades MMA/boxing picks when ESPN boxing fails (returns _espn_error).
+# Uses nlbair/ufc-data CSV on GitHub with per-fight winner column.
+_UFC_BFO_CACHE = {}
+
+def ufc_bfo_results():
+    """Load Best Fight Odds UFC fight results CSV.
+    Returns {normalized_fighter_name: "win"/"loss"/"draw"/"nc"} dict or {} on failure.
+    24h cache. Used to grade combat sports picks when ESPN scoreboard fails."""
+    import time as _t, csv as _csv, io as _io
+    cached = _UFC_BFO_CACHE.get("ufc_bfo_results")
+    if cached and _t.time() - cached[0] < 86400:
+        return cached[1]
+    def _fn():
+        try:
+            req = urllib.request.Request(
+                "https://raw.githubusercontent.com/nlbair/ufc-data/main/data/ufc_all_fights_wide.csv",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with urllib.request.urlopen(req, timeout=30) as r:
+                txt = r.read().decode("utf-8", "replace")
+        except Exception:
+            return {}
+        out = {}
+        for row in _csv.DictReader(_io.StringIO(txt)):
+            f1 = (row.get("f1_name") or "").strip().lower()
+            f2 = (row.get("f2_name") or "").strip().lower()
+            r1 = (row.get("result_f1") or "").strip().upper()
+            r2 = (row.get("result_f2") or "").strip().upper()
+            # Map W/L to win/loss; D to draw; anything else to None
+            def _res(r):
+                if r == "W": return "win"
+                if r == "L": return "loss"
+                if r == "D": return "draw"
+                return None
+            if f1: out[f1] = _res(r1)
+            if f2: out[f2] = _res(r2)
+        return out
+    out = _fn()
+    _UFC_BFO_CACHE["ufc_bfo_results"] = (_t.time(), out)
+    return out
+
+
 # --- 2026-12-18: Soccer referee card tendency ---
 def soccer_referee_card_tendency(referee_name: str, league: str) -> Optional[Dict]:
     """Get referee card tendency for a specific referee in a league.
@@ -3456,3 +3499,26 @@ def soccer_fixture_referee(match_id: str, db=None) -> Optional[str]:
         return sr.referee_for_fixture(match_id, db)
     except Exception:
         return None
+
+
+# --- Combat sports result normalizer ---
+def combat_result_for_fighter(sport: str, fighter_name: str) -> Optional[str]:
+    """Look up a combat sports fighter's result from UFCStats (free, no key).
+    Returns "win"/"loss"/"draw"/"nc" or None when unavailable.
+    Only applies to mma_mixed_martial_arts and boxing_boxing sports."""
+    if sport not in ("mma_mixed_martial_arts", "boxing_boxing"):
+        return None
+    results = ufc_bfo_results()
+    if not results:
+        return None
+    from ..engine.calibrate import _normalize_team as _nt
+    norm = _nt(fighter_name)
+    # Direct match first
+    if norm in results:
+        return results[norm]
+    # Fuzzy: match last name
+    last = norm.split()[-1] if norm.split() else ""
+    for fname, res in results.items():
+        if last and fname.split()[-1] == last:
+            return res
+    return None

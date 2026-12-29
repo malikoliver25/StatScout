@@ -976,7 +976,13 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                 else:
                     winner_side = "home" if home_score > away_score else "away"
                     role = side_role or _resolve_role(outcome, teams)
-                    if role in ("home", "away"):
+                    # Combat sports: outcome is the fighter name, teams may be empty.
+                    # _final_scores returns (1.0, 0.0) if outcome fighter won, (0.0, 1.0) if lost.
+                    # Map winner_side ("home"=outcome fighter won) to win/loss directly.
+                    if sport in ("mma_mixed_martial_arts", "boxing_boxing"):
+                        outcome_won = (winner_side == "home")
+                        result = "win" if outcome_won else "loss"
+                    elif role in ("home", "away"):
                         result = "win" if role == winner_side else "loss"
                     elif len(teams) == 2 and outcome.strip():
                         # 2026-12-21: guard — empty outcome rows have no side; grading them
@@ -1123,6 +1129,21 @@ def _final_scores(sport, event_id, event_label="", around=None, db=None, budget=
     got = _final_scores_scan(sport, event_id, event_label, None)
     if got is not None:
         return got
+    # 3) Combat sports results from UFCStats (free, no key) — used when ESPN boxing/MMA
+    #    scoreboard returns _espn_error (verified broken for combat sports).
+    if sport in ("mma_mixed_martial_arts", "boxing_boxing"):
+        from ..fetch import league_apis as _la
+        try:
+            _cr = _la.combat_result_for_fighter(sport, outcome or event_label or "")
+            if _cr is not None:
+                # Map fighter result to (winner_score, loser_score) so the h2h grading
+                # below can decide win/loss from winner_side == role.
+                if _cr == "win":
+                    return 1.0, 0.0  # outcome fighter won
+                if _cr in ("loss", "nc"):
+                    return 0.0, 1.0  # outcome fighter lost (nc treated as loss for grading)
+        except Exception:
+            pass
     # 3) Odds-API /scores/ last — costs 1-2cr/sport/run; only reached when both the local
     #    games table and all free ESPN/NHL/MLB scans missed the event
     try:

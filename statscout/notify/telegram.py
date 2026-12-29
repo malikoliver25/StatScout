@@ -249,7 +249,7 @@ def digest(picks: list[dict], fallback: bool = False) -> bool:
         return True   # nothing to send: not a failure
     # repeated league headers IN RANK ORDER: a header prints every time the league changes, so
     # top-to-bottom reading follows config rank_by (default: win_prob then edge)
-    _hdr = "StatScout picks (FALLBACK — free odds source, ranked by edge, then win%):" if fallback else "StatScout picks (ranked by edge, then win%):"
+    _hdr = "StatScout picks (FALLBACK — free odds source, ranked by edge, then EV, then win%):" if fallback else "StatScout picks (ranked by edge, then EV, then win%):"
     parts = [_hdr]
     _last_sport = None
     for p in picks:
@@ -275,7 +275,7 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
     if not props:
         return True   # nothing to send: not a failure
     _fb = "FALLBACK — free odds source, " if fallback else ""
-    lines = [f"StatScout Player Props ({_fb}ranked by edge, then win%):"]
+    lines = [f"StatScout Player Props ({_fb}ranked by edge, then EV, then win%):"]
     _last_sport = None
     for p in props:
         s = (p.get("sport") or "other").replace("_", " ").upper()
@@ -319,7 +319,7 @@ def parlay_digest(parlays: list[dict], teaser: dict | None = None, fallback: boo
     if not parlays and not teaser:
         return True
     _fb = "FALLBACK — free odds source, " if fallback else ""
-    lines = [f"StatScout Parlays ({_fb}ranked by edge, then EV, SGP legs haircut):"]
+    lines = [f"StatScout Parlays ({_fb}ranked by edge, then EV, then win%, SGP legs haircut):"]
     for p in parlays:
         tag = " [SGP haircut]" if p.get("same_game") else ""
         _leagues = "+".join(s.replace("_", " ").upper() for s in p.get("sports") or [])
