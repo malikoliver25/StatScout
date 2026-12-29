@@ -322,7 +322,7 @@ def prob_scores(db, ledger: str = "picks", family: str = "", limit: int = 1000) 
         fam_pred = " AND market='parlay'"
     try:
         rows = db.execute(
-            f"SELECT model_prob, result FROM {ledger} WHERE {where}{fam_pred} ORDER BY ts DESC LIMIT ?",
+            f"SELECT model_prob, result, market FROM {ledger} WHERE {where}{fam_pred} ORDER BY ts DESC LIMIT ?",
             (limit,)).fetchall()
     except Exception:
         _SCORE_CACHE[ck] = (now, None)
@@ -335,14 +335,18 @@ def prob_scores(db, ledger: str = "picks", family: str = "", limit: int = 1000) 
     n = 0
     wins = 0
     for r in rows:
-        p = min(max(float(r["model_prob"]), 1e-6), 1 - 1e-6)
+        # Gate on calibrated probability (what actually ships after score.py wiring),
+        # not raw model_prob — otherwise miscalibrated raw probs pause a family
+        # forever and it can never build better history.
+        p_raw = float(r["model_prob"])
+        p = min(max(calibrate(db, p_raw, ledger=ledger, market=r["market"] or ""), 1e-6), 1 - 1e-6)
         o = 1.0 if r["result"] == "win" else 0.0
         brier += (p - o) ** 2
         ll += -(o * _m.log(p) + (1 - o) * _m.log(1 - p))
         n += 1
         wins += 1 if r["result"] == "win" else 0
     out = {"n": n, "brier": round(brier / n, 4), "log_loss": round(ll / n, 4),
-           "win_rate": round(wins / n, 4), "mean_prob": round(sum(float(r['model_prob']) for r in rows) / n, 4)}
+           "win_rate": round(wins / n, 4), "mean_prob": round(sum(p for p in [min(max(float(r["model_prob"]),1e-6),1-1e-6) for r in rows]) / n, 4)}
     _SCORE_CACHE[ck] = (now, out)
     return out
 
