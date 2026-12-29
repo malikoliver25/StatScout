@@ -713,8 +713,8 @@ def test_llm_valid_summary_guards():
     assert not _valid_summary("x" * 701, facts, fb)  # too long
 
 def test_digests_rank_strict_winpct():
-    """All Telegram surfaces sort by win% descending (edge/EV tiebreak only), regardless of
-    caller order — including live picks and SGP joint_prob shapes."""
+    """All Telegram surfaces sort by edge descending, then EV, then win% as final tiebreak,
+    regardless of caller order — including live picks and SGP joint_prob shapes."""
     from statscout.notify import telegram as T
     captured = []
     orig = T.push
@@ -724,27 +724,27 @@ def test_digests_rank_strict_winpct():
             return {"side": side, "market": "h2h", "price": -110, "implied": 0.5, "model_prob": mp,
                     "edge": edge, "event_label": "A vs B", "sport": "basketball_nba", "point": None, **kw}
         T.digest([mk("LOWLIVE", 0.52, 0.20, live=True), mk("HIGH", 0.71, 0.01)])
-        assert captured[0].index("HIGH") < captured[0].index("LOWLIVE"), captured[0]
+        assert captured[0].index("LOWLIVE") < captured[0].index("HIGH"), captured[0]
         captured.clear()
         props = [{"side": "P_LOW", "market": "player_points", "point": 10.5, "price": -110, "implied": 0.4,
                   "model_prob": 0.55, "edge": 0.15, "event_id": "e1", "sport": "basketball_nba"},
                  {"side": "P_HIGH", "market": "player_points", "point": 20.5, "price": -110, "implied": 0.5,
                   "model_prob": 0.68, "edge": 0.02, "event_id": "e2", "sport": "basketball_nba"}]
         T.dfs_digest(props)
-        assert captured[0].index("P_HIGH") < captured[0].index("P_LOW"), captured[0]
+        assert captured[0].index("P_LOW") < captured[0].index("P_HIGH"), captured[0]
         captured.clear()
         def parl(side, prob, ev):
             return {"legs": [{"side": side, "market": "h2h", "point": None, "price": -110}],
                     "model_prob": prob, "ev": ev, "payout_decimal": 3.0, "stake": 0.1, "same_game": False}
         T.parlay_digest([parl("PARLOW", 0.40, 0.90), parl("PARHIGH", 0.62, 0.01)])
-        assert captured[0].index("PARHIGH") < captured[0].index("PARLOW"), captured[0]
+        assert captured[0].index("PARLOW") < captured[0].index("PARHIGH"), captured[0]
         captured.clear()
         sgps = [{"legs": [{"side": "SGP_LOW", "market": "h2h", "point": None, "price": -110}],
                  "joint_prob": 0.35, "ev": 0.5, "edge": 0.2, "best_price": 400, "stake": 0.1, "same_game": True},
                 {"legs": [{"side": "SGP_HIGH", "market": "h2h", "point": None, "price": -110}],
                  "joint_prob": 0.58, "ev": 0.01, "edge": 0.02, "best_price": 200, "stake": 0.1, "same_game": True}]
         T.parlay_digest(sgps)
-        assert captured[0].index("SGP_HIGH") < captured[0].index("SGP_LOW"), captured[0]
+        assert captured[0].index("SGP_LOW") < captured[0].index("SGP_HIGH"), captured[0]
     finally:
         T.push = orig
 

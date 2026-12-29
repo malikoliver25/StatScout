@@ -434,6 +434,7 @@ def main():
         db = dbmod.connect()
         dbmod.migrate(db)
         from .engine import calibrate
+        from .engine import clv as clv_mod
         g = calibrate.grade_unsettled_picks(db, cfg)
         pg = calibrate.grade_prop_picks(db)
         dbmod.commit(db)

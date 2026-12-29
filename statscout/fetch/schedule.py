@@ -109,8 +109,26 @@ def match_espn_event(sport: str, odds_event_id: str) -> Tuple[Optional[str], Opt
                 continue
 
     if not e:
-        _MATCH_ESPN_MEMO[_k] = (None, None)
-        return None, None
+        # Fallback: parse team names from internal event IDs like
+        # getodds_basketball_nba_New_Orleans_Pelicans_at_Toronto_Raptors
+        if odds_event_id.startswith("getodds_"):
+            _rest = odds_event_id[len("getodds_"):]
+            # strip sport prefix (everything up to first team name is sport)
+            # format: <sport>_<Away Team>_at_<Home Team> or <sport>_<Team1>_at_<Team2>
+            _parts = _rest.split("_at_", 1)
+            if len(_parts) == 2:
+                _sport_prefix, _away_raw = _parts[0], _parts[1]
+                # sport prefix is everything up to the first capitalized team word
+                # find where team name starts (capital letter after lowercase or digit)
+                import re as _re
+                _m = _re.search(r"([A-Z])", _sport_prefix)
+                if _m:
+                    _away_team = _sport_prefix[_m.start():].replace("_", " ")
+                    _home_team = _away_raw.replace("_", " ")
+                    e = {"home_team": _home_team, "away_team": _away_team}
+        if not e:
+            _MATCH_ESPN_MEMO[_k] = (None, None)
+            return None, None
 
     ht, at = e.get("home_team"), e.get("away_team")
     sb = _e.scoreboard(sport) or {}

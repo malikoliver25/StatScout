@@ -913,6 +913,31 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                 db.execute("UPDATE picks SET result=?, units=?, result_graded_ts=? WHERE id=?", (result, units, time.time(), pid))
                 graded += 1
                 continue
+            # Recover missing event_label / outcome from odds_snapshots so rows logged
+            # without them (e.g. stub pick writes) can still be graded by ESPN team match.
+            if not event_label:
+                ev2 = db.execute(
+                    "SELECT event_label FROM picks WHERE event_id=? AND event_label IS NOT NULL AND event_label!='' LIMIT 1",
+                    (event_id,),
+                ).fetchone()
+                if ev2:
+                    event_label = ev2["event_label"]
+                else:
+                    snaps = db.execute(
+                        "SELECT DISTINCT outcome FROM odds_snapshots WHERE event_id=? AND market='h2h' LIMIT 4",
+                        (event_id,),
+                    ).fetchall()
+                    outs = [x["outcome"] for x in snaps if x["outcome"]]
+                    if len(outs) >= 2:
+                        event_label = " vs ".join(outs[:2])
+            if not outcome:
+                snaps = db.execute(
+                    "SELECT DISTINCT outcome FROM odds_snapshots WHERE event_id=? AND market='h2h' LIMIT 4",
+                    (event_id,),
+                ).fetchall()
+                outs = [x["outcome"] for x in snaps if x["outcome"]]
+                if outs:
+                    outcome = outs[0]
             sport = _sport_for_event(db, event_id)
             if sport is None:
                 skipped += 1
@@ -2020,7 +2045,7 @@ def grade_prop_picks(db) -> dict:
             # the player from the "Player Over/Under" side string
             if not espn_eid or not player:
                 try:
-                    from ..utils import match_espn_event as _mev
+                    from ..fetch.schedule import match_espn_event as _mev
                     if not espn_eid:
                         espn_eid = _mev(r["sport"], r["event_id"])[0] or ""
                 except Exception:
@@ -2100,6 +2125,24 @@ def grade_prop_picks(db) -> dict:
                 actual = float(pstats.get("PTS") or 0) + float(pstats.get("AST") or 0)
             elif mkt == "player_points_rebounds_assists":
                 actual = float(pstats.get("PTS") or 0) + float(pstats.get("REB") or 0) + float(pstats.get("AST") or 0)
+            elif mkt == "player_ra":
+                actual = float(pstats.get("REB") or 0) + float(pstats.get("AST") or 0)
+            elif mkt == "player_threes":
+                actual = float(pstats.get("3PM") or 0)
+            elif mkt == "player_receptions":
+                actual = float(pstats.get("REC") or 0)
+            elif mkt == "player_pass_attempts":
+                actual = float(pstats.get("PASS_ATT") or 0)
+            elif mkt == "player_passing_yards":
+                actual = float(pstats.get("PASS_YDS") or 0)
+            elif mkt == "player_rushing_yards":
+                actual = float(pstats.get("RUSH_YDS") or 0)
+            elif mkt == "player_passing_tds":
+                actual = float(pstats.get("TD") or 0)
+            elif mkt == "player_shots_on_goal":
+                actual = float(pstats.get("SHOTS") or pstats.get("SOT") or 0)
+            elif mkt == "player_goals":
+                actual = float(pstats.get("GOALS") or pstats.get("SOCCER_GOALS") or 0)
             else:
                 skipped += 1
                 continue

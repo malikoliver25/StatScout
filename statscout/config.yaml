@@ -458,7 +458,7 @@ dynamic_edge: true
 min_model_prob: 0.55
 max_model_prob: 0.88
 min_model_prob_totals: 0.57
-min_edge_to_pick: 0.1
+min_edge_to_pick: 0.08
 min_edge_to_pick_by_market:
   h2h: 0.08
   spreads: 0.08

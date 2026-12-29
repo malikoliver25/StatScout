@@ -11,19 +11,45 @@ API = "https://api.telegram.org/bot{token}/sendMessage"
 MAX_LEN = 4000
 
 
+def _american_profit(price: float) -> float:
+    """Profit per $1 staked on a winning bet at american odds."""
+    if price > 0:
+        return price / 100.0
+    return 100.0 / abs(price)
+
+
+def _ev_from_pick(p: dict) -> float:
+    """EV per unit: model_prob * profit - (1 - model_prob). Falls back to
+    stored ev / ev_per_unit, then computes from model_prob and price."""
+    ev = p.get("ev")
+    if ev is None:
+        ev = p.get("ev_per_unit")
+    if ev is None:
+        try:
+            mp = float(p.get("model_prob") or p.get("joint_prob") or p.get("win_prob") or p.get("true_probability") or 0)
+            price = float(p.get("price") or p.get("entry_price") or p.get("best_price") or 0)
+            ev = mp * _american_profit(price) - (1.0 - mp)
+        except (TypeError, ValueError):
+            ev = 0.0
+    try:
+        return float(ev)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _win_key(p: dict):
-    """Strict edge-first ranking key: edge (model_vs_market gap) first, then
-    chance to win (model_prob, or joint_prob for parlays/SGPs) as tiebreak.
-    Profit comes from price vs true probability, not raw win chance. Live
-    picks get no boost."""
+    """Strict ranking key: edge first, then EV per unit, then win% as final
+    tiebreak. Edge = model_vs_market gap; EV = expected dollars per $1 staked;
+    win% = raw model probability. Live picks get no boost."""
     edge = p.get("edge")
     if edge is None:
         edge = p.get("ev") or 0
+    ev = _ev_from_pick(p)
     win = p.get("model_prob") or p.get("joint_prob") or p.get("win_prob") or p.get("true_probability") or 0
     try:
-        return (float(edge), float(win))
+        return (float(edge), float(ev), float(win))
     except (TypeError, ValueError):
-        return (0.0, 0.0)
+        return (0.0, 0.0, 0.0)
 
 
 def _by_win(items):
@@ -304,7 +330,7 @@ def parlay_digest(parlays: list[dict], teaser: dict | None = None, fallback: boo
             + f" @{(c.get('best_price') or c.get('price') or 0):+.0f}" + (f" [{c.get('event_label') or ''}]" if c.get("event_label") else "")
             for c in p["legs"]
         )
-        _win = _win_key(p)[0]
+        _win = (p.get("model_prob") or p.get("joint_prob") or p.get("win_prob") or p.get("true_probability") or 0)
         _payout = p.get("payout_decimal")
         _payout_txt = f"{_payout:.2f}x" if _payout else (f"@{p['best_price']:+.0f}" if p.get("best_price") else "—")
         lines.append(f"win {_win:.0%} | pays {_payout_txt} | stake {(p.get('stake') or 0):.2f}u{tag}")
