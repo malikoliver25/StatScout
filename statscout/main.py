@@ -1747,6 +1747,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 ctx["cfbd_line_moves"] = _la4.cfbd_lines()  # free open->close movement, 12h cached
             except Exception as e:
                 import sys as _sys; print(f"WARN swallowed at main.py:963: {type(e).__name__}", file=_sys.stderr)
+        # Re-check breaking news per-sport right before scoring, so injuries that break
+        # mid-run (between sports) still reach scoring instead of waiting for next run.
+        # GitHub Actions minutes are unlimited for public repos, so this is cheap.
+        try:
+            _bn_kw = ("injured", "injury", "out", "suspended", "questionable", "doubtful",
+                      "surgery", "rest", "inactive", "scratch", "day-to-day", "out for the season",
+                      "placed on", "rule out", "will not play", "sidelined", "out indefinitely")
+            _bn_hits = []
+            for _h in (context.league_rss_headlines(sport, limit=20) or []):
+                _t = (_h.get("title") or "").lower()
+                if any(_k in _t for _k in _bn_kw):
+                    _bn_hits.append(_h.get("title") or "")
+            if _bn_hits:
+                ctx["injury_flags"].extend(_bn_hits[:5])
+                print(f"[BreakingNews] {sport}: {len(_bn_hits)} fresh headlines mid-run", flush=True)
+        except Exception:
+            pass
         try:
             events = []  # defined before any raise: the except handler reads it at line 770
             _mkts = ("h2h", "spreads", "totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
