@@ -697,6 +697,28 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _temp = _wx.get("temp")
     if _temp is not None and _temp < 32 and stat_key in ("REC_YDS", "PASS_YDS", "RUSH_YDS", "HITS", "TB") and sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb"):
         base -= 0.03 * (1 if side == "over" else -1)  # frozen ball = fewer yards/hits
+    # NFL sack rate: sacks lose yards — a QB who takes sacks sees fewer passing yards,
+    # and a defense that sacks a lot suppresses the opposing QB's passing yards.
+    if sport == "americanfootball_nfl" and stat_key == "PASS_YDS" and pt is not None and side in ("over", "under"):
+        _pbp = game.get("nfl_pbp_matchup") or {}
+        _qb_sack_rate = (_pbp.get("qb_sack_rate") or {}).get(_normalize_team(game.get("prop_team") or ""))
+        _def_sack_rate = (_pbp.get("def_sack_rate") or {}).get(_normalize_team(game.get("opp_team") or ""))
+        try:
+            _qb_sr = float(_qb_sack_rate) if _qb_sack_rate is not None else None
+        except (TypeError, ValueError):
+            _qb_sr = None
+        try:
+            _def_sr = float(_def_sack_rate) if _def_sack_rate is not None else None
+        except (TypeError, ValueError):
+            _def_sr = None
+        if _qb_sr is not None:
+            # QB who takes sacks loses passing yards → weaken over, bump under
+            _sev = max(0.0, min(1.0, (_qb_sr - 0.04) / 0.06))  # 4%→0, 10%→1.0 severe
+            base -= 0.04 * _sev * (1 if side == "over" else -1)
+        if _def_sr is not None:
+            # defense that sacks a lot suppresses opposing QB passing yards → weaken over, bump under
+            _sev = max(0.0, min(1.0, (_def_sr - 0.04) / 0.06))  # 4%→0, 10%→1.0 severe
+            base -= 0.04 * _sev * (1 if side == "over" else -1)
     # MLB bullpen fatigue for player props — a gassed pen means starters pitch deeper,
     # fewer relief innings, fewer strikeouts/relief props available, and opponents face
     # a rested starter longer. Applied to counting props for both teams.

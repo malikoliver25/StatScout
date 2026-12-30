@@ -2866,6 +2866,7 @@ def nfl_pbp_matchup(season=2026):
         return {}
     qb_epa, qb_n = {}, {}
     qb_press_epa, qb_press_n = {}, {}   # 2026-12-09: QB EPA on pressured dropbacks (qb_hit/sack) — blitz-proxy split
+    qb_sack_n, def_sack_n = {}, {}      # 2026-12-30: sack rate per QB (sacks taken) and per defense (sacks allowed)
     wr_tgt, team_pa = {}, {}
     def_epa, def_n = {}, {}
     def_blitz_epa, def_blitz_n = {}, {}  # 2026-12-09: opp pass EPA allowed on pressured plays ≈ blitz-heavy rate proxy
@@ -2897,6 +2898,8 @@ def nfl_pbp_matchup(season=2026):
             if str(row.get("qb_hit") or "") == "1" or str(row.get("sack") or "") == "1":
                 qb_press_epa[passer] = qb_press_epa.get(passer, 0.0) + epa
                 qb_press_n[passer] = qb_press_n.get(passer, 0) + 1
+            if str(row.get("sack") or "") == "1":
+                qb_sack_n[passer] = qb_sack_n.get(passer, 0) + 1
         if receiver and recent:
             wr_tgt[receiver] = wr_tgt.get(receiver, 0) + 1
         if poss and recent:
@@ -2907,6 +2910,8 @@ def nfl_pbp_matchup(season=2026):
             if str(row.get("qb_hit") or "") == "1" or str(row.get("sack") or "") == "1":
                 def_blitz_epa[deff] = def_blitz_epa.get(deff, 0.0) + epa
                 def_blitz_n[deff] = def_blitz_n.get(deff, 0) + 1
+            if str(row.get("sack") or "") == "1":
+                def_sack_n[deff] = def_sack_n.get(deff, 0) + 1
         if receiver and recent:
             _pd1 = (row.get("pass_defense_1_player_name") or "").strip()
             _pd2 = (row.get("pass_defense_2_player_name") or "").strip()
@@ -2923,6 +2928,8 @@ def nfl_pbp_matchup(season=2026):
     out = {
         "qb_pass_epa": {k: round(qb_epa[k] / qb_n[k], 4) for k in qb_epa if qb_n[k] >= 20},
         "qb_pressure_epa": {k: round(qb_press_epa[k] / qb_press_n[k], 4) for k in qb_press_epa if qb_press_n[k] >= 8},
+        "qb_sack_rate": {k: round(qb_sack_n[k] / qb_n[k], 4) for k in qb_epa if qb_n[k] >= 20},
+        "def_sack_rate": {k: round(def_sack_n[k] / def_n[k], 4) for k in def_epa if def_n[k]},
         "wr_target_share": {k: 0.0 for k in wr_tgt},  # filled by the receiver->team pass below
         "def_pass_epa_allowed": {k: round(-def_epa[k] / def_n[k], 4) for k in def_epa if def_n[k]},
         "def_blitz_epa_allowed": {k: round(-def_blitz_epa[k] / def_blitz_n[k], 4) for k in def_blitz_epa if def_blitz_n[k] >= 10},
