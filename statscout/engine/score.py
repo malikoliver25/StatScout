@@ -484,21 +484,31 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         # passing TD opportunities. CFBD SP+ rush defense (higher = worse rush defense)
         # attached per team at main.py:2384 as cfbd_def.sp_def_rush. Oregon's rush defense
         # was weak → they ran 3 TDs, threw 0 → Henderson & Raiola passing TD overs busted.
-        if sport == "americanfootball_ncaaf" and stat_key == "PASS_TDS" and pt is not None and side in ("over", "under"):
-            _opp = _normalize_team(game.get("opp_team") or "")
-            _opp_hist = game.get("team_history") or {}
-            _opp_def_raw = (_opp_hist.get(_opp) or {}).get("cfbd_def") if _opp_hist else None
-            _opp_def_rush = None
-            if isinstance(_opp_def_raw, dict):
-                _opp_def_rush = _opp_def_raw.get("sp_def_rush")
+        # QB passing TDs scale with team total — more team TDs overall = more passing TDs.
+        # PropsEdge: team total 23 → 2.6 TDs, 29 → 3.4 TDs; pass share moves over 1.5
+        # from 31% to 50%. Use team_total or derived from game_total + spread.
+        if sport.startswith("americanfootball") and stat_key == "PASS_TDS" and pt is not None and side in ("over", "under"):
+            _tt = game.get("team_total")
+            if _tt is None:
+                _gt = game.get("game_total")
+                _spr = game.get("game_spread")
+                _pt2 = _normalize_team(game.get("prop_team") or "")
+                _home_n = _normalize_team(str(game.get("home_team") or ""))
+                try:
+                    _gt_f = float(_gt) if _gt is not None else None
+                    _spr_f = float(_spr) if _spr is not None else 0.0
+                    _team_fav = (_spr_f if _pt2 == _home_n else -_spr_f)
+                    _tt = (_gt_f + _team_fav) / 2.0 if _gt_f is not None else None
+                except (TypeError, ValueError):
+                    _tt = None
             try:
-                _rush_def_f = float(_opp_def_rush) if _opp_def_rush is not None else None
+                _tt_f = float(_tt) if _tt is not None else None
             except (TypeError, ValueError):
-                _rush_def_f = None
-            if _rush_def_f is not None:
-                # weak rush defense (high number) → more rushing → fewer passing TDs
-                _sev = max(0.0, min(1.0, (_rush_def_f - 0.5) / 1.5))  # 0.5 avg → 2.0 severe
-                base -= 0.06 * _sev * (1 if side == "over" else -1)  # weaken overs, bump unders
+                _tt_f = None
+            if _tt_f is not None:
+                # (~team_total − 5) / 7 ≈ team TDs; more TDs → more passing TDs
+                _tt_adj = max(0.0, min(1.0, (_tt_f - 15.0) / 15.0))  # 15 → 0.0, 30 → 1.0
+                base += 0.06 * _tt_adj * (1 if side == "over" else -1)  # bump overs on high-total games
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
         _usg = pstats.get("usage")
         if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
