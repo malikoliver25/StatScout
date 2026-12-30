@@ -5165,6 +5165,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if prop_mp_for_gate < _prop_prob_floor_eff:
             _prop_prob_skipped += 1
             continue
+        # Prop minutes floor — bench players on starter counting-stat lines lose.
+        # Portis (4 MIN) and Caruso (21 MIN) losses show starter-line overs ship
+        # bench players who never clear the line due to low minutes.
+        _prop_minutes_cfg = cfg.get("props", {}).get("prop_minutes_floor")
+        _prop_minutes_markets = cfg.get("props", {}).get("prop_minutes_floor_markets", [])
+        if _prop_minutes_cfg is not None and _prop_mkt in _prop_minutes_markets:
+            _prop_ctx = c.get("ctx") or {}
+            _proj_min = _prop_ctx.get("proj_min", c.get("proj_min", _prop_ctx.get("minutes")))
+            if _proj_min is None:
+                _pstats = c.get("pstats", {}) or {}
+                _proj_min = _pstats.get("MIN", _pstats.get("minutes"))
+            try:
+                _proj_min_f = float(_proj_min) if _proj_min is not None else None
+            except (TypeError, ValueError):
+                _proj_min_f = None
+            if _proj_min_f is not None and _proj_min_f < float(_prop_minutes_cfg):
+                _prop_edge_skipped += 1
+                _c["prop_skip_reason"] = f"minutes floor: {_proj_min_f:.0f} MIN < {float(_prop_minutes_cfg):.0f}"
+                continue
         # Attach live game state for live props so the context-aware Monte Carlo
         # re-anchors to the actual rest-of-game state.
         _live_state = None
@@ -5180,6 +5199,32 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             _ls.get("home_score") is not None and _ls.get("away_score") is not None
                         ) else None
                         c["live_state"] = _ls
+                        # Live prop guard: skip overs where stat already clears line,
+                        # unders where stat already below line (Koby Young Under 1.5 REC
+                        # loss: 2 receptions early cleared the line). ESPN live stats keyed
+                        # by player name lower -> {PTS/REB/AST, frac_left}.
+                        _live_stats = _live_stats_by_sport.get(c.get("sport", ""), {})
+                        _pname = (c.get("prop_player") or c.get("player") or "").strip().lower()
+                        _ls_rec = _live_stats.get(_pname) if _live_stats else None
+                        if _ls_rec and c.get("point") is not None:
+                            try:
+                                _pt = float(c["point"])
+                            except (TypeError, ValueError):
+                                _pt = None
+                            if _pt is not None:
+                                _side_key = str(c.get("side", c.get("outcome", ""))).lower()
+                                if _side_key == "over":
+                                    for _stat_k in ("PTS", "REB", "AST", "REC", "SHOTS"):
+                                        if _stat_k in _ls_rec and float(_ls_rec[_stat_k]) >= _pt:
+                                            _prop_edge_skipped += 1
+                                            _c["prop_skip_reason"] = f"live stat already clears line ({_ls_rec[_stat_k]} >= {_pt})"
+                                            continue
+                                elif _side_key == "under":
+                                    for _stat_k in ("PTS", "REB", "AST", "REC", "SHOTS"):
+                                        if _stat_k in _ls_rec and float(_ls_rec[_stat_k]) <= _pt:
+                                            _prop_edge_skipped += 1
+                                            _c["prop_skip_reason"] = f"live stat already clears line ({_ls_rec[_stat_k]} <= {_pt})"
+                                            continue
                 except Exception:
                     pass
 

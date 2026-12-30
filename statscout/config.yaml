@@ -79,6 +79,17 @@ bankroll:
     weight: 0.25
     lookback: 100
     min_n: 10
+  # Minutes floor for counting stat props — bench players shipped on starter lines lose.
+  # Portis (4 MIN) and Caruso (21 MIN) losses show starter-line overs ship bench players.
+  prop_minutes_floor: 15.0          # expected minutes below this -> skip counting stat overs
+  prop_minutes_floor_markets:       # markets affected by minutes floor
+    - player_points
+    - player_rebounds
+    - player_assists
+    - player_shots_on_goal
+    - player_threes
+    - player_blocks
+    - player_steals
   clv_pick_gate:
     enabled: true
     min_n: 10
