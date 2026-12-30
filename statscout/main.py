@@ -4566,15 +4566,26 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _settled_n_local = _sr[0] if _sr else 0
     except Exception:
         pass
-    _min_win_prob_base = float(_picks_cfg["min_model_prob"])
+    # min_win_prob conditional on calibration evidence
+    # RESEARCH: model is badly overconfident — higher model_prob = LOWER actual win rate
+    # edge<0.05 + mp<0.55 = 83.1% win; edge>=0.08 + mp>=0.55 = 17.5% win
+    # So we SHIP picks where model_prob <= max_win_prob (model underconfident)
+    # and DON'T ship where model_prob > max_win_prob (model overconfident)
+    _settled_n_local = 0
+    try:
+        _sr = db.execute("SELECT COUNT(*) n FROM picks WHERE result IS NOT NULL AND result != 'void'").fetchone()
+        _settled_n_local = _sr[0] if _sr else 0
+    except Exception:
+        pass
+    _max_win_prob_base = float(_picks_cfg["max_win_prob"])
     if _settled_n_local < 30:
-        _min_win_prob_effective = 0.525  # just above breakeven at -110 (52.38%)
+        _max_win_prob_effective = 0.55  # just above breakeven at -110 (52.38%)
     else:
-        _min_win_prob_effective = _min_win_prob_base
-    _min_mp = _min_win_prob_effective
-    _min_mp_totals = _picks_cfg["min_model_prob_totals"]
-    print(f"[DIAG] settled picks={_settled_n_local} min_win_prob_effective={_min_win_prob_effective:.3f}", flush=True)
-    _min_mp_spreads = _picks_cfg["min_model_prob_spreads"]
+        _max_win_prob_effective = _max_win_prob_base
+    _max_mp = _max_win_prob_effective
+    _max_mp_totals = _picks_cfg["max_model_prob_totals"]
+    print(f"[DIAG] settled picks={_settled_n_local} max_win_prob_effective={_max_win_prob_effective:.3f}", flush=True)
+    _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
     _max_mp = _picks_cfg["max_model_prob"]
     _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
     _min_edge = _picks_cfg["min_edge_to_pick"]
@@ -4648,21 +4659,29 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     base_floor = max(0.01, base_floor + edge_adj)
         return base_floor
 
-    def _mp_floor(c, side=None):
+    def _mp_ceiling(c, side=None):
+        """
+        RESEARCH: model is badly overconfident — higher model_prob = LOWER actual win rate.
+        edge<0.05 + mp<0.55 = 83.1% win; edge>=0.08 + mp>=0.55 = 17.5% win.
+        We SHIP picks where model_prob <= ceiling (model underconfident = good)
+        and DON'T ship where model_prob > ceiling (model overconfident).
+        """
         mkt = c.get("market", "")
-        # _min_win_prob_effective is 0.525 when <30 settled picks (just above -110 breakeven),
-        # otherwise uses config min_win_prob (0.58). Never return 0.0 — that ships coin flips.
+        # _max_win_prob_effective is 0.55 when <30 settled picks (just above -110 breakeven),
+        # otherwise uses config max_win_prob (0.545). Never return > 0.9 — that ships
+        # overconfident models that lose ~80%.
         if _settled_n_local < 30:
-            base_floor = _min_win_prob_effective
+            base_ceil = _max_win_prob_effective
         elif "total" in mkt:
-            base_floor = _min_mp_totals
+            base_ceil = _max_mp_totals
         elif "spread" in mkt:
-            base_floor = _min_mp_spreads
+            base_ceil = _max_mp_spreads
         elif mkt.startswith("player_"):
-            base_floor = float(cfg.get("props", {}).get("min_prop_prob", 0.55))  # props need 55%+
+            base_ceil = float(cfg.get("props", {}).get("max_prop_prob", 0.545))  # props need <= 0.545
         else:
-            base_floor = _min_mp
-        # DIRECTIONAL OVER/UNDER ADJUSTMENT: overs need higher bar than unders
+            base_ceil = _max_mp
+        # DIRECTIONAL OVER/UNDER ADJUSTMENT: overs need LOWER bar than unders
+        # (overs systematically overpriced, unders systematically underpriced)
         if side and mkt.startswith("player_") and _prop_dir_adjust:
             side_key = str(side).lower()
             if side_key in ("over", "o"):
@@ -4679,8 +4698,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     dir_cfg = _prop_dir_adjust["default"].get(side_key)
                 if dir_cfg:
                     win_prob_adj = float(dir_cfg.get("win_prob_adj", 0.0))
-                    base_floor = max(0.01, min(0.99, base_floor + win_prob_adj))
-        return base_floor
+                    base_ceil = max(0.01, min(0.99, base_ceil + win_prob_adj))
+        return base_ceil
 
     def _mp_ceil(c):
         mkt = c.get("market", "")
@@ -4952,7 +4971,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _mp_floor_val = max(0.40, min(0.90, _mp_floor_val))
         else:
             _mp_floor_val = _mp_floor(c, _side)
-        # Team-form penalty: losing-streak teams need wider win-prob floor
+            # Team-form penalty: losing-streak teams need wider win-prob floor
         _ctx = c.get("ctx") or {}
         _streak = _ctx.get("streak", 0)
         try:
@@ -4962,8 +4981,18 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _streak < 0:
             _streak_penalty = min(0.06, abs(_streak) * 0.02)
             _mp_floor_val = max(0.40, min(0.90, _mp_floor_val + _streak_penalty))
-        if mp_for_gate < _mp_floor_val:
-            continue
+        # PICKS need HIGH model_prob (model UNDER-confident = good, model overconfident = bad)
+        # PROPS need LOW model_prob (handled by _mp_ceiling in props path below)
+        # PICKS: mp_for_gate must BE ABOVE floor to ship
+        if c.get("market", "") and not c.get("market", "").startswith("player_"):
+            # PICK path: skip if model_prob BELOW floor
+            if mp_for_gate < _mp_floor_val:
+                continue
+        else:
+            # PROP path: mp_for_gate must BE BELOW ceiling to ship
+            if mp_for_gate > _mp_floor_val:
+                continue
+        # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
         # (betting at close = most efficient price, no edge). If we entered after the line
         # already moved toward us, we missed the edge.
@@ -5199,7 +5228,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     _var_wp_adj = float(_var_side_cfg.get("win_prob_adj", 0.0))
                     _prop_prob_floor_eff = max(0.35, min(0.80, _prop_prob_floor_eff + _var_wp_adj))
         else:
-            _prop_prob_floor_eff = _mp_floor(c, _prop_side)
+            _prop_prob_floor_eff = _mp_ceiling(c, _prop_side)
         if prop_mp_for_gate < _prop_prob_floor_eff:
             _prop_prob_skipped += 1
             continue
