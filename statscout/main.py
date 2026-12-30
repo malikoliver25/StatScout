@@ -5241,9 +5241,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         # unders where stat already below line (Koby Young Under 1.5 REC
                         # loss: 2 receptions early cleared the line). ESPN live stats keyed
                         # by player name lower -> {PTS/REB/AST, frac_left}.
-                        _live_stats = _live_stats_by_sport.get(c.get("sport", ""), {})
+                        _live_stats_map = _live_stats_by_sport.get(c.get("sport", ""), {})
                         _pname = (c.get("prop_player") or c.get("player") or "").strip().lower()
-                        _ls_rec = _live_stats.get(_pname) if _live_stats else None
+                        _ls_rec = _live_stats_map.get(_pname) if _live_stats_map else None
                         if _ls_rec and c.get("point") is not None:
                             try:
                                 _pt = float(c["point"])
