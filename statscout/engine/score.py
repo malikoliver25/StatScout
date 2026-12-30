@@ -530,6 +530,22 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 if _games_played_f < 8.0:
                     _rookie_pen = max(0.0, min(1.0, (8.0 - _games_played_f) / 8.0))  # 0 games→1.0, 8→0
                     base -= 0.05 * _rookie_pen * (1 if side == "over" else -1)  # weaken rookie QB pass YDS overs
+            # QB injury: QB injury reduces passing yards overs — injury tail means QB leaves
+            # mid-game or plays limited snaps. ESPN injury_flags entries like "QB Name: OUT" /
+            # "QB Name: QUESTIONABLE". Even questionable QBs play fewer snaps.
+            if sport.startswith("americanfootball") and stat_key == "PASS_YDS" and pt is not None and side in ("over", "under"):
+                _pp_name = (game.get("prop_player") or "").lower()
+                _inj_flags = ctx.get("injury_flags") or []
+                _qb_injured = False
+                for _f in _inj_flags:
+                    _f_l = str(_f).lower()
+                    if _pp_name and _pp_name in _f_l:
+                        if any(k in _f_l for k in ("out", "ir", "injured reserve", "doubtful", "out for season")):
+                            _qb_injured = True
+                        elif "questionable" in _f_l or "day-to-day" in _f_l:
+                            _qb_injured = True
+                if _qb_injured:
+                    base -= 0.08 * (1 if side == "over" else -1)  # QB injury → weaker pass YDS overs
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
         _usg = pstats.get("usage")
         if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
