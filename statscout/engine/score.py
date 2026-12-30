@@ -509,6 +509,17 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 # (~team_total − 5) / 7 ≈ team TDs; more TDs → more passing TDs
                 _tt_adj = max(0.0, min(1.0, (_tt_f - 15.0) / 15.0))  # 15 → 0.0, 30 → 1.0
                 base += 0.06 * _tt_adj * (1 if side == "over" else -1)  # bump overs on high-total games
+            # Mobile QB: rushing TDs come out of passing TD total. A QB who scores X rush TDs/game
+            # has X fewer passing TD opportunities. Adjust down for mobile QBs on passing TD overs.
+            _qb_rush_td = pstats.get("rush_td") or pstats.get("rushing_tds") or 0.0
+            try:
+                _qb_rush_td_f = float(_qb_rush_td)
+            except (TypeError, ValueError):
+                _qb_rush_td_f = 0.0
+            if _qb_rush_td_f > 0.5:
+                # ~1 rush TD/game ≈ -0.04 passing TD over probability
+                _rush_td_pen = max(0.0, min(1.0, (_qb_rush_td_f - 0.5) / 2.0))  # 0.5→0, 2.5→1.0
+                base -= 0.04 * _rush_td_pen * (1 if side == "over" else -1)  # weaken mobile-QB pass TD overs
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
         _usg = pstats.get("usage")
         if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
