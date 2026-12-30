@@ -4975,7 +4975,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # so stale free odds can't ship coin flips below the configured bar (e.g. 0.55
             # spreads / 0.57 totals / 0.58 h2h). Take the higher of breakeven+cushion and
             # the configured floor.
-            _mp_floor_val = max(_mp_floor_val, _mp_floor(c, _side))
+            _mp_floor_val = max(_mp_floor_val, _mp_ceiling(c, _side))
             # Never below 40% (no coin flips even at plus money)
             _mp_floor_val = max(0.40, min(0.90, _mp_floor_val))
         else:
