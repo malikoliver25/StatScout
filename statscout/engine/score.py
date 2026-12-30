@@ -546,6 +546,15 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                             _qb_injured = True
                 if _qb_injured:
                     base -= 0.08 * (1 if side == "over" else -1)  # QB injury → weaker pass YDS overs
+            # Contract year QB: playing for a new deal → elevated motivation and passing volume.
+            # pstats field "contract_year" = boolean. Contract-year QBs throw for more yards.
+            if sport.startswith("americanfootball") and stat_key == "PASS_YDS" and pt is not None and side in ("over", "under"):
+                try:
+                    _contract_year = float(pstats.get("contract_year", 0) or 0)
+                except (TypeError, ValueError):
+                    _contract_year = 0.0
+                if _contract_year >= 1.0:
+                    base += 0.04 * (1 if side == "over" else -1)  # contract year → over lean on pass YDS
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
         _usg = pstats.get("usage")
         if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
