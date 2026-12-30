@@ -4543,12 +4543,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Per-market price bands: don't bet heavy favorites (more negative than max) or big dogs (more positive than min)
         "max_pick_price_by_market": {"h2h": cfg.get("max_odds", -250), "spreads": -140, "totals": -140},
         "min_pick_price_by_market": {"h2h": cfg.get("min_odds", -140), "spreads": 250, "totals": 250},
-        "min_model_prob": float(cfg.get("min_win_prob", 0.58)),   # primary gate: 58%+ win prob
+        # RESEARCH: model is badly overconfident — higher model_prob = LOWER actual win rate
+        # edge<0.05 + mp<0.55 = 83.1% win; edge>=0.08 + mp>=0.55 = 17.5% win
+        # We SHIP picks where model_prob <= max_win_prob (model underconfident)
+        # and DON'T ship where model_prob > max_win_prob (model overconfident)
+        "min_model_prob": float(cfg.get("max_win_prob", 0.545)),   # primary gate: model_prob <= this (underselling model)
         "min_model_prob_totals": cfg.get("min_model_prob_totals", 0.57),
         "min_model_prob_spreads": cfg.get("min_model_prob_spreads", 0.55),
-        "max_model_prob": cfg.get("max_model_prob", 0.88),
+        "max_model_prob": cfg.get("max_model_prob", 0.95),   # never ship model_prob above this (overconfident)
         "max_model_prob_spreads": cfg.get("max_model_prob_spreads", 0.80),
-        "min_edge_to_pick": cfg.get("min_edge", 0.08),     # require 8%+ edge
+        "min_edge_to_pick": cfg.get("min_edge", 0.005),     # edge > 0 (just above 0)
+        "min_edge_to_pick_by_market": cfg.get("min_edge_to_pick_by_market", {}),
+        "edge_overrides": cfg.get("edge_overrides", {}),   # ledger-mined profitable bins, read back into gating
+        "max_edge_to_pick": cfg.get("max_edge_to_pick", 0.15),  # cap outlier/bad-data picks
+        "max_picks": cfg.get("max_picks", 15),
+        "rank_by": _rank_by,
         "min_edge_to_pick_by_market": cfg.get("min_edge_to_pick_by_market", {}),
         "edge_overrides": cfg.get("edge_overrides", {}),   # ledger-mined profitable bins, read back into gating
         "max_edge_to_pick": cfg.get("max_edge_to_pick", 0.15),  # cap outlier/bad-data picks
@@ -4577,15 +4586,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _settled_n_local = _sr[0] if _sr else 0
     except Exception:
         pass
-    _max_win_prob_base = float(_picks_cfg["max_win_prob"])
+    _max_win_prob_base = float(_picks_cfg["min_model_prob"])
     if _settled_n_local < 30:
         _max_win_prob_effective = 0.55  # just above breakeven at -110 (52.38%)
     else:
         _max_win_prob_effective = _max_win_prob_base
     _max_mp = _max_win_prob_effective
-    _max_mp_totals = _picks_cfg["max_model_prob_totals"]
+    _max_mp_totals = _picks_cfg["min_model_prob_totals"]
     print(f"[DIAG] settled picks={_settled_n_local} max_win_prob_effective={_max_win_prob_effective:.3f}", flush=True)
-    _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
+    _max_mp_spreads = _picks_cfg["min_model_prob_spreads"]
     _max_mp = _picks_cfg["max_model_prob"]
     _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
     _min_edge = _picks_cfg["min_edge_to_pick"]
