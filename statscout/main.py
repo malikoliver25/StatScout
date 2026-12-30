@@ -4920,6 +4920,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Fallback picks already had edge penalized 0.03 at formation (TheRundown delayed odds).
         if edge_for_gate < min_edge:
             continue
+        # Max edge cap: outliers/bad-data picks with implausibly high edge don't ship
+        if _max_edge is not None and edge_for_gate > _max_edge:
+            _mc_dropped += 1
+            _c["mc_reject_reason"] = f"edge {edge_for_gate:+.3f} exceeds max_edge_to_pick {_max_edge:.2f}"
+            continue
         # Market-specific win-prob floor: compare against each bet's own breakeven + cushion.
         # Flat 50% blocks +EV underdogs (Brighton +135 needs only 42.6%) and under-protects
         # heavy favorites (-200 needs 66.7%). Fallback gets +1-3pt cushion for stale odds.
@@ -5128,8 +5133,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             continue
         if price > 0 and mn > 0 and price > mn:
             continue
-        # Prop edge floor — fallback picks get 0 floor (delayed free odds can't hit
-        # paid bars; Beta uncertainty applied in MC gate).
+        # Prop edge floor — fallback props face the same floor as paid; delayed
+        # free odds are already degraded (model_prob capped at breakeven+0.05,
+        # edge -0.03 at formation), no additional loosening needed.
         _prop_side = c.get("side", c.get("outcome", ""))
         _prop_is_fallback = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
         _prop_edge_floor_eff = _mkt_edge_floor(c, _prop_side)
@@ -5144,6 +5150,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             prop_edge_for_gate = c.get("edge", 0)
         if prop_edge_for_gate < _prop_edge_floor_eff:
             _prop_edge_skipped += 1
+            continue
+        # Prop max edge cap — outliers/bad-data props don't ship
+        if _max_edge is not None and prop_edge_for_gate > _max_edge:
+            _prop_edge_skipped += 1
+            _c["prop_skip_reason"] = f"prop edge {prop_edge_for_gate:+.3f} exceeds max_edge_to_pick {_max_edge:.2f}"
             continue
         # Prop win-prob floor — market-specific breakeven + cushion + directional
         # over/under adjustment for fallback props.
