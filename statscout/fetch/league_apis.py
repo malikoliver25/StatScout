@@ -400,6 +400,7 @@ def nhl_skater_stats(season_id=None):
                 "AST": round((r.get("assists") or 0) / gp, 2),
                 "SHOTS": round((r.get("shots") or 0) / gp, 2),
                 "TOI": round((r.get("timeOnIce") or 0) / 60.0 / gp, 1),  # avg minutes per game (timeOnIce is seconds)
+                "PP_TOI": round((r.get("timeOnIcePowerPlay") or 0) / 60.0 / gp, 1),  # avg PP minutes per game (timeOnIcePowerPlay is seconds)
             }
     except Exception:
         pass
@@ -1121,9 +1122,20 @@ def savant_batter_expected(season=2026):
                 except ValueError:
                     return None
             rec = {"xwoba": _f("est_woba"), "xslg": _f("est_slg"), "xba": _f("est_ba"),
-                   "barrel_pct": _f("brl_pa"), "ev": _f("ev"), "whiff_pct": _f("whiff_percent")}
+                   "barrel_pct": _f("brl_pa"), "ev": _f("ev"), "whiff_pct": _f("whiff_percent"),
+                   "k_pct": _f("k_percent"), "team_name": x.get("team_name") or x.get("team", "") or "",
+                   "team_abbr": x.get("team_abbreviation") or x.get("team_abbr") or ""}
             if any(v is not None for v in rec.values()):
                 out[f"{fn} {ln}".lower()] = rec
+        # Add team-level opponent K% for pitcher K props (each batter's K% aggregated to team)
+        team_k_pct_vals, team_k_pct_n = {}, {}
+        for _nm, _rec in out.items():
+            _kp_val = _rec.get("k_pct")
+            _team_val = _rec.get("team_name") or _rec.get("team_abbr") or ""
+            if _kp_val is not None and _team_val:
+                team_k_pct_vals[_team_val] = team_k_pct_vals.get(_team_val, 0) + _kp_val
+                team_k_pct_n[_team_val] = team_k_pct_n.get(_team_val, 0) + 1
+        out["_team_k_pct"] = {t: team_k_pct_vals[t] / team_k_pct_n[t] for t in team_k_pct_vals if team_k_pct_n[t] > 0}
         _SAVANT_CACHE[ck] = (_t.time(), out)
         try:
             from .. import db as _dbmod

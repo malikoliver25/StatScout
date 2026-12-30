@@ -588,6 +588,27 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _kp = pstats.get("k_pct")
     if _kp and stat_key == "K" and pt is not None and side in ("over", "under"):
         base += 0.08 * max(-1.0, min(1.0, (_kp - 24.0) / 8.0)) * (1 if side == "over" else -1)  # 32% K -> +0.08
+    # MLB opponent team K%: if opposing hitters strike out a lot, the starter's K prop
+    # is easier to clear; if they put the ball in play, harder. Aggregated from batter K%
+    # in savant_batter_expected() (main.py/_player_stats -> stats.nba.com per-100).
+    if sport == "baseball_mlb" and stat_key == "K" and pt is not None and side in ("over", "under"):
+        _kp_team_vals = (game.get("player_stats") or {}).get("_team_k_pct", {}) if isinstance(game.get("player_stats"), dict) else {}
+        if not _kp_team_vals:
+            _kp_team_vals = {}
+        _pt_team_norm = _normalize_team(game.get("prop_team") or "")
+        _opp_team_norm = _normalize_team(game.get("opponent") or "")
+        _opp_kp = None
+        for _tname, _kp_val in (_kp_team_vals or {}).items():
+            if _normalize_team(_tname) == _opp_team_norm:
+                try:
+                    _opp_kp = float(_kp_val)
+                except (TypeError, ValueError):
+                    _opp_kp = None
+                break
+        if _opp_kp is not None:
+            # high opponent K% -> more strikeouts -> over lean; low -> under lean
+            _kp_sev = max(0.0, min(1.0, (_opp_kp - 24.0) / 8.0))  # 24% -> 0, 32% -> 1.0
+            base += 0.06 * _kp_sev * (1 if side == "over" else -1)
     # 2026-12-09 (#9): opener/bullpen game — the listed starter throws 1-3 IP, so his K/IP prop
     # over is systematically overpriced. Penalize K overs for the side flagged opener_game.
     _op = game.get("opener_game_home_team") if (game.get("side_role") == "home" or "over" in str(side).lower()) else game.get("opener_game_away_team")
@@ -758,6 +779,13 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
         _per60 = avg * 60.0 / max(_toi, 1.0)
         _line_per60 = pt * 60.0 / max(_toi, 1.0)
         base += 0.08 * max(-1.0, min(1.0, (_per60 - _line_per60) / 2.0)) * (1 if side == "over" else -1)
+    # NHL PP TOI: players on the first power-play unit get significantly more
+    # shots/goals on the man advantage. PP_TOI (avg minutes/game on PP) from
+    # NHL skater summary API — skew topside on PP_TOI overs.
+    _pp_toi = pstats.get("PP_TOI")
+    if _pp_toi and stat_key in ("SHOTS", "GOALS", "PTS") and pt is not None and side in ("over", "under"):
+        _pp_sev = max(0.0, min(1.0, (_pp_toi - 1.0) / 1.5))  # 1 min PP = neutral, 2.5 min = severe
+        base += 0.06 * _pp_sev * (1 if side == "over" else -1)  # more PP time -> over lean
     # rest into the prop: back-to-back (0 rest) drags counting stats, 3+ days fresh helps
     _teams_s = str(game.get("teams", ""))
     _pt_team = game.get("prop_team") or _teams_s.split(" vs ")[0].strip()
