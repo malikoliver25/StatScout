@@ -520,6 +520,16 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 # ~1 rush TD/game ≈ -0.04 passing TD over probability
                 _rush_td_pen = max(0.0, min(1.0, (_qb_rush_td_f - 0.5) / 2.0))  # 0.5→0, 2.5→1.0
                 base -= 0.04 * _rush_td_pen * (1 if side == "over" else -1)  # weaken mobile-QB pass TD overs
+            # Rookie QB: first-year starters throw for fewer yards than established starters.
+            # games < 8 is a rookie proxy; adjust down for rookie QB passing yards overs.
+            if sport.startswith("americanfootball") and stat_key == "PASS_YDS" and pt is not None and side in ("over", "under"):
+                try:
+                    _games_played_f = float(pstats.get("games", 0) or 0)
+                except (TypeError, ValueError):
+                    _games_played_f = 0.0
+                if _games_played_f < 8.0:
+                    _rookie_pen = max(0.0, min(1.0, (8.0 - _games_played_f) / 8.0))  # 0 games→1.0, 8→0
+                    base -= 0.05 * _rookie_pen * (1 if side == "over" else -1)  # weaken rookie QB pass YDS overs
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
         _usg = pstats.get("usage")
         if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
