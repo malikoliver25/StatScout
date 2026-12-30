@@ -4595,7 +4595,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _max_mp_totals = _picks_cfg["min_model_prob_totals"]
     print(f"[DIAG] settled picks={_settled_n_local} max_win_prob_effective={_max_win_prob_effective:.3f}", flush=True)
     _max_mp_spreads = _picks_cfg["min_model_prob_spreads"]
-    _max_mp = _picks_cfg["max_model_prob"]
+    _max_mp_prop_cap = _picks_cfg["max_model_prob"]   # separate from _max_mp to avoid overwrite
     _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
     _min_edge = _picks_cfg["min_edge_to_pick"]
     _max_edge = _picks_cfg["max_edge_to_pick"]
@@ -5237,8 +5237,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     _var_wp_adj = float(_var_side_cfg.get("win_prob_adj", 0.0))
                     _prop_prob_floor_eff = max(0.35, min(0.80, _prop_prob_floor_eff + _var_wp_adj))
         else:
-            _prop_prob_floor_eff = _mp_ceiling(c, _prop_side)
-        if prop_mp_for_gate < _prop_prob_floor_eff:
+            _prop_prob_floor_eff = min(_max_mp, _mp_ceiling(c, _prop_side))
+        if prop_mp_for_gate > _prop_prob_floor_eff:
             _prop_prob_skipped += 1
             continue
         # Prop minutes floor — bench players on starter counting-stat lines lose.
