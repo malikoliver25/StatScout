@@ -616,6 +616,18 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     if _xg and stat_key == "SOCCER_GOALS" and side in ("over", "under", "o/u"):
         # anytime-goal scorer markets price ~P(score) directly; xG/game of 0.5+ is an elite rate
         base += 0.10 * max(-1.0, min(1.0, (_xg - 0.30) / 0.30)) * (1 if side in ("over", "o/u") else -1)
+    # soccer: penalty takers — penalties are worth ~0.78 xG (~78% scoring chance) — a designated
+    # penalty taker materially changes anytime goal probability. pstats field "pen_taker"
+    # is boolean; game field "penalty_taker_team" lists which team's designated taker the
+    # prop player is on.
+    if stat_key == "SOCCER_GOALS" and side in ("over", "under", "o/u"):
+        _pen = pstats.get("pen_taker") or pstats.get("penalty_taker") or False
+        if not _pen and game.get("penalty_taker_team") == _normalize_team(game.get("prop_team") or ""):
+            # player on the penalty-taking team but not explicitly marked — small bump
+            _pen = True
+        if _pen:
+            # ~0.76 xG per penalty ≈ 0.05 probability bump for anytime goal
+            base += 0.05 * (1 if side in ("over", "o/u") else -1)  # penalty taker -> over lean
     # NFL game script: heavy favorite (-7+) tends run-heavy (RB volume up, pass volume down);
     # big underdog (+7+) is forced to pass — QB/WR volume up, RB down. Uses the event's main spread.
     # 2026-12-04: LIVE momentum-overreaction trigger (team spreads on in-play events only). Retail live
