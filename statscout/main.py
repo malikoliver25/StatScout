@@ -4579,6 +4579,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
     _min_edge = _picks_cfg["min_edge_to_pick"]
     _max_edge = _picks_cfg["max_edge_to_pick"]
+    _max_prop_edge = float((cfg.get("props", {}) or {}).get("props_max_edge", 0.2))
 
     def _mkt_edge_floor(c, side=None):
         mkt = c.get("market", "")
@@ -5152,9 +5153,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _prop_edge_skipped += 1
             continue
         # Prop max edge cap — outliers/bad-data props don't ship
-        if _max_edge is not None and prop_edge_for_gate > _max_edge:
+        if _max_prop_edge is not None and prop_edge_for_gate > _max_prop_edge:
             _prop_edge_skipped += 1
-            _c["prop_skip_reason"] = f"prop edge {prop_edge_for_gate:+.3f} exceeds max_edge_to_pick {_max_edge:.2f}"
+            _c["prop_skip_reason"] = f"prop edge {prop_edge_for_gate:+.3f} exceeds props_max_edge {_max_prop_edge:.2f}"
             continue
         # Prop win-prob floor — market-specific breakeven + cushion + directional
         # over/under adjustment for fallback props.
