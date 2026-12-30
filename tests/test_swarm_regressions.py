@@ -2426,11 +2426,16 @@ def test_ev_per_unit_compute_matches_formula():
 
 
 def test_pick_shipping_gate_rejects_low_edge_and_low_winprob():
-    """_mkt_edge_floor and _mp_floor enforce config floors (min_edge 0.08, min_win_prob 0.55)."""
+    """_mkt_edge_floor and _mp_ceiling enforce config floors (min_edge 0.005, max_win_prob 0.545).
+    
+    Research: model is badly overconfident — higher model_prob = LOWER actual win rate.
+    edge<0.05 + mp<0.55 = 83.1% win; edge>=0.08 + mp>=0.55 = 17.5% win.
+    We SHIP picks where model_prob <= max_win_prob (underselling model = good).
+    """
     import yaml, pathlib
     cfg = yaml.safe_load(pathlib.Path("statscout/config.yaml").read_text())
-    assert cfg["min_edge"] == 0.08
-    assert cfg["min_win_prob"] == 0.55
+    assert cfg["min_edge"] == 0.005
+    assert cfg["max_win_prob"] == 0.545
 
 
 def test_prop_market_mappings_handled():
