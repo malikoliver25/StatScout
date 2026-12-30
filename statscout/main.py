@@ -1651,8 +1651,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         for _sp in _active_sports:
             _hits = []
             for _h in (context.league_rss_headlines(_sp, limit=20) or []):
-                _t = (_h.get("title") or "").lower()
-                if any(_k in _t for _k in _bn_kw):
+                _ht = (_h.get("title") or "").lower()
+                if any(_k in _ht for _k in _bn_kw):
                     _hits.append(_h.get("title") or "")
             if _hits:
                 _breaking_news.append({"sport": _sp, "headlines": _hits[:5]})
@@ -1756,8 +1756,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                       "placed on", "rule out", "will not play", "sidelined", "out indefinitely")
             _bn_hits = []
             for _h in (context.league_rss_headlines(sport, limit=20) or []):
-                _t = (_h.get("title") or "").lower()
-                if any(_k in _t for _k in _bn_kw):
+                _ht = (_h.get("title") or "").lower()
+                if any(_k in _ht for _k in _bn_kw):
                     _bn_hits.append(_h.get("title") or "")
             if _bn_hits:
                 ctx["injury_flags"].extend(_bn_hits[:5])
