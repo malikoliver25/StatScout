@@ -863,56 +863,61 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                 # parlay event_id = 'parlay:e1+e2+...' — grade on the conjunction of its legs' settled results (no sport lookup needed).
                 # Legs are matched exactly by (event_id, market, side) from the recorded leg identities when available;
                 # fall back to event_id-only for rows logged before leg identities were recorded.
-                leg_ids = [x for x in event_id.split(":", 1)[1].split("+") if x]
-                _leg_meta = {}
-                try:
-                    _cs = json.loads(r["category_scores"]) if "category_scores" in r.keys() and r["category_scores"] else {}
-                    _leg_meta = {l["event_id"]: l for l in _cs.get("legs", []) if isinstance(l, dict) and l.get("event_id")}
-                except Exception:
-                    pass
-                if _leg_meta and set(_leg_meta) == set(leg_ids):
-                    _conds, _params = [], []
-                    for _eid in leg_ids:
-                        _l = _leg_meta[_eid]
-                        _conds.append("(event_id=? AND market=? AND outcome=?)")
-                        _params += [_eid, _l.get("market") or "h2h", _l.get("side") or ""]
-                    # legs live in BOTH picks (game legs) and prop_picks (player-prop legs) — union them.
-                    # prop_picks may not exist in minimal test schemas — guard on table presence.
-                    _has_prop = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone()
-                    leg_rows = db.execute(
-                        f"SELECT DISTINCT event_id, result FROM picks WHERE market != 'parlay' AND result IS NOT NULL AND ({' OR '.join(_conds)})",  # 2026-12-09: scan all settled legs — void/push must reach the completion gate so the parlay settles as push, not skip-forever
+                if ":" in event_id:
+                    leg_ids = [x for x in event_id.split(":", 1)[1].split("+") if x]
+                else:
+                    leg_ids = []
+            else:
+                leg_ids = [event_id]
+            _leg_meta = {}
+            try:
+                _cs = json.loads(r["category_scores"]) if "category_scores" in r.keys() and r["category_scores"] else {}
+                _leg_meta = {l["event_id"]: l for l in _cs.get("legs", []) if isinstance(l, dict) and l.get("event_id")}
+            except Exception:
+                pass
+            if leg_ids and _leg_meta and set(_leg_meta) == set(leg_ids):
+                _conds, _params = [], []
+                for _eid in leg_ids:
+                    _l = _leg_meta[_eid]
+                    _conds.append("(event_id=? AND market=? AND outcome=?)")
+                    _params += [_eid, _l.get("market") or "h2h", _l.get("side") or ""]
+                # legs live in BOTH picks (game legs) and prop_picks (player-prop legs) — union them.
+                # prop_picks may not exist in minimal test schemas — guard on table presence.
+                _has_prop = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone()
+                leg_rows = db.execute(
+                    f"SELECT DISTINCT event_id, result FROM picks WHERE market != 'parlay' AND result IS NOT NULL AND ({' OR '.join(_conds)})",  # 2026-12-09: scan all settled legs — void/push must reach the completion gate so the parlay settles as push, not skip-forever
+                    _params,
+                ).fetchall()
+                if _has_prop:
+                    # prop_picks stores the leg side in `side` (not `outcome` like picks)
+                    leg_rows += db.execute(
+                        f"SELECT DISTINCT event_id, result FROM prop_picks WHERE result IS NOT NULL AND ({' OR '.join(['(event_id=? AND market=? AND side=?)'] * len(leg_ids))})",  # same: void/push legs settle the parlay via the push branch
                         _params,
                     ).fetchall()
-                    if _has_prop:
-                        # prop_picks stores the leg side in `side` (not `outcome` like picks)
-                        leg_rows += db.execute(
-                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE result IS NOT NULL AND ({' OR '.join(['(event_id=? AND market=? AND side=?)'] * len(leg_ids))})",  # same: void/push legs settle the parlay via the push branch
-                            _params,
-                        ).fetchall()
-                else:
-                    leg_rows = db.execute(
-                        f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
+            else:
+                leg_rows = db.execute(
+                    f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
+                    leg_ids,
+                ).fetchall() if leg_ids else []
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone():
+                    leg_rows += db.execute(
+                        f"SELECT DISTINCT event_id, result FROM prop_picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND result IS NOT NULL",  # scan all settled legs (void/push reach the push branch)
                         leg_ids,
                     ).fetchall() if leg_ids else []
-                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone():
-                        leg_rows += db.execute(
-                            f"SELECT DISTINCT event_id, result FROM prop_picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND result IS NOT NULL",  # scan all settled legs (void/push reach the push branch)
-                            leg_ids,
-                        ).fetchall() if leg_ids else []
-                if not leg_ids or len(leg_rows) < len(set(leg_ids)):
-                    skipped += 1  # not every distinct leg settled yet
-                    continue
-                _results = [x["result"] for x in leg_rows]
-                if any(x == "loss" for x in _results):
-                    result = "loss"
-                elif all(x == "win" for x in _results):
-                    result = "win"
-                else:
-                    result = "push"  # any push leg voids the parlay
-                units = compute_units(entry_price, result) if result != "push" else 0.0
-                db.execute("UPDATE picks SET result=?, units=?, result_graded_ts=? WHERE id=?", (result, units, time.time(), pid))
-                graded += 1
+            if not leg_ids or len(leg_rows) < len(set(leg_ids)):
+                skipped += 1  # not every distinct leg settled yet
                 continue
+            _results = [x["result"] for x in leg_rows]
+            if any(x == "loss" for x in _results):
+                result = "loss"
+            elif all(x == "win" for x in _results):
+                result = "win"
+            else:
+                result = "push"  # any push leg voids the parlay
+            units = compute_units(entry_price, result) if result != "push" else 0.0
+            db.execute("UPDATE picks SET result=?, units=?, result_graded_ts=? WHERE id=?", (result, units, time.time(), pid))
+            graded += 1
+            continue
             # Recover missing event_label / outcome from odds_snapshots so rows logged
             # without them (e.g. stub pick writes) can still be graded by ESPN team match.
             if not event_label:
