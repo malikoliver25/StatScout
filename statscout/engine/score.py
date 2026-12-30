@@ -778,6 +778,20 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             # defense that sacks a lot suppresses opposing QB passing yards → weaken over, bump under
             _sev = max(0.0, min(1.0, (_def_sr - 0.04) / 0.06))  # 4%→0, 10%→1.0 severe
             base -= 0.04 * _sev * (1 if side == "over" else -1)
+    # NFL QB pressure rate: pressure forces hurried throws, sacks, and incompletions → fewer
+    # passing yards. qb_pressure_epa from nfl_pbp_matchup = EPA on pressured dropbacks per play.
+    # Negative = worse under pressure → lower passing yards.
+    if sport == "americanfootball_nfl" and stat_key == "PASS_YDS" and pt is not None and side in ("over", "under"):
+        _pbp = game.get("nfl_pbp_matchup") or {}
+        _qb_pe = (_pbp.get("qb_pressure_epa") or {}).get(_normalize_team(game.get("prop_team") or ""))
+        try:
+            _qb_pe_f = float(_qb_pe) if _qb_pe is not None else None
+        except (TypeError, ValueError):
+            _qb_pe_f = None
+        if _qb_pe_f is not None:
+            # negative EPA/play under pressure → weaker passing → weaken over, bump under
+            _sev = max(0.0, min(1.0, (-_qb_pe_f - 0.05) / 0.10))  # -0.05→0, -0.15→1.0 severe
+            base -= 0.04 * _sev * (1 if side == "over" else -1)
     # MLB bullpen fatigue for player props — a gassed pen means starters pitch deeper,
     # fewer relief innings, fewer strikeouts/relief props available, and opponents face
     # a rested starter longer. Applied to counting props for both teams.
