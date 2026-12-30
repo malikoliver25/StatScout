@@ -5010,21 +5010,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _streak < 0:
             _streak_penalty = min(0.06, abs(_streak) * 0.02)
             _mp_floor_val = max(0.40, min(0.90, _mp_floor_val + _streak_penalty))
-        # PICK path: skip if model_prob BELOW floor
-        if c.get("market", "") and not c.get("market", "").startswith("player_"):
-            if mp_for_gate < _mp_floor_val:
-                print(f"[SKIP-PICK-WINPROB] {c.get('player', c.get('matchup','?'))} {c.get('sport')} {c.get('market')} mp={mp_for_gate:.3f} < floor={_mp_floor_val:.3f}")
-                continue
-            # PROP path: mp_for_gate must BE BELOW ceiling AND edge < 0.05 to ship
-            # Winning slice: edge<0.05 + mp<0.55 = 83.1% win rate
-            _prop_ceil = _mp_ceiling(c, _side)
-            if mp_for_gate > _prop_ceil:
-                print(f"[SKIP-PROP-WINPROB] {c.get('player', c.get('matchup','?'))} {c.get('sport')} {c.get('market')} mp={mp_for_gate:.3f} > ceiling={_prop_ceil:.3f}")
-                continue
-            # Tighten props to the researched winning slice: edge < 0.05 + mp < 0.55 = 83.1% win
-            if edge_for_gate >= 0.05:
-                print(f"[SKIP-PROP-EDGE] {c.get('player', c.get('matchup','?'))} {c.get('sport')} {c.get('market')} edge={edge_for_gate:+.3f} >= 0.05")
-                continue
+        # PICK path: skip if model_prob BELOW floor (player_* handled by the dedicated
+        # props loop below with its own ceiling + edge gates)
+        if mp_for_gate < _mp_floor_val:
+            print(f"[SKIP-PICK-WINPROB] {c.get('player', c.get('matchup','?'))} {c.get('sport')} {c.get('market')} mp={mp_for_gate:.3f} < floor={_mp_floor_val:.3f}")
+            continue
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
         # (betting at close = most efficient price, no edge). If we entered after the line
@@ -5263,6 +5253,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         else:
             _prop_prob_floor_eff = min(_max_mp, _mp_ceiling(c, _prop_side))
         if prop_mp_for_gate > _prop_prob_floor_eff:
+            _prop_prob_skipped += 1
+            continue
+        # Tighten props to the researched winning slice: edge < 0.05 + mp < 0.55 = 83.1% win.
+        # The winning slice has LOW edge; high-edge props (edge>=0.08 + mp>=0.55) lose at ~80%.
+        if prop_edge_for_gate >= 0.05:
             _prop_prob_skipped += 1
             continue
         # Prop minutes floor — bench players on starter counting-stat lines lose.
