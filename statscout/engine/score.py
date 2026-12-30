@@ -572,6 +572,22 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
     _op = game.get("opener_game_home_team") if (game.get("side_role") == "home" or "over" in str(side).lower()) else game.get("opener_game_away_team")
     if _op and stat_key == "K" and side == "over" and pt is not None:
         base -= 0.06
+    # MLB HR props: wind blowing out toward outfield increases HR rate at directional parks
+    # (Wrigley, SF, Boston, Oakland). Same directional bands as totals adjustment above.
+    if sport == "baseball_mlb" and stat_key == "HR" and pt is not None and side in ("over", "under"):
+        _wx_hr = game.get("weather") or {}
+        _wd_hr = _wx_hr.get("wind_dir")
+        _ws_hr = _wx_hr.get("wind_mph")
+        if isinstance(_wd_hr, (int, float)) and _wd_hr is not None and (_ws_hr or 0) >= 8:
+            _park_key_hr = _abbr(_home) if _home else ""
+            if _park_key_hr in {"CHC", "SF", "BOS", "OAK"}:
+                _mult_hr = {"CHC": 1.6, "SF": 1.5, "BOS": 1.2, "OAK": 1.2}.get(_park_key_hr, 1.0)
+                if 135 <= _wd_hr <= 225:
+                    # blowing OUT -> carry/HR up -> over lean
+                    base += 0.05 * _mult_hr * (1 if side == "over" else -1)
+                elif (315 <= _wd_hr <= 360 or 0 <= _wd_hr <= 45):
+                    # blowing IN -> suppress HR -> under lean
+                    base -= 0.04 * _mult_hr * (1 if side == "over" else -1)
     # 2026-12-10 (MLB swarm): hitter-side BABIP regression on AVG props — BABIP is the most
     # actionable prop regression tool (FanGraphs/Shurzy). Extreme BABIP vs career norm flips the
     # AVG prop direction: high BABIP (lucky) -> AVG over is overpriced (lean under); low BABIP
