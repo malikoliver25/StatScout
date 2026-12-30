@@ -4365,18 +4365,40 @@ class InjuryImpactSignal(Signal):
     def compute(self, game: dict, ctx: dict, db) -> Optional[SignalResult]:
         injury_flags = game.get("injury_flags", []) or ctx.get("injury_flags", [])
         inactives = game.get("inactives", []) or ctx.get("inactives", [])
-        
+
         if not injury_flags and not inactives:
             return None
-        
+
+        sport_key = game.get("sport_key", "") or ctx.get("sport_key", "")
+        impacts = self.NFL_IMPACTS if sport_key.startswith("americanfootball") else {}
+
         all_injuries = injury_flags + inactives
-        if all_injuries:
-            return SignalResult(
-                name=self.name,
-                value=-0.05,
-                metadata={"injuries_count": len(all_injuries)}
-            )
-        return None
+        total_impact = 0.0
+        affected_markets = set()
+
+        for inj in all_injuries:
+            position = (inj.get("position") or inj.get("pos") or "").upper()
+            status = (inj.get("status") or inj.get("injury_status") or "out").lower()
+
+            pos_impacts = impacts.get(position, {})
+            status_impacts = pos_impacts.get(status, pos_impacts.get("out", {}))
+
+            for market_key, impact_val in status_impacts.items():
+                total_impact += abs(float(impact_val))
+                affected_markets.add(market_key)
+
+        if not affected_markets:
+            return None
+
+        return SignalResult(
+            name=self.name,
+            value=min(0.18, total_impact * 0.03),
+            metadata={
+                "injuries_count": len(all_injuries),
+                "affected_markets": sorted(affected_markets),
+                "position_impacts": dict(status_impacts) if status_impacts else {},
+            }
+        )
 
 
 # ============================================================

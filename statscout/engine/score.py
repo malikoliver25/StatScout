@@ -480,6 +480,25 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
                 if _team_fav >= 15 and stat_key == "PTS" and side == "over":
                     # projected big LOSER: points overs bust (25% reach own avg in 20+ losses)
                     base -= 0.08 * _blow_sev
+        # QB passing TDs: when opponent has a weak rush defense, they run more → fewer
+        # passing TD opportunities. CFBD SP+ rush defense (higher = worse rush defense)
+        # attached per team at main.py:2384 as cfbd_def.sp_def_rush. Oregon's rush defense
+        # was weak → they ran 3 TDs, threw 0 → Henderson & Raiola passing TD overs busted.
+        if sport == "americanfootball_ncaaf" and stat_key == "PASS_TDS" and pt is not None and side in ("over", "under"):
+            _opp = _normalize_team(game.get("opp_team") or "")
+            _opp_hist = game.get("team_history") or {}
+            _opp_def_raw = (_opp_hist.get(_opp) or {}).get("cfbd_def") if _opp_hist else None
+            _opp_def_rush = None
+            if isinstance(_opp_def_raw, dict):
+                _opp_def_rush = _opp_def_raw.get("sp_def_rush")
+            try:
+                _rush_def_f = float(_opp_def_rush) if _opp_def_rush is not None else None
+            except (TypeError, ValueError):
+                _rush_def_f = None
+            if _rush_def_f is not None:
+                # weak rush defense (high number) → more rushing → fewer passing TDs
+                _sev = max(0.0, min(1.0, (_rush_def_f - 0.5) / 1.5))  # 0.5 avg → 2.0 severe
+                base -= 0.06 * _sev * (1 if side == "over" else -1)  # weaken overs, bump unders
         # NCAAB torvik usage%: high-usage player with a modest line -> market underprices volume
         _usg = pstats.get("usage")
         if _usg and stat_key in ("PTS", "REB", "AST") and pt is not None and side in ("over", "under"):
