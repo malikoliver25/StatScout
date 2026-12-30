@@ -4279,7 +4279,10 @@ class InjuryImpactSignal(Signal):
     NFL_IMPACTS = {
         "QB": {
             "out": {"pass_yards": -0.35, "team_total": -0.25, "opponent_pass_def": +0.15,
-                    "team_pass_yards": -0.30, "team_pass_tds": -0.35, "opponent_pass_yds": +0.20},
+                    "team_pass_yards": -0.30, "team_pass_tds": -0.35, "opponent_pass_yds": +0.20,
+                    "opponent_rush_def": +0.20,
+                    "opponent_rush_tds": +0.15,
+                    "team_rush_attempts": -0.10},
             "questionable": {"pass_yards": -0.15, "team_total": -0.10},
             "limited": {"pass_yards": -0.08},
         },
