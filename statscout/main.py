@@ -4685,6 +4685,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _open_pick_keys.add((_r["sport"], _r["market"], _r["side"], _r["event_id"]))
     except Exception:
         _open_pick_keys = set()
+    # Dedup within this run: one entry per game/market/side per run
+    _seen_pick_keys = set()
     # Also block re-shipping props already paper-traded and pending settlement
     _open_prop_keys = set()
     try:
@@ -4705,6 +4707,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         )
         if _c_key in _open_pick_keys:
             continue
+        # Dedup within this run: one entry per game/market/side per run
+        if _c_key in _seen_pick_keys:
+            continue
+        _seen_pick_keys.add(_c_key)
         edge = c.get("edge", 0)
         mp = c.get("model_prob", 0)
         price = c.get("best_price") or c.get("price", 0)
@@ -4864,6 +4870,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             except (TypeError, ValueError):
                 pass
         _is_fb = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
+        # Combat sports never ship below 0.08 edge — −950 to −1600 favorites with
+        # ~0.003 edge are not bets, they're donations. Full floor applies even
+        # for fallback sources.
+        if c.get("sport") in ("boxing_boxing", "mma_mixed_martial_arts"):
+            min_edge = max(min_edge, 0.08)
+        # Team-form edge floor: losing-streak teams need wider edge to ship
+        _ctx = c.get("ctx") or {}
+        _streak = _ctx.get("streak", 0)
+        try:
+            _streak = int(_streak)
+        except (TypeError, ValueError):
+            _streak = 0
+        if _streak < 0:
+            min_edge = max(min_edge, min(0.15, abs(_streak) * 0.01))
         # Fallback picks already had edge penalized 0.03 at formation (TheRundown delayed odds).
         # Don't double-penalize with the full floor — use half floor instead.
         if _is_fb:
@@ -4896,6 +4916,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _mp_floor_val = max(0.40, min(0.90, _mp_floor_val))
         else:
             _mp_floor_val = _mp_floor(c, _side)
+            # Team-form penalty: teams on losing streaks are overpriced by the public.
+            # Raising the win-prob floor for sides on losing streaks prevents shipping
+            # overconfident favorites (LIU 20% win rate, 3-game losing streak covered +28.5).
+            _ctx = c.get("ctx") or {}
+            _streak = _ctx.get("streak", 0)
+            try:
+                _streak = int(_streak)
+            except (TypeError, ValueError):
+                _streak = 0
+            # Negative streak = losing streak. Each loss adds 0.02 to the win-prob floor
+            # (max 0.06). Only penalize the side being bet — away side for away picks.
+            if _streak < 0:
+                _streak_penalty = min(0.06, abs(_streak) * 0.02)
+                _mp_floor_val = max(0.40, min(0.90, _mp_floor_val + _streak_penalty))
             # Apply league-specific directional over/under adjustment to paid picks too
             # CLV alone is insufficient — sportsbooks overprice overs (~only a third of edge is real)
             _pick_dir_adjust = (cfg.get("picks", {}) or {}).get("pick_direction_adjust", {})
@@ -5034,7 +5068,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             "category_scores": c.get("category_scores"),
             "model_name": c.get("model_name", ""),
             "run_id": _run_id,
-            "stake": c.get("stake"),
+            # Kelly sizing from Monte Carlo — size smaller when uncertainty high.
+            # Fall back to flat stake only if kelly_units missing (legacy path).
+            "stake": c.get("kelly_units") if c.get("kelly_units") else c.get("stake"),
             "summary": c.get("summary") or picks_mod.event_summary(c, c.get("ctx", {}) or {}),
             "_teams": c.get("_teams") or c.get("event_label") or "",
             # model_price = price at fire time, used by price_moved_against to detect
