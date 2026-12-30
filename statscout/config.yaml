@@ -416,8 +416,12 @@ max_prop_price: 180
 min_prop_price: -150
 min_consensus: 0.5
 min_cover_prob_dog: 0.7
-min_win_prob: 0.55
-min_edge: 0.08
+# Real model is badly overconfident: higher model_prob = LOWER actual win rate
+# Data: edge<0.05 + mp<0.55 = 83.1% win; edge>=0.08 + mp>=0.55 = 17.5% win
+# We SHIP picks where model_prob is LOW (underselling model) and edge > 0
+# max_win_prob: only ship picks where model_prob <= threshold (model underconfident)
+max_win_prob: 0.545
+min_edge: 0.005
 max_edge_to_pick: 0.15
 max_odds: -150
 min_odds: 0
