@@ -1736,7 +1736,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _t.monotonic() > _DEADLINE:
             failures.append("deadline hit: remaining slate leagues skipped (cache/free sources only)")
             break
-        ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {}, "public_betting_pct": {}}  # define before the loop body: if every league skips, later code (event_notes) must not hit an unbound ctx
+        # Preserve breaking-news injury flags computed before the slate loop (Reddit JSON +
+        # Google News RSS, <6h). The per-sport ctx reset would otherwise drop them, so
+        # injury context never reaches pick/prop scoring — a silent loss leak.
+        _inj_flags_preserved = ctx.get("injury_flags", [])
+        ctx = {"injury_flags": list(_inj_flags_preserved), "trend_checks": [True] * 8, "news_hits": [], "weather": {}, "public_betting_pct": {}}
         if sport == "americanfootball_ncaaf":
             try:
                 from statscout.fetch import league_apis as _la4
@@ -1870,8 +1874,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     break
                 except Exception as _e:
                     pass  # one event's 422 must not kill the slate — skip silently, slate markets already fetched
-        ctx = {"injury_flags": [], "trend_checks": [True] * 8, "news_hits": [], "weather": {},
-               "public_betting_pct": {}, **{k: v for k, v in ctx.items() if k == "cfbd_line_moves"}}  # keep NCAAF line-movement moves across the reset
+        # Second ctx reset (prop fallback / watchlist path): preserve breaking-news injury
+        # flags and NCAAF line moves across the reset.
+        _inj_flags_preserved2 = ctx.get("injury_flags", [])
+        _cfbd_preserved = ctx.get("cfbd_line_moves")
+        ctx = {"injury_flags": list(_inj_flags_preserved2), "trend_checks": [True] * 8, "news_hits": [], "weather": {}, "public_betting_pct": {}}
+        if _cfbd_preserved:
+            ctx["cfbd_line_moves"] = _cfbd_preserved
         # Load public betting % from local file for RLM detection; sanitized scrape (opt-in via
         # PUBLIC_BETTING_SCRAPE=1 + PUBLIC_BETTING_URL) overrides per-event when present
         try:
@@ -5513,15 +5522,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _legs = _p.get("legs", []) or []
             if not _legs:
                 continue
-            # Fallback picks: looser parlay gate — delayed free odds can't hit paid bars.
+            # Fallback picks use the same gate as paid — delayed free odds are
+            # already degraded (model_prob capped at breakeven+0.05, edge -0.03),
+            # so no additional loosening is needed.
             _p_is_fb = bool(
                 any(
                     l.get("fallback_source") or l.get("stale_odds") or l.get("fallback_degraded")
                     for l in _legs
                 )
             )
-            _parlay_edge_floor_eff = 0.0 if _p_is_fb else float(_parlay_edge_floor)
-            _parlay_min_pp_eff = 0.30 if _p_is_fb else _mc_ctx_parlay_min_pp
+            _parlay_edge_floor_eff = float(_parlay_edge_floor)
+            _parlay_min_pp_eff = _mc_ctx_parlay_min_pp
             _mc_res = _mc_gate_ctx_parlay(
                 _legs,
                 _p.get("ctx") or {},
@@ -5548,15 +5559,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _legs = _s.get("legs", []) or []
             if not _legs:
                 continue
-            # Fallback picks: looser SGP gate — delayed free odds can't hit paid bars.
+            # Fallback SGPs use the same gate as paid — delayed free odds are
+            # already degraded (model_prob capped at breakeven+0.05, edge -0.03).
             _s_is_fb = bool(
                 any(
                     l.get("fallback_source") or l.get("stale_odds") or l.get("fallback_degraded")
                     for l in _legs
                 )
             )
-            _sgp_edge_floor_eff = 0.0 if _s_is_fb else float(_sgp_edge_floor)
-            _sgp_min_pp_eff = 0.30 if _s_is_fb else _mc_ctx_parlay_min_pp
+            _sgp_edge_floor_eff = float(_sgp_edge_floor)
+            _sgp_min_pp_eff = _mc_ctx_parlay_min_pp
             _mc_res = _mc_gate_ctx_parlay(
                 _legs,
                 _s.get("ctx") or {},
