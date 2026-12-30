@@ -4594,9 +4594,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _max_mp = _max_win_prob_effective
     _max_mp_totals = _picks_cfg["min_model_prob_totals"]
     print(f"[DIAG] settled picks={_settled_n_local} max_win_prob_effective={_max_win_prob_effective:.3f}", flush=True)
-    _max_mp_spreads = _picks_cfg["min_model_prob_spreads"]
-    _max_mp_prop_cap = _picks_cfg["max_model_prob"]   # separate from _max_mp to avoid overwrite
-    _max_mp_spreads = _picks_cfg["max_model_prob_spreads"]
+    _max_mp_spreads = _max_win_prob_effective   # separate from _max_mp to avoid overwrite
+    _max_mp_prop_cap = _max_win_prob_effective   # separate from _max_mp to avoid overwrite
     _min_edge = _picks_cfg["min_edge_to_pick"]
     _max_edge = _picks_cfg["max_edge_to_pick"]
     _max_prop_edge = float((cfg.get("props", {}) or {}).get("props_max_edge", 0.2))
