@@ -3785,6 +3785,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as _e:
         import sys as _sys
         print(f"WARN temperature calibration skipped: {_e}", file=_sys.stderr)
+    # Safety cap: model_prob must never ship at exactly 1.0 (EV breaks: p × odds − 1
+    # with p=1.0 always returns +odds−1 regardless of price). Clamp to [0.01, 0.99].
+    for _c in _calibrated:
+        _c["model_prob"] = max(0.01, min(0.99, float(_c.get("model_prob", 0.5))))
+        _c["edge"] = _c["model_prob"] - _c.get("implied", 0.5)
+        _c["ev"] = om.ev_per_unit(_c["model_prob"], _c.get("price", 0), 0.0)
     # ML retraining loop — sklearn GradientBoostingClassifier trained on settled
     # results (model_prob, edge, implied, entry_price, category_scores) with
     # isotonic calibration. Blends ML probability with calibrated probability

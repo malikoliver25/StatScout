@@ -48,4 +48,4 @@ def calibrate(model_prob: float, market: str) -> float:
         return p
     a = float(entry["platt_a"])
     b = float(entry["platt_b"])
-    return 1.0 / (1.0 + math.exp(-(a * _logit(p) + b)))
+    return max(0.01, min(0.99, 1.0 / (1.0 + math.exp(-(a * _logit(p) + b)))))

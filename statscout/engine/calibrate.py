@@ -490,7 +490,7 @@ def calibrate(db, model_prob: float, ledger: str = "picks", market: str = "") ->
             # Do NOT floor at breakeven — that keeps overconfident big-odds underdogs from
             # ever being calibrated down (e.g. +270 model_prob 0.59 calibrated up instead of
             # down toward observed win rate). Only block when the bin has no observed data at all.
-            _bin_cal = min(1.0, max(0.0, be + l))
+            _bin_cal = min(0.99, max(0.01, be + l))
         else:
             # thin bin: shrink the bin's lift toward the family/global lift, then apply to this bin's breakeven
             if total[bi] > 0:
