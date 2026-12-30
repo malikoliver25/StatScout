@@ -4793,9 +4793,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # Edge already penalized 0.03 at formation — use half floor to avoid
                 # double-penalizing fallback picks.
                 _pick_min_edge = float(_mkt_edge_floor(c, _side))
-                if _is_fb:
-                    _pick_min_edge = max(0.02, _pick_min_edge / 2)
-                _pick_min_pp = 0.30 if _is_fb else _mc_min_prob_profit
+                _pick_min_pp = _mc_min_prob_profit
                 # Live odds sensitivity — skip if line moved against model since it fired.
                 # Pinnacle sharp lines are real-time, so a line move is real signal.
                 _live_check = _price_moved_against(
@@ -4894,9 +4892,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _streak < 0:
             min_edge = max(min_edge, min(0.15, abs(_streak) * 0.01))
         # Fallback picks already had edge penalized 0.03 at formation (TheRundown delayed odds).
-        # Don't double-penalize with the full floor — use half floor instead.
-        if _is_fb:
-            min_edge = max(0.02, min_edge / 2)
         if edge_for_gate < min_edge:
             continue
         # Market-specific win-prob floor: compare against each bet's own breakeven + cushion.
@@ -4925,39 +4920,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _mp_floor_val = max(0.40, min(0.90, _mp_floor_val))
         else:
             _mp_floor_val = _mp_floor(c, _side)
-            # Team-form penalty: teams on losing streaks are overpriced by the public.
-            # Raising the win-prob floor for sides on losing streaks prevents shipping
-            # overconfident favorites (LIU 20% win rate, 3-game losing streak covered +28.5).
-            _ctx = c.get("ctx") or {}
-            _streak = _ctx.get("streak", 0)
-            try:
-                _streak = int(_streak)
-            except (TypeError, ValueError):
-                _streak = 0
-            # Negative streak = losing streak. Each loss adds 0.02 to the win-prob floor
-            # (max 0.06). Only penalize the side being bet — away side for away picks.
-            if _streak < 0:
-                _streak_penalty = min(0.06, abs(_streak) * 0.02)
-                _mp_floor_val = max(0.40, min(0.90, _mp_floor_val + _streak_penalty))
-            # Apply league-specific directional over/under adjustment to paid picks too
-            # CLV alone is insufficient — sportsbooks overprice overs (~only a third of edge is real)
-            _pick_dir_adjust = (cfg.get("picks", {}) or {}).get("pick_direction_adjust", {})
-            if _pick_dir_adjust:
-                _pick_mkt = c.get("market", "")
-                _pick_side_key = str(c.get("side", c.get("outcome", ""))).lower()
-                if _pick_side_key in ("over", "o"):
-                    _pick_side_key = "over"
-                elif _pick_side_key in ("under", "u"):
-                    _pick_side_key = "under"
-                if _pick_side_key and _pick_mkt in ("totals", "spreads", "h2h"):
-                    _pd_cfg = None
-                    if _pick_mkt in _pick_dir_adjust:
-                        _pd_cfg = _pick_dir_adjust[_pick_mkt].get(_pick_side_key)
-                    if _pd_cfg is None and "default" in _pick_dir_adjust:
-                        _pd_cfg = _pick_dir_adjust["default"].get(_pick_side_key)
-                    if _pd_cfg:
-                        _pd_wp_adj = float(_pd_cfg.get("win_prob_adj", 0.0))
-                        _mp_floor_val = max(0.40, min(0.90, _mp_floor_val + _pd_wp_adj))
+        # Team-form penalty: losing-streak teams need wider win-prob floor
+        _ctx = c.get("ctx") or {}
+        _streak = _ctx.get("streak", 0)
+        try:
+            _streak = int(_streak)
+        except (TypeError, ValueError):
+            _streak = 0
+        if _streak < 0:
+            _streak_penalty = min(0.06, abs(_streak) * 0.02)
+            _mp_floor_val = max(0.40, min(0.90, _mp_floor_val + _streak_penalty))
         if mp_for_gate < _mp_floor_val:
             continue
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
