@@ -4558,7 +4558,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         "min_model_prob_spreads": cfg.get("min_model_prob_spreads", 0.55),
         "max_model_prob": cfg.get("max_model_prob", 0.95),   # never ship model_prob above this (overconfident)
         "max_model_prob_spreads": cfg.get("max_model_prob_spreads", 0.80),
-        "min_edge_to_pick": cfg.get("min_edge", 0.005),     # edge > 0 (just above 0)
+        "min_edge_to_pick": cfg.get("min_edge_to_pick", 0.08),   # research: 8% edge floor keeps picks near historical win rate
         "min_edge_to_pick_by_market": cfg.get("min_edge_to_pick_by_market", {}),
         "edge_overrides": cfg.get("edge_overrides", {}),   # ledger-mined profitable bins, read back into gating
         "max_edge_to_pick": cfg.get("max_edge_to_pick", 0.15),  # cap outlier/bad-data picks
