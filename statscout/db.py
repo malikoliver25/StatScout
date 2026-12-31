@@ -1633,7 +1633,9 @@ def ensure_picks_schema(db) -> None:
         except sqlite3.OperationalError as e:
             if "duplicate column" not in str(e).lower():
                 raise
-    if "live" not in col_names:
+    prop_cols = [c[1] for c in db.execute("PRAGMA table_info(prop_picks)").fetchall()]
+    prop_col_names = [c for c in prop_cols]
+    if "live" not in prop_col_names:
         try:
             db.execute("ALTER TABLE prop_picks ADD COLUMN live INTEGER DEFAULT 0")
             db.commit()
