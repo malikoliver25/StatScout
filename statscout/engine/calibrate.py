@@ -970,6 +970,9 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                         ct_iso = datetime.fromisoformat(str(ct).replace("Z", "+00:00")).strftime("%Y-%m-%d")
                     except Exception:
                         ct_iso = None
+                    if ct_iso is None:
+                        skipped += 1
+                        continue
                     g = db.execute(
                         "SELECT home_score, away_score FROM games "
                         "WHERE home_team=? AND away_team=? AND is_final=1 AND home_score IS NOT NULL AND away_score IS NOT NULL "
