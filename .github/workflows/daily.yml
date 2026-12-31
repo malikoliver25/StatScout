@@ -26,6 +26,8 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 45
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # needed to commit ledger archive back to repo
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -87,6 +89,49 @@ jobs:
           path: statscout-backup-*.db
           retention-days: 7
           if-no-files-found: warn
+      - name: Archive ledger to permanent files
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import sqlite3, json, os, subprocess, shutil
+          os.makedirs('ledger', exist_ok=True)
+          state_path = 'ledger/.state.json'
+          state = {}
+          if os.path.exists(state_path):
+              state = json.load(open(state_path))
+          db = sqlite3.connect('statscout.db')
+          changed = False
+          for table in ['picks', 'prop_picks']:
+              cols = [d[1] for d in db.execute(f'PRAGMA table_info({table})').fetchall()]
+              col_list = ', '.join(cols)
+              last_ts = state.get(table, 0)
+              rows = db.execute(f'SELECT {col_list} FROM {table} WHERE ts > ? ORDER BY ts', (last_ts,)).fetchall()
+              if not rows:
+                  continue
+              with open(f'ledger/{table}.jsonl', 'a') as f:
+                  for r in rows:
+                      f.write(json.dumps(dict(zip(cols, r)), default=str) + '\n')
+              state[table] = max(r[cols.index('ts')] for r in rows)
+              changed = True
+          db.close()
+          if changed:
+              json.dump(state, open(state_path, 'w'))
+              subprocess.run(['git', 'config', 'user.email', 'statscout@github-actions'], check=True)
+              subprocess.run(['git', 'config', 'user.name', 'statscout'], check=True)
+              subprocess.run(['git', 'remote', 'set-url', 'origin', f'https://x-access-token:{os.environ["GITHUB_TOKEN"]}@github.com/malikoliver25/StatScout.git'], check=True)
+              subprocess.run(['git', 'add', 'ledger/'], check=True)
+              # Only commit if there are staged changes
+              result = subprocess.run(['git', 'diff', '--cached', '--quiet'])
+              if result.returncode != 0:
+                  subprocess.run(['git', 'commit', '-m', 'archive ledger to permanent files'], check=True)
+                  subprocess.run(['git', 'push'], check=True)
+                  print('ledger archived and pushed')
+              else:
+                  print('no new ledger rows to archive')
+          else:
+              print('no new ledger rows to archive')
+          PY
       - name: Liveness check
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
