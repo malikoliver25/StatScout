@@ -5162,6 +5162,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     price_cap_lo, price_cap_hi = 500, -1500
     _prop_edge_skipped = 0
     _prop_prob_skipped = 0
+    _prop_survived = 0
+    _prop_mc_dropped = 0
     _prop_min_prob = float(cfg.get("props", {}).get("min_prop_prob", 0.55))
     _dfs = []
     for c in prop_cands_all:
@@ -5368,6 +5370,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _mc_n += 1
                 if not _mc_result["pass"]:
                     _mc_dropped += 1
+                    _prop_mc_dropped += 1
                     _c["mc_reject_reason"] = _mc_result["reason"]
                     print(f"[PROP-MC-DROP] player={c.get('prop_player','')} market={c.get('market','')} price={price} mp={prop_mp_for_gate:.3f} edge={prop_edge_for_gate:+.3f} reason={_mc_result['reason']}", flush=True)
                     continue
@@ -5401,10 +5404,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 import sys as _sys
                 print(f"WARN swallowed MC prop gate: {_e}", file=_sys.stderr)
         _dfs.append(c)
+        _prop_survived += 1
 
     _prop_floor_skipped = _prop_edge_skipped + _prop_prob_skipped
     if _prop_floor_skipped:
-        print(f"[DIAG] props filtered by edge/prob floor: {_prop_floor_skipped} skipped of {prop_cands_before_filter}", flush=True)
+        print(f"[DIAG] props: {prop_cands_before_filter} cands | edge/prob/minutes/live skipped {_prop_floor_skipped} | MC dropped {_prop_mc_dropped} | survived to dedup {_prop_survived}", flush=True)
     # One prop per player globally — dedup by player name regardless of matchup orientation
     # (e.g. "Seattle vs LA Rams" and "LA Rams @ Seattle" are the same game, different event_id)
     _best_prop_per_player = {}
@@ -5461,6 +5465,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 break
         _dfs2.extend(_selected)
     dfs = _dfs2
+    print(f"[DIAG] props: after per-player dedup {len(_dfs1)}, after per-event team caps {len(_dfs2)}, final shipped {len(dfs)}", flush=True)
     dfs.sort(key=lambda p: (p.get("edge", 0), p.get("model_prob", 0)), reverse=True)
     # Attach event context to props for dfs_digest
     # Data-driven plain-language summaries for props (LLM polish, deterministic fallback)
