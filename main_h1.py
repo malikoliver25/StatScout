@@ -5037,6 +5037,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         elif c.get("side", "") == "under":
                             _rain_under_bonus = float(cfg.get("rain_under_floor_bonus", -0.03))
                             _floor_adj += _rain_under_bonus
+            # NFL cold weather: Over hits 53% at 32°F or colder (Verdecto)
+            if _sport == "americanfootball_nfl" and c.get("market", "") == "totals":
+                _temp = _ctx.get("temp", None) or c.get("temp", None)
+                if _temp is not None:
+                    try:
+                        _temp_val = float(_temp)
+                    except (TypeError, ValueError):
+                        _temp_val = 50.0
+                    if _temp_val <= 32.0:
+                        _cold_over_bonus = float(cfg.get("cold_over_floor_bonus", -0.02))
+                        if c.get("side", "") == "over":
+                            _floor_adj += _cold_over_bonus
+                        elif c.get("side", "") == "under":
+                            _cold_under_penalty = float(cfg.get("cold_under_floor_penalty", 0.03))
+                            _floor_adj += _cold_under_penalty
             _mp_floor_val = _be + _floor_adj + _league_adj
             # Also enforce the configured per-market min_model_prob floor on fallback picks
             # so stale free odds can't ship coin flips below the configured bar (e.g. 0.55
@@ -5254,6 +5269,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         else:
             prop_mp_for_gate = c.get("model_prob", 0)
             prop_edge_for_gate = c.get("edge", 0)
+        # NHL B2B prop overs: overs hit only 38.4% on back-to-back nights (KoogaProps)
+        if _sport == "icehockey_nhl" and _ctx.get("is_b2b", False):
+            _prop_side_key = str(c.get("side", c.get("outcome", ""))).strip().lower()
+            if _prop_side_key in ("over", "o"):
+                _prop_side_key = "over"
+            elif _prop_side_key in ("under", "u"):
+                _prop_side_key = "under"
+            if _prop_side_key == "over":
+                _prop_edge_skipped += 1
+                _c["prop_skip_reason"] = "NHL B2B prop over — overs hit only 38.4% on B2B"
+                continue
         if prop_edge_for_gate < _prop_edge_floor_eff:
             _prop_edge_skipped += 1
             continue
