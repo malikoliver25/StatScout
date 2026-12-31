@@ -4976,82 +4976,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _floor_adj = 0.03      # props more volatile
             else:
                 _floor_adj = 0.02
-            # League adjustment: lower variance leagues need less cushion
-            _league_adj = {"nhl": -0.01, "mlb": -0.01, "ncaab": -0.005}.get(c.get("sport", ""), 0.0)
-            # Home underdog boost: public overbets favorites, home dogs cover at higher rates
-            # NFL/NCAAF home dogs cover ~51-73%; NBA big underdogs (10+ pts) profitable
-            _ctx = c.get("ctx") or {}
-            _is_home = _ctx.get("is_home", False)
-            _is_underdog = price > 0 if price else False
-            _dog_price = abs(price) if price else 0
-            if _is_home and _is_underdog:
-                _home_dog_bonus = float(cfg.get("home_dog_floor_bonus", -0.03))
-                _floor_adj += _home_dog_bonus
-            # NBA big dog bias: strong favorites overbet, big underdogs undervalued
-            if _sport in ("americanfootball_ncaaf",) and _is_underdog and _dog_price >= 140:  # +1.4+ ~10+ pt dog
-                _big_dog_bonus = float(cfg.get("big_dog_floor_bonus", -0.03))
-                _floor_adj += _big_dog_bonus
-            if _sport == "basketball_nba" and _is_underdog and _dog_price >= 140:  # NBA 10+ pt dog
-                _big_dog_bonus = float(cfg.get("nba_big_dog_floor_bonus", -0.03))
-                _floor_adj += _big_dog_bonus
-            # NFL divisional underdog boost: divisional dogs cover ~52% (Smart Draft Board, 2611 games)
-            if _sport == "americanfootball_nfl" and _is_underdog and _ctx.get("is_divisional", False):
-                _div_dog_bonus = float(cfg.get("div_dog_floor_bonus", -0.02))
-                _floor_adj += _div_dog_bonus
-            # NBA back-to-back road team penalty: tired teams win only 42.5-44.7%
-            if _sport == "basketball_nba" and _ctx.get("is_b2b_road", False):
-                _b2b_road_penalty = float(cfg.get("b2b_road_floor_penalty", 0.08))
-                _floor_adj += _b2b_road_penalty
-            # MLB Coors Field park factor: Over overpriced by ~849 bps (OddsGrove)
-            if _sport == "baseball_mlb" and c.get("market", "") == "totals":
-                _park = _ctx.get("park", "") or c.get("park", "") or c.get("venue", "")
-                if "coors" in str(_park).lower():
-                    _coors_over_penalty = float(cfg.get("coors_over_floor_penalty", 0.08))
-                    # If betting OVER at Coors, raise floor (harder to ship)
-                    if c.get("side", "") == "over":
-                        _floor_adj += _coors_over_penalty
-                    # If betting UNDER at Coors, slight bonus (unders are relatively better)
-                    elif c.get("side", "") == "under":
-                        _floor_adj -= float(cfg.get("coors_under_floor_bonus", -0.02))
-            # NFL primetime Under: Under hits 52.1-52.8% (SpreadTrends, WagerProof)
-            if _sport == "americanfootball_nfl" and c.get("market", "") == "totals":
-                _is_primetime = _ctx.get("is_primetime", False)
-                if _is_primetime and c.get("side", "") == "over":
-                    _pt_under_penalty = float(cfg.get("primetime_over_floor_penalty", 0.04))
-                    _floor_adj += _pt_under_penalty
-                elif _is_primetime and c.get("side", "") == "under":
-                    _pt_under_bonus = float(cfg.get("primetime_under_floor_bonus", -0.02))
-                    _floor_adj += _pt_under_bonus
-            # NFL rain precipitation: Under hits 58-63% (Covers, SpreadTrends)
-            if _sport == "americanfootball_nfl" and c.get("market", "") == "totals":
-                _precip = _ctx.get("precip", None) or c.get("precip", None)
-                if _precip is not None:
-                    try:
-                        _precip_val = float(_precip)
-                    except (TypeError, ValueError):
-                        _precip_val = 0.0
-                    if _precip_val > 0:
-                        _rain_under_penalty = float(cfg.get("rain_over_floor_penalty", 0.06))
-                        if c.get("side", "") == "over":
-                            _floor_adj += _rain_under_penalty
-                        elif c.get("side", "") == "under":
-                            _rain_under_bonus = float(cfg.get("rain_under_floor_bonus", -0.03))
-                            _floor_adj += _rain_under_bonus
-            # NFL cold weather: Over hits 53% at 32°F or colder (Verdecto)
-            if _sport == "americanfootball_nfl" and c.get("market", "") == "totals":
-                _temp = _ctx.get("temp", None) or c.get("temp", None)
-                if _temp is not None:
-                    try:
-                        _temp_val = float(_temp)
-                    except (TypeError, ValueError):
-                        _temp_val = 50.0
-                    if _temp_val <= 32.0:
-                        _cold_over_bonus = float(cfg.get("cold_over_floor_bonus", -0.02))
-                        if c.get("side", "") == "over":
-                            _floor_adj += _cold_over_bonus
-                        elif c.get("side", "") == "under":
-                            _cold_under_penalty = float(cfg.get("cold_under_floor_penalty", 0.03))
-                            _floor_adj += _cold_under_penalty
+            # Simple breakeven + cushion floor for picks - don't over-filter based on
+            # unvalidated research. Actual graded data shows totals ship at mp 0.57-0.58
+            # and win - keep floors minimal.
+            _league_adj = {"nhl": -0.005, "mlb": -0.005}.get(c.get("sport", ""), 0.0)
             _mp_floor_val = _be + _floor_adj + _league_adj
             # Also enforce the configured per-market min_model_prob floor on fallback picks
             # so stale free odds can't ship coin flips below the configured bar (e.g. 0.55
