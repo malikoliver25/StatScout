@@ -960,14 +960,21 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
             scores = _final_scores(sport, event_id, event_label, around=ct, db=db, budget=max(0, (cfg or {}).get("credit_budget_per_day", 150)))
             if scores is None:
                 # Fallback: match by team names from event_label against local games table
-                # when _pmkt or _prop_mkt_l doesn't match ESPN event_id
                 teams = [t.strip() for t in (event_label or "").split(" vs ")]
                 if len(teams) == 2:
                     home_name, away_name = teams[0], teams[1]
+                    # Constrain by commence_time date (±1 day) to avoid matching
+                    # the wrong game between the same teams on another date.
+                    ct_iso = None
+                    try:
+                        ct_iso = datetime.fromisoformat(str(ct).replace("Z", "+00:00")).strftime("%Y-%m-%d")
+                    except Exception:
+                        ct_iso = None
                     g = db.execute(
                         "SELECT home_score, away_score FROM games "
-                        "WHERE home_team=? AND away_team=? AND is_final=1 AND home_score IS NOT NULL AND away_score IS NOT NULL",
-                        (home_name, away_name),
+                        "WHERE home_team=? AND away_team=? AND is_final=1 AND home_score IS NOT NULL AND away_score IS NOT NULL "
+                        "AND commence_time >= ? AND commence_time < ?",
+                        (home_name, away_name, ct_iso + "T00:00:00Z", ct_iso + "T23:59:59Z"),
                     ).fetchone()
                     if g:
                         scores = (float(g["home_score"]), float(g["away_score"]))
@@ -977,7 +984,6 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                 else:
                     skipped += 1
                     continue
-            home_score, away_score = scores[0], scores[1]
             home_score, away_score = scores[0], scores[1]
             went_ot = bool(scores[2]) if len(scores) > 2 else False
             went_so = bool(scores[5]) if len(scores) > 5 else False  # only SO pushes under the 60-min house rule; OT-decided grades on final
