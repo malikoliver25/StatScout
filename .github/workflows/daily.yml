@@ -37,9 +37,13 @@ jobs:
           # Unique key per run so the post-job step SAVES the updated ledger back.
           # A static key always hits on restore, and a cache hit skips the save —
           # the ledger never persisted between runs (CI db stayed at 2 picks).
-          key: statscout-db-${{ github.run_id }}
+          # v19 prefix guards against pre-v19 caches with incompatible schemas
+          # (a bare prefix matched a v18 db lacking an event_id column and crashed
+          # init_schema). run_id makes the key unique so the post-job SAVE persists
+          # the updated ledger each run.
+          key: statscout-db-v19-${{ github.run_id }}
           restore-keys: |
-            statscout-db-
+            statscout-db-v19-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
