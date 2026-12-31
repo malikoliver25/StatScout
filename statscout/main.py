@@ -5040,6 +5040,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 if _rest == 0 and not _is_home:
                     _mp_floor_val = max(_mp_floor_val, 0.70)   # road back-to-back
                     print(f"[SPREAD-REST0] {c.get('matchup','?')} road team 0 rest — wider floor")
+                # Travel miles: teams traveling 500+ miles perform worse on the road
+                _travel = c.get("travel_miles") or 0
+                try:
+                    _travel = float(_travel)
+                except (TypeError, ValueError):
+                    _travel = 0
+                if not _is_home and _travel >= 500:
+                    _mp_floor_val = max(_mp_floor_val, 0.70)   # road team traveling 500+ miles
+                    print(f"[SPREAD-TRAVEL] {c.get('matchup','?')} road team traveling {_travel:.0f} miles — wider floor")
                 # Line-movement direction: betting against the move (steam against us)
                 # cfbd_line_moves: {team: {"open": X, "close": Y, "move": Z}}
                 _lm = _spread_ctx.get("cfbd_line_moves") or {}
@@ -5499,6 +5508,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     print(f"[SKIP-PROP-LINE-MOVE] {c.get('prop_player','?')} {c.get('market')} line moved {_lm_move_prop:+.1f} against fav")
         if _skip_lm_pub_prop:
             continue
+        # Prop CLV gate — props bet at worse price than closing line lose long-term.
+        # CLV correlates with profit (SharpROI: picks beating close returned +10.38%
+        # vs -9.70% for rest). Skip props with negative CLV.
+        _clv_cfg = cfg.get("clv_pick_gate", {})
+        _clv_gate_enabled = bool(_clv_cfg.get("enabled", True))
+        _clv_min_n = int(_clv_cfg.get("min_n", 10))
+        if _clv_gate_enabled and c.get("clv_delta") is not None:
+            _clv_delta = float(c["clv_delta"]) if c["clv_delta"] is not None else None
+            if _clv_delta is not None and _clv_delta < 0.0:
+                print(f"[SKIP-PROP-CLV] {c.get('prop_player','?')} {c.get('market')} CLV={_clv_delta:+.2%} negative — skipping")
+                continue
         # Tighten props to the researched winning slice: edge < 0.05 + mp < 0.55 = 83.1% win.
         # The winning slice has LOW edge; high-edge props (edge>=0.08 + mp>=0.55) lose at ~80%.
         if prop_edge_for_gate >= 0.05:
