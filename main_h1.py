@@ -4978,6 +4978,22 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _floor_adj = 0.02
             # League adjustment: lower variance leagues need less cushion
             _league_adj = {"nhl": -0.01, "mlb": -0.01, "ncaab": -0.005}.get(c.get("sport", ""), 0.0)
+            # Home underdog boost: public overbets favorites, home dogs cover at higher rates
+            # NFL/NCAAF home dogs cover ~51-73%; NBA big underdogs (10+ pts) profitable
+            _ctx = c.get("ctx") or {}
+            _is_home = _ctx.get("is_home", False)
+            _is_underdog = price > 0 if price else False
+            _dog_price = abs(price) if price else 0
+            if _is_home and _is_underdog:
+                _home_dog_bonus = float(cfg.get("home_dog_floor_bonus", -0.03))
+                _floor_adj += _home_dog_bonus
+            # NBA big dog bias: strong favorites overbet, big underdogs undervalued
+            if _sport in ("americanfootball_ncaaf",) and _is_underdog and _dog_price >= 140:  # +1.4+ ~10+ pt dog
+                _big_dog_bonus = float(cfg.get("big_dog_floor_bonus", -0.03))
+                _floor_adj += _big_dog_bonus
+            if _sport == "basketball_nba" and _is_underdog and _dog_price >= 140:  # NBA 10+ pt dog
+                _big_dog_bonus = float(cfg.get("nba_big_dog_floor_bonus", -0.03))
+                _floor_adj += _big_dog_bonus
             _mp_floor_val = _be + _floor_adj + _league_adj
             # Also enforce the configured per-market min_model_prob floor on fallback picks
             # so stale free odds can't ship coin flips below the configured bar (e.g. 0.55
