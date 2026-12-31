@@ -2046,7 +2046,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     import sys as _sys; print(f"WARN xpts_regression: {type(e).__name__}", file=_sys.stderr)
                 # 2026-12-18: Soccer referee card tendency (worldfootball.net + refstats.app)
                 try:
-                    ctx["referee_tendencies"] = _la.soccer_referee_tendencies()
+                    from statscout.fetch import soccer_referee as _sr
+                    ctx["referee_tendencies"] = _sr.soccer_referee_tendencies()
                 except Exception as e:
                     import sys as _sys; print(f"WARN referee_tendencies: {type(e).__name__}", file=_sys.stderr)
             elif sport in ("mma_mixed_martial_arts", "boxing_boxing"):
@@ -4194,6 +4195,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if sport not in _wl_rest_by_sport:
             try:
                 _r, _d, _ = _rest_days(sport) if sport else ({}, {}, {})
+                # _rest_days caches lists (list(dict.items())) — convert back to dicts
+                _r = dict(_r) if not isinstance(_r, dict) else _r
+                _d = dict(_d) if not isinstance(_d, dict) else _d
                 _wl_rest_by_sport[sport] = {_nwl(k): v for k, v in _r.items()}
                 _wl_density_by_sport[sport] = {_nwl(k): v for k, v in _d.items()}
             except Exception as _wl_e:
