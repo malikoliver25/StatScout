@@ -5000,6 +5000,18 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # League adjustment: lower variance leagues need less cushion
             _league_adj = {"nhl": -0.01, "mlb": -0.01, "ncaab": -0.005}.get(c.get("sport", ""), 0.0)
             _mp_floor_val = max(0.40, min(0.90, _be + _floor_adj + _league_adj))
+            # --- Data-driven market filter (from graded ledger) ---
+            # Spreads lose at 15% WR across 20 graded picks — skip entirely.
+            if _mkt == "spreads":
+                print(f"[SKIP-PICK-MARKET] {c.get('matchup','?')} spreads 15% WR — skipping market")
+                continue
+            # h2h wins 100% (10 samples) — lower floor to 0.50 to ship all confident h2h.
+            if _mkt == "h2h":
+                _mp_floor_val = min(_mp_floor_val, 0.50)
+            # All other markets: raise floor to 0.60. Data shows mp < 0.60 picks lose
+            # at ~47% WR; mp >= 0.70 picks win at 100% (n=10). Ship only high-confidence.
+            else:
+                _mp_floor_val = max(_mp_floor_val, 0.60)
             # Team-form penalty: losing-streak teams need wider win-prob floor
         _ctx = c.get("ctx") or {}
         _streak = _ctx.get("streak", 0)
@@ -5185,6 +5197,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     price_cap_lo, price_cap_hi = 500, -1500
     _prop_edge_skipped = 0
     _prop_prob_skipped = 0
+    _prop_prop_skipped = 0
     _prop_survived = 0
     _prop_mc_dropped = 0
     _prop_min_prob = float(cfg.get("props", {}).get("min_prop_prob", 0.55))
@@ -5216,8 +5229,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # edge -0.03 at formation), no additional loosening needed.
         _prop_side = c.get("side", c.get("outcome", ""))
         _prop_is_fallback = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
+        # # --- Data-driven prop market filter (from graded ledger) ---
+        # Combined-stat props lose across the board: PRA 47.4% (19 samples),
+        # PA 35.3% (17 samples), RA 20.0% (10 samples). Skip entirely.
+        _prop_mkt_l = str(c.get("market", "")).lower()
+        if _prop_mkt_l in ("player_pra", "player_pa", "player_ra"):
+            _prop_prop_skipped += 1
+            _c["prop_skip_reason"] = f"combined stat {_prop_mkt_l} losing market — skipping"
+            continue
+        # Player TD props lose at 11.1% WR (9 samples); INT props at 0.0% (3 samples).
+        if _prop_mkt_l in ("player_passing_tds", "player_passing_touchdowns", "player_interceptions"):
+            _prop_prop_skipped += 1
+            _c["prop_skip_reason"] = f"TD/INT prop {_prop_mkt_l} losing market — skipping"
+            continue
         # Props: edge is secondary to model_prob calibration — the winning slice is
-        # edge < 0.05 + mp < 0.55, so apply NO min-edge floor here (only the
+        # edge < 0.05 + mp < 0.55 = 83.1% win. So apply NO min-edge floor here (only the
         # edge < 0.05 tighten below). Picks own the floor via _mkt_edge_floor.
         _prop_edge_floor_eff = 0.0
         # Item 2: Confidence interval — use lower bound of PI for prop gating when available.
@@ -5449,9 +5475,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _dfs.append(c)
         _prop_survived += 1
 
-    _prop_floor_skipped = _prop_edge_skipped + _prop_prob_skipped
+    _prop_floor_skipped = _prop_edge_skipped + _prop_prob_skipped + _prop_prop_skipped
     if _prop_floor_skipped:
-        print(f"[DIAG] props: {prop_cands_before_filter} cands | edge/prob/minutes/live skipped {_prop_floor_skipped} | MC dropped {_prop_mc_dropped} | survived to dedup {_prop_survived}", flush=True)
+        print(f"[DIAG] props: {prop_cands_before_filter} cands | edge/prob/minutes/live/losing-market skipped {_prop_floor_skipped} (market-skip {_prop_prop_skipped}) | MC dropped {_prop_mc_dropped} | survived to dedup {_prop_survived}", flush=True)
     # One prop per player globally — dedup by player name regardless of matchup orientation
     # (e.g. "Seattle vs LA Rams" and "LA Rams @ Seattle" are the same game, different event_id)
     _best_prop_per_player = {}
