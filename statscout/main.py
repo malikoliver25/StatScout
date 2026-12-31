@@ -5193,7 +5193,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # edge -0.03 at formation), no additional loosening needed.
         _prop_side = c.get("side", c.get("outcome", ""))
         _prop_is_fallback = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
-        _prop_edge_floor_eff = _mkt_edge_floor(c, _prop_side)
+        # Props: edge is secondary to model_prob calibration — the winning slice is
+        # edge < 0.05 + mp < 0.55, so apply NO min-edge floor here (only the
+        # edge < 0.05 tighten below). Picks own the floor via _mkt_edge_floor.
+        _prop_edge_floor_eff = 0.0
         # Item 2: Confidence interval — use lower bound of PI for prop gating when available.
         _ci_low = c.get("ml_p_low")
         _edge_ci_low = c.get("edge_ci_low")
