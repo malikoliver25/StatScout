@@ -423,7 +423,7 @@ min_cover_prob_dog: 0.7
 max_win_prob: 0.545
 min_edge: 0.005
 max_edge_to_pick: 0.15
-max_odds: -150
+max_odds: -180
 min_odds: 0
 clv_confirm: false
 unders_bias: 0.02
@@ -473,12 +473,12 @@ dynamic_edge: true
 min_model_prob: 0.55
 max_model_prob: 0.88
 min_model_prob_totals: 0.57
-min_edge_to_pick: 0.08
+min_edge_to_pick: 0.04
 min_edge_to_pick_by_market:
-  h2h: 0.08
-  spreads: 0.08
-  totals: 0.08
-  team_totals: 0.08
+  h2h: 0.05
+  spreads: 0.05
+  totals: 0.06
+  team_totals: 0.06
   player_points: 0.09
   player_rebounds: 0.09
   player_assists: 0.09
@@ -1050,7 +1050,7 @@ max_prop_price_by_market:
   americanfootball_ncaaf:player_reception_yds: 150
   americanfootball_ncaaf:player_reception_tds: 250
 live_gates:
-  min_edge_to_pick: 0.08
+  min_edge_to_pick: 0.04
   max_edge_to_pick: 0.2
   min_model_prob: 0.55
   max_model_prob: 0.88
