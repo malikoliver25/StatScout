@@ -2254,6 +2254,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     except Exception:
                         pass
                 # bowl / tournament name hints (free text on the event name)
+                import re as _re
                 _nm = (ev.get("name") or "").lower()
                 if _re.search(r"\b(bowl|championship|playoff|tournament|semifinal)\b", _nm):
                     g["marquee_game"] = True
@@ -2467,6 +2468,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 import re
                 cities = espn.team_cities(sport)  # 1 HTTP call, 24h cached
                 rest_map, density_map, last_city_map = _rest_days(sport)
+                # _rest_days caches lists (list(dict.items())) — convert back to dicts before .items()
+                rest_map = dict(rest_map) if not isinstance(rest_map, dict) else rest_map
+                density_map = dict(density_map) if not isinstance(density_map, dict) else density_map
+                last_city_map = dict(last_city_map) if not isinstance(last_city_map, dict) else last_city_map
                 next_map = _next_games(sport, only_teams=slate_teams)  # cap HTTP fan-out to today's slate only
                 prev_map = _prev_game_margin(sport) if sport in ("americanfootball_nfl", "americanfootball_ncaaf") else {}
                 prev_map = prev_map or {}
