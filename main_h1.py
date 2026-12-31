@@ -5022,6 +5022,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 elif _is_primetime and c.get("side", "") == "under":
                     _pt_under_bonus = float(cfg.get("primetime_under_floor_bonus", -0.02))
                     _floor_adj += _pt_under_bonus
+            # NFL rain precipitation: Under hits 58-63% (Covers, SpreadTrends)
+            if _sport == "americanfootball_nfl" and c.get("market", "") == "totals":
+                _precip = _ctx.get("precip", None) or c.get("precip", None)
+                if _precip is not None:
+                    try:
+                        _precip_val = float(_precip)
+                    except (TypeError, ValueError):
+                        _precip_val = 0.0
+                    if _precip_val > 0:
+                        _rain_under_penalty = float(cfg.get("rain_over_floor_penalty", 0.06))
+                        if c.get("side", "") == "over":
+                            _floor_adj += _rain_under_penalty
+                        elif c.get("side", "") == "under":
+                            _rain_under_bonus = float(cfg.get("rain_under_floor_bonus", -0.03))
+                            _floor_adj += _rain_under_bonus
             _mp_floor_val = _be + _floor_adj + _league_adj
             # Also enforce the configured per-market min_model_prob floor on fallback picks
             # so stale free odds can't ship coin flips below the configured bar (e.g. 0.55
