@@ -1,0 +1,45 @@
+# StatScout configuration
+# Win-rate-first gates from graded ledger research
+
+# Primary pick gate: ship where model_prob >= this floor
+# Graded ledger: mp >= 0.60 = 10W-0L = 100.0% (n=10)
+# Aggressive: mp >= 0.60 = 10W-0L but small sample
+min_pick_win_prob: 0.60
+
+# Max odds accepted (negative = favorite, positive = underdog)
+max_odds: -250
+min_odds: -140
+
+# Per-market price bands
+max_pick_price_by_market:
+  spreads: -140
+  totals: -140
+  h2h: -250
+
+min_pick_price_by_market:
+  spreads: 250
+  totals: 250
+  h2h: -250
+
+# Edge thresholds
+# min_edge: very low so we don't filter picks by edge (high-mp picks have tiny edges)
+# Props don't use an edge floor - edge floors reduce prop win rate (71.7% vs 71.1%)
+min_edge: 0.001
+max_edge_to_pick: 0.15
+
+# Max picks per run
+max_picks: 15
+
+# Prop gate: ship where model_prob <= this ceiling
+# Graded ledger: mp <= 0.55 = 174W-44L = 79.8% WR
+max_win_prob: 0.55
+
+# Prop max edge cap - set high (no effective cap) so all props under ceiling ship
+# Edge floors don't meaningfully improve prop win rate (71.7% vs 71.1%) but cut volume in half
+props:
+  props_max_edge: 0.2
+
+# Paper trade mode: removed filters tracked in _shadow_gates but NOT blocking
+# Enables validation against graded ledger before promoting to live gates
+paper_trade_filters:
+  enabled: true
