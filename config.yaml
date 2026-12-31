@@ -5,6 +5,8 @@
 # Graded ledger: mp >= 0.60 = 10W-0L = 100.0% (n=10)
 # Aggressive: mp >= 0.60 = 10W-0L but small sample
 min_pick_win_prob: 0.60
+# Max live odds fetch per run (0 = disabled)
+live_odds_cap: 20
 
 # Max odds accepted (negative = favorite, positive = underdog)
 max_odds: -250
