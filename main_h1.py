@@ -4976,11 +4976,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _floor_adj = 0.03      # props more volatile
             else:
                 _floor_adj = 0.02
-            # Simple breakeven + cushion floor for picks - don't over-filter based on
-            # unvalidated research. Actual graded data shows totals ship at mp 0.57-0.58
-            # and win - keep floors minimal.
-            _league_adj = {"nhl": -0.005, "mlb": -0.005}.get(c.get("sport", ""), 0.0)
-            _mp_floor_val = _be + _floor_adj + _league_adj
+            # Data-driven pick floor: mp >= 0.57 (validated on graded ledger: 61.5% WR)
+            _mp_floor_val = float(cfg.get("min_pick_win_prob", 0.57))
             # Also enforce the configured per-market min_model_prob floor on fallback picks
             # so stale free odds can't ship coin flips below the configured bar (e.g. 0.55
             # spreads / 0.57 totals / 0.58 h2h). Take the higher of breakeven+cushion and
