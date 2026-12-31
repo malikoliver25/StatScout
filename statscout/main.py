@@ -5064,8 +5064,32 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     elif not _is_dog and _lm_move < 0:
                         _mp_floor_val = max(_mp_floor_val, 0.72)   # line moved against favorite
                         print(f"[SPREAD-LINE-MOVE] {c.get('matchup','?')} line moved {_lm_move:+.1f} against fav — wider floor")
-            # Team-form penalty: losing-streak teams need wider win-prob floor
-        _ctx = c.get("ctx") or {}
+            # NHL back-to-back gate — rested team wins 58.3% when only one team
+            # is on second night of back-to-back (PuckWired). Skip picks on the
+            # tired team unless confidence is very high.
+            if _mkt == "spreads" and _sport == "icehockey_nhl":
+                _th_nhl = _th or {}
+                _t1_name = str(c.get("home_team") or "")
+                _t2_name = str(c.get("away_team") or "")
+                _t1_hist = _th_nhl.get(_t1_name) or {}
+                _t2_hist = _th_nhl.get(_t2_name) or {}
+                _t1_rest = _t1_hist.get("rest_days", 0) or 0
+                _t2_rest = _t2_hist.get("rest_days", 0) or 0
+                try:
+                    _t1_rest = int(_t1_rest)
+                    _t2_rest = int(_t2_rest)
+                except (TypeError, ValueError):
+                    _t1_rest = _t2_rest = 0
+                # Only one team on back-to-back (0 rest) while other has 1+ rest
+                _t1_rest_0 = (_t1_rest == 0 and _t2_rest > 0)
+                _t2_rest_0 = (_t2_rest == 0 and _t1_rest > 0)
+                if _t1_rest_0 or _t2_rest_0:
+                    _tired_team = _t1_name if _t1_rest_0 else _t2_name
+                    _is_home_team_on_road = str(c.get("side_team", "")) == str(c.get("away_team", ""))
+                    # If betting on the tired team, raise floor
+                    if str(c.get("side_team", "")) == _tired_team:
+                        _mp_floor_val = max(_mp_floor_val, 0.72)
+                        print(f"[SKIP-PICK-NHL-B2B] {c.get('matchup','?')} {_tired_team} on back-to-back vs rested opponent — wider floor")
         _streak = _ctx.get("streak", 0)
         try:
             _streak = int(_streak)
