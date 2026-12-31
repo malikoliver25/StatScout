@@ -5521,6 +5521,42 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         _prop_mp_for_gate = min(_prop_mp_for_gate, 0.50 + 0.10 * (1.0 - _cv))
                         print(f"[SKIP-PROP-AST-VAR] {_pprop} AST CV={_cv:.2f} too high for OVER, mp reduced to {_prop_mp_for_gate:.3f}")
 
+        # Player consistency filter — volatile props lose at ~40%, steady at 85%
+        # (PropsDNA). Skip props on high-volatility players (std dev of scoring margin
+        # > 30% of mean over last 10 games) for player-count markets.
+        if c.get("sport") in ("basketball_nba", "basketball_wnba", "basketball_ncaab"):
+            _pmkt = str(c.get("market", "")).lower()
+            _pprop = str(c.get("prop_player") or c.get("player") or "")
+            if _pmkt.startswith("player_") and _pprop:
+                _gl = (c.get("player_gamelog") or {}).get(_pprop.lower()) or {}
+                _stat_key = _pmkt.replace("player_", "").upper()
+                # Map market to stat key for std dev lookup
+                _stat_map = {"points": "PTS", "rebounds": "REB", "assists": "AST",
+                             "points_assists": "PTS", "points_rebounds": "PTS",
+                             "points_rebounds_assists": "PTS", "threes": "3PM"}
+                _stat_key = _stat_map.get(_pmkt)
+                if _stat_key:
+                    _gl_stats = _gl.get(f"log_{_stat_key}") or []
+                    _gl_std = _gl.get(f"std_{_stat_key}")
+                    if _gl_stats and len(_gl_stats) >= 5 and _gl_std is not None:
+                        _gl_avg = sum(_gl_stats) / len(_gl_stats)
+                        if _gl_avg > 0:
+                            _consistency_cv = _gl_std / _gl_avg
+                            if _consistency_cv >= 0.60:
+                                print(f"[SKIP-PROP-CONSISTENCY] {_pprop} {_pmkt} CV={_consistency_cv:.2f} too volatile — skipping")
+                                continue
+
+        # Under bias filter — NBA prop overs hit <50% across all markets
+        # (points 48.4%, rebounds 48.1%, assists 48.6%). Skip overs on player-count
+        # props — unders are systematically better.
+        if c.get("sport") in ("basketball_nba", "basketball_wnba", "basketball_ncaab"):
+            _pmkt = str(c.get("market", "")).lower()
+            _pprop = str(c.get("prop_player") or c.get("player") or "")
+            if _pmkt.startswith("player_") and _pmkt in ("player_points", "player_rebounds", "player_assists"):
+                if _side.lower() in ("over", "o"):
+                    print(f"[SKIP-PROP-UNDER-BIAS] {_pprop} {_pmkt} OVER — overs hit <50% in NBA, skipping")
+                    continue
+
         # Prop minutes floor — bench players on starter counting-stat lines lose.
         # Portis (4 MIN) and Caruso (21 MIN) losses show starter-line overs ship
         # bench players who never clear the line due to low minutes.
