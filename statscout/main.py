@@ -5554,7 +5554,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _stat_map = {"points": "PTS", "rebounds": "REB", "assists": "AST",
                              "points_assists": "PTS", "points_rebounds": "PTS",
                              "points_rebounds_assists": "PTS", "threes": "3PM"}
-                _stat_key = _stat_map.get(_pmkt)
+                _stat_key = _stat_map.get(_stat_key) if _stat_map.get(_stat_key) else _stat_map.get(_pmkt.replace("player_", ""))
                 if _stat_key:
                     _gl_stats = _gl.get(f"log_{_stat_key}") or []
                     _gl_std = _gl.get(f"std_{_stat_key}")
@@ -5566,6 +5566,22 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                                 print(f"[SKIP-PROP-CONSISTENCY] {_pprop} {_pmkt} CV={_consistency_cv:.2f} too volatile — skipping")
                                 continue
 
+        # Prop CLV gate — props bet at worse price than closing line lose long-term.
+        # CLV correlates with profit (SharpROI: picks beating close returned +10.38%
+        # vs -9.70% for rest). Skip props with negative CLV.
+        _clv_cfg = cfg.get("clv_pick_gate", {})
+        _clv_gate_enabled = bool(_clv_cfg.get("enabled", True))
+        if _clv_gate_enabled:
+            _clv_delta = c.get("clv_delta")
+            if _clv_delta is not None:
+                try:
+                    _clv_delta = float(_clv_delta)
+                    if _clv_delta < 0.0:
+                        print(f"[SKIP-PROP-CLV] {_pprop} {_pmkt} CLV={_clv_delta:+.2%} negative — skipping")
+                        continue
+                except (TypeError, ValueError):
+                    pass  # fail-open
+
         # Under bias filter — NBA prop overs hit <50% across all markets
         # (points 48.4%, rebounds 48.1%, assists 48.6%). Skip overs on player-count
         # props — unders are systematically better.
@@ -5576,6 +5592,50 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 if _side.lower() in ("over", "o"):
                     print(f"[SKIP-PROP-UNDER-BIAS] {_pprop} {_pmkt} OVER — overs hit <50% in NBA, skipping")
                     continue
+
+        # Prop minutes floor — bench players on starter counting-stat lines lose.
+        # Portis (4 MIN) and Caruso (21 MIN) losses show starter-line overs ship
+        # bench players who never clear the line due to low minutes.
+        _prop_minutes_cfg = cfg.get("props", {}).get("prop_minutes_floor")
+        _prop_minutes_markets = cfg.get("props", {}).get("prop_minutes_floor_markets", [])
+        if _prop_minutes_cfg is not None and _prop_mkt in _prop_minutes_markets:
+            _prop_ctx = c.get("ctx") or {}
+            _proj_min = _prop_ctx.get("proj_min", c.get("proj_min", _prop_ctx.get("minutes")))
+            if _proj_min is None:
+                _pstats = c.get("pstats", {}) or {}
+                _proj_min = _pstats.get("MIN", _pstats.get("minutes"))
+
+        # League-specific prop gates — some prop markets behave differently by sport.
+        # NBA player props (h2h/totals/spreads excluded) have different win rates by sport.
+        _prop_mkt_l = str(c.get("market", "")).lower()
+        _prop_sport = c.get("sport", "")
+        if _prop_mkt_l.startswith("player_"):
+            # NBA player props: assists win 56.5%, points 54.4%, rebounds 50.0%
+            # Apply higher floor for lower-WR markets
+            if _prop_sport == "basketball_nba":
+                if _pmkt in ("player_threes", "player_blocks", "player_steals"):
+                    # Low-WR prop markets: blocks ~34%, steals ~48%, threes ~47%
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.08)
+                elif _pmkt == "player_points":
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
+                elif _pmkt == "player_rebounds":
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
+                elif _pmkt == "player_assists":
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.03)
+            elif _prop_sport == "americanfootball_nfl":
+                if _pmkt == "player_passing_yards":
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.06)
+                elif _pmkt == "player_rushing_yards":
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.05)
+                elif _pmkt == "player_receiving_yards":
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.05)
+            elif _prop_sport == "icehockey_nhl":
+                if _pmkt == "player_shots_on_goal":
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
+                elif _pmkt == "player_goals":
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.07)
+                elif _pmkt == "player_assists":
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
 
         # Prop minutes floor — bench players on starter counting-stat lines lose.
         # Portis (4 MIN) and Caruso (21 MIN) losses show starter-line overs ship
