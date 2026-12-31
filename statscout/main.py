@@ -3462,19 +3462,31 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # the whole upcoming slate (NFL midweek = days out); those prices are stale by game time.
     _today = datetime.datetime.now(datetime.timezone.utc).date()  # UTC date — credit ledger (db.daily_credits) is UTC-keyed via gmtime, so the window must be UTC too; machine local time (EST) is irrelevant here
     # ESPN in-play set per sport (free scoreboard status.state == 'in') — the truth source for "actually live"
+    # Stores {event_id: {home_team, away_team}} for fallback name matching when event_id lookup fails
     _inplay_espn = {}
     try:
         for _sp in todays:
             _sb = espn.scoreboard(_sp) or {}
             if _sb.get("_espn_error"):
                 continue
-            _ids = set()
+            _entries = {}
             for _ev in _sb.get("events") or []:
-                _st = ((_ev.get("competitions") or [{}])[0].get("status") or {}).get("type") or {}
+                _comp = (_ev.get("competitions") or [{}])[0]
+                _st = (_comp.get("status") or {}).get("type") or {}
                 if _st.get("state") == "in":
-                    _ids.add(_ev.get("id"))
-            if _ids:
-                _inplay_espn[_sp] = _ids
+                    _eid = _ev.get("id")
+                    if _eid:
+                        _teams = {}
+                        for _t in (_comp.get("competitors") or []):
+                            _tname = _t.get("team", {}).get("name")
+                            if _tname:
+                                if _t.get("homeAway") == "home":
+                                    _teams["home"] = _tname
+                                elif _t.get("homeAway") == "away":
+                                    _teams["away"] = _tname
+                        _entries[_eid] = _teams
+            if _entries:
+                _inplay_espn[_sp] = _entries
     except Exception as e:
         import sys as _sys, traceback as _tb; print(f"WARN swallowed at main.py:1501: {type(e).__name__}", file=_sys.stderr)
         print(_tb.format_exc(), file=_sys.stderr)
@@ -3482,7 +3494,26 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # commence_time in the past is necessary but NOT sufficient (postponed games keep stale commence_time) —
         # require ESPN to say the event is in progress before labeling [LIVE in-play]
         e_eid, _ = schedule_mod.match_espn_event(c.get("sport", ""), c.get("event_id", ""))
-        return bool(e_eid and e_eid in _inplay_espn.get(c.get("sport", ""), ()))
+        _sp = c.get("sport", "")
+        # Primary: match by ESPN event ID
+        if e_eid and e_eid in _inplay_espn.get(_sp, ()):
+            return True
+        # Fallback: match by team names from event_label against ESPN scoreboard (covers cases where
+        # Odds API event_id doesn't map to ESPN, or Odds API quota is exhausted)
+        _el = c.get("event_label", "")
+        _entries = _inplay_espn.get(_sp, {})
+        if _el and _entries:
+            _parts = [_p.strip() for _p in re.split(r"\s+@\s+|\s+vs\s+|\s+vs\.\s+", _el, flags=re.IGNORECASE)]
+            if len(_parts) == 2:
+                _a, _b = _parts[0].lower(), _parts[1].lower()
+                for _eid, _teams in _entries.items():
+                    _h = (_teams.get("home") or "").lower()
+                    _v = (_teams.get("away") or "").lower()
+                    if _h == _a and _v == _b:
+                        return True
+                    if _h == _b and _v == _a:
+                        return True
+        return False
     def _in_window(c):
         ct = c.get("commence_time") or ""
         if not ct:
