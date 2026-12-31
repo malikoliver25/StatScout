@@ -4994,6 +4994,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _sport == "basketball_nba" and _is_underdog and _dog_price >= 140:  # NBA 10+ pt dog
                 _big_dog_bonus = float(cfg.get("nba_big_dog_floor_bonus", -0.03))
                 _floor_adj += _big_dog_bonus
+            # NFL divisional underdog boost: divisional dogs cover ~52% (Smart Draft Board, 2611 games)
+            if _sport == "americanfootball_nfl" and _is_underdog and _ctx.get("is_divisional", False):
+                _div_dog_bonus = float(cfg.get("div_dog_floor_bonus", -0.02))
+                _floor_adj += _div_dog_bonus
+            # NBA back-to-back road team penalty: tired teams win only 42.5-44.7%
+            if _sport == "basketball_nba" and _ctx.get("is_b2b_road", False):
+                _b2b_road_penalty = float(cfg.get("b2b_road_floor_penalty", 0.08))
+                _floor_adj += _b2b_road_penalty
             _mp_floor_val = _be + _floor_adj + _league_adj
             # Also enforce the configured per-market min_model_prob floor on fallback picks
             # so stale free odds can't ship coin flips below the configured bar (e.g. 0.55
