@@ -5450,6 +5450,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         else:
             prop_mp_for_gate = c.get("model_prob", 0)
             prop_edge_for_gate = c.get("edge", 0)
+        # Props never ship at zero or negative edge — coin flips (mp=imp=0.5 at -114)
+        # bleed the win rate. Strictly positive edge required.
+        if prop_edge_for_gate <= 0.0:
+            _prop_edge_skipped += 1
+            continue
         if prop_edge_for_gate < _prop_edge_floor_eff:
             _prop_edge_skipped += 1
             continue
