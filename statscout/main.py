@@ -5118,6 +5118,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 print(f"[SKIP-PICK-TOTALS-VOL] {c.get('matchup','?')} totals scoring volatility {_combined_vol:.1f} > 12.0 — skip")
                 continue
 
+        # NFL wind gate — under hits 57% when wind ≥ 15 mph (Verdecto).
+        # Skip NFL OVER when wind is strong enough to depress scoring.
+        if _mkt == "totals" and c.get("sport") == "americanfootball_nfl":
+            _gw = c.get("game") or {}
+            _w = _gw.get("weather") or {}
+            _wind = _w.get("wind_mph")
+            try:
+                _wind = int(_wind) if _wind is not None else 0
+            except (TypeError, ValueError):
+                _wind = 0
+            if _wind >= 15 and _side.lower() in ("over", "o"):
+                print(f"[SKIP-PICK-NFL-WIND] {c.get('matchup','?')} NFL totals OVER wind {_wind} mph ≥ 15 — under hits 57%")
+                continue
+
         # Totals live-momentum gate — UMass/Akron Dec 30: pre-game projected 149.5,
         # game went 151 driven by second-half scoring explosion. For IN-PLAY totals,
         # if scoring is running far above/below projected pace in the 2nd half, the
