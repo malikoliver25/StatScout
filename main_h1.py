@@ -5002,6 +5002,26 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _sport == "basketball_nba" and _ctx.get("is_b2b_road", False):
                 _b2b_road_penalty = float(cfg.get("b2b_road_floor_penalty", 0.08))
                 _floor_adj += _b2b_road_penalty
+            # MLB Coors Field park factor: Over overpriced by ~849 bps (OddsGrove)
+            if _sport == "baseball_mlb" and c.get("market", "") == "totals":
+                _park = _ctx.get("park", "") or c.get("park", "") or c.get("venue", "")
+                if "coors" in str(_park).lower():
+                    _coors_over_penalty = float(cfg.get("coors_over_floor_penalty", 0.08))
+                    # If betting OVER at Coors, raise floor (harder to ship)
+                    if c.get("side", "") == "over":
+                        _floor_adj += _coors_over_penalty
+                    # If betting UNDER at Coors, slight bonus (unders are relatively better)
+                    elif c.get("side", "") == "under":
+                        _floor_adj -= float(cfg.get("coors_under_floor_bonus", -0.02))
+            # NFL primetime Under: Under hits 52.1-52.8% (SpreadTrends, WagerProof)
+            if _sport == "americanfootball_nfl" and c.get("market", "") == "totals":
+                _is_primetime = _ctx.get("is_primetime", False)
+                if _is_primetime and c.get("side", "") == "over":
+                    _pt_under_penalty = float(cfg.get("primetime_over_floor_penalty", 0.04))
+                    _floor_adj += _pt_under_penalty
+                elif _is_primetime and c.get("side", "") == "under":
+                    _pt_under_bonus = float(cfg.get("primetime_under_floor_bonus", -0.02))
+                    _floor_adj += _pt_under_bonus
             _mp_floor_val = _be + _floor_adj + _league_adj
             # Also enforce the configured per-market min_model_prob floor on fallback picks
             # so stale free odds can't ship coin flips below the configured bar (e.g. 0.55
