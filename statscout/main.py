@@ -5718,28 +5718,28 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # NBA player props: assists win 56.5%, points 54.4%, rebounds 50.0%
             # Apply higher floor for lower-WR markets
             if _prop_sport == "basketball_nba":
-                if _pmkt in ("player_threes", "player_blocks", "player_steals"):
+                if _prop_mkt_l in ("player_threes", "player_blocks", "player_steals"):
                     # Low-WR prop markets: blocks ~34%, steals ~48%, threes ~47%
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.08)
-                elif _pmkt == "player_points":
+                elif _prop_mkt_l == "player_points":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
-                elif _pmkt == "player_rebounds":
+                elif _prop_mkt_l == "player_rebounds":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
-                elif _pmkt == "player_assists":
+                elif _prop_mkt_l == "player_assists":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.03)
             elif _prop_sport == "americanfootball_nfl":
-                if _pmkt == "player_passing_yards":
+                if _prop_mkt_l == "player_passing_yards":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.06)
-                elif _pmkt == "player_rushing_yards":
+                elif _prop_mkt_l == "player_rushing_yards":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.05)
-                elif _pmkt == "player_receiving_yards":
+                elif _prop_mkt_l == "player_receiving_yards":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.05)
             elif _prop_sport == "icehockey_nhl":
-                if _pmkt == "player_shots_on_goal":
+                if _prop_mkt_l == "player_shots_on_goal":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
-                elif _pmkt == "player_goals":
+                elif _prop_mkt_l == "player_goals":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.07)
-                elif _pmkt == "player_assists":
+                elif _prop_mkt_l == "player_assists":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
 
         # Prop minutes floor — bench players on starter counting-stat lines lose.
