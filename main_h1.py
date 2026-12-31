@@ -5008,6 +5008,57 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # PROP path: mp_for_gate must BE BELOW ceiling to ship
             if mp_for_gate > _mp_floor_val:
                 continue
+        # ===== PAPER TRADE (shadow mode): removed filters tracked but NOT blocking =====
+        # These track what WOULD have been filtered so we can validate against
+        # graded results before promoting them to live gates.
+        _ctx = c.get("ctx") or {}
+        _price = c.get("price") or c.get("entry_price") or 0
+        _sport = c.get("sport", "")
+        _market = c.get("market", "")
+        _paper_trade = cfg.get("paper_trade_filters", {}) or {}
+        _pt_enabled = bool(_paper_trade.get("enabled", False))
+        if _pt_enabled:
+            _pt_shadow = c.setdefault("_shadow_gates", {})
+            # Home underdog boost: public overbets favorites, home dogs cover at higher rates
+            # Research: home dogs cover ~50.9% (below 52.4% break-even) — shadow only
+            if _ctx.get("is_home") and _price > 0:
+                _pt_shadow["home_underdog"] = True
+            # NBA big dog bias: strong favorites overbet
+            if _sport == "basketball_nba" and _price > 0 and abs(_price) >= 140:
+                _pt_shadow["nba_big_dog"] = True
+            # NFL divisional underdog: divisional dogs cover ~52%
+            if _sport == "americanfootball_nfl" and _price > 0 and _ctx.get("is_divisional"):
+                _pt_shadow["nfl_div_dog"] = True
+            # NBA B2B road: tired teams win only 42.5-44.7%
+            if _sport == "basketball_nba" and _ctx.get("is_b2b_road"):
+                _pt_shadow["nba_b2b_road"] = True
+            # MLB Coors Field: Over overpriced by ~849 bps
+            if _sport == "baseball_mlb" and _market == "totals":
+                _park = _ctx.get("park", "") or c.get("park", "") or c.get("venue", "")
+                if "coors" in str(_park).lower():
+                    _pt_shadow["mlb_coors"] = True
+            # NFL primetime: Under hits 52.1-52.8%
+            if _sport == "americanfootball_nfl" and _market == "totals":
+                if _ctx.get("is_primetime"):
+                    _pt_shadow["nfl_primetime"] = True
+            # NFL rain: Under hits 58-63%
+            if _sport == "americanfootball_nfl" and _market == "totals":
+                _precip = _ctx.get("precip", None) or c.get("precip", None)
+                if _precip is not None:
+                    try:
+                        if float(_precip) > 0:
+                            _pt_shadow["nfl_rain"] = True
+                    except (TypeError, ValueError):
+                        pass
+            # NFL cold (≤32°F): Over hits 53%
+            if _sport == "americanfootball_nfl" and _market == "totals":
+                _temp = _ctx.get("temp", None) or c.get("temp", None)
+                if _temp is not None:
+                    try:
+                        if float(_temp) <= 32.0:
+                            _pt_shadow["nfl_cold"] = True
+                    except (TypeError, ValueError):
+                        pass
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
         # Timing gate — don't ship picks where entry is closer to Pinnacle close than open
         # (betting at close = most efficient price, no edge). If we entered after the line
