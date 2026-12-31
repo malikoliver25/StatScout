@@ -981,9 +981,43 @@ def category_scores(game: dict, ctx: dict, weights: dict, db=None) -> dict:
             # delta is in per-game units; convert to base-prob via per-unit scale (~4 pts/1.0 base).
             _abs_delta_nudge += max(-1.0, min(1.0, _delta / 4.0)) * min(1.0, _n_without / 5.0)
         if side == "over":
-            base += 0.06 * _abs_delta_nudge
+            base += 0.10 * _abs_delta_nudge
         else:
-            base -= 0.06 * _abs_delta_nudge
+            base -= 0.10 * _abs_delta_nudge
+    # combined-stat props (PRA/PA/PR): sum teammate-absence deltas across components.
+    # Bailey Dec 30 lost because Diawara's absence boosted his assists; PRA needs the
+    # component-level usage vacuum summed across PTS+REB+AST.
+    if stat_key in ("PRA", "PA", "PR") and _abs:
+        _component_keys = {"PRA": ("PTS", "REB", "AST"), "PA": ("PTS", "AST"), "PR": ("PTS", "REB")}[stat_key]
+        _combined_nudge = 0.0
+        for f in team_flags:
+            _tname = f.split(":")[0]
+            _tn = _normalize_team(_tname)
+            if not any(k in f.lower() for k in ("out", "ir", "injured reserve", "doubtful")):
+                continue
+            _rest = str(f).split(": ", 1)[1] if ": " in str(f) else ""
+            _out_who = _re.sub(r"\s+(Out|Doubtful|Questionable|Day-To-Day|Day to Day|Game Time Decision|IR|Suspension).*$", "", _rest, flags=_re.I).strip()
+            if not _out_who:
+                continue
+            if _same_team(_tn, player_team if is_prop else side_team) and _out_who.lower() == _pp.lower():
+                continue
+            for _ck in _component_keys:
+                _ck_pair = None
+                for _ckey in (_out_who, _out_who.lower(), _out_who.title()):
+                    if _abs.get(_ckey) and _abs[_ckey].get(_ck):
+                        _ck_pair = _abs[_ckey][_ck]
+                        break
+                if not _ck_pair:
+                    continue
+                _ck_delta = _ck_pair.get("delta")
+                _ck_n = _ck_pair.get("n_without", 0)
+                if _ck_delta is None or _ck_n < 3:
+                    continue
+                _combined_nudge += max(-1.0, min(1.0, _ck_delta / 4.0)) * min(1.0, _ck_n / 5.0)
+        if side == "over":
+            base += 0.10 * _combined_nudge
+        else:
+            base -= 0.10 * _combined_nudge
     # opponent defensive adjustment scale for usage redistribution: a weak opponent defense
     # amplifies the usage-vacuum bump (more easy buckets to redistribute), a strong one mutes it.
     if _abs_delta_nudge != 0 and stat_key in ("PTS", "REB", "AST"):

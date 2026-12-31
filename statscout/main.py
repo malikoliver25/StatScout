@@ -5010,6 +5010,29 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _streak < 0:
             _streak_penalty = min(0.06, abs(_streak) * 0.02)
             _mp_floor_val = max(0.40, min(0.90, _mp_floor_val + _streak_penalty))
+        # NHL totals goalie gate: applies to both paid and fallback picks. When both
+        # goalies are hot (SV% > 0.915), unders hit ~60%; when both cold (< 0.880),
+        # overs hit ~60%. Skip the wrong direction instead of shipping blind on a totals
+        # line. (Florida/Buffalo Dec 30: both goalies posted .900+ save %, game went
+        # Under 8.5 with 7 goals.)
+        _gh = c.get("goalie_home_team") or {}
+        _ga = c.get("goalie_away_team") or {}
+        if _mkt == "totals" and c.get("sport") == "icehockey_nhl":
+            _gh_sv = _gh.get("save_pct")
+            _ga_sv = _ga.get("save_pct")
+            _gh_gs = _gh.get("games_started") or 0
+            _ga_gs = _ga.get("games_started") or 0
+            if _gh_sv is not None and _ga_sv is not None and _gh_gs >= 10 and _ga_gs >= 10:
+                _both_hot = _gh_sv >= 0.915 and _ga_sv >= 0.915
+                _both_cold = _gh_sv <= 0.880 and _ga_sv <= 0.880
+                if _both_hot and _side.lower() in ("over", "o"):
+                    _mp_floor_val = max(_mp_floor_val, 0.60)
+                    print(f"[SKIP-PICK-WINPROB] {c.get('matchup','?')} NHL totals OVER blocked: both goalies hot ({_gh_sv:.3f}/{_ga_sv:.3f})")
+                    continue
+                if _both_cold and _side.lower() in ("under", "u"):
+                    _mp_floor_val = max(_mp_floor_val, 0.60)
+                    print(f"[SKIP-PICK-WINPROB] {c.get('matchup','?')} NHL totals UNDER blocked: both goalies cold ({_gh_sv:.3f}/{_ga_sv:.3f})")
+                    continue
         # PICK path: skip if model_prob BELOW floor (player_* handled by the dedicated
         # props loop below with its own ceiling + edge gates)
         if mp_for_gate < _mp_floor_val:
@@ -5265,6 +5288,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if prop_edge_for_gate >= 0.05:
             _prop_prob_skipped += 1
             continue
+        # NBA assist variance penalty: assists are high-variance (Ace Bailey Dec 30:
+        # 5 AST vs 1.9 season avg). Skip assist overs when recent assist std dev is large
+        # relative to mean — the mean overstates the likely outcome.
+        if c.get("sport") in ("basketball_nba", "basketball_wnba", "basketball_ncaab"):
+            _pmkt = str(c.get("market", "")).lower()
+            _pprop = str(c.get("prop_player") or c.get("player") or "")
+            if _pmkt.startswith("player_") and ("ast" in _pmkt or "assist" in _pmkt) and _pprop:
+                _gl = (c.get("player_gamelog") or {}).get(_pprop.lower()) or {}
+                _ast_log = _gl.get("log_AST") or []
+                if len(_ast_log) >= 3:
+                    _ast_avg = sum(_ast_log) / len(_ast_log)
+                    _ast_std = (sum((v - _ast_avg) ** 2 for v in _ast_log) / max(len(_ast_log) - 1, 1)) ** 0.5
+                    if _ast_avg > 0 and _ast_std / _ast_avg >= 0.60 and _side.lower() in ("over", "o"):
+                        _cv = _ast_std / _ast_avg
+                        _prop_mp_for_gate = min(_prop_mp_for_gate, 0.50 + 0.10 * (1.0 - _cv))
+                        print(f"[SKIP-PROP-AST-VAR] {_pprop} AST CV={_cv:.2f} too high for OVER, mp reduced to {_prop_mp_for_gate:.3f}")
+
         # Prop minutes floor — bench players on starter counting-stat lines lose.
         # Portis (4 MIN) and Caruso (21 MIN) losses show starter-line overs ship
         # bench players who never clear the line due to low minutes.
