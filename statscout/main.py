@@ -5593,12 +5593,37 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     print(f"[SKIP-PROP-UNDER-BIAS] {_pprop} {_pmkt} OVER — overs hit <50% in NBA, skipping")
                     continue
 
-        # Prop minutes floor — bench players on starter counting-stat lines lose.
-        # Portis (4 MIN) and Caruso (21 MIN) losses show starter-line overs ship
-        # bench players who never clear the line due to low minutes.
-        _prop_minutes_cfg = cfg.get("props", {}).get("prop_minutes_floor")
-        _prop_minutes_markets = cfg.get("props", {}).get("prop_minutes_floor_markets", [])
-        if _prop_minutes_cfg is not None and _prop_mkt in _prop_minutes_markets:
+        # Player rest gate — back-to-back players lose more (NBA back-to-back vs rested: 44.7% vs 51.5%)
+        # Skip props on players who played last night (0 days rest)
+        if c.get("sport") in ("basketball_nba", "basketball_wnba", "basketball_ncaab"):
+            _pmkt = str(c.get("market", "")).lower()
+            _pprop = str(c.get("prop_player") or c.get("player") or "")
+            if _pmkt.startswith("player_") and _pprop:
+                _player_rest = c.get("rest_days")
+                if _player_rest is not None:
+                    try:
+                        _player_rest = int(_player_rest)
+                    except (TypeError, ValueError):
+                        _player_rest = 0
+                    if _player_rest == 0:
+                        print(f"[SKIP-PROP-REST] {_pprop} {_pmkt} back-to-back player — skipping")
+                        continue
+
+        # Prop CLV gate — props bet at worse price than closing line lose long-term.
+        # CLV correlates with profit (SharpROI: picks beating close returned +10.38%
+        # vs -9.70% for rest). Skip props with negative CLV.
+        _clv_cfg = cfg.get("clv_pick_gate", {})
+        _clv_gate_enabled = bool(_clv_cfg.get("enabled", True))
+        if _clv_gate_enabled:
+            _clv_delta = c.get("clv_delta")
+            if _clv_delta is not None:
+                try:
+                    _clv_delta = float(_clv_delta)
+                    if _clv_delta < 0.0:
+                        print(f"[SKIP-PROP-CLV] {_pprop} {_pmkt} CLV={_clv_delta:+.2%} negative — skipping")
+                        continue
+                except (TypeError, ValueError):
+                    pass  # fail-open
             _prop_ctx = c.get("ctx") or {}
             _proj_min = _prop_ctx.get("proj_min", c.get("proj_min", _prop_ctx.get("minutes")))
             if _proj_min is None:
