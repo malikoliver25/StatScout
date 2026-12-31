@@ -34,9 +34,12 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          key: statscout-db-latest
+          # Unique key per run so the post-job step SAVES the updated ledger back.
+          # A static key always hits on restore, and a cache hit skips the save —
+          # the ledger never persisted between runs (CI db stayed at 2 picks).
+          key: statscout-db-${{ github.run_id }}
           restore-keys: |
-            statscout-db-latest
+            statscout-db-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
