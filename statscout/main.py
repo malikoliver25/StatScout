@@ -5604,10 +5604,27 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                                 print(f"[SKIP-PROP-CONSISTENCY] {_pprop} {_pmkt} CV={_consistency_cv:.2f} too volatile — skipping")
                                 continue
 
+        # Home/away prop filter — players perform differently home vs away
+        # (Toad Sports: 18,999 graded player props). Skip home players away
+        # or away players at home with low home/away win pct.
+        if c.get("sport") in ("basketball_nba", "basketball_wnba", "basketball_ncaab"):
+            _pmkt = str(c.get("market", "")).lower()
+            _pprop = str(c.get("prop_player") or c.get("player") or "")
+            if _pmkt.startswith("player_") and _pprop:
+                _th = c.get("team_history") or {}
+                _tm_name = str(c.get("team", "")) or str(c.get("side_team", ""))
+                _tm_hist = _th.get(_tm_name) or {}
+                _is_home = str(c.get("side_role", "")).lower() == "home"
+                _away_wp = _tm_hist.get("away_win_pct") if not _is_home else None
+                _home_wp = _tm_hist.get("home_win_pct") if _is_home else None
+                _away_or_home_wp = _away_wp if not _is_home else _home_wp
+                if _away_or_home_wp is not None and _away_or_home_wp < 0.40:
+                    print(f"[SKIP-PROP-HOME-AWAY] {_pprop} {_pmkt} {'road' if not _is_home else 'home'} WP={_away_or_home_wp:.2f} < 0.40 — skipping")
+                    continue
+
         # Prop CLV gate — props bet at worse price than closing line lose long-term.
         # CLV correlates with profit (SharpROI: picks beating close returned +10.38%
         # vs -9.70% for rest). Skip props with negative CLV.
-        _clv_cfg = cfg.get("clv_pick_gate", {})
         _clv_gate_enabled = bool(_clv_cfg.get("enabled", True))
         if _clv_gate_enabled:
             _clv_delta = c.get("clv_delta")
