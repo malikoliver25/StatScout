@@ -600,9 +600,9 @@ def main():
                 print(f"{r['sport']:<24} {r['n']:>5} {r['w']/r['n']*100:>7.1f}% {r['units']:>+9.3f} {r['avg_prob']:>9.1%} {r['avg_edge']:>+9.4f}")
             print(f"\n--- By Price Band ---")
             px_rows = db.execute(
-                f"SELECT CASE WHEN price < 0 THEN 'FAV' ELSE 'DOG' END band, COUNT(*) n, "
+                f"SELECT CASE WHEN entry_price < 0 THEN 'FAV' ELSE 'DOG' END band, COUNT(*) n, "
                 f"SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) w, ROUND(SUM(units),3) units, "
-                f"ROUND(AVG(price),1) avg_price FROM {table} WHERE result IN ('win','loss') GROUP BY band"
+                f"ROUND(AVG(entry_price),1) avg_price FROM {table} WHERE result IN ('win','loss') GROUP BY band"
             ).fetchall()
             print(f"{'Band':<6} {'N':>5} {'Win%':>8} {'Units':>10} {'AvgPrice':>10}")
             for r in px_rows:
