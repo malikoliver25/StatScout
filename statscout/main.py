@@ -816,6 +816,9 @@ def _team_history(sport, days_back=60, last_n=10):
             "games_seen": len(gs),
             "pts_for": round(pf, 1) if pf is not None else None,
             "pts_against": round(pa, 1) if pa is not None else None,
+            "scoring_std": round(
+                (sum((g[4] - g[5] - (pf or 0) + (pa or 0)) ** 2 for g in gs) / len(gs)) ** 0.5, 1
+            ) if len(gs) >= 4 else None,  # std dev of scoring margin, >=4 games floor
             "def_rating": round(min(1.5, max(0.5, pa / league_avg_pts)), 3) if (pa is not None and len(gs) >= 4) else None,  # >=4 games floor + clamp; 1.0 = avg, >1.0 = bad
         }
     from statscout.engine.cache import get_cache_manager
@@ -5003,23 +5006,55 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # h2h wins 100% (10 samples) — lower floor to 0.50 to ship all confident h2h.
             if _mkt == "h2h":
                 _mp_floor_val = min(_mp_floor_val, 0.50)
-            # League-specific spread floors — NBA/NCAAB/EPL are 0% WR across all
-            # graded spread picks; NCAAF is 60% WR. Only ship spreads where data
-            # supports them, with mp thresholds by league.
-            elif _mkt == "spreads":
+            # League-specific spread floors — NCAAF spreads win at 60% WR across
+            # 5 graded picks, NBA/NCAAB/EPL are 0% WR (n=15 combined). Instead of
+            # skipping, raise the floor so only high-confidence spreads ship.
+            if _mkt == "spreads":
                 _sport = c.get("sport", "")
                 if _sport == "americanfootball_ncaaf":
-                    # NCAAF spreads win at 60% — ship high-confidence only
-                    _mp_floor_val = max(_mp_floor_val, 0.65)
+                    _mp_floor_val = max(_mp_floor_val, 0.65)   # NCAAF: 60% WR
+                elif _sport in ("basketball_nba", "basketball_ncaab", "soccer_epl"):
+                    _mp_floor_val = max(_mp_floor_val, 0.70)   # 0% WR leagues: require high confidence
                 else:
-                    # NBA/NCAAB/soccer spreads: 0% WR — require extreme confidence
-                    _mp_floor_val = max(_mp_floor_val, 0.80)
-                    print(f"[SKIP-PICK-SPREAD-LOW] {c.get('matchup','?')} {_sport} spreads 0% WR — mp {mp_for_gate:.3f} below 0.80")
-                    continue
-            # All other markets: raise floor to 0.60. Data shows mp < 0.60 picks lose
-            # at ~47% WR; mp >= 0.70 picks win at 100% (n=10). Ship only high-confidence.
-            else:
-                _mp_floor_val = max(_mp_floor_val, 0.60)
+                    _mp_floor_val = max(_mp_floor_val, 0.60)   # other leagues
+                # Granular spread filters — dig into each game's losses:
+                #   Home/away split, rest-day split, line-movement direction.
+                _spread_ctx = c.get("ctx") or {}
+                _th = c.get("team_history") or {}
+                _team_name = str(c.get("side_team") or c.get("team") or "")
+                _team_hist = _th.get(_team_name) or {}
+                # Home/away: teams bad on the road (away_win_pct < 0.35) lose spreads
+                _is_home = str(c.get("side_role", "")).lower() == "home"
+                _away_wp = _team_hist.get("away_win_pct") if not _is_home else None
+                _home_wp = _team_hist.get("home_win_pct") if _is_home else None
+                _away_or_home_wp = _away_wp if not _is_home else _home_wp
+                if _away_or_home_wp is not None and _away_or_home_wp < 0.30:
+                    _mp_floor_val = max(_mp_floor_val, 0.70)   # road dogs with bad away WP
+                    print(f"[SPREAD-ROAD-WP] {c.get('matchup','?')} {_team_name} road/away WP {_away_or_home_wp:.2f} < 0.30 — wider floor")
+                # Rest-day split: teams on 0 rest (back-to-back) lose spreads
+                _rest = c.get("rest_days") or 0
+                try:
+                    _rest = int(_rest)
+                except (TypeError, ValueError):
+                    _rest = 0
+                if _rest == 0 and not _is_home:
+                    _mp_floor_val = max(_mp_floor_val, 0.70)   # road back-to-back
+                    print(f"[SPREAD-REST0] {c.get('matchup','?')} road team 0 rest — wider floor")
+                # Line-movement direction: betting against the move (steam against us)
+                # cfbd_line_moves: {team: {"open": X, "close": Y, "move": Z}}
+                _lm = _spread_ctx.get("cfbd_line_moves") or {}
+                _lm_team = _lm.get(_team_name) or {}
+                _lm_move = _lm_team.get("move", 0) or 0
+                # If line moved against our side (move > 0 means line moved toward opponent),
+                # and we're on the underdog side, the public is fading us — skip.
+                if abs(_lm_move) >= 1.0:
+                    _is_dog = price > 0  # underdog has positive American odds
+                    if _is_dog and _lm_move > 0:
+                        _mp_floor_val = max(_mp_floor_val, 0.72)   # line moved against dog
+                        print(f"[SPREAD-LINE-MOVE] {c.get('matchup','?')} line moved {_lm_move:+.1f} against dog — wider floor")
+                    elif not _is_dog and _lm_move < 0:
+                        _mp_floor_val = max(_mp_floor_val, 0.72)   # line moved against favorite
+                        print(f"[SPREAD-LINE-MOVE] {c.get('matchup','?')} line moved {_lm_move:+.1f} against fav — wider floor")
             # Team-form penalty: losing-streak teams need wider win-prob floor
         _ctx = c.get("ctx") or {}
         _streak = _ctx.get("streak", 0)
@@ -5035,14 +5070,60 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # in 2H vs 65 combined in 1H). When both teams show high scoring variance
         # (std dev of scoring margin > 12 pts) the total is a coin flip regardless of
         # pre-game projection. Skip totals where scoring volatility is elevated.
+        # Data source: team_history[team]["scoring_std"], computed in _team_history()
+        # from per-game scoring margins over the last ~10 games.
         if _mkt == "totals":
-            _ctx_tot = c.get("ctx") or {}
-            _team1_vol = _ctx_tot.get("team1_scoring_std", 0) or 0
-            _team2_vol = _ctx_tot.get("team2_scoring_std", 0) or 0
-            _combined_vol = max(_team1_vol, _team2_vol)
+            _th = c.get("team_history") or {}
+            _t1 = str(c.get("home_team") or c.get("team1") or c.get("side_team") or "")
+            _t2 = str(c.get("away_team") or c.get("team2") or c.get("opp_team") or "")
+            _t1_hist = _th.get(_t1) or {}
+            _t2_hist = _th.get(_t2) or {}
+            _t1_vol = _t1_hist.get("scoring_std") or 0
+            _t2_vol = _t2_hist.get("scoring_std") or 0
+            _combined_vol = max(_t1_vol, _t2_vol)
             if _combined_vol > 12.0:
                 print(f"[SKIP-PICK-TOTALS-VOL] {c.get('matchup','?')} totals scoring volatility {_combined_vol:.1f} > 12.0 — skip")
                 continue
+
+        # Totals live-momentum gate — UMass/Akron Dec 30: pre-game projected 149.5,
+        # game went 151 driven by second-half scoring explosion. For IN-PLAY totals,
+        # if scoring is running far above/below projected pace in the 2nd half, the
+        # rest-of-game total is already decided — skip instead of chasing.
+        # Data source: ESPN live_game_state (period, clock, home_score, away_score).
+        if _mkt == "totals" and c.get("live"):
+            _ls = c.get("live_state") or {}
+            _ls_period = _ls.get("period") or 1
+            _ls_clock = _ls.get("clock") or ""
+            _ls_home = _ls.get("home_score")
+            _ls_away = _ls.get("away_score")
+            _ls_pt = c.get("entry_point")  # projected total
+            if _ls_period is not None and _ls_home is not None and _ls_away is not None and _ls_pt:
+                _current_total = _ls_home + _ls_away
+                _sport = c.get("sport", "")
+                if _sport.startswith("basketball"):
+                    _total_periods = 4
+                elif _sport.startswith("americanfootball"):
+                    _total_periods = 4
+                elif _sport.startswith("icehockey"):
+                    _total_periods = 3
+                elif _sport.startswith("soccer"):
+                    _total_periods = 2
+                else:
+                    _total_periods = 4
+                _period_frac = max(0, min(1, (_total_periods - _ls_period) / max(1, _total_periods - 1)))
+                if _ls_period >= 2 and abs(_current_total - _ls_pt) <= 2.0:
+                    print(f"[SKIP-PICK-TOTALS-LIVE] {c.get('matchup','?')} totals live period {_ls_period}, current {_current_total:.0f} vs proj {_ls_pt:.1f} — rest-of-game locked")
+                    continue
+                _elapsed_periods = _ls_period - 1 + (1 - _period_frac)
+                if _elapsed_periods > 0:
+                    _per_period_rate = _current_total / _elapsed_periods
+                    _proj_per_period = _ls_pt / _total_periods
+                    if _per_period_rate > _proj_per_period * 1.4 and _side.lower() in ("over", "o"):
+                        print(f"[SKIP-PICK-TOTALS-LIVE-OVER] {c.get('matchup','?')} live pace {_per_period_rate:.1f} vs proj {_proj_per_period:.1f} — OVER skip")
+                        continue
+                    if _per_period_rate < _proj_per_period * 0.6 and _side.lower() in ("under", "u"):
+                        print(f"[SKIP-PICK-TOTALS-LIVE-UNDER] {c.get('matchup','?')} live pace {_per_period_rate:.1f} vs proj {_proj_per_period:.1f} — UNDER skip")
+                        continue
         # NHL totals goalie gate: applies to both paid and fallback picks. When both
         # goalies are hot (SV% > 0.915), unders hit ~60%; when both cold (< 0.880),
         # overs hit ~60%. Skip the wrong direction instead of shipping blind on a totals
@@ -5250,23 +5331,21 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # edge -0.03 at formation), no additional loosening needed.
         _prop_side = c.get("side", c.get("outcome", ""))
         _prop_is_fallback = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
-        # # --- Data-driven prop market filter (from graded ledger) ---
+        # Granular prop filters (dig into each game's losses, not blanket bans):
         # Combined-stat props lose across the board: PRA 47.4% (19 samples),
-        # PA 35.3% (17 samples), RA 20.0% (10 samples). Skip entirely.
-        _prop_mkt_l = str(c.get("market", "")).lower()
-        if _prop_mkt_l in ("player_pra", "player_pa", "player_ra"):
-            _prop_prop_skipped += 1
-            _c["prop_skip_reason"] = f"combined stat {_prop_mkt_l} losing market — skipping"
-            continue
+        # PA 35.3% (17 samples), RA 20.0% (10 samples). Apply higher edge floor.
         # Player TD props lose at 11.1% WR (9 samples); INT props at 0.0% (3 samples).
-        if _prop_mkt_l in ("player_passing_tds", "player_passing_touchdowns", "player_interceptions"):
-            _prop_prop_skipped += 1
-            _c["prop_skip_reason"] = f"TD/INT prop {_prop_mkt_l} losing market — skipping"
-            continue
-        # Props: edge is secondary to model_prob calibration — the winning slice is
-        # edge < 0.05 + mp < 0.55 = 83.1% win. So apply NO min-edge floor here (only the
-        # edge < 0.05 tighten below). Picks own the floor via _mkt_edge_floor.
+        # Apply higher edge floor instead of skipping.
+        _prop_mkt_l = str(c.get("market", "")).lower()
         _prop_edge_floor_eff = 0.0
+        if _prop_mkt_l in ("player_pra", "player_pa", "player_ra"):
+            # Combined-stat props require higher edge (variance across 3 stats)
+            _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.06)
+            print(f"[PROP-COMBINED-EDGE] {c.get('prop_player','?')} {_prop_mkt_l} combined-stat edge floor raised to 0.06")
+        if _prop_mkt_l in ("player_passing_tds", "player_passing_touchdowns", "player_interceptions"):
+            # TD/INT props require higher edge
+            _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.08)
+            print(f"[PROP-TD-INT-EDGE] {c.get('prop_player','?')} {_prop_mkt_l} edge floor raised to 0.08")
         # Item 2: Confidence interval — use lower bound of PI for prop gating when available.
         _ci_low = c.get("ml_p_low")
         _edge_ci_low = c.get("edge_ci_low")
@@ -5496,9 +5575,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _dfs.append(c)
         _prop_survived += 1
 
-    _prop_floor_skipped = _prop_edge_skipped + _prop_prob_skipped + _prop_prop_skipped
+    _prop_floor_skipped = _prop_edge_skipped + _prop_prob_skipped
     if _prop_floor_skipped:
-        print(f"[DIAG] props: {prop_cands_before_filter} cands | edge/prob/minutes/live/losing-market skipped {_prop_floor_skipped} (market-skip {_prop_prop_skipped}) | MC dropped {_prop_mc_dropped} | survived to dedup {_prop_survived}", flush=True)
+        print(f"[DIAG] props: {prop_cands_before_filter} cands | edge/prob/minutes/live skipped {_prop_floor_skipped} | MC dropped {_prop_mc_dropped} | survived to dedup {_prop_survived}", flush=True)
     # One prop per player globally — dedup by player name regardless of matchup orientation
     # (e.g. "Seattle vs LA Rams" and "LA Rams @ Seattle" are the same game, different event_id)
     _best_prop_per_player = {}
