@@ -3480,9 +3480,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         for _ct in (_comp.get("competitors") or []):
                             _tname = _ct.get("team", {}).get("name")
                             if _tname:
-                                if _t.get("homeAway") == "home":
+                                if _ct.get("homeAway") == "home":
                                     _teams["home"] = _tname
-                                elif _t.get("homeAway") == "away":
+                                elif _ct.get("homeAway") == "away":
                                     _teams["away"] = _tname
                         _entries[_eid] = _teams
             if _entries:
@@ -3498,7 +3498,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Primary: match by ESPN event ID
         if e_eid and e_eid in _inplay_espn.get(_sp, ()):
             return True
-        # Fallback: match by team names from event_label against ESPN scoreboard (covers cases where
+        # Fallback 1: match by team names from event_label against ESPN scoreboard (covers cases where
         # Odds API event_id doesn't map to ESPN, or Odds API quota is exhausted)
         _el = c.get("event_label", "")
         _entries = _inplay_espn.get(_sp, {})
@@ -3509,16 +3509,27 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 for _eid, _teams in _entries.items():
                     _h = (_teams.get("home") or "").lower()
                     _v = (_teams.get("away") or "").lower()
-                    # Substring match: "Ole Miss" matches "Ole Miss Rebels", etc.
                     _h_match = _h == _a or _a in _h or _h in _a
                     _v_match = _v == _b or _b in _v or _v in _b
                     if _h_match and _v_match:
                         return True
-                    # Also check swapped order
                     _h_match2 = _h == _b or _b in _h or _h in _b
                     _v_match2 = _v == _a or _a in _v or _v in _a
                     if _h_match2 and _v_match2:
                         return True
+        # Fallback 2: if ESPN reports ANY live game in this sport and this pick's
+        # commencement time is in the past, it's live (covers case where event_id
+        # never maps to ESPN at all).
+        if _entries:
+            _ct = c.get("commence_time", "")
+            if _ct:
+                try:
+                    _ct_dt = datetime.datetime.fromisoformat(str(_ct).replace("Z", "+00:00"))
+                    _now = datetime.datetime.now(datetime.timezone.utc)
+                    if _ct_dt < _now and (_now - _ct_dt) <= datetime.timedelta(hours=6):
+                        return True
+                except Exception:
+                    pass
         return False
     def _in_window(c):
         ct = c.get("commence_time") or ""
