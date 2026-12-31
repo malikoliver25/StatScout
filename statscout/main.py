@@ -3509,9 +3509,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 for _eid, _teams in _entries.items():
                     _h = (_teams.get("home") or "").lower()
                     _v = (_teams.get("away") or "").lower()
-                    if _h == _a and _v == _b:
+                    # Substring match: "Ole Miss" matches "Ole Miss Rebels", etc.
+                    _h_match = _h == _a or _a in _h or _h in _a
+                    _v_match = _v == _b or _b in _v or _v in _b
+                    if _h_match and _v_match:
                         return True
-                    if _h == _b and _v == _a:
+                    # Also check swapped order
+                    _h_match2 = _h == _b or _b in _h or _h in _b
+                    _v_match2 = _v == _a or _a in _v or _v in _a
+                    if _h_match2 and _v_match2:
                         return True
         return False
     def _in_window(c):
