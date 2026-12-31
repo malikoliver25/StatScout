@@ -21,12 +21,12 @@ from .fetch import odds as odds_api
 from .fetch import espn, context
 from .fetch import schedule as schedule_mod
 from .engine import score, picks as picks_mod, clv as clv_mod, validate, calibrate, glicko2, game_results
-from statscout.engine.calibrate import prob_scores
+from .engine.calibrate import prob_scores
 from .engine import odds_math as om
 from .engine.platt import calibrate as platt_calibrate
 from .notify import telegram
 from .kelly_sizing import kelly_fraction, decimal_odds_from_american, size_bet, size_bet_edge_uncertainty
-from statscout.engine.mc_simulate import (
+from .engine.mc_simulate import (
     gate_monte_carlo as _mc_gate,
     gate_parlay_monte_carlo as _mc_gate_parlay,
     kelly_from_mc as _kelly_from_mc,
@@ -45,7 +45,7 @@ from . import llm
 from .fetch import news_llm
 from .fetch import odds as odds_api
 
-from statscout.config_models import StatscoutConfig
+from .config_models import StatscoutConfig
 from .winrate_dashboard import generate as winrate_report
 
 # Agents archived (agent/): not used in production run path.
@@ -89,31 +89,31 @@ def _player_stats(sport):
     NHL merges the NHL REST skater stats (ESPN core's NHL athlete payloads only carry goalie
     fields, so skater SHOTS/GOALS/PTS come from api.nhle.com)."""
     try:
-        from statscout.fetch import espn as _e
+        from .fetch import espn as _e
         out = _e.player_season_stats(sport) or {}
         if sport == "icehockey_nhl":
-            from statscout.fetch import league_apis as _la
+            from .fetch import league_apis as _la
             for name, st in (_la.nhl_skater_stats() or {}).items():
                 out.setdefault(name, {}).update(st)
         if sport == "basketball_ncaab":
             # torvik player advanced (usage/ortg/drtg) — richer than ESPN's basic per-game line
-            from statscout.fetch import league_apis as _la2
+            from .fetch import league_apis as _la2
             from .engine.calibrate import _normalize_team as _nt
             for name, st in (_la2.torvik_player_advanced() or {}).items():
                 out.setdefault(name, {}).update({"usage": st["usage"], "ortg": st["ortg"], "drtg": st["drtg"], "school": st.get("school", "")})
         if sport == "basketball_nba":
             # stats.nba.com per-100-possessions includes USG% (usage rate)
-            from statscout.fetch import league_apis as _la5
+            from .fetch import league_apis as _la5
             for name, st in (_la5.nba_player_per100() or {}).items():
                 out.setdefault(name, {}).update({"USAGE": st.get("USG")})
         if sport == "americanfootball_nfl":
             # sharpest free WR prop signal; merged over ESPN's basic stats
-            from statscout.fetch import league_apis as _la3
+            from .fetch import league_apis as _la3
             for name, st in (_la3.nfl_player_receiving(2026) or {}).items():
                 out.setdefault(name, {}).update(st)
         if sport == "baseball_mlb":
             # Baseball Savant free CSVs: batter xwOBA/xSLG/barrel%/EV + pitcher K%/BB%
-            from statscout.fetch import league_apis as _la4
+            from .fetch import league_apis as _la4
             for name, st in (_la4.savant_batter_expected(2026) or {}).items():
                 out.setdefault(name, {}).update(st)
             for name, st in (_la4.savant_pitcher_pct(2026) or {}).items():
@@ -132,7 +132,7 @@ def _player_last5(sport, team_names=None, n=5):
     Feeds the last-5-form prop adjustment."""
     import time as _t
     import os as _os
-    from statscout.fetch import espn as _e
+    from .fetch import espn as _e
     from .engine.calibrate import _normalize_team
     cache_key = f"player_last5:{sport}:{','.join(sorted(_normalize_team(t) for t in team_names)) if team_names else 'all'}"
     try:
@@ -257,7 +257,7 @@ def _player_gamelog(sport, n=10):
     import math as _m
     import time as _t
     import os as _os
-    from statscout.fetch import espn as _e
+    from .fetch import espn as _e
     from .engine.calibrate import _normalize_team
     cache_key = f"player_gamelog:{sport}:{n}:v4"  # v4: +RUSH_ATT/FOULS/CARDS/TB keys and PR/PRA/PA combo logs computed from components; v3: per-sport keys
     try:
@@ -370,7 +370,7 @@ def _teammate_absence_delta(sport, n=20):
     (each box flags _dnp per player), cached 12h. Feeds the usage-vacuum prop signal: if Player X
     averages +4 PTS without their PG, an Over is sharper when that PG is Out. Only pairs with
     k>=3 absence games are kept (noise floor)."""
-    from statscout.fetch import espn as _e
+    from .fetch import espn as _e
     cache_key = f"absence_delta:{sport}:{n}"
     try:
         pv = dbmod.cache_get(None, cache_key, 43200)
@@ -441,7 +441,7 @@ def _live_stats(sport, espn_event_ids):
     ESPN's free summary endpoint (1 call per live event, 60s cached). frac_left = fraction of the
     game remaining (period/clock based) so late-game zeros weigh correctly."""
     import datetime as _dt
-    from statscout.fetch import espn as _e
+    from .fetch import espn as _e
     out = {}
     for eid in espn_event_ids:
         try:
@@ -487,7 +487,7 @@ def _build_sides(ev, cfg):
     list, so live team picks AND live player props both reach score_slate. player_* markets are
     admitted only on events flagged ev['live']."""
     ev.setdefault("sides", [])
-    from statscout.engine.pregame_baseline import get_pregame_baseline_store
+    from .engine.pregame_baseline import get_pregame_baseline_store
     _pregame_store = get_pregame_baseline_store()
     for bm in ev.get("bookmakers", []) + ev.get("extra_bookmakers", []):  # 2026-12-05: extra_bookmakers = event-level corners/cards fetch
         bkey = bm["key"]
@@ -569,7 +569,7 @@ def _rest_days(sport, days_back=4):
     """Return (rest_map, density_map, last_city_map): rest = days since last game (newest-first);
     density = games in last 4 days; last_city = city of the most recent game (for travel distance).
     Cached 6h."""
-    from statscout.engine.cache import get_cache_manager
+    from .engine.cache import get_cache_manager
     cache = get_cache_manager()
     cached = cache.get("rest_days", sport)
     if cached is not None:
@@ -582,7 +582,7 @@ def _rest_days(sport, days_back=4):
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:415: {type(e).__name__}", file=_sys.stderr)
     import datetime as _dt
-    from statscout.fetch import espn as _e
+    from .fetch import espn as _e
     last_game = {}
     density = {}
     last_city = {}
@@ -619,13 +619,13 @@ def _prev_game_margin(sport, days_back=3):
     """2026-12-05: map team displayName -> (margin_signed_from_team_perspective, opponent, date_offset)
     for the most recent FINAL game in the last `days_back` days. Positive margin = team won by that many.
     Cached 6h. Used for letdown (big emotional win -> flat next game) detection."""
-    from statscout.engine.cache import get_cache_manager
+    from .engine.cache import get_cache_manager
     cache = get_cache_manager()
     cached = cache.get("prev_game_margin", sport)
     if cached is not None:
         return cached
     import datetime as _dt
-    from statscout.fetch import espn as _e
+    from .fetch import espn as _e
     out = {}
     today = datetime.datetime.now(datetime.timezone.utc).date()
     try:
@@ -655,7 +655,7 @@ def _prev_game_margin(sport, days_back=3):
                     out[n2] = (s2 - s1, n1, offset)
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed prev_game_margin: {type(e).__name__}", file=_sys.stderr)
-    from statscout.engine.cache import get_cache_manager
+    from .engine.cache import get_cache_manager
     cache = get_cache_manager()
     cache.set("prev_game_margin", sport, out, ttl=21600)
     return out
@@ -673,7 +673,7 @@ def _team_history(sport, days_back=60, last_n=10):
     measured ~5s at 120 days) and build per-team history:
     {team: {"last10_win_pct", "h2h": {opp: (w,l)}, "home_win_pct", "away_win_pct"}}.
     Cached 6h in-process. Only final events (scores present) count."""
-    from statscout.engine.cache import get_cache_manager
+    from .engine.cache import get_cache_manager
     cache = get_cache_manager()
     cached = cache.get("team_history", sport)
     if cached is not None:
@@ -686,7 +686,7 @@ def _team_history(sport, days_back=60, last_n=10):
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:470: {type(e).__name__}", file=_sys.stderr)
     import datetime as _dt
-    from statscout.fetch import espn as _e
+    from .fetch import espn as _e
     from .engine.calibrate import _normalize_team
     today = datetime.datetime.now(datetime.timezone.utc).date()
     games = {}  # norm_team -> list of (date, opp_norm, won, was_home) newest-first
@@ -818,7 +818,7 @@ def _team_history(sport, days_back=60, last_n=10):
             "pts_against": round(pa, 1) if pa is not None else None,
             "def_rating": round(min(1.5, max(0.5, pa / league_avg_pts)), 3) if (pa is not None and len(gs) >= 4) else None,  # >=4 games floor + clamp; 1.0 = avg, >1.0 = bad
         }
-    from statscout.engine.cache import get_cache_manager
+    from .engine.cache import get_cache_manager
     cache = get_cache_manager()
     cache.set("team_history", sport, out, ttl=21600)
     try:
@@ -833,7 +833,7 @@ def _next_games(sport, only_teams=None):
     Pass only_teams (set of displayNames in today's slate) to cap the HTTP fan-out —
     without it, NCAAB (~350 teams) would make 350 sequential calls and blow the job runtime.
     Cached 6h alongside _rest_days (cache key includes only_teams)."""
-    from statscout.engine.cache import get_cache_manager
+    from .engine.cache import get_cache_manager
     cache = get_cache_manager()
     cache_key = (sport, frozenset(only_teams) if only_teams else None)
     cached = cache.get("next_games", cache_key)
@@ -846,7 +846,7 @@ def _next_games(sport, only_teams=None):
             return pv
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:570: {type(e).__name__}", file=_sys.stderr)
-    from statscout.fetch import espn as _e
+    from .fetch import espn as _e
     today = datetime.datetime.now(datetime.timezone.utc).date()
     out = {}
     try:
@@ -896,7 +896,7 @@ def _next_games(sport, only_teams=None):
                     out[disp] = (best[0].isoformat(), best[1], (best[0] - today).days)
     except Exception as e:
         import sys as _sys; print(f"WARN swallowed at main.py:621: {type(e).__name__}", file=_sys.stderr)
-    from statscout.engine.cache import get_cache_manager
+    from .engine.cache import get_cache_manager
     cache = get_cache_manager()
     cache.set("next_games", cache_key, out, ttl=21600)
     try:
@@ -964,7 +964,7 @@ def _player_h2h(sport, n=25):
     vs EACH opponent, from the same ESPN boxscores _player_gamelog already fetches (zero extra HTTP;
     scoreboard competitors give abbr->team, boxscore _team attributes the player). Cached 12h.
     Props-only consumer: player H2H vs the specific opponent in today's slate."""
-    from statscout.fetch import espn as _e
+    from .fetch import espn as _e
     from .engine.calibrate import _normalize_team
     cache_key = f"player_h2h:{sport}:{n}"
     try:
@@ -1069,7 +1069,7 @@ def _pos_defense(sport, n=10):
     Returns {team_norm: {"G": {"PTS": x, "REB": y, "AST": z, "n": k}, "F": {...}, "C": {...}},
              "_league": {"G": {...}, ...}} — ratios vs league per-position average in the consumer.
     Cached 6h. Only basketball leagues have _pos in boxscores; others return {}."""
-    from statscout.fetch import espn as _e
+    from .fetch import espn as _e
     from .engine.calibrate import _normalize_team
     cache_key = f"pos_def:{sport}:{n}"
     try:
@@ -1232,7 +1232,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     cands = []
     failures = []
     parlays = []  # initialize early to avoid UnboundLocalError if circuit breaker triggers
-    from statscout.engine.pregame_baseline import get_pregame_baseline_store
+    from .engine.pregame_baseline import get_pregame_baseline_store
     _pregame_store = get_pregame_baseline_store()
     _pregame_store.clear()  # reset per run; _build_sides writes pregame spread/total here for the live trigger
     if backfill:
@@ -1288,7 +1288,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # for sports that actually have events today. Saves ESPN athlete fetches for sports
     # with no slate (NFL on off-days, MLB in offseason, etc.).
     try:
-        from statscout.fetch import therundown as _tr_warm
+        from .fetch import therundown as _tr_warm
         _active_today = set()
         for s in _watchlist_sports:
             if s in _tr_warm.SPORT_TO_ID:
@@ -1329,8 +1329,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Fire-and-forget: shutdown(wait=False) lets in-flight GETs finish into the module caches;
     # a still-running warm fetch just means the slate loop makes its own call (correct, not deduped).
     try:
-        from statscout.fetch import therundown as _tr_warm
-        from statscout.fetch import getodds_props as _go_warm
+        from .fetch import therundown as _tr_warm
+        from .fetch import getodds_props as _go_warm
         _warm_ex = ThreadPoolExecutor(max_workers=8)
         for _ws in rot:
             if _ws in _tr_warm.SPORT_TO_ID:
@@ -1399,7 +1399,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     cfbd_elo = {}
     if "americanfootball_ncaaf" in rot:
         try:
-            from statscout.fetch import league_apis as _la0
+            from .fetch import league_apis as _la0
             cfbd_elo = _la0.cfbd_elo_ratings()  # one call per run, 12h cached
             if not cfbd_elo:
                 # 2026-12-05: CFBD key 401/empty -> free cfbtxt.com CSV fallback (no key)
@@ -1624,7 +1624,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         failures.append(_redact(f"market weight tuning error: {e}"))
     # rebuild prop weights from tuned weights (gap fix: props were using base weights)
     # Use adaptive weights for props, blending with tuned weights
-    from statscout.engine.adaptive_weights import compute_prop_weights
+    from .engine.adaptive_weights import compute_prop_weights
     
     active = scheduler_mod._active_leagues_today(rot)
     # Create a representative game context for props
@@ -1743,7 +1743,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         ctx = {"injury_flags": list(_inj_flags_preserved), "trend_checks": [True] * 8, "news_hits": [], "weather": {}, "public_betting_pct": {}}
         if sport == "americanfootball_ncaaf":
             try:
-                from statscout.fetch import league_apis as _la4
+                from .fetch import league_apis as _la4
                 ctx["cfbd_line_moves"] = _la4.cfbd_lines()  # free open->close movement, 12h cached
             except Exception as e:
                 import sys as _sys; print(f"WARN swallowed at main.py:963: {type(e).__name__}", file=_sys.stderr)
@@ -1774,7 +1774,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # TheRundown prices are ~10 minutes delayed (free tier). Tag every event so
                 # summaries and digests say "FALLBACK — free odds source" and users know the
                 # line is not tradable right now for live betting.
-                from statscout.fetch import therundown as _tr
+                from .fetch import therundown as _tr
                 try:
                     events = _tr.fetch_events_compatible(db, sport, bookmakers, _mkts, budget=slate_budget)
                     for e in events or []:
@@ -1787,7 +1787,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     # Also fetch Pinnacle sharp lines (free, real-time) so CLV and sharp-lag
                     # gates can run on fallback picks — same as paid path.
                     try:
-                        from statscout.fetch import pinnapi as _pp
+                        from .fetch import pinnapi as _pp
                         _pp_events = _pp.fetch_sport_odds(sport, use_cache=True)
                         if _pp_events:
                             _pp.write_to_db(db, sport, _pp_events)
@@ -1796,13 +1796,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         print(f"[Main] {sport}: Pinnapi fetch failed: {_pp_e}", flush=True)
                     # Also fetch MatchPrior free win-probability for confidence cross-check
                     try:
-                        from statscout.fetch import free_confidence as _fc
+                        from .fetch import free_confidence as _fc
                     except Exception:
                         _fc = None
                     # Also fetch ParlayAPI free live in-play odds — real-time alternative
                     # to delayed TheRundown for CLV/sharp-lag gates on fallback picks.
                     try:
-                        from statscout.fetch import parlayapi as _ppa
+                        from .fetch import parlayapi as _ppa
                         _ppa_count = _ppa.write_live_odds_to_db(db, sport, use_cache=True)
                         if _ppa_count:
                             print(f"[Main] {sport}: ParlayAPI live odds fetched {_ppa_count} events (free, in-play)", flush=True)
@@ -1811,7 +1811,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     # Also fetch PropLine free live player props — real-time player props
                     # for fallback path when GetOdds has no live data.
                     try:
-                        from statscout.fetch import propline as _pl
+                        from .fetch import propline as _pl
                         _pl_count = _pl.write_live_props_to_db(db, sport, use_cache=True)
                         if _pl_count:
                             print(f"[Main] {sport}: PropLine live props fetched {_pl_count} events (free, in-play)", flush=True)
@@ -1830,7 +1830,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # mid-run exhaustion: retry this league on the free source instead of shipping nothing
             if os.getenv("STATSCOUT_NO_FALLBACK") != "1" and os.getenv("STATSCOUT_DRY_RUN") != "1":
                 try:
-                    from statscout.fetch import therundown as _tr2
+                    from .fetch import therundown as _tr2
                     _mkts_fb = ("h2h", "spreads", "totals") + tuple(cfg.get("extra_markets", {}).get(sport, ()))
                     events = _tr2.fetch_events_compatible(db, sport, bookmakers, _mkts_fb, budget=slate_budget)
                     if events:
@@ -1901,7 +1901,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # Load public betting % from local file for RLM detection; sanitized scrape (opt-in via
         # PUBLIC_BETTING_SCRAPE=1 + PUBLIC_BETTING_URL) overrides per-event when present
         try:
-            from statscout.fetch import public_betting as _pb
+            from .fetch import public_betting as _pb
             _map = _pb.load_public_pct()
             _pregame_store.clear()  # 2026-12-04: event_id -> {game_spread, game_total} pregame close (module-level dict; clear, don't rebind — run() holds `global`)
             _slate_names = {t for ev in events for t in (ev.get("home_team"), ev.get("away_team")) if t}
@@ -1931,7 +1931,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # 2026-12-04: per-sport free context (all zero-credit, cached 6-24h in fetch_cache).
         # Each lands in ctx under a sport-qualified key; consumers read ctx.get(...) — never fetch here.
         try:
-            from statscout.fetch import league_apis as _la
+            from .fetch import league_apis as _la
             if sport == "americanfootball_ncaaf":
                 ctx["cfbd_talent"] = _la.cfbd_talent()
                 ctx["cfbd_ats"] = _la.cfbd_ats()
@@ -1942,7 +1942,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 ctx["nba_clutch"] = _la.nba_clutch_team()  # 2026-12-05: stats.nba.com clutch net/off/def per team
                 # NEW signal: NBA referee crew totals (NBAstuffer RefWatch free scrape)
                 try:
-                    from statscout.fetch import nba_referee as _nba_ref
+                    from .fetch import nba_referee as _nba_ref
                     ctx["nba_referee_crew"] = _nba_ref.nba_referee_crew_totals(db)
                 except Exception as e:
                     import sys as _sys; print(f"WARN swallowed nba referee: {type(e).__name__}", file=_sys.stderr)
@@ -1971,7 +1971,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 ctx["savant_arsenal"] = _la.savant_pitch_arsenal()
                 # NEW signal: MLB park factor (Signal Labs free CSV) + wind-blowing-out nudge
                 try:
-                    from statscout.fetch import park_factors as _pf
+                    from .fetch import park_factors as _pf
                     ctx["mlb_park_factors"] = _pf.mlb_park_factors(db)
                 except Exception as e:
                     import sys as _sys; print(f"WARN swallowed park factors: {type(e).__name__}", file=_sys.stderr)
@@ -1989,7 +1989,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 ctx["fotmob_xg"] = _la.fotmob_xg_table(sport)
                 # 2026-12-11: fixture congestion vs team's OWN baseline (football-data.co.uk)
                 try:
-                    from statscout.fetch import congestion as _cong
+                    from .fetch import congestion as _cong
                     ctx["congestion"] = _cong.soccer_congestion()
                 except Exception as e:
                     import sys as _sys; print(f"WARN congestion: {type(e).__name__}", file=_sys.stderr)
@@ -2049,7 +2049,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _sp_both = {}
             if sport == "americanfootball_ncaaf":
                 try:
-                    from statscout.fetch import league_apis as _la
+                    from .fetch import league_apis as _la
                     _sp_def = _la.cfbd_sp_defense()   # once per run (12h cached), not per event
                     _sp_both = _la.cfbd_sp_ratings()  # same endpoint, offense+defense
                 except Exception as e:
@@ -2058,7 +2058,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _ext_src = "espn_adv"
             if sport in ("basketball_ncaab", "basketball_nba", "basketball_wnba", "icehockey_nhl", "americanfootball_nfl", "americanfootball_ncaaf"):
                 try:
-                    from statscout.fetch import league_apis as _la_ext
+                    from .fetch import league_apis as _la_ext
                     if sport == "basketball_ncaab":
                         _ext_def = _la_ext.torvik_defense()
                         # torvik adjde: lower = better defense. Convert to the def_rating
@@ -2080,7 +2080,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     elif sport == "icehockey_nhl":
                         # MoneyPuck 5v5 xG differential, keyed by 3-letter code — map ESPN
                         # displayName -> abbr via espn.teams, then normalize for lookup
-                        from statscout.fetch import espn as _e_abbr
+                        from .fetch import espn as _e_abbr
                         abbr_by_norm = {_normalize_team((t.get("team") or {}).get("displayName", "")): (t.get("team") or {}).get("abbreviation", "") for t in (_e_abbr.teams(sport, limit=50) or []) if t}
                         mp = _la_ext.moneypuck_team_xg(2026)
                         _ext_def = {}
@@ -2114,7 +2114,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             if vals:
                                 mu = sum(vals) / len(vals)
                                 sd = max(0.05, (sum((v - mu) ** 2 for v in vals) / len(vals)) ** 0.5)
-                                from statscout.fetch import espn as _e_abbr2
+                                from .fetch import espn as _e_abbr2
                                 abbr_by_norm2 = {_normalize_team((t.get("team") or {}).get("displayName", "")): (t.get("team") or {}).get("abbreviation", "") for t in (_e_abbr2.teams(sport, limit=50) or [])}
                                 _ext_def = {}
                                 for t in slate_teams:
@@ -2133,7 +2133,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # per-event call costs ~4s each (15-game slate ≈ 60s+). Bounded by slate size, 6h cached.
             _event_details_batch = {}
             _inactives_batch = {}
-            from statscout.fetch import espn as _e  # 2026-12-05: was referenced inside the try at :1466 without a local import -> NameError swallowed, batch silently empty
+            from .fetch import espn as _e  # 2026-12-05: was referenced inside the try at :1466 without a local import -> NameError swallowed, batch silently empty
 
             _eids = [ev.get("id") for ev in events if ev.get("id")]
             if _eids:
@@ -2379,7 +2379,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 if _sp_def or _sp_both:
                     # CFBD SP+ attached as cfbd_def / cfbd_off. Resolve ESPN displayName -> CFBD school via
                     # alias map: exact school -> unique mascot word -> word-boundary school prefix (longest first)
-                    from statscout.fetch import league_apis as _la2
+                    from .fetch import league_apis as _la2
                     school_map, mascot_map = _la2.cfbd_team_aliases()
                     _sp_by_school = {name: v for name, v in _sp_def.items()}
                     _sp_both_by_school = {name: v for name, v in _sp_both.items()}
@@ -2417,7 +2417,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             import sys as _sys; print(f"WARN swallowed at main.py:1148: {type(e).__name__}", file=_sys.stderr)
         if sport in ("americanfootball_nfl", "americanfootball_ncaaf", "baseball_mlb", "icehockey_nhl", "basketball_nba", "basketball_ncaab"):
             try:
-                from statscout.fetch import context as _ctx
+                from .fetch import context as _ctx
                 import re
                 cities = espn.team_cities(sport)  # 1 HTTP call, 24h cached
                 rest_map, density_map, last_city_map = _rest_days(sport)
@@ -2524,8 +2524,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             ev.setdefault("game", {})[f"days_until_next_{side_key}"] = ng[2]   # int days
                 if sport == "icehockey_nhl":
                     try:
-                        from statscout.fetch import league_apis as _la
-                        from statscout.fetch import nhl_goalies as _ng
+                        from .fetch import league_apis as _la
+                        from .fetch import nhl_goalies as _ng
                         team_goalies = _la.nhl_team_goalies()
                         dfo_confirmed = _ng.fetch_nhl_confirmed_goalies()
                         team_strength = _la.nhl_team_strength()  # 1 call/run, 12h cached: gd/cfd/pp/pk per team
@@ -2575,7 +2575,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # silent no-op). Weak/backup keeper inflates goals Over + opponent scorer props.
                 if sport.startswith("soccer"):
                     try:
-                        from statscout.fetch import league_apis as _la2
+                        from .fetch import league_apis as _la2
                         _gk = _la2.fbref_keeper_psxg(sport)
                         _fix = ctx.get("fotmob_fixtures") or {}
                         if _gk and isinstance(_fix, dict) and not _fix.get("_unavailable"):
@@ -2596,7 +2596,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                                             ev.setdefault("game", {})[f"goalie_{side_key}"] = dict(_gk[_nm], name=_gkp.get("name"))
                             # Soccer referee lookup via FotMob matchDetails
                             if _fix and isinstance(_fix, dict) and not _fix.get("_unavailable"):
-                                from statscout.fetch import soccer_referee as _sr
+                                from .fetch import soccer_referee as _sr
                                 for ev in events:
                                     _ht, _at = ev.get("home_team", ""), ev.get("away_team", "")
                                     _mid = next((mid for mid, fx in _fix.items()
@@ -2667,7 +2667,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if sport == "baseball_mlb":
             try:
                 import datetime as _dt2
-                from statscout.fetch import league_apis as _la
+                from .fetch import league_apis as _la
                 # umpscorecards lags ~3 weeks; match today's games by home/away team names
                 today_umps = _la.mlb_umpire_impact(datetime.datetime.now(datetime.timezone.utc).date().isoformat())
                 for ev in events:
@@ -2940,10 +2940,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # lineup-level team net rating (sportsdataverse free release) as a second
                 # ratings input — attached per event, consumed via game["lineup_net"]
                 try:
-                    from statscout.fetch import league_apis as _la_lu
+                    from .fetch import league_apis as _la_lu
                     _lu = _la_lu.nba_lineup_net_rating(2027).get("__team__") or {}
                     if _lu:
-                        from statscout.fetch import espn as _e_ab3
+                        from .fetch import espn as _e_ab3
                         _ab3 = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (_e_ab3.teams(sport, limit=50) or [])}
                         for _tm in (ev.get("home_team"), ev.get("away_team")):
                             if _tm and _ab3.get(_tm) in _lu:
@@ -3042,7 +3042,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # EPA/play (~+0.3..-0.3); x100 puts it on a points-ish scale; score.py's logistic
                 # divisor 25 maps a 0.2 EPA/play edge to logit(0.8).
                 try:
-                    from statscout.fetch import league_apis as _la5
+                    from .fetch import league_apis as _la5
                     epa = _la5.nfl_team_epa()
                     abbr_map = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (espn.teams(sport) or [])}
                     _rtg_by_name = {}
@@ -3060,7 +3060,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # NHL: team strength (gd + cfd per game) as the ratings input. gd ~+1.5..-1.5,
                 # cfd ~+8..-8; sum x10 -> points-ish scale, divisor 25 in score.py.
                 try:
-                    from statscout.fetch import league_apis as _la6
+                    from .fetch import league_apis as _la6
                     ts = _la6.nhl_team_strength()
                     _rtg_by_name = {}
                     for t in {x for x in (ev.get("home_team"), ev.get("away_team")) if x}:
@@ -3079,7 +3079,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # 2026-12-18: NHL confirmed starting goalies (dailyfaceoff/rotowire/NHL API)
                 # Backup goalie ≈ +0.15 GA/60; line moves 3-5% on announcement — biggest NHL edge
                 try:
-                    from statscout.fetch import nhl_goalies as _ng
+                    from .fetch import nhl_goalies as _ng
                     goalies = _ng.get_nhl_starting_goalies_sync()
                     if goalies:
                         # Match by teams
@@ -3097,7 +3097,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if cfbd_elo and sport == "americanfootball_ncaaf":
                 # CFBD elo keyed by RAW slate team names (school resolved via alias map), so
                 # score.py's ratings logistic works with a trivial name map
-                from statscout.fetch import league_apis as _la3
+                from .fetch import league_apis as _la3
                 from .engine.calibrate import _normalize_team as _nt3
                 school_map, mascot_map = _la3.cfbd_team_aliases()
                 _elo_by_name = {}
@@ -3154,7 +3154,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             continue
         if sport == "basketball_nba":
             try:
-                from statscout.fetch.lineups import expected_starters_map as _esm
+                from .fetch.lineups import expected_starters_map as _esm
                 ctx["expected_starters"] = _esm()  # RotoWire expected-5 + may-not-play, 1h cached, 1 GET/run
             except Exception:
                 ctx["expected_starters"] = {}
@@ -3625,7 +3625,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # fail cross_check and nothing ships.
     _quota_out = bool(cfg.get("quota_out", False)) or quota_out
     if cfg.get("cross_check", {}).get("enabled", True) and not _quota_out:
-        from statscout.engine.calibrate import _normalize_team as _nrm
+        from .engine.calibrate import _normalize_team as _nrm
         # 2026-12-09: pair each candidate's side against ESPN's own homeAway designation (not the
         # Odds nominal home) so neutral/tournament games can't manufacture a false disagreement.
         for c in cands:
@@ -3656,7 +3656,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # the watchlist's per-event call on in-play events instead
                 if _live_fallback:
                     # TheRundown free live odds (in-play markets, no quota)
-                    from statscout.fetch import therundown as _tr_live
+                    from .fetch import therundown as _tr_live
                     live = _tr_live.fetch_live_events_compatible(db, sport, bookmakers=cfg["bookmakers"], markets=("spreads",), budget=budget - live_spent, credits=min(3, live_cap - live_spent))
                     if live:
                         print(f"[Main] {sport}: TheRundown live fallback fetched {len(live)} in-play events", flush=True)
@@ -3783,7 +3783,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _keys and any(abs(abs(float(c["point"])) - k) < 0.5 for k in _keys):
                 _push = 0.15
         # 2026-12-11: use get_push_prob for more precise push probability
-        from statscout.engine import odds_math as _om
+        from .engine import odds_math as _om
         _pp = _om.get_push_prob(c.get("sport", ""), c.get("market", ""), c.get("point"))
         if _pp > _push:
             _push = _pp
@@ -3792,7 +3792,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # (graded paper props showed higher model_prob = lower actual win rate).
     # Applied after ledger calibration; identity fallback if no coefficients.
     try:
-        from statscout.engine.platt import calibrate as _platt_calibrate
+        from .engine.platt import calibrate as _platt_calibrate
         for _c in _calibrated:
             if _c.get("fallback_source") or _c.get("fallback_degraded") or _c.get("model_prob", 0) < 0.49:
                 continue
@@ -3808,7 +3808,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # softens overconfident probabilities (T > 1). Returns identity when < MIN_LEDGER settled rows
     # or T == 1.0. No extra API spend — reads from settled ledger only.
     try:
-        from statscout.engine.calibrate import temperature_calibrate as _temp_cal, _market_family as _mf
+        from .engine.calibrate import temperature_calibrate as _temp_cal, _market_family as _mf
         for _c in _calibrated:
             if _c.get("fallback_source") or _c.get("fallback_degraded") or _c.get("model_prob", 0) < 0.49:
                 continue
@@ -3843,7 +3843,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _ml_feats = None
     if _ml_enabled and _calibrated:
         try:
-            from statscout.engine.ml_retrain import load_model, predict as _ml_predict, predict_with_interval as _ml_predict_ci
+            from .engine.ml_retrain import load_model, predict as _ml_predict, predict_with_interval as _ml_predict_ci
             _db_path = cfg.get("db_path", "statscout.db")
             _loaded = load_model(_db_path)
             if _loaded:
@@ -4258,7 +4258,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # 2026-12-20: GetOdds free props fallback — proper Over/Under sides, no API key,
                 # updated every 5 min. Replaces ESPN propBets fallback (which had no O/U side).
                 failures.append(f"watchlist {w.get('label')}: no paid prop data (budget-skip or empty books) — GetOdds free props fallback")
-                from statscout.fetch import getodds_props as _gop
+                from .fetch import getodds_props as _gop
                 print(f"[PROP-FETCH] {w.get('label')}: about to fetch GetOdds props for {w['sport']}", flush=True)
                 try:
                     go_props = _gop.fetch_sport_props(w["sport"], use_cache=True)
@@ -4496,12 +4496,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # (The ESPN fallback sides are O/U and dropped at :2287+8, so _espn_prob only counts here.)
             # Match by normalized player + market (prop_points -> player_points).
             try:
-                from statscout.engine.calibrate import _normalize_team as _nrm
+                from .engine.calibrate import _normalize_team as _nrm
                 _espn_pb = {}
                 if w_espn_id:
                     _eid, _cid = schedule_mod.match_espn_event(w["sport"], w["event"])
                     if _eid or _cid:
-                        from statscout.fetch import espn as _e2
+                        from .fetch import espn as _e2
                         for _p in _e2.prop_bets(w["sport"], _eid, _cid or _eid):
                             _mk = str(_p.get("market", "")).replace("prop_", "player_")
                             _espn_pb[(_nrm(_p.get("player", "")), _mk)] = _p.get("model_prob")
@@ -5091,7 +5091,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _clv_gate_min_n = int(_clv_gate_cfg.get("min_n", 10))
             _clv_gate_min_clv = float(_clv_gate_cfg.get("min_clv", 0.0))
             try:
-                from statscout.engine.clv import rolling_clv
+                from .engine.clv import rolling_clv
                 _clv_rc = rolling_clv(db, limit=100) or {}
                 _clv_by_mkt = _clv_rc.get("by_market") or {}
                 _clv_gate_family = _mf(c.get("market", "")) if c.get("market") else ""
@@ -5543,7 +5543,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 if not p.get("summary"):
                     _pfb = picks_mod.parlay_summary(p)
                     try:
-                        from statscout.llm import summarize_facts as _sf2
+                        from .llm import summarize_facts as _sf2
                         _pfacts = []
                         for _leg in p.get("legs", [])[:3]:
                             _pfacts.extend(picks_mod.summary_facts(_leg, _leg.get("ctx", {}) or {}))
@@ -5563,7 +5563,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         for c in final_picks:  # full candidates carry price/prop_player/ctx needed by SGPEngine
             by_event[c["event_id"]].append(c)
         try:
-            from statscout.engine.sgp_engine import SGPEngine
+            from .engine.sgp_engine import SGPEngine
             _sgp_eng = SGPEngine(db=db, min_legs=2, max_legs=3)
             _mc_cfg = cfg.get("monte_carlo", {})
             _mc_apply_corr = bool(_mc_cfg.get("apply_correlation", True))
@@ -5578,7 +5578,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         if not s.get("summary"):
                             _sfb = picks_mod.sgp_summary(s)
                             try:
-                                from statscout.llm import summarize_facts as _sf3
+                                from .llm import summarize_facts as _sf3
                                 s["summary"] = picks_mod.sgp_summary(s)
                             except Exception:
                                 s["summary"] = _sfb
@@ -5808,7 +5808,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # their CLV against the nlbair/ufc-data closing archive (live-verified free CSV). clv_excluded=1
     # so these never blend into the Pinnacle-close CLV% metric (different reference book).
     try:
-        from statscout.fetch import league_apis as _la_bfo
+        from .fetch import league_apis as _la_bfo
         _bfo = _la_bfo.bestfightodds_closing() or []
         if _bfo:
             _bfo_by_event = {}
@@ -5889,7 +5889,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
         # Auto-retrain ML model when enough new settled picks accumulate
         try:
-            from statscout.engine.ml_retrain import load_model, train
+            from .engine.ml_retrain import load_model, train
             _ml_cfg = cfg.get("ml_retrain", {})
             if _ml_cfg.get("enabled", False):
                 _retrain_min_new = int(_ml_cfg.get("retrain_min_new", 10))
@@ -5918,7 +5918,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
         # Auto backtest: retroactive ML sweep each run so edge is tracked automatically
         try:
-            from statscout.backtest import run_sweep as backtest_sweep
+            from .backtest import run_sweep as backtest_sweep
             _bt_cfg = cfg.get("backtest", {})
             if _bt_cfg.get("enabled", True):
                 _bt_result = backtest_sweep(db_path="statscout.db", days=int(_bt_cfg.get("days", 90)),
@@ -6033,7 +6033,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _kelly_corr_enabled = bool(_kelly_corr_cfg.get("enabled", True))
     _kelly_corr_scale = float(_kelly_corr_cfg.get("scale_factor", 1.0))  # multiplier on sum(rho)
     if _kelly_corr_enabled and formatted_picks:
-        from statscout.engine.odds_math import market_pair_correlation as _mpc
+        from .engine.odds_math import market_pair_correlation as _mpc
         _db_for_corr = db
         for _i, _ci in enumerate(formatted_picks):
             _ei = _ci.get("event_id")
@@ -6169,7 +6169,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _cal_max_brier = float(_cal_cfg.get("max_brier", 0.25))
         _cal_paused = set()
         try:
-            from statscout.engine.calibrate import prob_scores
+            from .engine.calibrate import prob_scores
             for fam in ("h2h", "spreads", "totals", "props"):
                 _tbl = "prop_picks" if fam == "props" else "picks"
                 _sc = prob_scores(db, _tbl, family=fam, limit=200)
@@ -6201,7 +6201,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _fg_limit = int(_clv_fg_cfg.get("lookback", 100))
         _fg_paused = set()
         try:
-            from statscout.engine.clv import rolling_clv
+            from .engine.clv import rolling_clv
             _rc = rolling_clv(db, limit=_fg_limit) or {}
             _by_mkt = _rc.get("by_market") or {}  # {market: {n, avg_delta, vol, deltas}}
             for _mkt, _fam_stats in _by_mkt.items():
@@ -6276,7 +6276,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _lo_spent = 0
             _lo_budget = int(_lo_cfg.get("max_credits_per_run", 25))
             try:
-                from statscout.fetch import odds as _odds_api
+                from .fetch import odds as _odds_api
                 _lo_sports = set()
                 for _c in formatted_picks:
                     _s = _c.get("sport")
@@ -6635,7 +6635,7 @@ def main():
     
     if args.auto_promote:
         # Run auto-promote/demote and exit
-        from statscout.research.agent import ResearchAgent
+        from .research.agent import ResearchAgent
         agent = ResearchAgent(cfg)
         agent.run_scheduled_research()
         return
@@ -6649,7 +6649,7 @@ def main():
         
         # Run auto-promote/demote after pipeline completes
         try:
-            from statscout.research.agent import ResearchAgent
+            from .research.agent import ResearchAgent
             agent = ResearchAgent(cfg)
             agent.run_scheduled_research()
         except Exception as e:
