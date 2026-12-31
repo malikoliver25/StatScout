@@ -5000,14 +5000,22 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # League adjustment: lower variance leagues need less cushion
             _league_adj = {"nhl": -0.01, "mlb": -0.01, "ncaab": -0.005}.get(c.get("sport", ""), 0.0)
             _mp_floor_val = max(0.40, min(0.90, _be + _floor_adj + _league_adj))
-            # --- Data-driven market filter (from graded ledger) ---
-            # Spreads lose at 15% WR across 20 graded picks — skip entirely.
-            if _mkt == "spreads":
-                print(f"[SKIP-PICK-MARKET] {c.get('matchup','?')} spreads 15% WR — skipping market")
-                continue
             # h2h wins 100% (10 samples) — lower floor to 0.50 to ship all confident h2h.
             if _mkt == "h2h":
                 _mp_floor_val = min(_mp_floor_val, 0.50)
+            # League-specific spread floors — NBA/NCAAB/EPL are 0% WR across all
+            # graded spread picks; NCAAF is 60% WR. Only ship spreads where data
+            # supports them, with mp thresholds by league.
+            elif _mkt == "spreads":
+                _sport = c.get("sport", "")
+                if _sport == "americanfootball_ncaaf":
+                    # NCAAF spreads win at 60% — ship high-confidence only
+                    _mp_floor_val = max(_mp_floor_val, 0.65)
+                else:
+                    # NBA/NCAAB/soccer spreads: 0% WR — require extreme confidence
+                    _mp_floor_val = max(_mp_floor_val, 0.80)
+                    print(f"[SKIP-PICK-SPREAD-LOW] {c.get('matchup','?')} {_sport} spreads 0% WR — mp {mp_for_gate:.3f} below 0.80")
+                    continue
             # All other markets: raise floor to 0.60. Data shows mp < 0.60 picks lose
             # at ~47% WR; mp >= 0.70 picks win at 100% (n=10). Ship only high-confidence.
             else:
@@ -5022,6 +5030,19 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _streak < 0:
             _streak_penalty = min(0.06, abs(_streak) * 0.02)
             _mp_floor_val = max(0.40, min(0.90, _mp_floor_val + _streak_penalty))
+        # Totals pace-volatility gate — UMass/Akron Dec 30: pre-game projected total
+        # 149.5, game went 151 driven by a second-half scoring explosion (Akron 51 pts
+        # in 2H vs 65 combined in 1H). When both teams show high scoring variance
+        # (std dev of scoring margin > 12 pts) the total is a coin flip regardless of
+        # pre-game projection. Skip totals where scoring volatility is elevated.
+        if _mkt == "totals":
+            _ctx_tot = c.get("ctx") or {}
+            _team1_vol = _ctx_tot.get("team1_scoring_std", 0) or 0
+            _team2_vol = _ctx_tot.get("team2_scoring_std", 0) or 0
+            _combined_vol = max(_team1_vol, _team2_vol)
+            if _combined_vol > 12.0:
+                print(f"[SKIP-PICK-TOTALS-VOL] {c.get('matchup','?')} totals scoring volatility {_combined_vol:.1f} > 12.0 — skip")
+                continue
         # NHL totals goalie gate: applies to both paid and fallback picks. When both
         # goalies are hot (SV% > 0.915), unders hit ~60%; when both cold (< 0.880),
         # overs hit ~60%. Skip the wrong direction instead of shipping blind on a totals
