@@ -5465,6 +5465,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _prop_is_fallback:
             _be = om.breakeven_pct(price) if price else 0.50
             _prop_prob_floor_eff = max(0.35, min(0.80, _be + 0.03))
+            # Never ship props above the max_win_prob ceiling even as fallback —
+            # model is overconfident above the ceiling (edge>=0.08 + mp>=0.55 = 17.5% win).
+            _prop_prob_floor_eff = min(_prop_prob_floor_eff, _max_mp)
             # Apply directional adjustment (same config as paid path)
             _prop_mkt = c.get("market", "")
             _prop_side_key = str(c.get("side", c.get("outcome", ""))).lower()
@@ -6773,7 +6776,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "model_version": _c.get("model_name", "1.0"),
                     "sport": _c.get("sport", ""),
                     "category_scores": str(_c.get("category_scores", "{}")),
-                    "paper": 1,
+                    "paper": 1 if os.getenv("STATSCOUT_DRY_RUN") == "1" else 0,
                     "result_graded_ts": None,
                     "model_price": _c.get("model_price"),
                 })
@@ -6807,7 +6810,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "min_at_pick": _p.get("min_at_pick"),
                     "player": _p.get("prop_player") or _p.get("player", ""),
                     "espn_event_id": _p.get("espn_event_id") or _p.get("event_id", ""),
-                    "paper": 1,
+                    "paper": 1 if os.getenv("STATSCOUT_DRY_RUN") == "1" else 0,
                 })
         except Exception as _e:
             import sys as _sys
@@ -6853,7 +6856,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "model_version": "1.0",
                     "sport": ",".join(_par.get("sports", []) or ["mixed"]),
                     "category_scores": "{}",
-                    "paper": 1,
+                    "paper": 1 if os.getenv("STATSCOUT_DRY_RUN") == "1" else 0,
                     "result_graded_ts": None,
                     "model_price": _par.get("odds_decimal") or _par.get("payout") or 2.0,
                 })
