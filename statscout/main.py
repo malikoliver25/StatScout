@@ -2579,7 +2579,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         from statscout.fetch import league_apis as _la
                         from statscout.fetch import nhl_goalies as _ng
                         team_goalies = _la.nhl_team_goalies()
-                        dfo_confirmed = _ng.fetch_nhl_confirmed_goalies()
+                        dfo_confirmed = _ng._fetch_nhl_official_goalies()
                         team_strength = _la.nhl_team_strength()  # 1 call/run, 12h cached: gd/cfd/pp/pk per team
                         starters = _la.nhl_today_starters()  # abbr -> probable starter name today (30min cached)
                         gsax_map = _la.moneypuck_goalie_gsax(2026)  # normalized name -> GSAx/game 5v5 (12h cached)
