@@ -5539,6 +5539,42 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         for i, l in enumerate(s.get("legs", [])):
                             if i < len(correlated_legs):
                                 l["model_prob_corr"] = correlated_legs[i]["model_prob"]
+                        # --- SGP correlation filters (additive-only: remove bad SGPs, never add) ---
+                        _sgp_legs = s.get("legs", [])
+                        _corr_threshold_skip = float(cfg.get("sgp_skip_corr_threshold", -0.10))
+                        _corr_threshold_bonus = float(cfg.get("sgp_bonus_corr_threshold", 0.20))
+                        _corr_bonus_mp_discount = float(cfg.get("sgp_bonus_mp_discount", 0.03))
+                        _skip_sgp = False
+                        for i in range(len(_sgp_legs)):
+                            for j in range(i + 1, len(_sgp_legs)):
+                                _a = _sgp_legs[i]; _b = _sgp_legs[j]
+                                # Skip negative correlations: QB UNDER + team OVER, etc.
+                                _a_market = _a.get("market", "")
+                                _b_market = _b.get("market", "")
+                                _a_side = _a.get("side", "")
+                                _b_side = _b.get("side", "")
+                                _neg = False
+                                # QB passing UNDER + same team receiving OVER = negative
+                                if ("passing_yards" in _a_market and _a_side == "under" and
+                                        ("receiving_yards" in _b_market or "player_re" in _b_market) and _b_side == "over"):
+                                    _neg = True
+                                if ("passing_yards" in _b_market and _b_side == "under" and
+                                        ("receiving_yards" in _a_market or "player_re" in _a_market) and _a_side == "over"):
+                                    _neg = True
+                                if _neg:
+                                    _skip_sgp = True
+                                    break
+                                # Positive correlation bonus: QB + same-team receiving OVER/OVER
+                                if ("passing_yards" in _a_market and _a_side == "over" and
+                                        ("receiving_yards" in _b_market or "player_re" in _b_market) and _b_side == "over"):
+                                    _a["mp_for_gate"] = _a.get("mp_for_gate", _a.get("model_prob", 0)) - _corr_bonus_mp_discount
+                                if ("passing_yards" in _b_market and _b_side == "over" and
+                                        ("receiving_yards" in _a_market or "player_re" in _a_market) and _a_side == "over"):
+                                    _b["mp_for_gate"] = _b.get("mp_for_gate", _b.get("model_prob", 0)) - _corr_bonus_mp_discount
+                            if _skip_sgp:
+                                break
+                        if _skip_sgp:
+                            continue  # skip this SGP - negatively correlated legs
             sgps.sort(key=lambda s: (s.get("edge") or 0, s.get("ev") or 0, s.get("joint_prob") or s.get("model_prob") or 0), reverse=True)
         except Exception as _e:
             print(f"[Main] SGP build failed: {_e}")
