@@ -5036,7 +5036,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _be = om.breakeven_pct(price) if price else 0.50
             _mkt = c.get("market", "")
             if _mkt == "spreads":
-                _floor_adj = 0.08      # spreads need much higher bar (15% win currently)
+                _floor_adj = 0.03      # spreads need same bar as totals (breakeven+0.03)
             elif _mkt == "totals":
                 _floor_adj = 0.03      # totals are OK at 60%
             elif _mkt == "h2h":
@@ -5057,7 +5057,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _be = om.breakeven_pct(price) if price else 0.50
             _mkt = c.get("market", "")
             if _mkt == "spreads":
-                _floor_adj = 0.08      # spreads need much higher bar (15% win currently)
+                _floor_adj = 0.03      # spreads need same bar as totals (breakeven+0.03)
             elif _mkt == "totals":
                 _floor_adj = 0.03      # totals are OK at 60%
             elif _mkt == "h2h":
