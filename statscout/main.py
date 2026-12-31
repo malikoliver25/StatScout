@@ -2262,8 +2262,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     try:
                         if not hasattr(_team_history, "_4th_map") or _team_history._4th_map[0] != sport:
                             _season = int((ev.get("date") or "2026-01-01")[:4])
-                            _team_history._4th_map = (sport, _la.nfl_fourth_down(_season) if sport == "americanfootball_nfl" else {})  # NCAAF: no free 4th-down source
-                        _4th = _team_history._4th_map[1] or {}
+                            _fd = _la.nfl_fourth_down(_season) if sport == "americanfootball_nfl" else {}
+                            _team_history._4th_map = (sport, _fd if _fd is not None else {})  # NCAAF: no free 4th-down source
+                        _4th = (_team_history._4th_map[1] or {}) if _team_history._4th_map else {}
                         _abbr = {t.get("team", {}).get("displayName", ""): t.get("team", {}).get("abbreviation", "") for t in (espn.teams(sport) or [])}
                         for _tm in (ev.get("home_team", ""), ev.get("away_team", "")):
                             _a = _abbr.get(_tm, "")
@@ -2468,6 +2469,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 rest_map, density_map, last_city_map = _rest_days(sport)
                 next_map = _next_games(sport, only_teams=slate_teams)  # cap HTTP fan-out to today's slate only
                 prev_map = _prev_game_margin(sport) if sport in ("americanfootball_nfl", "americanfootball_ncaaf") else {}
+                prev_map = prev_map or {}
                 # 2026-12-09: these maps are keyed by ESPN displayName; events carry Odds-API outcome names.
                 # Normalize keys ONCE here so every consumer lookup hits (was per-team O(n) scans, or silent misses).
                 from .engine.calibrate import _normalize_team as _ntm
