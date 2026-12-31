@@ -10,16 +10,17 @@ jobs:
     timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: statscout-seed-db
-          path: .
+      - name: Download ledger seed from release asset
+        run: |
+          curl -sL -H "Authorization: Bearer ${{ github.token }}" \
+            -o statscout.db \
+            "https://github.com/malikoliver25/StatScout/releases/download/ledger-seed-v19/statscout.db"
+          ls -la statscout.db
       - name: Verify seed db schema
         run: |
           python3 -c "
           import sqlite3
           db = sqlite3.connect('statscout.db')
-          # schema check: the columns SCHEMA indexes must exist
           for t, c in [('odds_snapshots','event_id'), ('picks','event_id'), ('prop_picks','event_id')]:
               cols = [r[1] for r in db.execute(f'PRAGMA table_info({t})').fetchall()]
               assert c in cols, f'{t}.{c} missing'
@@ -32,7 +33,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: statscout.db
-          # Save under the same v19 prefix the daily workflow restores from
+          # Same v19 prefix the daily workflow restores from
           key: statscout-db-v19-seed-${{ github.run_id }}
       - name: Seed summary
-        run: echo "Ledger seeded to cache statscout-db-v19-seed-${{ github.run_id }} — next daily run restores via prefix statscout-db-v19-"
+        run: echo "Ledger seeded to cache statscout-db-v19-seed-${{ github.run_id }}"
