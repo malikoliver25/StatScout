@@ -67,6 +67,31 @@ def create_parser():
     subparsers.add_parser("research-status", help="Show research session status")
     subparsers.add_parser("research-auto", help="Run auto-promote/demote + pending research")
     
+    # Manual bet entry commands
+    log_pick_p = subparsers.add_parser("pick", help="Log a manual pick bet")
+    log_pick_p.add_argument("--event-id", required=True, help="Event/game ID")
+    log_pick_p.add_argument("--event-label", required=True, help="Human-readable game label")
+    log_pick_p.add_argument("--market", required=True, help="Market: h2h, spreads, totals")
+    log_pick_p.add_argument("--outcome", required=True, help="Side: home, away, over, under")
+    log_pick_p.add_argument("--price", type=int, required=True, help="Entry odds (American)")
+    log_pick_p.add_argument("--point", type=float, default=None, help="Spread/total line")
+    log_pick_p.add_argument("--model-prob", type=float, default=0.5, help="Model win probability")
+    log_pick_p.add_argument("--ts", type=float, default=None, help="Timestamp (epoch seconds)")
+    log_pick_p.add_argument("--live", action="store_true", help="Live in-play bet")
+    log_pick_p.add_argument("--paper", action="store_true", help="Paper trade (shadow mode)")
+    
+    log_prop_p = subparsers.add_parser("prop", help="Log a manual prop bet")
+    log_prop_p.add_argument("--event-id", required=True, help="Event/game ID")
+    log_prop_p.add_argument("--player", required=True, help="Player name")
+    log_prop_p.add_argument("--market", required=True, help="Prop market: player_points, player_rebounds, etc.")
+    log_prop_p.add_argument("--side", required=True, help="Side: over, under")
+    log_prop_p.add_argument("--price", type=int, required=True, help="Entry odds (American)")
+    log_prop_p.add_argument("--point", type=float, default=None, help="Prop line")
+    log_prop_p.add_argument("--model-prob", type=float, default=0.5, help="Model win probability")
+    log_prop_p.add_argument("--ts", type=float, default=None, help="Timestamp (epoch seconds)")
+    log_prop_p.add_argument("--live", action="store_true", help="Live in-play bet")
+    log_prop_p.add_argument("--paper", action="store_true", help="Paper trade (shadow mode)")
+    
     # Post-mortem commands
     pm_p = subparsers.add_parser("postmortem", help="Run post-mortem on a specific lost bet")
     pm_p.add_argument("--event-id", required=True, help="Event ID from picks/prop_picks")
@@ -332,7 +357,85 @@ def main():
         # Run any pending research sessions
         results = agent.run_pending_research(max_sessions=2)
         print(f"[RESEARCH-AUTO] Auto-promote/demote + {len(results)} deep research sessions completed")
-    
+
+    elif args.cmd == "pick":
+        db = dbmod.connect()
+        dbmod.init_schema(db)
+        dbmod.log_pick(db, {
+            "event_id": args.event_id,
+            "event_label": args.event_label,
+            "side_role": "side",
+            "market": args.market,
+            "outcome": args.outcome,
+            "book": "manual",
+            "entry_price": args.price,
+            "entry_point": args.point,
+            "commence_time": "",
+            "live": int(args.live),
+            "model_prob": args.model_prob,
+            "win_prob": args.model_prob,
+            "implied_prob": om.american_to_implied(args.price),
+            "fallback_no_edge": 0,
+            "edge": om.edge_from_prob_and_odds(args.model_prob, args.price),
+            "ev": om.ev_from_prob_and_odds(args.model_prob, args.price),
+            "venues": "{}",
+            "confidence": "manual",
+            "kelly_frac": 0,
+            "stake": 0,
+            "units": 0,
+            "pinnacle_close_price": None,
+            "pinnacle_close_ts": None,
+            "clv_delta": None,
+            "result": None,
+            "clv_excluded": 0,
+            "model_version": "manual",
+            "sport": "",
+            "category_scores": "{}",
+            "paper": int(args.paper),
+            "result_graded_ts": None,
+            "model_price": None,
+        })
+        db.commit()
+        db.close()
+        print(f"Logged pick: {args.event_label} {args.market} {args.outcome} @ {args.price}")
+        return 0
+
+    elif args.cmd == "prop":
+        db = dbmod.connect()
+        dbmod.init_schema(db)
+        dbmod.log_prop_pick(db, {
+            "event_id": args.event_id,
+            "sport": "",
+            "side": args.side,
+            "market": args.market,
+            "price": args.price,
+            "point": args.point,
+            "confidence": "manual",
+            "model_prob": args.model_prob,
+            "implied_prob": om.american_to_implied(args.price),
+            "edge": om.edge_from_prob_and_odds(args.model_prob, args.price),
+            "ev_per_unit": om.ev_from_prob_and_odds(args.model_prob, args.price),
+            "category_scores": "{}",
+            "pinnacle_close_price": None,
+            "pinnacle_close_ts": None,
+            "clv_delta": None,
+            "stake": 0,
+            "result": None,
+            "result_graded_ts": None,
+            "units": 0,
+            "clv_excluded": 0,
+            "min_at_pick": None,
+            "player": args.player,
+            "espn_event_id": None,
+            "model_price": None,
+            "live": int(args.live),
+            "paper": int(args.paper),
+        })
+        db.commit()
+        db.close()
+        print(f"Logged prop: {args.player} {args.market} {args.side} @ {args.price}")
+        return 0
+
     elif args.cmd == "postmortem":
         from .research.game_postmortem import run_postmortem, BetType
         from datetime import datetime

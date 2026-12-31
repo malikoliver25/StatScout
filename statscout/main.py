@@ -1253,6 +1253,38 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         import sys as _sys
         print(f"WARN auto-grade failed: {_e}", file=_sys.stderr)
 
+    # Ingest manually-tracked bets from backfill/manual_bets.jsonl if present.
+    # This captures bets placed outside the pipeline (Telegram, manual entry) so they
+    # are graded and tracked alongside auto-generated picks/props. Deduplication is
+    # handled inside log_pick/log_prop_pick (event+market+side key).
+    try:
+        import json as _json
+        import os as _os2
+        bf_path = _os2.path.join(_os2.path.dirname(__file__), "backfill", "manual_bets.jsonl")
+        if _os2.path.exists(bf_path):
+            picked = props = 0
+            with open(bf_path) as _f:
+                for _line in _f:
+                    _line = _line.strip()
+                    if not _line:
+                        continue
+                    try:
+                        _row = _json.loads(_line)
+                    except Exception:
+                        continue
+                    _mkt = (_row.get("market") or "").lower()
+                    if _mkt in ("totals", "spreads", "h2h") or _mkt.endswith("_spreads") or _mkt.endswith("_totals") or _mkt.endswith("_h2h"):
+                        dbmod.log_pick(db, _row)
+                        picked += 1
+                    else:
+                        dbmod.log_prop_pick(db, _row)
+                        props += 1
+            dbmod.commit(db)
+            print(f"[BACKFILL] ingested {picked} picks + {props} props from manual_bets.jsonl", flush=True)
+    except Exception as _e:
+        import sys as _sys
+        print(f"WARN manual bet ingestion failed: {_e}", file=_sys.stderr)
+
     _regime_override = None  # regime adjustments to apply to gate params this run
     # Agents archived (agent/): not used in production run path.
     backfill = cfg.get("backfill_results", True)
