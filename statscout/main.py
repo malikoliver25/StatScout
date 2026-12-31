@@ -2510,7 +2510,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     if coords:
                         fc = _ctx.noaa_forecast(lat, lon)
                         m = re.search(r"\d+ mph", str(fc.get("windSpeed", "")))
-                        wind_mph = int(m.group(1)) if m else 0
+                        wind_mph = int(m.group(0).split()[0]) if m else 0
                         # 2026-12-05: Open-Meteo hourly fills NOAA's gaps — gusts + precip probability
                         # (NOAA 12h periods lack reliable gust/prob fields). Prefer OM for gust/precip.
                         _omw = _ctx.open_meteo_hourly(lat, lon)
