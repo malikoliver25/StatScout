@@ -1140,9 +1140,13 @@ def _pos_defense(sport, n=10):
                     _bpending.discard(_bf)
                 for f in _bdone:
                     try:
-                        _boxes[_bfuts[f]] = f.result() or {}
+                        ev_id = _bfuts.get(f)
+                        if ev_id is None:
+                            continue
+                        _boxes[ev_id] = f.result() or {}
                     except Exception:
-                        _boxes[_bfuts[f]] = {}
+                        if ev_id is not None:
+                            _boxes[ev_id] = {}
             boxes = [_boxes.get(e[0], {}) for e in evs[:40]]
             # boxscore_player_stats is keyed by player only — need team attribution, so re-fetch raw summary per event is too costly;
             # instead use the team blocks: we lost team mapping above, so rebuild per-event team->players via scoreboard competitors order
@@ -1240,11 +1244,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # Auto-grade unsettled picks and props at the START of every run so the ledger
     # stays current even if the run hits the wall-clock deadline before shipping.
     try:
-        g = calibrate.grade_unsettled_picks(db, cfg)
-        pg = calibrate.grade_prop_picks(db)
+        g = calibrate.grade_unsettled_picks(db, cfg) or {}
+        pg = calibrate.grade_prop_picks(db) or {}
         dbmod.commit(db)
-        print(f"[AUTO-GRADE] picks: graded={g['graded']} skipped={g['skipped']} errors={g['errors']} | "
-              f"props: graded={pg['graded']} skipped={pg['skipped']} errors={pg['errors']}", flush=True)
+        print(f"[AUTO-GRADE] picks: graded={g.get('graded', 0)} skipped={g.get('skipped', 0)} errors={g.get('errors', 0)} | "
+              f"props: graded={pg.get('graded', 0)} skipped={pg.get('skipped', 0)} errors={pg.get('errors', 0)}", flush=True)
     except Exception as _e:
         import sys as _sys
         print(f"WARN auto-grade failed: {_e}", file=_sys.stderr)

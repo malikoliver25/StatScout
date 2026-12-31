@@ -93,6 +93,21 @@ CREATE TABLE IF NOT EXISTS prop_picks (
     paper INTEGER DEFAULT 0,
     live INTEGER DEFAULT 0
 );  -- prop_picks paper=1 = kill-list shadow row (props_off_sports); graded, excluded from prop ledger queries
+CREATE TABLE IF NOT EXISTS spreads_teaser (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    event_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    legs TEXT NOT NULL,
+    teaser_points REAL DEFAULT 0,
+    joint_prob REAL DEFAULT 0.5,
+    price REAL DEFAULT 0,
+    stake REAL DEFAULT 0,
+    units REAL DEFAULT 0,
+    result TEXT,
+    result_graded_ts REAL,
+    paper INTEGER DEFAULT 0
+);  -- correlated same-game / cross-game teasers built from gated picks + props
 CREATE TABLE IF NOT EXISTS seen_news (
     h TEXT PRIMARY KEY,
     ts REAL NOT NULL,
