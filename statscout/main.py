@@ -3477,8 +3477,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     _eid = _ev.get("id")
                     if _eid:
                         _teams = {}
-                        for _t in (_comp.get("competitors") or []):
-                            _tname = _t.get("team", {}).get("name")
+                        for _ct in (_comp.get("competitors") or []):
+                            _tname = _ct.get("team", {}).get("name")
                             if _tname:
                                 if _t.get("homeAway") == "home":
                                     _teams["home"] = _tname
