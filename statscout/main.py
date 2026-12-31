@@ -5604,9 +5604,34 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                                 print(f"[SKIP-PROP-CONSISTENCY] {_pprop} {_pmkt} CV={_consistency_cv:.2f} too volatile — skipping")
                                 continue
 
-        # Home/away prop filter — players perform differently home vs away
-        # (Toad Sports: 18,999 graded player props). Skip home players away
-        # or away players at home with low home/away win pct.
+        # Player momentum filter — players on recent hot streaks tend to continue
+        # hitting over; players on cold streaks tend to continue missing.
+        # (SportsDataHQ: 4,274-game walk-forward study)
+        if c.get("sport") in ("basketball_nba", "basketball_wnba", "basketball_ncaab"):
+            _pmkt = str(c.get("market", "")).lower()
+            _pprop = str(c.get("prop_player") or c.get("player") or "")
+            if _pmkt.startswith("player_") and _pprop:
+                _gl = (c.get("player_gamelog") or {}).get(_pprop.lower()) or {}
+                _stat_key = _pmkt.replace("player_", "").upper()
+                _stat_map = {"points": "PTS", "rebounds": "REB", "assists": "AST",
+                             "points_assists": "PTS", "points_rebounds": "PTS",
+                             "points_rebounds_assists": "PTS", "threes": "3PM"}
+                _stat_key = _stat_map.get(_stat_key) if _stat_map.get(_stat_key) else _stat_map.get(_pmkt.replace("player_", ""))
+                if _stat_key:
+                    _gl_stats = _gl.get(f"log_{_stat_key}") or []
+                    if len(_gl_stats) >= 5:
+                        _gl_avg = sum(_gl_stats) / len(_gl_stats)
+                        _recent_avg = sum(_gl_stats[:3]) / min(3, len(_gl_stats))
+                        if _gl_avg > 0:
+                            _momentum_ratio = _recent_avg / _gl_avg
+                            if _side.lower() in ("over", "o") and _momentum_ratio < 0.85:
+                                print(f"[SKIP-PROP-MOMENTUM] {_pprop} {_pmkt} cold streak ratio={_momentum_ratio:.2f} < 0.85 — skipping")
+                                continue
+                            if _side.lower() in ("under", "u") and _momentum_ratio > 1.15:
+                                print(f"[SKIP-PROP-MOMENTUM] {_pprop} {_pmkt} hot streak ratio={_momentum_ratio:.2f} > 1.15 — skipping")
+                                continue
+
+        # Prop CLV gate — props bet at worse price than closing line lose long-term.
         if c.get("sport") in ("basketball_nba", "basketball_wnba", "basketball_ncaab"):
             _pmkt = str(c.get("market", "")).lower()
             _pprop = str(c.get("prop_player") or c.get("player") or "")
