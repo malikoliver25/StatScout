@@ -6776,7 +6776,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "model_version": _c.get("model_name", "1.0"),
                     "sport": _c.get("sport", ""),
                     "category_scores": str(_c.get("category_scores", "{}")),
-                    "paper": 1 if os.getenv("STATSCOUT_DRY_RUN") == "1" else 0,
+                    "paper": 1,
                     "result_graded_ts": None,
                     "model_price": _c.get("model_price"),
                 })
@@ -6810,7 +6810,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "min_at_pick": _p.get("min_at_pick"),
                     "player": _p.get("prop_player") or _p.get("player", ""),
                     "espn_event_id": _p.get("espn_event_id") or _p.get("event_id", ""),
-                    "paper": 1 if os.getenv("STATSCOUT_DRY_RUN") == "1" else 0,
+                    "paper": 1,
                 })
         except Exception as _e:
             import sys as _sys
@@ -6856,7 +6856,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "model_version": "1.0",
                     "sport": ",".join(_par.get("sports", []) or ["mixed"]),
                     "category_scores": "{}",
-                    "paper": 1 if os.getenv("STATSCOUT_DRY_RUN") == "1" else 0,
+                    "paper": 1,
                     "result_graded_ts": None,
                     "model_price": _par.get("odds_decimal") or _par.get("payout") or 2.0,
                 })
