@@ -90,7 +90,8 @@ CREATE TABLE IF NOT EXISTS prop_picks (
     units REAL DEFAULT 0,
     clv_excluded INTEGER DEFAULT 0,
     min_at_pick REAL,
-    paper INTEGER DEFAULT 0
+    paper INTEGER DEFAULT 0,
+    live INTEGER DEFAULT 0
 );  -- prop_picks paper=1 = kill-list shadow row (props_off_sports); graded, excluded from prop ledger queries
 CREATE TABLE IF NOT EXISTS seen_news (
     h TEXT PRIMARY KEY,
@@ -1628,6 +1629,13 @@ def ensure_picks_schema(db) -> None:
     if "espn_event_id" not in col_names:
         try:
             db.execute("ALTER TABLE picks ADD COLUMN espn_event_id TEXT")
+            db.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+    if "live" not in col_names:
+        try:
+            db.execute("ALTER TABLE prop_picks ADD COLUMN live INTEGER DEFAULT 0")
             db.commit()
         except sqlite3.OperationalError as e:
             if "duplicate column" not in str(e).lower():

@@ -6354,6 +6354,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             for _p in dfs:
                 dbmod.log_prop_pick(db, {
                     "ts": _p.get("ts", now_ts),
+                    "live": int(_p.get("live", 0)),
                     "event_id": _p.get("event_id"),
                     "sport": _p.get("sport", ""),
                     "side": _p.get("side", ""),
@@ -6395,7 +6396,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "entry_price": _par.get("odds_decimal") or _par.get("payout") or 2.0,
                     "entry_point": None,
                     "commence_time": "",
-                    "live": 0,
+                    "live": int(_par.get("live", 0)),
                     "model_prob": _par.get("joint_prob") or 0.5,
                     "win_prob": _par.get("joint_prob") or 0.5,
                     "implied_prob": 1.0 / max(_par.get("odds_decimal") or _par.get("payout") or 2.0, 1.0),
