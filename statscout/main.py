@@ -5450,7 +5450,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         else:
             prop_mp_for_gate = c.get("model_prob", 0)
             prop_edge_for_gate = c.get("edge", 0)
-        if prop_edge_for_gate < _prop_edge_floor_eff:
+        # Props never ship below the configured min edge floor — zero-edge coin flips
+        # (mp=imp=0.5 at -114) ship as live and bleed the bankroll.
+        _prop_min_edge = max(_prop_edge_floor_eff, float(_picks_cfg["min_edge_to_pick"]))
+        if prop_edge_for_gate < _prop_min_edge:
             _prop_edge_skipped += 1
             continue
         # Prop max edge cap — outliers/bad-data props don't ship
