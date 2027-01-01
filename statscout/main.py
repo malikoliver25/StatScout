@@ -1603,6 +1603,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # STATSCOUT_NO_FALLBACK=1 disables this (e.g., for debugging the paid path in isolation).
     _paid_available = remaining is not None and remaining > 0 and run_share > 0
     _fallback_odds = not _paid_available
+    _fc = None  # MatchPrior free confidence client — only set on fallback path
     if _fallback_odds and os.getenv("STATSCOUT_NO_FALLBACK") != "1":
         _why = "dry_run" if os.getenv("STATSCOUT_DRY_RUN") == "1" else f"quota_out={quota_out}, remaining={remaining}"
         print(f"[Main] Odds API not usable ({_why}) — auto-falling back to TheRundown free odds", flush=True)
