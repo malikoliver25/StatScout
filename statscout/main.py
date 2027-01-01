@@ -5515,14 +5515,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if _c_live:
             if _count_inplay >= max_picks_inplay:
                 continue
-            _count_inplay += 1
         else:
             if _count_pregame >= max_picks_pregame:
                 continue
-            _count_pregame += 1
         _c_edge_mult = _pick_edge_multiplier_inplay if _c_live else _pick_edge_multiplier_pregame
         if c.get("edge", 0) < _c_edge_mult * 0.05:
             continue
+        if _c_live:
+            _count_inplay += 1
+        else:
+            _count_pregame += 1
         final_picks.append(c)
 
 
