@@ -9,12 +9,23 @@ Methodology (addresses prior advisories):
   - Mutual-exclusivity test: how many rows satisfy 0 < edge_post <= 0.05 AND
     mp_post <= 0.545 (the ship band)?
 
-Reads statscout-backup-2027-01-01.db (read-only).
-Run: python3 diag_prop_gates.py
+Defaults to the app's statscout.db (db.py connect default); pass --db to override.
+Run: python3 diag_prop_gates.py [--db /path/to/db]
 """
+import argparse
+import os
 import sqlite3
 
-DB = "statscout-backup-2027-01-01.db"
+DEFAULT_DB = "statscout.db"
+FALLBACK_DB = "statscout-backup-2027-01-01.db"
+
+
+def pick_db(cli_db):
+    if cli_db:
+        return cli_db
+    if os.path.exists(DEFAULT_DB):
+        return DEFAULT_DB
+    return FALLBACK_DB
 
 CAP = 0.05          # props_max_edge
 CEIL = 0.545        # max_win_prob
@@ -30,8 +41,13 @@ def calibrate(mp_pre):
 
 
 def main():
-    con = sqlite3.connect(DB)
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--db", default=None, help="Path to statscout.db (default: statscout.db, then backup fallback)")
+    args = ap.parse_args()
+    db_path = pick_db(args.db)
+    con = sqlite3.connect(db_path)
     con.row_factory = sqlite3.Row
+    print(f"Using DB: {db_path}")
     cur = con.cursor()
 
     # Pull all rows with needed columns (both paper=0 and paper=1)
