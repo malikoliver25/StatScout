@@ -1176,7 +1176,7 @@ pinnacle_cadence_min: 30
 pinnacle_day_cap: 4
 pinnacle_pregame_min: 10
 pinnacle_region: eu
-props_min_edge: 0.05
+props_min_edge: 0.00
 props_max_edge: 0.2
 props_min_games: 8
 props_regression_shrink: 0.25
