@@ -293,6 +293,55 @@ def update_auto_kill_list(db, ledger: str = "picks",
     return get_auto_kill_list(db, ledger, auto_expire_days)
 
 
+def check_wr_floor(db, cfg: dict | None = None) -> dict:
+    """Check win-rate floor per market family against config.
+
+    Returns a dict keyed by family name with:
+        status: "pass" | "fail" | "insufficient_sample" | "disabled"
+        wr: float or None
+        n: int
+        floor: float or None
+    paper=0 (live) rows only; paper=1 shadow rows excluded.
+    """
+    import json as _json
+    _cfg = cfg or {}
+    _wr_cfg = _cfg.get("wr_floor", {})
+    if not _wr_cfg.get("enabled", False):
+        return {"enabled": False}
+    _default_min_n = int(_wr_cfg.get("min_n", 15))
+    _families = _wr_cfg.get("families", {})
+    result = {"enabled": True}
+    for _fam_name, _fam_cfg in _families.items():
+        _floor = float(_fam_cfg.get("floor", 0.0))
+        _min_n = int(_fam_cfg.get("min_n", _default_min_n))
+        _ledger = "picks" if _fam_name.endswith("_picks") else "prop_picks"
+        _market_pred = ""
+        if _fam_name == "parlays_live":
+            _market_pred = " AND market='parlay'"
+        elif _fam_name == "sgps_live":
+            _market_pred = " AND (market='sgp' OR side_role='sgp' OR side_role LIKE '%sgp%')"
+        elif _fam_name.startswith("props_"):
+            _market_pred = " AND (market LIKE 'player_%' OR market LIKE 'prop_%')"
+        try:
+            _row = db.execute(
+                f"SELECT COUNT(*) as n, SUM(CASE WHEN result='win' THEN 1 ELSE 0 END) as wins "
+                f"FROM {_ledger} WHERE paper=0 AND result IN ('win','loss'){_market_pred}"
+            ).fetchone()
+        except Exception:
+            result[_fam_name] = {"status": "error", "wr": None, "n": 0, "floor": _floor}
+            continue
+        _n = int(_row["n"] or 0)
+        _wins = int(_row["wins"] or 0)
+        _wr = round(_wins / _n, 4) if _n > 0 else None
+        if _n < _min_n:
+            result[_fam_name] = {"status": "insufficient_sample", "wr": _wr, "n": _n, "floor": _floor}
+        elif _wr is not None and _wr >= _floor:
+            result[_fam_name] = {"status": "pass", "wr": _wr, "n": _n, "floor": _floor}
+        else:
+            result[_fam_name] = {"status": "fail", "wr": _wr, "n": _n, "floor": _floor}
+    return result
+
+
 _SCORE_CACHE = {}
 
 

@@ -7127,6 +7127,26 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     _fs = calibrate.prob_scores(db, "picks", _fam, 500)
                     if _fs and _fs["n"] >= 30:
                         lines.append(f"  {_fam}: Brier {_fs['brier']:.4f} n={_fs['n']} win% {_fs['win_rate']:.1%} mean_p {_fs['mean_prob']:.3f}")
+            # WR floor check (live paper=0 rows only)
+            try:
+                _wr_floor = calibrate.check_wr_floor(db, cfg)
+                if _wr_floor.get("enabled"):
+                    _wr_lines = []
+                    for _fam_name, _fam_res in _wr_floor.items():
+                        if _fam_name == "enabled":
+                            continue
+                        _status = _fam_res.get("status", "unknown")
+                        _wr = _fam_res.get("wr")
+                        _n = _fam_res.get("n", 0)
+                        _floor = _fam_res.get("floor")
+                        _wr_str = f"{_wr:.1%}" if _wr is not None else "n/a"
+                        _floor_str = f"{_floor:.1%}" if _floor is not None else "n/a"
+                        _wr_lines.append(f"{_fam_name}: {_status} (WR={_wr_str}, n={_n}, floor={_floor_str})")
+                    if _wr_lines:
+                        lines.append("WR floor: " + " | ".join(_wr_lines))
+            except Exception as _e:
+                import sys as _sys
+                print(f"WARN swallowed wr_floor check: {_e}", file=_sys.stderr)
         except Exception as e:
             import sys as _sys, traceback as _tb; print(f"WARN swallowed at main.py:2543: {type(e).__name__}", file=_sys.stderr)
             print(_tb.format_exc(), file=_sys.stderr)

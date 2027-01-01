@@ -1432,3 +1432,23 @@ ml_retrain:
       cat_weather_impact: 0.0
       cat_market_efficiency: 0.0
   blend_weight: 0.5
+
+# Win-rate floor gating (paper=0 live rows only; paper=1 shadow rows excluded)
+# Floors are enforced per market family when n >= min_n for that family.
+# Families below min_n report "insufficient sample" rather than passing/failing.
+wr_floor:
+  enabled: true
+  min_n: 15
+  families:
+    picks_live:
+      floor: 0.525
+      min_n: 15
+    props_live:
+      floor: 0.500
+      min_n: 30
+    parlays_live:
+      floor: 0.550
+      min_n: 30
+    sgps_live:
+      floor: 0.550
+      min_n: 30
