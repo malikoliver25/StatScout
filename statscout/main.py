@@ -5509,8 +5509,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         print(f"[WR FLOOR] picks_inplay insufficient sample (n={_inplay_n} < min_n={_inplay_floor.get('min_n',15)}) — shipping in-play picks", flush=True)
     elif _inplay_status == "pass":
         if _inplay_margin >= 0.10:
-            _pick_edge_multiplier_inplay = max(_pick_edge_multiplier_inplay, 0.5)
-            _pick_max_picks_multiplier_inplay = min(_pick_max_picks_multiplier_inplay, 1.2)
+            _pick_edge_multiplier_inplay = 0.5
+            _pick_max_picks_multiplier_inplay = 1.2
             print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr')} >= floor+0.10={_inplay_floor_val + 0.10} (n={_inplay_n}) — relaxing inplay edge floor 2x, max picks 1.2x", flush=True)
         else:
             print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr')} >= floor={_inplay_floor_val} (n={_inplay_n}) — shipping in-play picks", flush=True)
