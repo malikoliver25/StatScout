@@ -3893,11 +3893,11 @@ def _norm_team_name(name):
                 if _live_fallback:
                     # TheRundown free live odds (in-play markets, no quota)
                     from statscout.fetch import therundown as _tr_live
-                    live = _tr_live.fetch_live_events_compatible(db, sport, bookmakers=cfg["bookmakers"], markets=("spreads", "totals"), budget=budget - live_spent, credits=min(3, live_cap - live_spent))
+                    live = _tr_live.fetch_live_events_compatible(db, sport, bookmakers=cfg["bookmakers"], markets=("spreads", "totals", "h2h"), budget=budget - live_spent, credits=min(3, live_cap - live_spent))
                     if live:
                         print(f"[Main] {sport}: TheRundown live fallback fetched {len(live)} in-play events", flush=True)
                 else:
-                    live = odds_api.live_odds(db, sport, bookmakers=cfg["bookmakers"], markets=("spreads", "totals"), budget=budget - live_spent, credits=min(3, live_cap - live_spent))  # spreads + totals
+                    live = odds_api.live_odds(db, sport, bookmakers=cfg["bookmakers"], markets=("spreads", "totals", "h2h"), budget=budget - live_spent, credits=min(3, live_cap - live_spent))  # spreads + totals
                 if live:
                     for le in live:
                         le["live"] = True
