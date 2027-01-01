@@ -158,5 +158,3 @@ jobs:
                   print('telegram alert failed:', e)
               raise SystemExit(f'LEDGER STALE: newest row {age_h:.1f}h > 26h')
           "
-EOF
-echo "Workflow file updated successfully"
