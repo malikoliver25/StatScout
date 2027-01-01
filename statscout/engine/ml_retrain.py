@@ -80,6 +80,7 @@ def _fetch_settled(c, days_back: int = 180):
         FROM picks
         WHERE result IN ('win', 'loss')
           AND paper = 0
+          AND category_scores != '{{}}'
           AND ts >= ?
         ORDER BY ts DESC
         """,
@@ -92,6 +93,7 @@ def _fetch_settled(c, days_back: int = 180):
         FROM prop_picks
         WHERE result IN ('win', 'loss')
           AND paper = 0
+          AND category_scores != '{{}}'
           AND ts >= ?
         ORDER BY ts DESC
         """,
