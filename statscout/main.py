@@ -6127,23 +6127,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 break
         _dfs2.extend(_selected)
     # WR floor enforcement: skip shipping props if pregame/in-play WR is below floor
-    _pre_floor_p = _wr_floor_families.get("props_pregame", {})
-    _inplay_floor_p = _wr_floor_families.get("props_inplay", {})
+    _pre_floor_p = _wr_floor_result.get("props_pregame", {})
+    _inplay_floor_p = _wr_floor_result.get("props_inplay", {})
     _pre_status_p = _pre_floor_p.get("status", "insufficient_sample")
     _inplay_status_p = _inplay_floor_p.get("status", "insufficient_sample")
     _pre_n_p = _pre_floor_p.get("n", 0)
     _inplay_n_p = _inplay_floor_p.get("n", 0)
     _ship_props_pregame = True
-    _ship_picks_inplay_p = True
+    _ship_props_inplay_p = True
     if _pre_status_p == "fail":
-        _ship_picks_pregame = False
+        _ship_props_pregame = False
         print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr','n/a')} below floor={_pre_floor_p.get('floor','n/a')} (n={_pre_n_p}) — skipping pregame prop shipping", flush=True)
     elif _pre_status_p == "insufficient_sample":
         print(f"[WR FLOOR] props_pregame insufficient sample (n={_pre_n_p} < min_n={_pre_floor_p.get('min_n',30)}) — shipping pregame props", flush=True)
     elif _pre_status_p == "pass":
         print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr')} >= floor={_pre_floor_p.get('floor')} (n={_pre_n_p}) — shipping pregame props", flush=True)
     if _inplay_status_p == "fail":
-        _ship_picks_inplay_p = False
+        _ship_props_inplay_p = False
         print(f"[WR FLOOR] props_inplay WR={_inplay_floor_p.get('wr','n/a')} below floor={_inplay_floor_p.get('floor','n/a')} (n={_inplay_n_p}) — skipping in-play prop shipping", flush=True)
     elif _inplay_status_p == "insufficient_sample":
         print(f"[WR FLOOR] props_inplay insufficient sample (n={_inplay_n_p} < min_n={_inplay_floor_p.get('min_n',30)}) — shipping in-play props", flush=True)
@@ -6154,9 +6154,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _dfs2_filtered = []
     for p in _dfs2:
         p_live = bool(p.get("live"))
-        if p_live and not _ship_picks_inplay_p:
+        if p_live and not _ship_props_inplay_p:
             continue
-        if not p_live and not _ship_picks_pregame:
+        if not p_live and not _ship_props_pregame:
             continue
         _dfs2_filtered.append(p)
     dfs = _dfs2_filtered
