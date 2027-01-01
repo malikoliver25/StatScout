@@ -5471,9 +5471,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if cur is None or c.get("edge", 0) > cur.get("edge", 0):
             best_by_event[c["event_id"]] = c
     deduped = sorted(best_by_event.values(), key=lambda c: (c.get("edge", 0), c.get("model_prob", 0)), reverse=True)  # strict edge first (live picks intermix by edge)
-    # WR floor enforcement: skip shipping picks if live WR is below floor
+    # WR floor enforcement: tighten pick gate if live WR below floor
     _wr_floor_cfg = cfg.get("wr_floor", {})
-    _prop_edge_multiplier = 0.0
     _wr_floor_result = calibrate.check_wr_floor(db, cfg)
     _pre_floor = _wr_floor_result.get("picks_pregame", {})
     _inplay_floor = _wr_floor_result.get("picks_inplay", {})
@@ -5506,11 +5505,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     for c in deduped[:max_picks * 4]:
         if len(final_picks) >= max_picks:
             break
-        c_live = bool(c.get("live"))
-        if False:
-            continue
-        if False:
-            continue
         _edge_sel = c.get("edge", 0) * _pick_edge_multiplier
         final_picks.append(c)
 
@@ -6130,29 +6124,24 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if len(_selected) >= 2:
                 break
         _dfs2.extend(_selected)
-    # WR floor enforcement: skip shipping props if pregame/in-play WR is below floor
+    # WR floor enforcement: tighten prop gate if live WR below floor
     _pre_floor_p = _wr_floor_result.get("props_pregame", {})
     _inplay_floor_p = _wr_floor_result.get("props_inplay", {})
     _pre_status_p = _pre_floor_p.get("status", "insufficient_sample")
     _inplay_status_p = _inplay_floor_p.get("status", "insufficient_sample")
     _pre_n_p = _pre_floor_p.get("n", 0)
     _inplay_n_p = _inplay_floor_p.get("n", 0)
-    _ship_props_pregame = True
-    _ship_props_inplay_p = True
+    _prop_edge_multiplier = 1.0
     if _pre_status_p == "fail":
-        _prop_edge_multiplier = 0.05
+        _prop_edge_multiplier = max(_prop_edge_multiplier, 0.05)
         print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr','n/a')} below floor={_pre_floor_p.get('floor','n/a')} (n={_pre_n_p}) — raising prop edge floor to 0.05", flush=True)
     elif _pre_status_p == "insufficient_sample":
         print(f"[WR FLOOR] props_pregame insufficient sample (n={_pre_n_p} < min_n={_pre_floor_p.get('min_n',30)}) — shipping pregame props", flush=True)
     elif _pre_status_p == "pass":
         print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr')} >= floor={_pre_floor_p.get('floor')} (n={_pre_n_p}) — shipping pregame props", flush=True)
-    elif _pre_status_p == "insufficient_sample":
-        print(f"[WR FLOOR] props_pregame insufficient sample (n={_pre_n_p} < min_n={_pre_floor_p.get('min_n',30)}) — shipping pregame props", flush=True)
-    elif _pre_status_p == "pass":
-        print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr')} >= floor={_pre_floor_p.get('floor')} (n={_pre_n_p}) — shipping pregame props", flush=True)
     if _inplay_status_p == "fail":
-        _ship_props_inplay_p = False
-        print(f"[WR FLOOR] props_inplay WR={_inplay_floor_p.get('wr','n/a')} below floor={_inplay_floor_p.get('floor','n/a')} (n={_inplay_n_p}) — skipping in-play prop shipping", flush=True)
+        _prop_edge_multiplier = max(_prop_edge_multiplier, 0.05)
+        print(f"[WR FLOOR] props_inplay WR={_inplay_floor_p.get('wr','n/a')} below floor={_inplay_floor_p.get('floor','n/a')} (n={_inplay_n_p}) — raising prop edge floor to 0.05", flush=True)
     elif _inplay_status_p == "insufficient_sample":
         print(f"[WR FLOOR] props_inplay insufficient sample (n={_inplay_n_p} < min_n={_inplay_floor_p.get('min_n',30)}) — shipping in-play props", flush=True)
     elif _inplay_status_p == "pass":
@@ -6162,17 +6151,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _dfs2_filtered = []
     for p in _dfs2:
         p_live = bool(p.get("live"))
-        if False:
-            continue
-        if False:
-            continue
         _edge_sel_p = p.get("edge", 0)
         if _edge_sel_p < _prop_edge_multiplier:
             continue
         _dfs2_filtered.append(p)
     dfs = _dfs2_filtered
     print(f"[DIAG] props: after per-player dedup {len(_dfs1)}, after per-event team caps {len(_dfs2)}, after WR floor {len(_dfs2_filtered)}, final shipped {len(dfs)}", flush=True)
-    dfs.sort(key=lambda p: (p.get("edge", 0), p.get("model_prob", 0)), reverse=True)
     # Attach event context to props for dfs_digest
     # Data-driven plain-language summaries for props (LLM polish, deterministic fallback)
     for p in dfs:
