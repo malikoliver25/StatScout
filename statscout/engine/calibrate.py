@@ -2149,7 +2149,7 @@ def grade_prop_picks(db) -> dict:
             from datetime import datetime as _dt_utc
             _pick_dt = _dt_utc.fromtimestamp(r["ts"], tz=__import__("datetime").timezone.utc)
             _pdate = _pick_dt.strftime("%Y%m%d")
-            _win_days = [_pdate] + _days_back(3, "%Y%m%d") + [(_pick_dt + __import__("datetime").timedelta(days=off)).strftime("%Y%m%d") for off in (1, 2, 3)]
+            _win_days = list(dict.fromkeys([_pdate] + _days_back(3, "%Y%m%d") + [(_pick_dt + __import__("datetime").timedelta(days=off)).strftime("%Y%m%d") for off in (1, 2, 3)]))
             _win = _map_days(_win_days, lambda d: _espn.scoreboard(sport, d) or {})
             norm_team_tokens = {frozenset(_normalize_team(t).split()) for t in teams if t}
             norm_team_tokens = {nt for nt in norm_team_tokens if nt}
