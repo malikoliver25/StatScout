@@ -6485,9 +6485,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 _retrain_min_new = int(_ml_cfg.get("retrain_min_new", 10))
                 _last_retrain_n = int(dbmod.meta_get(db, "ml_retrain_n_at_train") or 0)
                 _new_settled = int(dbmod.meta_get(db, "settled_picks_at_train") or 0)
-                _current_settled = int(dbmod.execute(
+                _current_settled = int(db.execute(
                     "SELECT COUNT(*) FROM picks WHERE result IN ('win','loss') AND paper=0"
-                ).fetchone()[0]) + int(dbmod.execute(
+                ).fetchone()[0]) + int(db.execute(
                     "SELECT COUNT(*) FROM prop_picks WHERE result IN ('win','loss')"
                 ).fetchone()[0])
                 if _current_settled - _last_retrain_n >= _retrain_min_new:
@@ -6495,9 +6495,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                                  days_back=int(_ml_cfg.get("days_back", 180)))
                     if _ret.get("status") == "trained":
                         dbmod.meta_set(db, "ml_retrain_n_at_train", str(_current_settled))
-                        failures.append(f"ML retrained: n={_ret['n']}, "
-                                        f"ROC-AUC={_ret['metrics'].get('roc_auc', 0):.3f}, "
-                                        f"Brier={_ret['metrics'].get('brier', 0):.3f}")
+                        print(f"ML retrained: n={_ret['n']}, "
+                            f"ROC-AUC={_ret['metrics'].get('roc_auc', 0):.3f}, "
+                            f"Brier={_ret['metrics'].get('brier', 0):.3f}", flush=True)
                     else:
                         failures.append(f"ML retrain skipped: {_ret.get('message')}")
                 else:
@@ -6516,8 +6516,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # run_sweep prints results; parse best from return
                 if _bt_result and isinstance(_bt_result, tuple) and len(_bt_result) >= 6:
                     _edge_floor, _kelly, _n, _risked, _won, _roi = _bt_result[:6]
-                    failures.append(f"Backtest sweep: best edge_floor={_edge_floor} "
-                                    f"kelly={_kelly} n={_n} ROI={_roi:+.1%}")
+                    print(f"Backtest sweep: best edge_floor={_edge_floor} "
+                        f"kelly={_kelly} n={_n} ROI={_roi:+.1%}", flush=True)
         except Exception as _e:
             failures.append(_redact(f"Backtest error: {_e}"))
 
@@ -6769,7 +6769,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             pass
         if _cal_paused:
             print(f"[CALIBRATION-PAUSE] Markets paused: {_cal_paused}", flush=True)
-            failures.append(f"Calibration-paused markets: {', '.join(sorted(_cal_paused))}")
         # Don't pause fallback picks for calibration — they can't build history
         # without shipping. Only pause paid-path markets.
         _fb_markets = set()
