@@ -1912,13 +1912,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         schedule_mod.set_slate_events(sport, events)
                         schedule_mod.warm_match_espn_ev(sport)
                     else:
-                        failures.append(f"budget spent before {sport}: skipped (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap) — no picks from this league, Odds API exhausted")
+                        print(f"[BUDGET] budget spent before {sport}: skipped (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap) — no picks from this league, Odds API exhausted", flush=True)
                         continue
                 except Exception as _tr2e:
-                    failures.append(f"budget spent before {sport}: Therundown retry failed ({type(_tr2e).__name__}) — league skipped")
+                    print(f"[BUDGET] budget spent before {sport}: Therundown retry failed ({type(_tr2e).__name__}) — league skipped", flush=True)
                     continue
             else:
-                failures.append(f"budget spent before {sport}: skipped (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap) — no picks from this league, Odds API exhausted")
+                print(f"[BUDGET] budget spent before {sport}: skipped (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap) — no picks from this league, Odds API exhausted", flush=True)
                 continue
         except Exception as e:
             code = getattr(e, "code", None)
@@ -4348,7 +4348,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _fe:
                 _events = [_fe]
         if not _events:
-            failures.append(f"watchlist {w0.get('label')}: no live event id for {w0.get('sport')} today")
+            print(f"[WATCHLIST] {w0.get('label')}: no live event id for {w0.get('sport')} today", flush=True)
             continue
         for _eid in _events:
             w = dict(w0, event=_eid)
@@ -4396,17 +4396,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if not data:
                 # 2026-12-20: GetOdds free props fallback — proper Over/Under sides, no API key,
                 # updated every 5 min. Replaces ESPN propBets fallback (which had no O/U side).
-                failures.append(f"watchlist {w.get('label')}: no paid prop data (budget-skip or empty books) — GetOdds free props fallback")
+                print(f"[WATCHLIST] {w.get('label')}: no paid prop data (budget-skip or empty books) — GetOdds free props fallback", flush=True)
                 from statscout.fetch import getodds_props as _gop
                 print(f"[PROP-FETCH] {w.get('label')}: about to fetch GetOdds props for {w['sport']}", flush=True)
                 try:
                     go_props = _gop.fetch_sport_props(w["sport"], use_cache=True)
                 except Exception as _e:
-                    failures.append(f"watchlist {w.get('label')}: GetOdds fetch error: {type(_e).__name__}")
+                    print(f"[PROP-FETCH] {w.get('label')}: GetOdds fetch error: {type(_e).__name__}", flush=True)
                     go_props = []
                 print(f"[PROP-FETCH] {w.get('label')}: GetOdds returned {len(go_props) if go_props else 0} props for {w['sport']}", flush=True)
                 if not go_props:
-                    failures.append(f"watchlist {w.get('label')}: GetOdds returned 0 props — API down, rate-limited, or no props for {w['sport']} today")
+                    print(f"[PROP-FETCH] {w.get('label')}: GetOdds returned 0 props — API down, rate-limited, or no props for {w['sport']} today", flush=True)
                     continue
                 # Filter to this watchlist event by the CANDIDATE's teams ("A vs B" label) —
                 # the watchlist label is just the league name ("NBA"), which matches nothing.

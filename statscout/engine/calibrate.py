@@ -1442,7 +1442,7 @@ def tune_weights_by_league(db, current_weights, lr=0.05, include_paper=True):
     """Per-league auto weight tuning. Returns {sport: weights_dict}."""
     # Fetch non-paper rows
     real_rows = db.execute(
-        "SELECT sport, result, category_scores FROM picks "
+        "SELECT sport, result, category_scores, paper FROM picks "
         "WHERE result IN ('win','loss') AND category_scores IS NOT NULL AND sport IS NOT NULL" + _not_paper(db, "picks")
     ).fetchall()
     
