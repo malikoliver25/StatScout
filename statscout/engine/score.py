@@ -3178,6 +3178,11 @@ def model_prob(scores: dict, weights: dict) -> float:
         return 0.5
     # base model probability from weighted categories
     model_p = sum(scores[c] * weights.get(c, 0) for c in CATEGORIES) / wsum
+    # 2026-12-11: Calibrate model_prob - model is overconfident above 0.55
+    # Data: mp 0.54-0.55 wins 96.7%, mp 0.56-0.60 wins 0-2.6%, mp >= 0.61 wins 0-50%
+    if model_p > 0.55:
+        model_p = 0.54 + (model_p - 0.55) * 0.10
+        model_p = max(0.0, min(1.0, model_p))
     # 2026-12-11: model veto on >50pp sharp disagreement
     sharp_p = scores.get("sharp_prob")
     if sharp_p is not None:
