@@ -4850,7 +4850,7 @@ def _norm_team_name(name):
     _max_mp_prop_cap = _max_win_prob_effective   # separate from _max_mp to avoid overwrite
     _min_edge = _picks_cfg["min_edge_to_pick"]
     _max_edge = _picks_cfg["max_edge_to_pick"]
-    _max_prop_edge = float((cfg.get("props", {}) or {}).get("props_max_edge", 0.2))
+    _max_prop_edge = float(cfg.get("props_max_edge", 0.2))
 
     def _mkt_edge_floor(c, side=None):
         mkt = c.get("market", "")
