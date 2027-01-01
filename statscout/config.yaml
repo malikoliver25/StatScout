@@ -1400,6 +1400,12 @@ live_betting:
   enable_momentum: true
 ml_retrain:
   enabled: true
+  blend_weight: 0.3
+  min_n: 30
+  days_back: 180
+  retrain_min_new: 10
+  retrain_on_wr_floor_fail: true
+  retrain_wr_floor_cooldown_hours: 24
   model_path: /private/tmp/statScout_new/ml_model.joblib
   model_version: 1
   feature_names:

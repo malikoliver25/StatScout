@@ -344,9 +344,12 @@ def _persist(model, scaler, q_low, q_high, metrics, db_path: str):
         "last_trained": datetime.now(timezone.utc).isoformat(),
         "n_trained": metrics["n_train"],
         "metrics": metrics,
-        "blend_weight": 0.5,  # how much to trust ML vs hand-tuned model_prob
     }
-    cfg["ml_retrain"] = ml_cfg
+    # Merge into existing ml_retrain block (preserve retrain_on_wr_floor_fail,
+    # retrain_wr_floor_cooldown_hours, retrain_min_new, min_n, days_back, blend_weight)
+    existing_ml = cfg.get("ml_retrain", {}) or {}
+    existing_ml.update(ml_cfg)
+    cfg["ml_retrain"] = existing_ml
     with open(cfg_path, "w") as f:
         yaml.safe_dump(cfg, f, sort_keys=False, default_flow_style=False)
 
