@@ -1,9 +1,12 @@
 name: daily
 on:
   schedule:
-    - cron: '30 0 * * *'
-    - cron: '30 15 * * *'
-    - cron: '0 19 * * *'
+    - cron: '30 0 * * *'   # 00:30 UTC
+    - cron: '30 6 * * *'   # 06:30 UTC
+    - cron: '30 12 * * *'  # 12:30 UTC
+    - cron: '30 15 * * *'  # 15:30 UTC
+    - cron: '0 19 * * *'   # 19:00 UTC
+    - cron: '30 21 * * *'  # 21:30 UTC
   workflow_dispatch:
     inputs:
       pace_override:
@@ -36,13 +39,6 @@ jobs:
             statscout.db
             statscout.db-wal
             statscout.db-shm
-          # Unique key per run so the post-job step SAVES the updated ledger back.
-          # A static key always hits on restore, and a cache hit skips the save —
-          # the ledger never persisted between runs (CI db stayed at 2 picks).
-          # v19 prefix guards against pre-v19 caches with incompatible schemas
-          # (a bare prefix matched a v18 db lacking an event_id column and crashed
-          # init_schema). run_id makes the key unique so the post-job SAVE persists
-          # the updated ledger each run.
           key: statscout-db-v19-${{ github.run_id }}
           restore-keys: |
             statscout-db-v19-
@@ -121,7 +117,6 @@ jobs:
               subprocess.run(['git', 'config', 'user.name', 'statscout'], check=True)
               subprocess.run(['git', 'remote', 'set-url', 'origin', f'https://x-access-token:{os.environ["GITHUB_TOKEN"]}@github.com/malikoliver25/StatScout.git'], check=True)
               subprocess.run(['git', 'add', 'ledger/'], check=True)
-              # Only commit if there are staged changes
               result = subprocess.run(['git', 'diff', '--cached', '--quiet'])
               if result.returncode != 0:
                   subprocess.run(['git', 'commit', '-m', 'archive ledger to permanent files'], check=True)
@@ -163,3 +158,5 @@ jobs:
                   print('telegram alert failed:', e)
               raise SystemExit(f'LEDGER STALE: newest row {age_h:.1f}h > 26h')
           "
+EOF
+echo "Workflow file updated successfully"
