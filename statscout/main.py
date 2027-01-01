@@ -5484,14 +5484,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _pick_edge_multiplier_inplay = 1.0
     _pick_max_picks_multiplier_pregame = 1.0
     _pick_max_picks_multiplier_inplay = 1.0
+    _pre_floor_val = _pre_floor.get("floor", 0.0)
+    _inplay_floor_val = _inplay_floor.get("floor", 0.0)
+    _pre_margin = (_pre_floor.get("wr") or 0) - _pre_floor_val
+    _inplay_margin = (_inplay_floor.get("wr") or 0) - _inplay_floor_val
     if _pre_status == "fail":
         _pick_edge_multiplier_pregame = 2.0
         _pick_max_picks_multiplier_pregame = 0.5
-        print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr','n/a')} below floor={_pre_floor.get('floor','n/a')} (n={_pre_n}) — tightening pregame edge floor 2x, max picks 0.5x", flush=True)
+        print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr','n/a')} below floor={_pre_floor_val} (n={_pre_n}) — tightening pregame edge floor 2x, max picks 0.5x", flush=True)
+    elif _pre_status == "pass":
+        if _pre_margin >= 0.10:
+            _pick_edge_multiplier_pregame = 0.5
+            _pick_max_picks_multiplier_pregame = 1.2
+            print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr')} >= floor+0.10={_pre_floor_val + 0.10} (n={_pre_n}) — relaxing pregame edge floor 2x, max picks 1.2x", flush=True)
+        else:
+            print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr')} >= floor={_pre_floor_val} (n={_pre_n}) — shipping pregame picks", flush=True)
     elif _pre_status == "insufficient_sample":
         print(f"[WR FLOOR] picks_pregame insufficient sample (n={_pre_n} < min_n={_pre_floor.get('min_n',15)}) — shipping pregame picks", flush=True)
-    elif _pre_status == "pass":
-        print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr')} >= floor={_pre_floor.get('floor')} (n={_pre_n}) — shipping pregame picks", flush=True)
     if _inplay_status == "fail":
         _pick_edge_multiplier_inplay = max(_pick_edge_multiplier_inplay, 2.0)
         _pick_max_picks_multiplier_inplay = min(_pick_max_picks_multiplier_inplay, 0.5)
@@ -5499,7 +5508,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     elif _inplay_status == "insufficient_sample":
         print(f"[WR FLOOR] picks_inplay insufficient sample (n={_inplay_n} < min_n={_inplay_floor.get('min_n',15)}) — shipping in-play picks", flush=True)
     elif _inplay_status == "pass":
-        print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr')} >= floor={_inplay_floor.get('floor')} (n={_inplay_n}) — shipping in-play picks", flush=True)
+        if _inplay_margin >= 0.10:
+            _pick_edge_multiplier_inplay = max(_pick_edge_multiplier_inplay, 0.5)
+            _pick_max_picks_multiplier_inplay = min(_pick_max_picks_multiplier_inplay, 1.2)
+            print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr')} >= floor+0.10={_inplay_floor_val + 0.10} (n={_inplay_n}) — relaxing inplay edge floor 2x, max picks 1.2x", flush=True)
+        else:
+            print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr')} >= floor={_inplay_floor_val} (n={_inplay_n}) — shipping in-play picks", flush=True)
 
     max_picks_pregame = int(min(_picks_cfg["max_picks"], 8) * _pick_max_picks_multiplier_pregame)
     max_picks_pregame = max(max_picks_pregame, 1)
@@ -6151,7 +6165,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _inplay_status_p = _inplay_floor_p.get("status", "insufficient_sample")
     _pre_n_p = _pre_floor_p.get("n", 0)
     _inplay_n_p = _inplay_floor_p.get("n", 0)
-    _prop_edge_multiplier = 0.0
     _prop_edge_multiplier_pregame = 0.0
     _prop_edge_multiplier_inplay = 0.0
     if _pre_status_p == "fail":
