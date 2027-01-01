@@ -1177,9 +1177,11 @@ def test_velocity_sign_matches_steam_block():
 
 def test_torvik_lookup_unambiguous():
     """2026-12-03: torvik_offense_tempo must never resolve an ambiguous bare-city key
-    (miami FL vs OH) and must expose ESPN-abbreviation aliases (CONN, M-OH)."""
+    (miami FL vs OH) and must expose ESPN-abbreviation aliases (CONN, M-OH).
+    Reads the 2026 season CSV (historical, immutable) so expected adjoe values
+    don't drift with the current season."""
     from statscout.fetch.league_apis import torvik_offense_tempo
-    oe = torvik_offense_tempo()
+    oe = torvik_offense_tempo(2026)
     if not oe:
         return  # offline run — parser guard is structural
     assert "miami" not in oe, "ambiguous bare 'miami' key must be dropped"
