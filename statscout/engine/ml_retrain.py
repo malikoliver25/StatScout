@@ -447,6 +447,92 @@ def score_retroactive(db_path: str = "statscout.db", days_back: int = 180,
     return results
 
 
+def weak_spots(db_path: str = "statscout.db", days_back: int = 180, min_n: int = 5) -> list[dict]:
+    """Analyze win rate by sport/market to identify weak spots.
+
+    Returns list of dicts: {sport, market, n, wins, win_rate, edge_avg,
+    model_prob_avg, implied_prob_avg, verdict}.
+
+    verdict: 'strong' (WR >= 0.55), 'neutral' (0.45-0.55), 'weak' (< 0.45).
+    Only includes groups with at least min_n settled rows.
+    """
+    c = _connect(db_path)
+    since = (datetime.now(timezone.utc) - timedelta(days=days_back)).timestamp()
+    picks = c.execute(
+        """
+        SELECT id, model_prob, edge, implied_prob, entry_price, category_scores,
+               result, sport, market, ts
+        FROM picks
+        WHERE result IN ('win', 'loss')
+          AND paper = 0
+          AND category_scores != '{}'
+          AND ts >= ?
+        ORDER BY ts DESC
+        """,
+        (since,),
+    ).fetchall()
+    props = c.execute(
+        """
+        SELECT id, model_prob, edge, implied_prob, price AS entry_price, category_scores,
+               result, sport, market, ts
+        FROM prop_picks
+        WHERE result IN ('win', 'loss')
+          AND paper = 0
+          AND category_scores != '{}'
+          AND ts >= ?
+        ORDER BY ts DESC
+        """,
+        (since,),
+    ).fetchall()
+    c.close()
+
+    all_rows = picks + props
+    if not all_rows:
+        return []
+
+    groups = defaultdict(list)
+    for r in all_rows:
+        sport = r["sport"] or "unknown"
+        market = r["market"] or "unknown"
+        groups[(sport, market)].append(r)
+
+    results = []
+    for (sport, market), rows in groups.items():
+        n = len(rows)
+        if n < min_n:
+            continue
+        wins = sum(1 for r in rows if str(r["result"]).strip().lower() == "win")
+        wr = wins / n
+        edges = [float(r["edge"] or 0.0) for r in rows]
+        mps = [float(r["model_prob"] or 0.5) for r in rows]
+        imps = [float(r["implied_prob"] or 0.5) for r in rows]
+        avg_edge = sum(edges) / n
+        avg_mp = sum(mps) / n
+        avg_imp = sum(imps) / n
+
+        if wr >= 0.55:
+            verdict = "strong"
+        elif wr >= 0.45:
+            verdict = "neutral"
+        else:
+            verdict = "weak"
+
+        results.append({
+            "sport": sport,
+            "market": market,
+            "n": n,
+            "wins": wins,
+            "win_rate": round(wr, 4),
+            "edge_avg": round(avg_edge, 4),
+            "model_prob_avg": round(avg_mp, 4),
+            "implied_prob_avg": round(avg_imp, 4),
+            "verdict": verdict,
+        })
+
+    results.sort(key=lambda x: (x["win_rate"], x["n"]))
+    return results
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="Retrain StatScout ML model on settled picks")
@@ -454,7 +540,13 @@ def main(argv=None):
     ap.add_argument("--min-n", type=int, default=30, help="Min settled picks to train")
     ap.add_argument("--days", type=int, default=180, help="Lookback days for training data")
     ap.add_argument("--force", action="store_true", help="Force retrain even with thin data")
+    ap.add_argument("--weak-spots", action="store_true",
+                    help="Show win-rate analysis by sport/market to identify weak spots")
     args = ap.parse_args(argv)
+    if args.weak_spots:
+        spots = weak_spots(args.db_path, days_back=args.days)
+        print(json.dumps(spots, indent=2))
+        return
     result = train(args.db_path, min_n=args.min_n, force=args.force, days_back=args.days)
     print(json.dumps(result, indent=2))
 
