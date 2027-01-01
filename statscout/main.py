@@ -5505,7 +5505,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     for c in deduped[:max_picks * 4]:
         if len(final_picks) >= max_picks:
             break
-        _edge_sel = c.get("edge", 0) * _pick_edge_multiplier
+        if c.get("edge", 0) < _pick_edge_multiplier * 0.05:
+            continue
         final_picks.append(c)
 
     # Data-driven plain-language summaries: injuries, rest, weather, opponent defense,
