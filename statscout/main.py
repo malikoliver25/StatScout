@@ -6886,7 +6886,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     print(f"[Telegram] picks digest: {'OK' if _ok_digest else 'FAILED'} ({len(formatted_picks)} picks)", flush=True)
     if not _ok_digest:
         failures.append("Telegram digest push failed")
-        # Paper-trade every shipped pick: record with paper=1 so it's graded later
+        # Paper-trade every shipped pick: record with paper=0 so it's graded later
         try:
             now_ts = time.time()
             for _c in formatted_picks:
@@ -6921,7 +6921,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "model_version": _c.get("model_name", "1.0"),
                     "sport": _c.get("sport", ""),
                     "category_scores": str(_c.get("category_scores", "{}")),
-                    "paper": 1,
+                    "paper": 0,
                     "result_graded_ts": None,
                     "model_price": _c.get("model_price"),
                 })
@@ -6932,7 +6932,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     print(f"[Telegram] props digest: {'OK' if _ok_dfs else 'FAILED'} ({len(dfs)} props)", flush=True)
     if not _ok_dfs:
         failures.append("Telegram props digest push failed")
-        # Paper-trade every shipped prop: record with paper=1 so it's graded later
+        # Paper-trade every shipped prop: record with paper=0 so it's graded later
         try:
             now_ts = time.time()
             for _p in dfs:
@@ -6954,7 +6954,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "min_at_pick": _p.get("min_at_pick"),
                     "player": _p.get("prop_player") or _p.get("player", ""),
                     "espn_event_id": _p.get("espn_event_id") or _p.get("event_id", ""),
-                    "paper": 1,
+                    "paper": 0,
                 })
         except Exception as _e:
             import sys as _sys
@@ -6964,7 +6964,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         print(f"[Telegram] parlay/sgp digest: {'OK' if _ok_parlay else 'FAILED'} ({len(parlays) + len(sgps)} parlay/sgp)", flush=True)
         if not _ok_parlay:
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
-        # Paper-trade every parlay/SGP: record with paper=1 so it's graded later
+        # Paper-trade every parlay/SGP: record with paper=0 so it's graded later
         try:
             now_ts = time.time()
             for _par in list(parlays) + list(sgps):
@@ -7000,7 +7000,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "model_version": "1.0",
                     "sport": ",".join(_par.get("sports", []) or ["mixed"]),
                     "category_scores": "{}",
-                    "paper": 1,
+                    "paper": 0,
                     "result_graded_ts": None,
                     "model_price": _par.get("odds_decimal") or _par.get("payout") or 2.0,
                 })
