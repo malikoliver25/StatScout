@@ -1298,10 +1298,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         try:
             res = dbmod.backfill_mlb_results(db)
             if res["graded"]:
-                failures.append(f"backfill MLB: {res['graded']} graded, {res['skipped']} skipped")
+                print(f"[BACKFILL] MLB: {res['graded']} graded, {res['skipped']} skipped", flush=True)
             res = dbmod.backfill_nhl_results(db)
             if res["graded"]:
-                failures.append(f"backfill NHL: {res['graded']} graded, {res['skipped']} skipped")
+                print(f"[BACKFILL] NHL: {res['graded']} graded, {res['skipped']} skipped", flush=True)
         except Exception as e:
             failures.append(_redact(f"backfill error: {e}"))
     ratings_cache = score.load_team_ratings("data/raptor.csv") if cfg.get("use_team_ratings", True) else {}
@@ -1309,13 +1309,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     try:
         n_tagged = calibrate.backfill_model_version(db, "v1")
         if n_tagged:
-            failures.append(f"model_version backfill: {n_tagged} picks tagged v1")
+            print(f"[BACKFILL] model_version: {n_tagged} picks tagged v1", flush=True)
     except Exception as e:
         failures.append(_redact(f"model_version backfill error: {e}"))
     try:
         n_role = calibrate.backfill_side_role(db)
         if n_role:
-            failures.append(f"side_role backfill: {n_role} picks tagged")
+            print(f"[BACKFILL] side_role: {n_role} picks tagged", flush=True)
     except Exception as e:
         failures.append(_redact(f"side_role backfill error: {e}"))
     rot = cfg["leagues"]["rotation"]
@@ -1430,7 +1430,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     print(f"[main] {_fname} {_sport} future error: {type(e).__name__}", flush=True)
                     continue
                 if _ferr is not None:
-                    failures.append(_ferr)
+                    print(f"[FETCH] {_ferr}", flush=True)
                     continue
                 if _out is None:
                     continue
@@ -1620,7 +1620,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     try:
         n_sport = calibrate.backfill_sport(db, budget=max(0, min(budget, cfg.get("sport_backfill_budget", 30))))
         if n_sport:
-            failures.append(f"sport backfill: {n_sport} picks tagged")
+            print(f"[BACKFILL] sport: {n_sport} picks tagged", flush=True)
     except Exception as e:
         failures.append(_redact(f"sport backfill error: {e}"))
     weights = cfg["weights"]
@@ -1628,7 +1628,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         tuned = calibrate.tune_weights(db, weights)
         if tuned != weights:
             weights = tuned
-            failures.append(f"weights tuned: {', '.join(f'{k}={v:.2f}' for k,v in weights.items())}")
+            print(f"[TUNE] weights: {', '.join(f'{k}={v:.2f}' for k,v in weights.items())}", flush=True)
             # persist tuned weights to config.yaml at most once per UTC week (meta gate) —
             # rewriting the weights: block every run clobbers manual edits within a day.
             # Rewrite ONLY the weights: block in place so authored comments and key order
@@ -1636,7 +1636,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             # keys and strip every comment)
             _wk = datetime.datetime.now(datetime.timezone.utc).strftime("%G-W%V")
             if dbmod.meta_get(db, "weights_persisted_week") == _wk:
-                failures.append("weights tuned (not persisted — already persisted this week)")
+                print("[TUNE] weights tuned (not persisted — already persisted this week)", flush=True)
                 tuned = weights  # keep in-memory for this run only
             else:
                 try:
@@ -1679,7 +1679,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         league_weights = calibrate.tune_weights_by_league(db, weights, include_paper=True)
         if league_weights:
             for sport, lw in league_weights.items():
-                failures.append(f"league weights {sport}: {', '.join(f'{k}={v:.2f}' for k,v in lw.items())}")
+                print(f"[TUNE] league {sport}: {', '.join(f'{k}={v:.2f}' for k,v in lw.items())}", flush=True)
     except Exception as e:
         failures.append(_redact(f"league weight tuning error: {e}"))
     # per-market weight tuning (h2h vs spreads vs totals) from CLV — your ledger shows spreads lagging
@@ -1688,7 +1688,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     try:
         market_weights = calibrate.tune_weights_by_market(db, weights, include_paper=True)
         for mkt, mw in market_weights.items():
-            failures.append(f"market weights {mkt}: {', '.join(f'{k}={v:.2f}' for k, v in mw.items())}")
+            print(f"[TUNE] market {mkt}: {', '.join(f'{k}={v:.2f}' for k, v in mw.items())}", flush=True)
     except Exception as e:
         failures.append(_redact(f"market weight tuning error: {e}"))
     # rebuild prop weights from tuned weights (gap fix: props were using base weights)
@@ -1757,13 +1757,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 parts.append(f"CLV {cmp['a']['avg_clv']:+.3f}->{cmp['b']['avg_clv']:+.3f} ({d['avg_clv']:+.3f})")
             if d.get("total_units") is not None:
                 parts.append(f"units {cmp['a']['total_units']:+.1f}->{cmp['b']['total_units']:+.1f} ({d['total_units']:+.1f})")
-            failures.append("model compare: " + " | ".join(parts))
+            print(f"[COMPARE] model compare: " + " | ".join(parts), flush=True)
     except Exception as e:
         failures.append(_redact(f"model compare error: {e}"))
     if quota_out and not _fallback_odds:
         failures.append("odds-api quota exhausted (x-requests-remaining=0) — no picks today; resets 1st of month")
     elif _fallback_odds:
-        failures.append("odds-api quota exhausted/unavailable — falling back to TheRundown free odds (DK/FD/MGM, 10-min delay) + GetOdds free props")
+        print("[FALLBACK] odds-api quota exhausted/unavailable — falling back to TheRundown free odds (DK/FD/MGM, 10-min delay) + GetOdds free props", flush=True)
     day = datetime.datetime.now(datetime.timezone.utc).date().toordinal()
     rot = cfg["leagues"]["rotation"]
     active = scheduler_mod._active_leagues_today(rot)
@@ -1907,7 +1907,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         for e in events:
                             e["fallback_source"] = "therundown"
                             e["fallback_delay_min"] = 10
-                        failures.append(f"budget spent before {sport} — retried on TheRundown free odds ({len(events)} events)")
+                        print(f"[BUDGET] budget spent before {sport} — retried on TheRundown free odds ({len(events)} events)", flush=True)
                         schedule_mod.set_slate_events(sport, events)
                         schedule_mod.warm_match_espn_ev(sport)
                     else:
@@ -1932,7 +1932,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if code == 422 and sport in ("mma_mixed_martial_arts", "boxing_boxing") and not events:
                 try:
                     events = odds_api.events(db, sport, bookmakers, markets=("h2h",), budget=slate_budget)
-                    failures.append(f"events {sport}: 3-market slate 422 — fell back to h2h only")
+                    print(f"[EVENTS] {sport}: 3-market slate 422 — fell back to h2h only", flush=True)
                 except Exception as e2:
                     failures.append(_redact(f"events {sport}: {type(e).__name__} code={code} (odds-api) body={body!r} — h2h fallback also failed: {e2}"))
                     continue
@@ -3239,13 +3239,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _build_sides(ev, cfg)
         if not events:
             if quota_out and _fallback_odds:
-                failures.append(f"{sport}: skipped — Odds API quota exhausted, TheRundown fallback returned 0 events (sport not covered or no games)")
+                print(f"[SKIP] {sport}: Odds API quota exhausted, TheRundown fallback returned 0 events", flush=True)
             elif quota_out:
-                failures.append(f"{sport}: skipped — Odds API quota exhausted (no fallback lines by design)")
+                print(f"[SKIP] {sport}: Odds API quota exhausted (no fallback lines by design)", flush=True)
             elif dbmod.daily_credits(db) >= cfg["credit_budget_per_day"] or budget <= 0:
-                failures.append(f"{sport}: skipped — daily odds-api budget spent, cache empty (no fresh lines this run)")
+                print(f"[SKIP] {sport}: daily odds-api budget spent, cache empty (no fresh lines this run)", flush=True)
             else:
-                failures.append(f"{sport}: no upcoming games today (slate empty or all games already started) — skipped")
+                print(f"[SKIP] {sport}: no upcoming games today (slate empty or all games already started)", flush=True)
             continue
         if sport == "basketball_nba":
             try:
@@ -3411,8 +3411,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         c["stale_odds"] = True  # a >2h spread means the slowest book's price is days old — the line is not tradable
                         c["ctx"]["stale_odds_min"] = f"lag {lag:.0f}min"
             except Exception as e:
-                import sys as _sys, traceback as _tb; print(f"WARN swallowed at main.py:1457: {type(e).__name__}", file=_sys.stderr)
-                print(_tb.format_exc(), file=_sys.stderr)
+                import sys as _sys; print(f"WARN swallowed at main.py book_lag: {type(e).__name__}: {e}", file=_sys.stderr)
             # Stale-data guard (framework: feed delayed >5min during game windows -> don't score).
             # Use last_update (the BOOK's timestamp), not our local ts — every snapshot is written
             # in the same run so MAX(ts) is always ~now and never stale.
@@ -6532,7 +6531,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     for a in _al:
                         dbmod.mark_alert_sent(db, a["id"])
                 else:
-                    failures.append("alert drain: telegram push failed")
+                    print("Alert drain: telegram push failed", flush=True)
         except Exception as e:
             failures.append(_redact(f"alert drain: {e}"))
     # --- Stop-loss / drawdown circuit breaker ---
@@ -6839,8 +6838,11 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     _inj_recheck_n += len(_inj)
                     _scratch_names = set()
                     for _i in _inj:
+                        try:
+                            _ath = _i.get("athlete", {}) or {}
+                        except AttributeError:
+                            continue
                         _st = str(_i.get("status", "")).lower()
-                        _ath = _i.get("athlete", {}) or {}
                         _nm = _ath.get("displayName") or _i.get("athlete") or ""
                         if any(w in _st for w in ("out", "ir", "injured reserve", "suspension")) and _nm:
                             _scratch_names.add(_nm.lower())
@@ -6852,8 +6854,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         ]
                         _inj_dropped += before_n - len(formatted_picks)
             except Exception as _e:
-                import sys as _sys
-                print(f"WARN swallowed injury-recheck: {type(_e).__name__}", file=_sys.stderr)
+                import sys as _sys; print(f"WARN swallowed injury-recheck: {type(_e).__name__}: {_e}", file=_sys.stderr)
             if _inj_recheck_n or _inj_dropped:
                 print(f"[INJURY-RECHECK] fetched {_inj_recheck_n} injuries, dropped {_inj_dropped} scratched-player picks", flush=True)
         # Item 5: Live odds re-check before shipping — re-fetch current prices for
@@ -6926,7 +6927,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 print(f"[LIVE-ODDS-RECHECK] fetched {_lo_recheck_n} sport feeds, dropped {_lo_dropped} picks due to line movement", flush=True)
         _ok_digest = telegram.digest(formatted_picks, fallback=_fb_label)
     print(f"[Telegram] picks digest: {'OK' if _ok_digest else 'FAILED'} ({len(formatted_picks)} picks)", flush=True)
-    if not _ok_digest:
+    if not _ok_digest and _funded:
         failures.append("Telegram digest push failed")
     try:
         now_ts = time.time()
@@ -6971,7 +6972,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         print(f"WARN swallowed paper-pick log: {_e}", file=_sys.stderr)
     _ok_dfs = telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label) if not halted else True
     print(f"[Telegram] props digest: {'OK' if _ok_dfs else 'FAILED'} ({len(dfs)} props)", flush=True)
-    if not _ok_dfs:
+    if not _ok_dfs and _funded:
         failures.append("Telegram props digest push failed")
     try:
         now_ts = time.time()
@@ -7002,7 +7003,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     if (parlays or sgps or _teaser) and not halted:
         _ok_parlay = telegram.parlay_digest(list(parlays) + list(sgps), teaser=_teaser, fallback=_fb_label)
         print(f"[Telegram] parlay/sgp digest: {'OK' if _ok_parlay else 'FAILED'} ({len(parlays) + len(sgps)} parlay/sgp)", flush=True)
-        if not _ok_parlay:
+        if not _ok_parlay and _funded:
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
     try:
         now_ts = time.time()
@@ -7135,10 +7136,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # deliver any failures that accumulated during digest delivery before the self-test (funded runs only)
     if failures and notify and _funded:
         ok = telegram.push("StatScout push failures", "\n".join(failures), priority=4, tags="warning")
+        if not ok:
+            print("Telegram failures push failed", flush=True)
     if notify and _funded:
         ok = telegram.push("StatScout self-test", f"wired OK: {len(cands)} candidates, {len(formatted_picks)} picks, {len(dfs)} props, credits used today: {dbmod.daily_credits(db):.0f}, failures: {len(failures)}", priority=5, tags="white_check_mark")
         if not ok:
-            failures.append("Telegram self-test push failed (see telegram: log line above for HTTP status/body)")
+            print("Telegram self-test push failed", flush=True)
     print(f"STATSCOUT RESULT picks={len(formatted_picks)} props={len(dfs)} parlay/sgp={len(parlays) + len(sgps)} cands={len(cands)} credits_today={dbmod.daily_credits(db):.0f} credits_monthly={dbmod.monthly_credits(db):.0f}/{odds_api.MONTHLY_CAP()} failures={len(failures)} wl_credits={wl_credits}/{wl_cap} prop_cands={prop_cands_before_filter}->{len(prop_cands)} halted={halted} grading_err={grading.get('errors',0)} grading_graded={grading.get('graded',0)} player_stats={ {s: len(v) for s, v in _stats_by_sport.items()} } live_events={ {s: len(v) for s, v in _live_espn_by_sport.items()} }")
     for f in failures[:15]:
         print("  failure:", f)
