@@ -6491,7 +6491,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     "SELECT COUNT(*) FROM prop_picks WHERE result IN ('win','loss')"
                 ).fetchone()[0])
                 if _current_settled - _last_retrain_n >= _retrain_min_new:
-                    _ret = train(db, min_n=int(_ml_cfg.get("min_n", 30)),
+                    _ret = train("statscout.db", min_n=int(_ml_cfg.get("min_n", 30)),
                                  days_back=int(_ml_cfg.get("days_back", 180)))
                     if _ret.get("status") == "trained":
                         dbmod.meta_set(db, "ml_retrain_n_at_train", str(_current_settled))
