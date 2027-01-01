@@ -4379,13 +4379,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     # that burn is exactly the latency the fallback must not pay per event.
                     data = None
                 elif wl_credits + cost > wl_cap:
-                    failures.append(f"watchlist {w.get('label')}: skipped, watchlist cap {wl_cap}")
+                    print(f"[WATCHLIST] {w.get('label')}: skipped, watchlist cap {wl_cap}", flush=True)
                     continue
                 else:
                     _before = dbmod.daily_credits_us(db)
                     data = odds_api.event_odds(db, w["sport"], w["event"], cfg["bookmakers"], w["markets"].split(","), budget=budget, credits=cost)
                     if data is None and dbmod.daily_credits_us(db) == _before:
-                        failures.append(f"watchlist {w.get('label')}: budget-skip (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap, cost {cost}) — no paid prop call made")
+                        print(f"[WATCHLIST] {w.get('label')}: budget-skip (credits today US {dbmod.daily_credits_us(db):.0f}/{budget:.0f} run cap, cost {cost}) — no paid prop call made", flush=True)
                     wl_credits += cost
             except odds_api.BudgetExceeded:
                 # all keys exhausted — fall through to GetOdds free props fallback below
