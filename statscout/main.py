@@ -6595,9 +6595,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 )
                 _wr_floor_trigger = _ml_cfg.get("retrain_on_wr_floor_fail", True)
                 _volume_trigger = _current_settled - _last_retrain_n >= _retrain_min_new
+                _db_path = cfg.get("db_path", "statscout.db")
                 if _wr_floor_failing and _wr_floor_trigger:
-                    print(f"[ML-RETRAIN] WR floor failing — triggering retrain", flush=True)
-                    _ret = train("statscout.db", min_n=int(_ml_cfg.get("min_n", 30)),
+                    print(f"[ML-RETRAIN] WR floor failing — triggering retrain (effects next run)", flush=True)
+                    _ret = train(_db_path, min_n=int(_ml_cfg.get("min_n", 30)),
                                  days_back=int(_ml_cfg.get("days_back", 180)))
                     if _ret.get("status") == "trained":
                         dbmod.meta_set(db, "ml_retrain_n_at_train", str(_current_settled))
@@ -6607,7 +6608,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     else:
                         failures.append(f"ML retrain skipped: {_ret.get('message')}")
                 elif _volume_trigger:
-                    _ret = train("statscout.db", min_n=int(_ml_cfg.get("min_n", 30)),
+                    print(f"[ML-RETRAIN] Volume threshold met — triggering retrain (effects next run)", flush=True)
+                    _ret = train(_db_path, min_n=int(_ml_cfg.get("min_n", 30)),
                                  days_back=int(_ml_cfg.get("days_back", 180)))
                     if _ret.get("status") == "trained":
                         dbmod.meta_set(db, "ml_retrain_n_at_train", str(_current_settled))
