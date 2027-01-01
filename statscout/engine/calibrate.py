@@ -2121,27 +2121,50 @@ def grade_prop_picks(db) -> dict:
                 if not label:
                     ev2 = db.execute("SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (r["event_id"],)).fetchone()
                     label = (ev2["event_label"] if ev2 else "") or ""
-                teams = [t.strip() for t in label.split(" vs ")] if label else []
+            teams = [t.strip() for t in label.split(" vs ")] if label else []
+            if len(teams) != 2:
+                # Fallback: parse team names from event_id like
+                # getodds_americanfootball_ncaaf_Duke_at_Arizona -> Duke, Arizona
+                eid = r["event_id"] or ""
+                if "_at_" in eid:
+                    left, right = eid.split("_at_", 1)
+                    for prefix in ("getodds_americanfootball_ncaaf_",
+                                   "getodds_americanfootball_nfl_",
+                                   "getodds_basketball_nba_",
+                                   "getodds_basketball_ncaab_",
+                                   "getodds_icehockey_nhl_",
+                                   "getodds_baseball_mlb_"):
+                        if left.startswith(prefix):
+                            left = left[len(prefix):]
+                            break
+                    left_team = left.strip().replace("_", " ")
+                    right_team = right.strip().replace("_", " ")
+                    teams = [left_team, right_team] if left_team and right_team else []
                 if len(teams) != 2:
                     skipped += 1
                     continue
-                from statscout.fetch import espn as _espn
-                # 2026-12-05: scan around the PICK's date (±3d for reschedules), not the last 7 days —
-                # legacy rows from Nov 30 never match a Dec scoreboard and skip forever
-                _pdate = __import__("datetime").datetime.utcfromtimestamp(r["ts"]).strftime("%Y%m%d")
-                _win = _map_days([_pdate] + _days_back(3, "%Y%m%d"), lambda d: _espn.scoreboard(sport, d) or {})
-                for sb in _win:
-                    for e in sb.get("events", []):
-                        comp = (e.get("competitions") or [{}])[0]
-                        names = {c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])}
-                        if names and names == set(teams):
-                            espn_eid = e.get("id")
-                            break
-                    if espn_eid:
+            from statscout.fetch import espn as _espn
+            # 2026-12-05: scan around the PICK's date (±3d for reschedules), not the last 7 days —
+            # legacy rows from Nov 30 never match a Dec scoreboard and skip forever
+            from datetime import datetime as _dt_utc
+            _pick_dt = _dt_utc.fromtimestamp(r["ts"], tz=__import__("datetime").timezone.utc)
+            _pdate = _pick_dt.strftime("%Y%m%d")
+            _win_days = [_pdate] + _days_back(3, "%Y%m%d") + [(_pick_dt + __import__("datetime").timedelta(days=off)).strftime("%Y%m%d") for off in (1, 2, 3)]
+            _win = _map_days(_win_days, lambda d: _espn.scoreboard(sport, d) or {})
+            norm_teams = {_normalize_team(t) for t in teams if t}
+            for sb in _win:
+                for e in sb.get("events", []):
+                    comp = (e.get("competitions") or [{}])[0]
+                    names = {c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])}
+                    norm_names = {_normalize_team(n) for n in names if n}
+                    if names and norm_teams and all(any(nt in nn for nn in norm_names) for nt in norm_teams):
+                        espn_eid = e.get("id")
                         break
-                if not espn_eid:
-                    skipped += 1
-                    continue
+                if espn_eid:
+                    break
+            if not espn_eid:
+                skipped += 1
+                continue
             stats = _espn.boxscore_player_stats(sport, espn_eid)
             _pk = str(player).strip().lower().rstrip('.')
             pstats = stats.get(_pk) or stats.get(_pk + '.')
