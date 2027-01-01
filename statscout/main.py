@@ -5480,34 +5480,51 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _inplay_status = _inplay_floor.get("status", "insufficient_sample")
     _pre_n = _pre_floor.get("n", 0)
     _inplay_n = _inplay_floor.get("n", 0)
-    _pick_edge_multiplier = 1.0
-    _pick_max_picks_multiplier = 1.0
+    _pick_edge_multiplier_pregame = 1.0
+    _pick_edge_multiplier_inplay = 1.0
+    _pick_max_picks_multiplier_pregame = 1.0
+    _pick_max_picks_multiplier_inplay = 1.0
     if _pre_status == "fail":
-        _pick_edge_multiplier = 2.0
-        _pick_max_picks_multiplier = 0.5
-        print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr','n/a')} below floor={_pre_floor.get('floor','n/a')} (n={_pre_n}) — tightening pick edge floor 2x, max picks 0.5x", flush=True)
+        _pick_edge_multiplier_pregame = 2.0
+        _pick_max_picks_multiplier_pregame = 0.5
+        print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr','n/a')} below floor={_pre_floor.get('floor','n/a')} (n={_pre_n}) — tightening pregame edge floor 2x, max picks 0.5x", flush=True)
     elif _pre_status == "insufficient_sample":
         print(f"[WR FLOOR] picks_pregame insufficient sample (n={_pre_n} < min_n={_pre_floor.get('min_n',15)}) — shipping pregame picks", flush=True)
     elif _pre_status == "pass":
         print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr')} >= floor={_pre_floor.get('floor')} (n={_pre_n}) — shipping pregame picks", flush=True)
     if _inplay_status == "fail":
-        _pick_edge_multiplier = max(_pick_edge_multiplier, 2.0)
-        _pick_max_picks_multiplier = min(_pick_max_picks_multiplier, 0.5)
-        print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr','n/a')} below floor={_inplay_floor.get('floor','n/a')} (n={_inplay_n}) — tightening pick edge floor 2x, max picks 0.5x", flush=True)
+        _pick_edge_multiplier_inplay = max(_pick_edge_multiplier_inplay, 2.0)
+        _pick_max_picks_multiplier_inplay = min(_pick_max_picks_multiplier_inplay, 0.5)
+        print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr','n/a')} below floor={_inplay_floor.get('floor','n/a')} (n={_inplay_n}) — tightening inplay edge floor 2x, max picks 0.5x", flush=True)
     elif _inplay_status == "insufficient_sample":
         print(f"[WR FLOOR] picks_inplay insufficient sample (n={_inplay_n} < min_n={_inplay_floor.get('min_n',15)}) — shipping in-play picks", flush=True)
     elif _inplay_status == "pass":
         print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr')} >= floor={_inplay_floor.get('floor')} (n={_inplay_n}) — shipping in-play picks", flush=True)
 
-    max_picks = int(min(_picks_cfg["max_picks"], 8) * _pick_max_picks_multiplier)
-    max_picks = max(max_picks, 1)
+    max_picks_pregame = int(min(_picks_cfg["max_picks"], 8) * _pick_max_picks_multiplier_pregame)
+    max_picks_pregame = max(max_picks_pregame, 1)
+    max_picks_inplay = int(min(_picks_cfg["max_picks"], 8) * _pick_max_picks_multiplier_inplay)
+    max_picks_inplay = max(max_picks_inplay, 1)
     final_picks = []
-    for c in deduped[:max_picks * 4]:
-        if len(final_picks) >= max_picks:
+    _count_pregame = 0
+    _count_inplay = 0
+    for c in deduped:
+        if len(final_picks) >= max_picks_pregame + max_picks_inplay:
             break
-        if c.get("edge", 0) < _pick_edge_multiplier * 0.05:
+        _c_live = bool(c.get("live"))
+        if _c_live:
+            if _count_inplay >= max_picks_inplay:
+                continue
+            _count_inplay += 1
+        else:
+            if _count_pregame >= max_picks_pregame:
+                continue
+            _count_pregame += 1
+        _c_edge_mult = _pick_edge_multiplier_inplay if _c_live else _pick_edge_multiplier_pregame
+        if c.get("edge", 0) < _c_edge_mult * 0.05:
             continue
         final_picks.append(c)
+
 
     # Data-driven plain-language summaries: injuries, rest, weather, opponent defense,
     # player stats, public betting, line movement, model-vs-market gap. Written for
@@ -6133,27 +6150,30 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _pre_n_p = _pre_floor_p.get("n", 0)
     _inplay_n_p = _inplay_floor_p.get("n", 0)
     _prop_edge_multiplier = 0.0
+    _prop_edge_multiplier_pregame = 0.0
+    _prop_edge_multiplier_inplay = 0.0
     if _pre_status_p == "fail":
-        _prop_edge_multiplier = 0.05
-        print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr','n/a')} below floor={_pre_floor_p.get('floor','n/a')} (n={_pre_n_p}) — raising prop edge floor to 0.05", flush=True)
+        _prop_edge_multiplier_pregame = 0.05
+        print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr','n/a')} below floor={_pre_floor_p.get('floor','n/a')} (n={_pre_n_p}) — raising pregame prop edge floor to 0.05", flush=True)
     elif _pre_status_p == "insufficient_sample":
         print(f"[WR FLOOR] props_pregame insufficient sample (n={_pre_n_p} < min_n={_pre_floor_p.get('min_n',30)}) — shipping pregame props", flush=True)
     elif _pre_status_p == "pass":
         print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr')} >= floor={_pre_floor_p.get('floor')} (n={_pre_n_p}) — shipping pregame props", flush=True)
     if _inplay_status_p == "fail":
-        _prop_edge_multiplier = 0.05
-        print(f"[WR FLOOR] props_inplay WR={_inplay_floor_p.get('wr','n/a')} below floor={_inplay_floor_p.get('floor','n/a')} (n={_inplay_n_p}) — raising prop edge floor to 0.05", flush=True)
+        _prop_edge_multiplier_inplay = 0.05
+        print(f"[WR FLOOR] props_inplay WR={_inplay_floor_p.get('wr','n/a')} below floor={_inplay_floor_p.get('floor','n/a')} (n={_inplay_n_p}) — raising inplay prop edge floor to 0.05", flush=True)
     elif _inplay_status_p == "insufficient_sample":
-        print(f"[WR FLOOR] props_inplay insufficient sample (n={_inplay_n_p} < min_n={_inplay_floor_p.get('min_n',30)}) — shipping in-play props", flush=True)
+        print(f"[WR FLOOR] props_inplay insufficient sample (n={_inplay_n_p} < min_n={_pre_floor_p.get('min_n',30)}) — shipping inplay props", flush=True)
     elif _inplay_status_p == "pass":
-        print(f"[WR FLOOR] props_inplay WR={_inplay_floor_p.get('wr')} >= floor={_inplay_floor_p.get('floor')} (n={_inplay_n_p}) — shipping in-play props", flush=True)
+        print(f"[WR FLOOR] props_inplay WR={_inplay_floor_p.get('wr')} >= floor={_inplay_floor_p.get('floor')} (n={_inplay_n_p}) — shipping inplay props", flush=True)
 
     # Apply props WR floor filtering
     _dfs2_filtered = []
     for p in _dfs2:
         p_live = bool(p.get("live"))
         _edge_sel_p = p.get("edge", 0)
-        if _edge_sel_p < _prop_edge_multiplier:
+        _p_edge_mult = _prop_edge_multiplier_inplay if p_live else _prop_edge_multiplier_pregame
+        if _edge_sel_p < _p_edge_mult:
             continue
         _dfs2_filtered.append(p)
     dfs = _dfs2_filtered
