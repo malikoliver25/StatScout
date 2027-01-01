@@ -54,6 +54,7 @@ def _fetch(c, since: float):
                pinnacle_close_price, entry_price, sport, market, paper
         FROM picks
         WHERE result IN ('win', 'loss')
+          AND paper = 0
           AND ts >= ?
         """,
         (since,),
@@ -64,6 +65,7 @@ def _fetch(c, since: float):
                pinnacle_close_price, price AS entry_price, sport, market, paper
         FROM prop_picks
         WHERE result IN ('win', 'loss')
+          AND paper = 0
           AND ts >= ?
         """,
         (since,),
