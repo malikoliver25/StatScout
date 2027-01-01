@@ -314,18 +314,30 @@ def check_wr_floor(db, cfg: dict | None = None) -> dict:
     for _fam_name, _fam_cfg in _families.items():
         _floor = float(_fam_cfg.get("floor", 0.0))
         _min_n = int(_fam_cfg.get("min_n", _default_min_n))
-        if _fam_name == "picks_live":
+        if _fam_name == "picks_pregame":
             _ledger = "picks"
-            _market_pred = " AND market!='parlay'"
-        elif _fam_name == "props_live":
+            _market_pred = " AND market!='parlay' AND (live=0 OR live IS NULL)"
+        elif _fam_name == "picks_inplay":
+            _ledger = "picks"
+            _market_pred = " AND market!='parlay' AND live=1"
+        elif _fam_name == "props_pregame":
             _ledger = "prop_picks"
-            _market_pred = " AND (market LIKE 'player_%' OR market LIKE 'prop_%')"
-        elif _fam_name == "parlays_live":
+            _market_pred = " AND (market LIKE 'player_%' OR market LIKE 'prop_%') AND (live=0 OR live IS NULL)"
+        elif _fam_name == "props_inplay":
+            _ledger = "prop_picks"
+            _market_pred = " AND (market LIKE 'player_%' OR market LIKE 'prop_%') AND live=1"
+        elif _fam_name == "parlays_pregame":
             _ledger = "picks"
-            _market_pred = " AND market='parlay' AND (event_id NOT LIKE 'sgp:%' AND event_id NOT LIKE 'prop-sgp:%')"
-        elif _fam_name == "sgps_live":
+            _market_pred = " AND market='parlay' AND (event_id NOT LIKE 'sgp:%' AND event_id NOT LIKE 'prop-sgp:%') AND (live=0 OR live IS NULL)"
+        elif _fam_name == "parlays_inplay":
             _ledger = "picks"
-            _market_pred = " AND market='parlay' AND (event_id LIKE 'sgp:%' OR event_id LIKE 'prop-sgp:%')"
+            _market_pred = " AND market='parlay' AND (event_id LIKE 'sgp:%' OR event_id LIKE 'prop-sgp:%') AND live=1"
+        elif _fam_name == "sgps_pregame":
+            _ledger = "picks"
+            _market_pred = " AND market='parlay' AND (event_id LIKE 'sgp:%' OR event_id LIKE 'prop-sgp:%') AND (live=0 OR live IS NULL)"
+        elif _fam_name == "sgps_inplay":
+            _ledger = "picks"
+            _market_pred = " AND market='parlay' AND (event_id LIKE 'sgp:%' OR event_id LIKE 'prop-sgp:%') AND live=1"
         else:
             _ledger = "picks"
             _market_pred = ""

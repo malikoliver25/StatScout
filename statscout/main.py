@@ -5471,11 +5471,44 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         if cur is None or c.get("edge", 0) > cur.get("edge", 0):
             best_by_event[c["event_id"]] = c
     deduped = sorted(best_by_event.values(), key=lambda c: (c.get("edge", 0), c.get("model_prob", 0)), reverse=True)  # strict edge first (live picks intermix by edge)
-    # Ship fewer, higher-conviction picks: quality over quantity raises win rate
+    # WR floor enforcement: skip shipping picks if live WR is below floor
+    _wr_floor_cfg = cfg.get("wr_floor", {})
+    _wr_floor_result = calibrate.check_wr_floor(db, cfg)
+    _pre_floor = _wr_floor_result.get("picks_pregame", {})
+    _inplay_floor = _wr_floor_result.get("picks_inplay", {})
+    _pre_status = _pre_floor.get("status", "insufficient_sample")
+    _inplay_status = _inplay_floor.get("status", "insufficient_sample")
+    _pre_n = _pre_floor.get("n", 0)
+    _inplay_n = _inplay_floor.get("n", 0)
+    _ship_picks = True
+    _ship_picks_pregame = True
+    _ship_picks_inplay = True
+    if _pre_status == "fail":
+        _ship_picks_pregame = False
+        print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr','n/a')} below floor={_pre_floor.get('floor','n/a')} (n={_pre_n}) — skipping pregame pick shipping", flush=True)
+    elif _pre_status == "insufficient_sample":
+        print(f"[WR FLOOR] picks_pregame insufficient sample (n={_pre_n} < min_n={_pre_floor.get('min_n',15)}) — shipping pregame picks", flush=True)
+    elif _pre_status == "pass":
+        print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr')} >= floor={_pre_floor.get('floor')} (n={_pre_n}) — shipping pregame picks", flush=True)
+    if _inplay_status == "fail":
+        _ship_picks_inplay = False
+        print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr','n/a')} below floor={_inplay_floor.get('floor','n/a')} (n={_inplay_n}) — skipping in-play pick shipping", flush=True)
+    elif _inplay_status == "insufficient_sample":
+        print(f"[WR FLOOR] picks_inplay insufficient sample (n={_inplay_n} < min_n={_inplay_floor.get('min_n',15)}) — shipping in-play picks", flush=True)
+    elif _inplay_status == "pass":
+        print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr')} >= floor={_inplay_floor.get('floor')} (n={_inplay_n}) — shipping in-play picks", flush=True)
+
     max_picks = min(_picks_cfg["max_picks"], 8)
-    final_picks = deduped[:max_picks]
-    for c in final_picks:
-        picks_mod.attach_reason(c, c.get("ctx", {}) or {})
+    final_picks = []
+    for c in deduped[:max_picks * 2]:
+        if len(final_picks) >= max_picks:
+            break
+        c_live = bool(c.get("live"))
+        if c_live and not _ship_picks_inplay:
+            continue
+        if not c_live and not _ship_picks_pregame:
+            continue
+        final_picks.append(c)
 
     # Data-driven plain-language summaries: injuries, rest, weather, opponent defense,
     # player stats, public betting, line movement, model-vs-market gap. Written for
@@ -6093,8 +6126,41 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if len(_selected) >= 2:
                 break
         _dfs2.extend(_selected)
-    dfs = _dfs2
-    print(f"[DIAG] props: after per-player dedup {len(_dfs1)}, after per-event team caps {len(_dfs2)}, final shipped {len(dfs)}", flush=True)
+    # WR floor enforcement: skip shipping props if pregame/in-play WR is below floor
+    _pre_floor_p = _wr_floor_families.get("props_pregame", {})
+    _inplay_floor_p = _wr_floor_families.get("props_inplay", {})
+    _pre_status_p = _pre_floor_p.get("status", "insufficient_sample")
+    _inplay_status_p = _inplay_floor_p.get("status", "insufficient_sample")
+    _pre_n_p = _pre_floor_p.get("n", 0)
+    _inplay_n_p = _inplay_floor_p.get("n", 0)
+    _ship_props_pregame = True
+    _ship_picks_inplay_p = True
+    if _pre_status_p == "fail":
+        _ship_picks_pregame = False
+        print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr','n/a')} below floor={_pre_floor_p.get('floor','n/a')} (n={_pre_n_p}) — skipping pregame prop shipping", flush=True)
+    elif _pre_status_p == "insufficient_sample":
+        print(f"[WR FLOOR] props_pregame insufficient sample (n={_pre_n_p} < min_n={_pre_floor_p.get('min_n',30)}) — shipping pregame props", flush=True)
+    elif _pre_status_p == "pass":
+        print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr')} >= floor={_pre_floor_p.get('floor')} (n={_pre_n_p}) — shipping pregame props", flush=True)
+    if _inplay_status_p == "fail":
+        _ship_picks_inplay_p = False
+        print(f"[WR FLOOR] props_inplay WR={_inplay_floor_p.get('wr','n/a')} below floor={_inplay_floor_p.get('floor','n/a')} (n={_inplay_n_p}) — skipping in-play prop shipping", flush=True)
+    elif _inplay_status_p == "insufficient_sample":
+        print(f"[WR FLOOR] props_inplay insufficient sample (n={_inplay_n_p} < min_n={_inplay_floor_p.get('min_n',30)}) — shipping in-play props", flush=True)
+    elif _inplay_status_p == "pass":
+        print(f"[WR FLOOR] props_inplay WR={_inplay_floor_p.get('wr')} >= floor={_inplay_floor_p.get('floor')} (n={_inplay_n_p}) — shipping in-play props", flush=True)
+
+    # Apply props WR floor filtering
+    _dfs2_filtered = []
+    for p in _dfs2:
+        p_live = bool(p.get("live"))
+        if p_live and not _ship_picks_inplay_p:
+            continue
+        if not p_live and not _ship_picks_pregame:
+            continue
+        _dfs2_filtered.append(p)
+    dfs = _dfs2_filtered
+    print(f"[DIAG] props: after per-player dedup {len(_dfs1)}, after per-event team caps {len(_dfs2)}, after WR floor {len(_dfs2_filtered)}, final shipped {len(dfs)}", flush=True)
     dfs.sort(key=lambda p: (p.get("edge", 0), p.get("model_prob", 0)), reverse=True)
     # Attach event context to props for dfs_digest
     # Data-driven plain-language summaries for props (LLM polish, deterministic fallback)

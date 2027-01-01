@@ -1440,15 +1440,35 @@ wr_floor:
   enabled: true
   min_n: 15
   families:
-    picks_live:
+    picks_pregame:
       floor: 0.525
       min_n: 15
-    props_live:
+      live: 0
+    picks_inplay:
+      floor: 0.525
+      min_n: 15
+      live: 1
+    props_pregame:
       floor: 0.500
       min_n: 30
-    parlays_live:
+      live: 0
+    props_inplay:
+      floor: 0.500
+      min_n: 30
+      live: 1
+    parlays_pregame:
       floor: 0.550
       min_n: 30
-    sgps_live:
+      live: 0
+    parlays_inplay:
       floor: 0.550
       min_n: 30
+      live: 1
+    sgps_pregame:
+      floor: 0.550
+      min_n: 30
+      live: 0
+    sgps_inplay:
+      floor: 0.550
+      min_n: 30
+      live: 1
