@@ -5981,9 +5981,11 @@ def _norm_team_name(name):
                     # Floor lowered to 0.0 to match general prop ship band (option B)
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.0)
                 elif _prop_mkt_l == "player_rushing_yards":
-                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.05)
+                    # Floor lowered to 0.0 to match general prop ship band (option B)
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.0)
                 elif _prop_mkt_l == "player_receiving_yards":
-                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.05)
+                    # Floor lowered to 0.0 to match general prop ship band (option B)
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.0)
             elif _prop_sport == "icehockey_nhl":
                 if _prop_mkt_l == "player_shots_on_goal":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
