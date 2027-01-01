@@ -5968,7 +5968,8 @@ def _norm_team_name(name):
             if _prop_sport == "basketball_nba":
                 if _prop_mkt_l in ("player_threes", "player_blocks", "player_steals"):
                     # Low-WR prop markets: blocks ~34%, steals ~48%, threes ~47%
-                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.08)
+                    # Floor lowered to 0.0 to match general prop ship band (option B)
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.0)
                 elif _prop_mkt_l == "player_points":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
                 elif _prop_mkt_l == "player_rebounds":
@@ -5977,7 +5978,8 @@ def _norm_team_name(name):
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.03)
             elif _prop_sport == "americanfootball_nfl":
                 if _prop_mkt_l == "player_passing_yards":
-                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.06)
+                    # Floor lowered to 0.0 to match general prop ship band (option B)
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.0)
                 elif _prop_mkt_l == "player_rushing_yards":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.05)
                 elif _prop_mkt_l == "player_receiving_yards":
@@ -5986,7 +5988,8 @@ def _norm_team_name(name):
                 if _prop_mkt_l == "player_shots_on_goal":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
                 elif _prop_mkt_l == "player_goals":
-                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.07)
+                    # Floor lowered to 0.0 to match general prop ship band (option B)
+                    _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.0)
                 elif _prop_mkt_l == "player_assists":
                     _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.04)
 
