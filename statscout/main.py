@@ -6575,6 +6575,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         prop_grading = calibrate.grade_prop_picks(db)
 
         # Auto-retrain ML model when enough new settled picks accumulate
+        # Also retrain when any WR floor family fails (WR below floor → model may be stale)
         try:
             from statscout.engine.ml_retrain import load_model, train
             _ml_cfg = cfg.get("ml_retrain", {})
@@ -6587,7 +6588,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 ).fetchone()[0]) + int(db.execute(
                     "SELECT COUNT(*) FROM prop_picks WHERE result IN ('win','loss')"
                 ).fetchone()[0])
-                if _current_settled - _last_retrain_n >= _retrain_min_new:
+                _wr_floor_failing = any(
+                    fam.get("status") == "fail"
+                    for fam in _wr_floor_result.values()
+                    if isinstance(fam, dict)
+                )
+                _wr_floor_trigger = _ml_cfg.get("retrain_on_wr_floor_fail", True)
+                _volume_trigger = _current_settled - _last_retrain_n >= _retrain_min_new
+                if _wr_floor_failing and _wr_floor_trigger:
+                    print(f"[ML-RETRAIN] WR floor failing — triggering retrain", flush=True)
+                    _ret = train("statscout.db", min_n=int(_ml_cfg.get("min_n", 30)),
+                                 days_back=int(_ml_cfg.get("days_back", 180)))
+                    if _ret.get("status") == "trained":
+                        dbmod.meta_set(db, "ml_retrain_n_at_train", str(_current_settled))
+                        print(f"ML retrained: n={_ret['n']}, "
+                            f"ROC-AUC={_ret['metrics'].get('roc_auc', 0):.3f}, "
+                            f"Brier={_ret['metrics'].get('brier', 0):.3f}", flush=True)
+                    else:
+                        failures.append(f"ML retrain skipped: {_ret.get('message')}")
+                elif _volume_trigger:
                     _ret = train("statscout.db", min_n=int(_ml_cfg.get("min_n", 30)),
                                  days_back=int(_ml_cfg.get("days_back", 180)))
                     if _ret.get("status") == "trained":
