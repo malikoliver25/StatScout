@@ -168,7 +168,7 @@ class LeaguesConfig(ConfigModel):
 
 class LiveOddsConfig(ConfigModel):
     """Live odds configuration."""
-    live_odds_cap: int = 9
+    live_odds_cap: int = 50
     pinnacle_close_enabled: bool = True
     pinnacle_cadence_min: int = 30
     pinnacle_day_cap: int = 4

@@ -410,7 +410,7 @@ leagues:
   - soccer_uefa_champs_league
   - mma_mixed_martial_arts
   - boxing_boxing
-live_odds_cap: 9
+live_odds_cap: 50
 llm_summarize: true
 max_prop_price: 180
 min_prop_price: -150
