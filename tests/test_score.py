@@ -25,8 +25,8 @@ def test_slate_edge():
     ev = [{"id": "e1", "sport": "basketball_nba", "side": "Lakers",
            "game": {"matchup": 0.9}, "sides": [{"name": "Lakers", "price": -200}]}]
     out = score.score_slate(ev, {"trend_checks": [True] * 8}, w)
-    assert abs(out[0]["model_prob"] - 0.914) < 0.002  # matchup 0.9 + market_efficiency boost (~0.029) - 0.015 favorite shade
-    assert out[0]["edge"] > 0  # ~0.914 vs 66.7% implied
+    assert abs(out[0]["model_prob"] - 0.56) < 0.002  # matchup 0.9 calibrated down from raw 0.9 (no _me boost); edge negative vs 0.667 implied
+    assert out[0]["edge"] < 0  # calibrated mp 0.56 < implied 0.667: correctly no edge, does not ship
 
 
 if __name__ == "__main__":

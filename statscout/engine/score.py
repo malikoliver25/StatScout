@@ -3194,8 +3194,6 @@ def model_prob(scores: dict, weights: dict) -> float:
         gap = abs(model_p - sharp_p)
         if gap > 0.50:  # 50pp = 0.50
             return sharp_p  # veto model, use sharp
-    # MARKET EFFICIENCY scoring: markets where implied prob deviates most from model_prob
-    # are the least efficient — the market is "wrong" relative to our model. Boost those.
     return model_p
 
 def market_efficiency_score(model_prob: float, implied_prob: float) -> float:
