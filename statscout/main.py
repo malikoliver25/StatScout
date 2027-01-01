@@ -6120,9 +6120,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 max_leg_edge=float(cfg.get("max_parlay_edge", 0.08)),
             )
             for p in parlays:
-                p["event_id"] = f"parlay_{uuid.uuid4().hex[:8]}"
+                _legs = p.get("legs", []) or []
+                p["event_id"] = "parlay:" + "+".join(str(_l.get("event_id", "")) for _l in _legs)
                 p["event_label"] = "Cross-game parlay"
                 p["sports"] = list(set(leg.get("sport", "") for leg in p.get("legs", [])))
+                # Persist leg identities in category_scores so the grader can
+                # resolve each leg's settled result. Format matches what
+                # calibrate.py:grade_unsettled_picks expects for _leg_meta.
+                p["category_scores"] = json.dumps({
+                    "legs": [
+                        {
+                            "event_id": _l.get("event_id", ""),
+                            "market": _l.get("market", "h2h"),
+                            "side": _l.get("side", ""),
+                        }
+                        for _l in _legs
+                    ]
+                })
                 # Plain-language rationale for parlay using facts from all legs (LLM polish, fallback template)
                 if not p.get("summary"):
                     _pfb = picks_mod.parlay_summary(p)
@@ -6155,9 +6169,22 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 if len(legs) >= 2:
                     _event_sgps = _sgp_eng.build_sgps_for_event(_eid, legs[0].get("sport", ""), legs, max_sgps=5)
                     for s in _event_sgps:
-                        s["event_id"] = _eid
+                        _slegs = s.get("legs", []) or []
+                        s["event_id"] = "sgp:" + "+".join(str(_l.get("event_id", "")) for _l in _slegs)
                         s["event_label"] = legs[0].get("event_label", "")
                         s["same_game"] = True
+                        # Persist leg identities in category_scores so the grader
+                        # can resolve each leg's settled result.
+                        s["category_scores"] = json.dumps({
+                            "legs": [
+                                {
+                                    "event_id": _l.get("event_id", ""),
+                                    "market": _l.get("market", "h2h"),
+                                    "side": _l.get("side", ""),
+                                }
+                                for _l in _slegs
+                            ]
+                        })
                         # Plain-language rationale for SGP using event facts (LLM polish, fallback template)
                         if not s.get("summary"):
                             _sfb = picks_mod.sgp_summary(s)
@@ -6205,10 +6232,23 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         _eid, _legs[0].get("sport", ""), _legs, max_sgps=5
                     )
                     for s in _ev_props:
-                        s["event_id"] = _eid
+                        _slegs = s.get("legs", []) or []
+                        s["event_id"] = "prop-sgp:" + "+".join(str(_l.get("event_id", "")) for _l in _slegs)
                         s["event_label"] = _legs[0].get("event_label", "")
                         s["same_game"] = True
                         s["from_props"] = True
+                        # Persist leg identities in category_scores so the grader
+                        # can resolve each leg's settled result.
+                        s["category_scores"] = json.dumps({
+                            "legs": [
+                                {
+                                    "event_id": _l.get("event_id", ""),
+                                    "market": _l.get("market", "h2h"),
+                                    "side": _l.get("side", ""),
+                                }
+                                for _l in _slegs
+                            ]
+                        })
                         prop_sgps.append(s)
             prop_sgps.sort(
                 key=lambda s: (s.get("edge") or 0, s.get("ev") or 0, s.get("joint_prob") or s.get("model_prob") or 0),
@@ -6996,7 +7036,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 "clv_excluded": 0,
                 "model_version": "1.0",
                 "sport": ",".join(_par.get("sports", []) or ["mixed"]),
-                "category_scores": "{}",
+                "category_scores": str(_par.get("category_scores", "{}")),
                 "paper": 0,
                 "result_graded_ts": None,
                 "model_price": _par.get("odds_decimal") or _par.get("payout") or 2.0,
