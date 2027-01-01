@@ -6170,7 +6170,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     _event_sgps = _sgp_eng.build_sgps_for_event(_eid, legs[0].get("sport", ""), legs, max_sgps=5)
                     for s in _event_sgps:
                         _slegs = s.get("legs", []) or []
-                        s["event_id"] = "sgp:" + "+".join(str(_l.get("event_id", "")) for _l in _slegs)
+                        # SGPLeg has no event_id field — use parent event_id from
+                        # by_event.items() loop (_eid). All legs share it.
+                        s["event_id"] = "sgp:" + "+".join(str(_eid) for _l in _slegs)
                         s["event_label"] = legs[0].get("event_label", "")
                         s["same_game"] = True
                         # Persist leg identities in category_scores so the grader
@@ -6178,7 +6180,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         s["category_scores"] = json.dumps({
                             "legs": [
                                 {
-                                    "event_id": _l.get("event_id", ""),
+                                    "event_id": str(_eid),
                                     "market": _l.get("market", "h2h"),
                                     "side": _l.get("side", ""),
                                 }
@@ -6233,7 +6235,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                     )
                     for s in _ev_props:
                         _slegs = s.get("legs", []) or []
-                        s["event_id"] = "prop-sgp:" + "+".join(str(_l.get("event_id", "")) for _l in _slegs)
+                        s["event_id"] = "prop-sgp:" + "+".join(str(_eid) for _l in _slegs)
                         s["event_label"] = _legs[0].get("event_label", "")
                         s["same_game"] = True
                         s["from_props"] = True
@@ -6242,7 +6244,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         s["category_scores"] = json.dumps({
                             "legs": [
                                 {
-                                    "event_id": _l.get("event_id", ""),
+                                    "event_id": str(_eid),
                                     "market": _l.get("market", "h2h"),
                                     "side": _l.get("side", ""),
                                 }
