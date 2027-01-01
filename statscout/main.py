@@ -6886,7 +6886,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     print(f"[Telegram] picks digest: {'OK' if _ok_digest else 'FAILED'} ({len(formatted_picks)} picks)", flush=True)
     if not _ok_digest:
         failures.append("Telegram digest push failed")
-    else:
         # Paper-trade every shipped pick: record with paper=1 so it's graded later
         try:
             now_ts = time.time()
@@ -6933,7 +6932,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     print(f"[Telegram] props digest: {'OK' if _ok_dfs else 'FAILED'} ({len(dfs)} props)", flush=True)
     if not _ok_dfs:
         failures.append("Telegram props digest push failed")
-    else:
         # Paper-trade every shipped prop: record with paper=1 so it's graded later
         try:
             now_ts = time.time()
