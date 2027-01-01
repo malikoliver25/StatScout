@@ -7137,9 +7137,15 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         now_ts = time.time()
         for _par in list(parlays) + list(sgps):
             _legs = _par.get("legs", [])
+            _leg_ids = [str(_l.get("event_id", "")) for _l in _legs]
+            # Skip parlays with missing leg event_ids — they can never be graded
+            # (grading splits event_id on : then + and matches each leg).
+            if any(not eid for eid in _leg_ids):
+                print(f"[WARN] skipping parlay log: {len(_legs)} legs with missing event_id", flush=True)
+                continue
             dbmod.log_pick(db, {
                 "ts": now_ts,
-                "event_id": _par.get("event_id") or "parlay:" + "+".join(str(_l.get("event_id", "")) for _l in _legs),
+                "event_id": _par.get("event_id") or "parlay:" + "+".join(_leg_ids),
                 "event_label": _par.get("event_label", "parlay/sgp"),
                 "side_role": "parlay",
                 "market": "parlay",
