@@ -5,47 +5,79 @@ picks:
   max_picks: 15
 props:
   max_props_per_event: 2
-  min_prop_prob: 0.55   # props need 55%+ win prob — no coin flips (50% at -110 is below breakeven)
-  # Directional over/under gates by market type.
-  # Research: NBA unders hit ~51.3% vs overs ~48.7%; overs are systematically overpriced
-  # (only ~1/3 of "beat the close" edge on overs is real). Adjust floors per market/direction.
+  min_prop_prob: 0.55
   prop_direction_adjust:
     player_points:
-      over: {win_prob_adj: +0.02, edge_adj: +0.02}   # overs need higher bar
-      under: {win_prob_adj: -0.02, edge_adj: -0.02}  # unders get slight break
+      over:
+        win_prob_adj: 0.02
+        edge_adj: 0.02
+      under:
+        win_prob_adj: -0.02
+        edge_adj: -0.02
     player_rebounds:
-      over: {win_prob_adj: +0.015, edge_adj: +0.015}
-      under: {win_prob_adj: -0.015, edge_adj: -0.015}
+      over:
+        win_prob_adj: 0.015
+        edge_adj: 0.015
+      under:
+        win_prob_adj: -0.015
+        edge_adj: -0.015
     player_assists:
-      over: {win_prob_adj: +0.01, edge_adj: +0.01}
-      under: {win_prob_adj: -0.01, edge_adj: -0.01}
+      over:
+        win_prob_adj: 0.01
+        edge_adj: 0.01
+      under:
+        win_prob_adj: -0.01
+        edge_adj: -0.01
     player_shots_on_goal:
-      over: {win_prob_adj: +0.015, edge_adj: +0.015}
-      under: {win_prob_adj: -0.015, edge_adj: -0.015}
+      over:
+        win_prob_adj: 0.015
+        edge_adj: 0.015
+      under:
+        win_prob_adj: -0.015
+        edge_adj: -0.015
     player_receiving_yards:
-      over: {win_prob_adj: +0.02, edge_adj: +0.02}
-      under: {win_prob_adj: -0.02, edge_adj: -0.02}
+      over:
+        win_prob_adj: 0.02
+        edge_adj: 0.02
+      under:
+        win_prob_adj: -0.02
+        edge_adj: -0.02
     player_rushing_yards:
-      over: {win_prob_adj: +0.02, edge_adj: +0.02}
-      under: {win_prob_adj: -0.02, edge_adj: -0.02}
+      over:
+        win_prob_adj: 0.02
+        edge_adj: 0.02
+      under:
+        win_prob_adj: -0.02
+        edge_adj: -0.02
     default:
-      over: {win_prob_adj: +0.01, edge_adj: +0.01}
-      under: {win_prob_adj: -0.01, edge_adj: -0.01}
-
-  # Variance-based prop floors by stat type.
-  # High variance props (blocks, steals, TDs, yards) need higher over floor.
-  # Low variance props (points) need less cushion.
+      over:
+        win_prob_adj: 0.01
+        edge_adj: 0.01
+      under:
+        win_prob_adj: -0.01
+        edge_adj: -0.01
   prop_variance_adjust:
-    high:   # blocks, steals, TDs, receiving/rushing yards
-      over: {win_prob_adj: +0.03, edge_adj: +0.03}
-      under: {win_prob_adj: -0.01, edge_adj: -0.01}
-    medium: # points, yards medium variance
-      over: {win_prob_adj: +0.02, edge_adj: +0.02}
-      under: {win_prob_adj: -0.01, edge_adj: -0.01}
-    low:    # points in small samples
-      over: {win_prob_adj: +0.01, edge_adj: +0.01}
-      under: {win_prob_adj: 0.0, edge_adj: 0.0}
-  # Stat type to variance bucket mapping
+    high:
+      over:
+        win_prob_adj: 0.03
+        edge_adj: 0.03
+      under:
+        win_prob_adj: -0.01
+        edge_adj: -0.01
+    medium:
+      over:
+        win_prob_adj: 0.02
+        edge_adj: 0.02
+      under:
+        win_prob_adj: -0.01
+        edge_adj: -0.01
+    low:
+      over:
+        win_prob_adj: 0.01
+        edge_adj: 0.01
+      under:
+        win_prob_adj: 0.0
+        edge_adj: 0.0
   prop_variance_map:
     player_blocks: high
     player_steals: high
@@ -79,17 +111,15 @@ bankroll:
     weight: 0.25
     lookback: 100
     min_n: 10
-  # Minutes floor for counting stat props — bench players shipped on starter lines lose.
-  # Portis (4 MIN) and Caruso (21 MIN) losses show starter-line overs ship bench players.
-  prop_minutes_floor: 15.0          # expected minutes below this -> skip counting stat overs
-  prop_minutes_floor_markets:       # markets affected by minutes floor
-    - player_points
-    - player_rebounds
-    - player_assists
-    - player_shots_on_goal
-    - player_threes
-    - player_blocks
-    - player_steals
+  prop_minutes_floor: 15.0
+  prop_minutes_floor_markets:
+  - player_points
+  - player_rebounds
+  - player_assists
+  - player_shots_on_goal
+  - player_threes
+  - player_blocks
+  - player_steals
   clv_pick_gate:
     enabled: true
     min_n: 10
@@ -114,16 +144,14 @@ bankroll:
     enabled: true
     haircut_factor: 0.1
 bookmakers: fanduel,draftkings,betmgm,betrivers,lowvig,espnbet,hardrockbet,prizepicks,underdog
-# Item 8: Monte Carlo simulation config
-# Simulates thousands of game outcomes per pick to verify EV > 0 with confidence
 monte_carlo:
   enabled: true
-  n_simulations: 50000  # number of Monte Carlo trials per pick
-  min_prob_profit: 0.55 # P(EV > 0) must exceed this to ship
-  kelly_fraction: 0.25   # fraction of Kelly to use (default 0.25 = quarter Kelly)
-  max_kelly: 0.05        # maximum Kelly fraction to ever bet (5% of bankroll)
-  max_move_cents: 10     # max line movement against model before skipping (cents)
-  apply_correlation: true # apply same-game correlation matrix for SGPs
+  n_simulations: 50000
+  min_prob_profit: 0.55
+  kelly_fraction: 0.25
+  max_kelly: 0.05
+  max_move_cents: 10
+  apply_correlation: true
 credit_budget_per_day: 4000
 watchlist_credit_cap: 45
 budget_pacing:
@@ -416,10 +444,6 @@ max_prop_price: 180
 min_prop_price: -150
 min_consensus: 0.5
 min_cover_prob_dog: 0.7
-# Real model is badly overconfident: higher model_prob = LOWER actual win rate
-# Data: edge<0.05 + mp<0.55 = 83.1% win; edge>=0.08 + mp>=0.55 = 17.5% win
-# We SHIP picks where model_prob is LOW (underselling model) and edge > 0
-# max_win_prob: only ship picks where model_prob <= threshold (model underconfident)
 max_win_prob: 0.545
 min_edge: 0.005
 max_edge_to_pick: 0.15
@@ -438,15 +462,9 @@ max_parlay_edge: 0.08
 min_parlay_leg_prob: 0.55
 max_parlay_leg_prob: 0.85
 max_parlay_legs: 2
-# Item 6: Distinct edge floor for parlays/SGPs (multi-leg compound vig)
-# Parlays need higher edge than singles because vig compounds.
-max_parlay_edge_floor: 0.10
+max_parlay_edge_floor: 0.1
 max_sgp_edge_floor: 0.12
-# Item 5: Max exposure per sport across multiple props
-# Prevents over-concentration in a single sport's props.
 max_exposure_per_sport_units: 4.0
-# Item 8: Data quality checks for odds feeds
-# Skip picks from markets with stale prices, missing lines, or invalid odds.
 data_quality:
   enabled: true
   max_odds_age_minutes: 60
@@ -517,66 +535,87 @@ edge_overrides:
   icehockey_nhl:spreads:
     min: 0.08
     max: 0.15
-
-# League-specific pick win prob adjustments by market/direction.
-# NHL: overs hit less (goaltending/low scoring), unders better value
-# MLB: high variance, totals unders hit more
-# NBA: overs systematically overpriced (~48.7% vs 49.4% fair)
-# NFL: unders slightly better value in recent seasons
 pick_direction_adjust:
   basketball_nba:
     totals:
-      over: {win_prob_adj: +0.02}
-      under: {win_prob_adj: -0.01}
+      over:
+        win_prob_adj: 0.02
+      under:
+        win_prob_adj: -0.01
     spreads:
-      over: {win_prob_adj: 0.0}
-      under: {win_prob_adj: 0.0}
+      over:
+        win_prob_adj: 0.0
+      under:
+        win_prob_adj: 0.0
     h2h:
-      over: {win_prob_adj: 0.0}
-      under: {win_prob_adj: 0.0}
+      over:
+        win_prob_adj: 0.0
+      under:
+        win_prob_adj: 0.0
   icehockey_nhl:
     totals:
-      over: {win_prob_adj: +0.03}
-      under: {win_prob_adj: -0.02}
+      over:
+        win_prob_adj: 0.03
+      under:
+        win_prob_adj: -0.02
     spreads:
-      over: {win_prob_adj: +0.01}
-      under: {win_prob_adj: -0.01}
+      over:
+        win_prob_adj: 0.01
+      under:
+        win_prob_adj: -0.01
     h2h:
-      over: {win_prob_adj: 0.0}
-      under: {win_prob_adj: 0.0}
+      over:
+        win_prob_adj: 0.0
+      under:
+        win_prob_adj: 0.0
   baseball_mlb:
     totals:
-      over: {win_prob_adj: +0.02}
-      under: {win_prob_adj: -0.01}
+      over:
+        win_prob_adj: 0.02
+      under:
+        win_prob_adj: -0.01
     spreads:
-      over: {win_prob_adj: +0.01}
-      under: {win_prob_adj: -0.01}
+      over:
+        win_prob_adj: 0.01
+      under:
+        win_prob_adj: -0.01
     h2h:
-      over: {win_prob_adj: 0.0}
-      under: {win_prob_adj: 0.0}
+      over:
+        win_prob_adj: 0.0
+      under:
+        win_prob_adj: 0.0
   americanfootball_nfl:
     totals:
-      over: {win_prob_adj: +0.015}
-      under: {win_prob_adj: -0.01}
+      over:
+        win_prob_adj: 0.015
+      under:
+        win_prob_adj: -0.01
     spreads:
-      over: {win_prob_adj: 0.0}
-      under: {win_prob_adj: 0.0}
+      over:
+        win_prob_adj: 0.0
+      under:
+        win_prob_adj: 0.0
     h2h:
-      over: {win_prob_adj: 0.0}
-      under: {win_prob_adj: 0.0}
+      over:
+        win_prob_adj: 0.0
+      under:
+        win_prob_adj: 0.0
   default:
     totals:
-      over: {win_prob_adj: +0.01}
-      under: {win_prob_adj: -0.005}
+      over:
+        win_prob_adj: 0.01
+      under:
+        win_prob_adj: -0.005
     spreads:
-      over: {win_prob_adj: 0.0}
-      under: {win_prob_adj: 0.0}
+      over:
+        win_prob_adj: 0.0
+      under:
+        win_prob_adj: 0.0
     h2h:
-      over: {win_prob_adj: 0.0}
-      under: {win_prob_adj: 0.0}
-# Max line movement (in points) allowed from open to current before blocking a pick.
-# Delayed fallback odds can't react to steam — blocking on large moves prevents
-# betting stale lines after sharp books have already adjusted.
+      over:
+        win_prob_adj: 0.0
+      under:
+        win_prob_adj: 0.0
 max_line_move_points:
   basketball_nba: 2.0
   icehockey_nhl: 1.5
@@ -1359,7 +1398,8 @@ live_betting:
   enable_momentum: true
 ml_retrain:
   enabled: true
-  model_path: /Users/malikoliver/statscout/ml_model.joblib
+  model_path: /private/tmp/statScout_new/ml_model.joblib
+  model_version: 1
   feature_names:
   - model_prob
   - edge
@@ -1371,24 +1411,24 @@ ml_retrain:
   - cat_market_clv
   - cat_weather_impact
   - cat_market_efficiency
-  last_trained: '2026-12-25T23:59:02.489050+00:00'
-  n_trained: 217
+  last_trained: '2027-01-01T13:30:49.636723+00:00'
+  n_trained: 22
   metrics:
-    n_train: 217
-    n_test: 73
-    brier: 0.12269348566920184
-    roc_auc: 0.9155405405405406
-    log_loss: 0.36538569866521947
-    win_rate_test: 0.5068493150684932
+    n_train: 22
+    n_test: 8
+    brier: 0.08299918658845011
+    roc_auc: 1.0
+    log_loss: 0.23139133959763758
+    win_rate_test: 0.375
     feature_importance:
-      model_prob: 0.11891129556473644
-      edge: 0.14215698437526986
-      implied_prob: 0.07754087816587833
-      entry_price_norm: 0.0526343051593015
-      cat_matchup: 0.6057161253726036
+      model_prob: 0.5091397388957561
+      edge: 0.25233639729884677
+      implied_prob: 0.22197491154843282
+      entry_price_norm: 0.016548952256964303
+      cat_matchup: 0.0
       cat_context: 0.0
-      cat_roster_news: 4.135024451830594e-05
-      cat_market_clv: 0.0029990611176919954
+      cat_roster_news: 0.0
+      cat_market_clv: 0.0
       cat_weather_impact: 0.0
       cat_market_efficiency: 0.0
   blend_weight: 0.5

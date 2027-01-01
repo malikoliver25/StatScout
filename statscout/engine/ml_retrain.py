@@ -57,17 +57,19 @@ def _connect(db_path: str) -> sqlite3.Connection:
     return c
 
 
+_ALL_CAT_KEYS = ("matchup", "context", "roster_news", "market_clv", "weather_impact", "market_efficiency")
+
 def _parse_category_scores(raw):
     if raw is None:
-        return {k: 0.5 for k in ("matchup", "context", "roster_news", "market_clv")}
+        return {k: 0.5 for k in _ALL_CAT_KEYS}
     try:
         if isinstance(raw, str):
             d = json.loads(raw)
         else:
             d = dict(raw)
-        return {k: float(d.get(k, 0.5)) for k in ("matchup", "context", "roster_news", "market_clv", "weather_impact", "market_efficiency")}
+        return {k: float(d.get(k, 0.5)) for k in _ALL_CAT_KEYS}
     except Exception:
-        return {k: 0.5 for k in ("matchup", "context", "roster_news", "market_clv")}
+        return {k: 0.5 for k in _ALL_CAT_KEYS}
 
 
 def _fetch_settled(c, days_back: int = 180):
