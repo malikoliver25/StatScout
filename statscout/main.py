@@ -1888,8 +1888,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             print(f"[Main] {sport}: PropLine live props fetched {_pl_count} events (free, in-play)", flush=True)
                     except Exception as _pl_e:
                         print(f"[Main] {sport}: PropLine live props failed: {_pl_e}", flush=True)
-                    except Exception:
-                        _fc = None
                 except Exception as _tr_e:
                     print(f"[Main] {sport}: TheRundown fallback failed: {_tr_e}", flush=True)
                     events = []
