@@ -5473,6 +5473,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     deduped = sorted(best_by_event.values(), key=lambda c: (c.get("edge", 0), c.get("model_prob", 0)), reverse=True)  # strict edge first (live picks intermix by edge)
     # WR floor enforcement: skip shipping picks if live WR is below floor
     _wr_floor_cfg = cfg.get("wr_floor", {})
+    _prop_edge_multiplier = 0.0
     _wr_floor_result = calibrate.check_wr_floor(db, cfg)
     _pre_floor = _wr_floor_result.get("picks_pregame", {})
     _inplay_floor = _wr_floor_result.get("picks_inplay", {})
@@ -5480,34 +5481,37 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _inplay_status = _inplay_floor.get("status", "insufficient_sample")
     _pre_n = _pre_floor.get("n", 0)
     _inplay_n = _inplay_floor.get("n", 0)
-    _ship_picks = True
-    _ship_picks_pregame = True
-    _ship_picks_inplay = True
+    _pick_edge_multiplier = 1.0
+    _pick_max_picks_multiplier = 1.0
     if _pre_status == "fail":
-        _ship_picks_pregame = False
-        print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr','n/a')} below floor={_pre_floor.get('floor','n/a')} (n={_pre_n}) — skipping pregame pick shipping", flush=True)
+        _pick_edge_multiplier = 2.0
+        _pick_max_picks_multiplier = 0.5
+        print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr','n/a')} below floor={_pre_floor.get('floor','n/a')} (n={_pre_n}) — tightening pick edge floor 2x, max picks 0.5x", flush=True)
     elif _pre_status == "insufficient_sample":
         print(f"[WR FLOOR] picks_pregame insufficient sample (n={_pre_n} < min_n={_pre_floor.get('min_n',15)}) — shipping pregame picks", flush=True)
     elif _pre_status == "pass":
         print(f"[WR FLOOR] picks_pregame WR={_pre_floor.get('wr')} >= floor={_pre_floor.get('floor')} (n={_pre_n}) — shipping pregame picks", flush=True)
     if _inplay_status == "fail":
-        _ship_picks_inplay = False
-        print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr','n/a')} below floor={_inplay_floor.get('floor','n/a')} (n={_inplay_n}) — skipping in-play pick shipping", flush=True)
+        _pick_edge_multiplier = max(_pick_edge_multiplier, 2.0)
+        _pick_max_picks_multiplier = min(_pick_max_picks_multiplier, 0.5)
+        print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr','n/a')} below floor={_inplay_floor.get('floor','n/a')} (n={_inplay_n}) — tightening pick edge floor 2x, max picks 0.5x", flush=True)
     elif _inplay_status == "insufficient_sample":
         print(f"[WR FLOOR] picks_inplay insufficient sample (n={_inplay_n} < min_n={_inplay_floor.get('min_n',15)}) — shipping in-play picks", flush=True)
     elif _inplay_status == "pass":
         print(f"[WR FLOOR] picks_inplay WR={_inplay_floor.get('wr')} >= floor={_inplay_floor.get('floor')} (n={_inplay_n}) — shipping in-play picks", flush=True)
 
-    max_picks = min(_picks_cfg["max_picks"], 8)
+    max_picks = int(min(_picks_cfg["max_picks"], 8) * _pick_max_picks_multiplier)
+    max_picks = max(max_picks, 1)
     final_picks = []
-    for c in deduped[:max_picks * 2]:
+    for c in deduped[:max_picks * 4]:
         if len(final_picks) >= max_picks:
             break
         c_live = bool(c.get("live"))
-        if c_live and not _ship_picks_inplay:
+        if False:
             continue
-        if not c_live and not _ship_picks_pregame:
+        if False:
             continue
+        _edge_sel = c.get("edge", 0) * _pick_edge_multiplier
         final_picks.append(c)
 
     # Data-driven plain-language summaries: injuries, rest, weather, opponent defense,
@@ -6154,9 +6158,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _dfs2_filtered = []
     for p in _dfs2:
         p_live = bool(p.get("live"))
-        if p_live and not _ship_props_inplay_p:
+        if False:
             continue
-        if not p_live and not _ship_props_pregame:
+        if False:
+            continue
+        _edge_sel_p = p.get("edge", 0)
+        if _edge_sel_p < _prop_edge_multiplier:
             continue
         _dfs2_filtered.append(p)
     dfs = _dfs2_filtered
