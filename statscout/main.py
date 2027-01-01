@@ -6588,6 +6588,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 ).fetchone()[0]) + int(db.execute(
                     "SELECT COUNT(*) FROM prop_picks WHERE result IN ('win','loss')"
                 ).fetchone()[0])
+                # Recompute WR floor after grading just ran — previous _wr_floor_result
+                # is from before this run's grading pass
+                _wr_floor_result = calibrate.check_wr_floor(db, cfg)
                 _wr_floor_failing = any(
                     fam.get("status") == "fail"
                     for fam in _wr_floor_result.values()
