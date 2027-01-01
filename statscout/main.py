@@ -3491,110 +3491,6 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as e:
         import sys as _sys, traceback as _tb; print(f"WARN swallowed at main.py:1501: {type(e).__name__}", file=_sys.stderr)
         print(_tb.format_exc(), file=_sys.stderr)
-
-# ESPN display names vs odds provider names — team alias map for live detection
-_TEAM_ALIASES = {
-    "usc": ["usc trojans", "southern california trojans"],
-    "ole miss": ["mississippi rebels", "ole miss"],
-    "alabama": ["alabama crimson tide"],
-    "georgia": ["georgia bulldogs"],
-    "ohio state": ["ohio state buckeyes"],
-    "michigan": ["michigan wolverines"],
-    "texas": ["texas longhorns"],
-    "oklahoma": ["oklahoma sooners"],
-    "florida": ["florida gators"],
-    "lsu": ["lsu tigers"],
-    "tennessee": ["tennessee volunteers"],
-    "oregon": ["oregon ducks"],
-    "washington": ["washington huskies"],
-    "penn state": ["penn state nittany lions"],
-    "notre dame": ["notre dame fighting irish"],
-    "texas a&m": ["texas a&m aggies"],
-    "nc state": ["nc state wolfpack"],
-    "clemson": ["clemson tigers"],
-    "florida state": ["florida state seminoles"],
-    "miami": ["miami hurricanes"],
-    "michigan state": ["michigan state spartans"],
-    "penn state": ["penn state nittany lions"],
-    "iowa": ["iowa hawkeyes"],
-    "wisconsin": ["wisconsin badgers"],
-    "illinois": ["illinois fighting illini"],
-    "indiana": ["indiana hoosiers"],
-    "maryland": ["maryland terrapins"],
-    "minnesota": ["minnesota golden gophers"],
-    "nebraska": ["nebraska cornhuskers"],
-    "northwestern": ["northwestern wildcats"],
-    "purdue": ["purdue boilermakers"],
-    "rutgers": ["rutgers scarlet knights"],
-    "illinois": ["illinois fighting illini"],
-    "iowa state": ["iowa state cyclones"],
-    "kansas": ["kansas jayhawks"],
-    "kansas state": ["kansas state wildcats"],
-    "missouri": ["missouri tigers"],
-    "south carolina": ["south carolina gamecocks"],
-    "vanderbilt": ["vanderbilt commodores"],
-    "kentucky": ["kentucky wildcats"],
-    "georgia tech": ["georgia tech yellow jackets"],
-    "nc state": ["nc state wolfpack"],
-    "pittsburgh": ["pittsburgh panthers"],
-    "syracuse": ["syracuse orange"],
-    "boston college": ["boston college eagles"],
-    "wake forest": ["wake forest demon deacons"],
-    "louisville": ["louisville cardinals"],
-    "miami": ["miami hurricanes"],
-    "nc state": ["nc state wolfpack"],
-    "notre dame": ["notre dame fighting irish"],
-    "stanford": ["stanford cardinal"],
-    "california": ["california golden bears"],
-    "uscla": ["ucla bruins"],
-    "oregon state": ["oregon state beavers"],
-    "washington state": ["washington state cougars"],
-    "colorado": ["colorado buffaloes"],
-    "arizona": ["arizona wildcats"],
-    "arizona state": ["arizona state sun devils"],
-    "utah": ["utah utes"],
-    "colorado state": ["colorado state rams"],
-    "boise state": ["boise state broncos"],
-    "fresno state": ["fresno state bulldogs"],
-    "san diego state": ["san diego state aztecs"],
-    "san jose state": ["san jose state spartans"],
-    "unlv": ["unlv rebels"],
-    "hawaii": ["hawaii rainbow warriors"],
-    "new mexico": ["new mexico lobos"],
-    "north texas": ["north texas mean green"],
-    "rice": ["rice owls"],
-    "southern miss": ["southern miss golden eagles"],
-    "tulsa": ["tulsa golden hurricane"],
-    "ucf": ["ucf knights"],
-    "ecu": ["ecu pirates"],
-    "temple": ["temple owls"],
-    "south florida": ["south florida bulls"],
-    "memphis": ["memphis tigers"],
-    "tulane": ["tulane green wave"],
-    "smu": ["smu mustangs"],
-    "navy": ["navy midshipmen"],
-    "army": ["army black knights"],
-    "air force": ["air force falcons"],
-    "colorado state": ["colorado state rams"],
-    "wyoming": ["wyoming cowboys"],
-    "new mexico state": ["new mexico state aggies"],
-    "utah state": ["utah state aggies"],
-    "nevada": ["nevada wolf pack"],
-    "san jose state": ["san jose state spartans"],
-    "hawaii": ["hawaii rainbow warriors"],
-}
-
-def _norm_team_name(name):
-    """Normalize team name for matching: lowercase, strip common words."""
-    if not name:
-        return ""
-    name = name.lower().strip()
-    # Check alias map first
-    for alias, full_names in _TEAM_ALIASES.items():
-        if name == alias or name in full_names:
-            return alias  # Return canonical alias
-    return name
-
     def _is_actually_live(c):
         # commence_time in the past is necessary but NOT sufficient (postponed games keep stale commence_time) —
         # require ESPN to say the event is in progress before labeling [LIVE in-play]
@@ -7257,6 +7153,110 @@ def _norm_team_name(name):
     except Exception:
         pass
     return len(failures)
+
+# ESPN display names vs odds provider names — team alias map for live detection
+_TEAM_ALIASES = {
+    "usc": ["usc trojans", "southern california trojans"],
+    "ole miss": ["mississippi rebels", "ole miss"],
+    "alabama": ["alabama crimson tide"],
+    "georgia": ["georgia bulldogs"],
+    "ohio state": ["ohio state buckeyes"],
+    "michigan": ["michigan wolverines"],
+    "texas": ["texas longhorns"],
+    "oklahoma": ["oklahoma sooners"],
+    "florida": ["florida gators"],
+    "lsu": ["lsu tigers"],
+    "tennessee": ["tennessee volunteers"],
+    "oregon": ["oregon ducks"],
+    "washington": ["washington huskies"],
+    "penn state": ["penn state nittany lions"],
+    "notre dame": ["notre dame fighting irish"],
+    "texas a&m": ["texas a&m aggies"],
+    "nc state": ["nc state wolfpack"],
+    "clemson": ["clemson tigers"],
+    "florida state": ["florida state seminoles"],
+    "miami": ["miami hurricanes"],
+    "michigan state": ["michigan state spartans"],
+    "penn state": ["penn state nittany lions"],
+    "iowa": ["iowa hawkeyes"],
+    "wisconsin": ["wisconsin badgers"],
+    "illinois": ["illinois fighting illini"],
+    "indiana": ["indiana hoosiers"],
+    "maryland": ["maryland terrapins"],
+    "minnesota": ["minnesota golden gophers"],
+    "nebraska": ["nebraska cornhuskers"],
+    "northwestern": ["northwestern wildcats"],
+    "purdue": ["purdue boilermakers"],
+    "rutgers": ["rutgers scarlet knights"],
+    "illinois": ["illinois fighting illini"],
+    "iowa state": ["iowa state cyclones"],
+    "kansas": ["kansas jayhawks"],
+    "kansas state": ["kansas state wildcats"],
+    "missouri": ["missouri tigers"],
+    "south carolina": ["south carolina gamecocks"],
+    "vanderbilt": ["vanderbilt commodores"],
+    "kentucky": ["kentucky wildcats"],
+    "georgia tech": ["georgia tech yellow jackets"],
+    "nc state": ["nc state wolfpack"],
+    "pittsburgh": ["pittsburgh panthers"],
+    "syracuse": ["syracuse orange"],
+    "boston college": ["boston college eagles"],
+    "wake forest": ["wake forest demon deacons"],
+    "louisville": ["louisville cardinals"],
+    "miami": ["miami hurricanes"],
+    "nc state": ["nc state wolfpack"],
+    "notre dame": ["notre dame fighting irish"],
+    "stanford": ["stanford cardinal"],
+    "california": ["california golden bears"],
+    "uscla": ["ucla bruins"],
+    "oregon state": ["oregon state beavers"],
+    "washington state": ["washington state cougars"],
+    "colorado": ["colorado buffaloes"],
+    "arizona": ["arizona wildcats"],
+    "arizona state": ["arizona state sun devils"],
+    "utah": ["utah utes"],
+    "colorado state": ["colorado state rams"],
+    "boise state": ["boise state broncos"],
+    "fresno state": ["fresno state bulldogs"],
+    "san diego state": ["san diego state aztecs"],
+    "san jose state": ["san jose state spartans"],
+    "unlv": ["unlv rebels"],
+    "hawaii": ["hawaii rainbow warriors"],
+    "new mexico": ["new mexico lobos"],
+    "north texas": ["north texas mean green"],
+    "rice": ["rice owls"],
+    "southern miss": ["southern miss golden eagles"],
+    "tulsa": ["tulsa golden hurricane"],
+    "ucf": ["ucf knights"],
+    "ecu": ["ecu pirates"],
+    "temple": ["temple owls"],
+    "south florida": ["south florida bulls"],
+    "memphis": ["memphis tigers"],
+    "tulane": ["tulane green wave"],
+    "smu": ["smu mustangs"],
+    "navy": ["navy midshipmen"],
+    "army": ["army black knights"],
+    "air force": ["air force falcons"],
+    "colorado state": ["colorado state rams"],
+    "wyoming": ["wyoming cowboys"],
+    "new mexico state": ["new mexico state aggies"],
+    "utah state": ["utah state aggies"],
+    "nevada": ["nevada wolf pack"],
+    "san jose state": ["san jose state spartans"],
+    "hawaii": ["hawaii rainbow warriors"],
+}
+
+def _norm_team_name(name):
+    """Normalize team name for matching: lowercase, strip common words."""
+    if not name:
+        return ""
+    name = name.lower().strip()
+    # Check alias map first
+    for alias, full_names in _TEAM_ALIASES.items():
+        if name == alias or name in full_names:
+            return alias  # Return canonical alias
+    return name
+
 
 
 def main():
