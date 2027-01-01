@@ -860,11 +860,14 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
         side_role = (r["side_role"] or "").strip().lower() if "side_role" in r.keys() else ""
         try:
             if market == "parlay":
-                # parlay event_id = 'parlay:e1+e2+...' — grade on the conjunction of its legs' settled results (no sport lookup needed).
-                # Legs are matched exactly by (event_id, market, side) from the recorded leg identities when available;
-                # fall back to event_id-only for rows logged before leg identities were recorded.
+                # parlay event_id = 'parlay:e1+e2+...', 'sgp:e1+e2+...', or 'prop-sgp:e1+e2+...' —
+                # grade on the conjunction of its legs' settled results (no sport lookup needed).
+                # Legacy 'parlay_...' rows (from archive path) have no leg metadata; skip permanently.
                 if ":" in event_id:
                     leg_ids = [x for x in event_id.split(":", 1)[1].split("+") if x]
+                elif event_id.startswith("parlay_"):
+                    skipped += 1
+                    continue
                 else:
                     leg_ids = []
             else:
@@ -896,12 +899,12 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
                     ).fetchall()
             else:
                 leg_rows = db.execute(
-                    f"SELECT DISTINCT event_id, result FROM picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND market != 'parlay' AND result IS NOT NULL",
+                    f"SELECT DISTINCT event_id, result FROM picks WHERE market != 'parlay' AND result IS NOT NULL AND ({' OR '.join(['event_id=?'] * len(leg_ids))})",
                     leg_ids,
                 ).fetchall() if leg_ids else []
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_picks'").fetchone():
                     leg_rows += db.execute(
-                        f"SELECT DISTINCT event_id, result FROM prop_picks WHERE event_id IN ({','.join('?' for _ in leg_ids)}) AND result IS NOT NULL",  # scan all settled legs (void/push reach the push branch)
+                        f"SELECT DISTINCT event_id, result FROM prop_picks WHERE result IS NOT NULL AND ({' OR '.join(['event_id=?'] * len(leg_ids))})",
                         leg_ids,
                     ).fetchall() if leg_ids else []
             if not leg_ids or len(leg_rows) < len(set(leg_ids)):
