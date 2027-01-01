@@ -3186,11 +3186,6 @@ def model_prob(scores: dict, weights: dict) -> float:
             return sharp_p  # veto model, use sharp
     # MARKET EFFICIENCY scoring: markets where implied prob deviates most from model_prob
     # are the least efficient — the market is "wrong" relative to our model. Boost those.
-    _me = scores.get("market_efficiency")
-    if _me is not None:
-        # weight: up to +/-0.05 on model_p based on market efficiency
-        model_p += (_me - 0.5) * 0.10
-        model_p = max(0.0, min(1.0, model_p))
     return model_p
 
 def market_efficiency_score(model_prob: float, implied_prob: float) -> float:
