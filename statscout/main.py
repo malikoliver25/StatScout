@@ -6132,16 +6132,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _inplay_status_p = _inplay_floor_p.get("status", "insufficient_sample")
     _pre_n_p = _pre_floor_p.get("n", 0)
     _inplay_n_p = _inplay_floor_p.get("n", 0)
-    _prop_edge_multiplier = 1.0
+    _prop_edge_multiplier = 0.0
     if _pre_status_p == "fail":
-        _prop_edge_multiplier = max(_prop_edge_multiplier, 0.05)
+        _prop_edge_multiplier = 0.05
         print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr','n/a')} below floor={_pre_floor_p.get('floor','n/a')} (n={_pre_n_p}) — raising prop edge floor to 0.05", flush=True)
     elif _pre_status_p == "insufficient_sample":
         print(f"[WR FLOOR] props_pregame insufficient sample (n={_pre_n_p} < min_n={_pre_floor_p.get('min_n',30)}) — shipping pregame props", flush=True)
     elif _pre_status_p == "pass":
         print(f"[WR FLOOR] props_pregame WR={_pre_floor_p.get('wr')} >= floor={_pre_floor_p.get('floor')} (n={_pre_n_p}) — shipping pregame props", flush=True)
     if _inplay_status_p == "fail":
-        _prop_edge_multiplier = max(_prop_edge_multiplier, 0.05)
+        _prop_edge_multiplier = 0.05
         print(f"[WR FLOOR] props_inplay WR={_inplay_floor_p.get('wr','n/a')} below floor={_inplay_floor_p.get('floor','n/a')} (n={_inplay_n_p}) — raising prop edge floor to 0.05", flush=True)
     elif _inplay_status_p == "insufficient_sample":
         print(f"[WR FLOOR] props_inplay insufficient sample (n={_inplay_n_p} < min_n={_inplay_floor_p.get('min_n',30)}) — shipping in-play props", flush=True)
