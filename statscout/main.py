@@ -7011,7 +7011,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _legs = _par.get("legs", [])
             dbmod.log_pick(db, {
                 "ts": now_ts,
-                "event_id": _par.get("event_id", f"parlay_{uuid.uuid4().hex[:8]}"),
+                "event_id": _par.get("event_id") or "parlay:" + "+".join(str(_l.get("event_id", "")) for _l in _legs),
                 "event_label": _par.get("event_label", "parlay/sgp"),
                 "side_role": "parlay",
                 "market": "parlay",
