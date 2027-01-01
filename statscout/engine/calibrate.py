@@ -2151,13 +2151,24 @@ def grade_prop_picks(db) -> dict:
             _pdate = _pick_dt.strftime("%Y%m%d")
             _win_days = [_pdate] + _days_back(3, "%Y%m%d") + [(_pick_dt + __import__("datetime").timedelta(days=off)).strftime("%Y%m%d") for off in (1, 2, 3)]
             _win = _map_days(_win_days, lambda d: _espn.scoreboard(sport, d) or {})
-            norm_teams = {_normalize_team(t) for t in teams if t}
+            norm_team_tokens = {frozenset(_normalize_team(t).split()) for t in teams if t}
+            norm_team_tokens = {nt for nt in norm_team_tokens if nt}
             for sb in _win:
                 for e in sb.get("events", []):
                     comp = (e.get("competitions") or [{}])[0]
-                    names = {c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])}
-                    norm_names = {_normalize_team(n) for n in names if n}
-                    if names and norm_teams and all(any(nt in nn for nn in norm_names) for nt in norm_teams):
+                    names = [c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])]
+                    if len(names) < 2:
+                        continue
+                    norm_name_token_sets = [set(_normalize_team(n).split()) for n in names if n]
+                    matched_competitor_idx = set()
+                    for ni, nnt in enumerate(norm_name_token_sets):
+                        for nt in norm_team_tokens:
+                            if ni in matched_competitor_idx:
+                                continue
+                            if nt and nt <= nnt:  # all words of team name present in this competitor
+                                matched_competitor_idx.add(ni)
+                                break
+                    if len(matched_competitor_idx) >= 2:
                         espn_eid = e.get("id")
                         break
                 if espn_eid:
