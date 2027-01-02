@@ -121,6 +121,18 @@ def _facts_from_candidate(c: dict) -> list[str]:
         facts.append(f"{side} traveled {c['_side_travel_miles']:.0f} miles")
     if c.get("_side_altitude") is not None and c.get("_side_altitude") > 1000:
         facts.append(f"{side} plays at {c['_side_altitude']:.0f} ft elevation")
+    if c.get("_side_travel_miles") is not None and c.get("_side_travel_miles") > 500:
+        facts.append(f"{side} traveled {c['_side_travel_miles']:.0f} miles")
+    if c.get("_side_density") is not None:
+        facts.append(f"{side} crowd density {c['_side_density']:.0f}")
+    if c.get("_side_form") is not None:
+        facts.append(f"{side} last-10 win rate {c['_side_form']:.0f}%")
+    if c.get("_side_streak"):
+        facts.append(f"{side} on a {c['_side_streak']} streak")
+    if c.get("_opp_form") is not None:
+        facts.append(f"{opp} last-10 win rate {c['_opp_form']:.0f}%")
+    if c.get("_opp_streak"):
+        facts.append(f"{opp} on a {c['_opp_streak']} streak")
     if c.get("_line_change") is not None:
         facts.append(f"line moved {c['_line_change']:+.2f}")
     if c.get("_opening_price") and c.get("price"):
@@ -131,6 +143,8 @@ def _facts_from_candidate(c: dict) -> list[str]:
         facts.append(f"{c['_handle_pct']:.0f}% of money on {side}")
     if c.get("_pp_avg") is not None:
         facts.append(f"{c.get('_pp_player','player')} averages {c['_pp_avg']} {c.get('_pp_stat_key','')} per game")
+    if c.get("_pp_last5"):
+        facts.append(f"{c.get('_pp_player','player')} last-5 avg {c.get('_pp_last5',{}).get('avg','N/A')}")
     if c.get("edge") is not None:
         facts.append(f"model {c.get('win_prob',0)*100:.0f}% vs odds-implied {c.get('implied',0)*100:.0f}%")
     if c.get("ev") is not None:
@@ -141,6 +155,8 @@ def _facts_from_candidate(c: dict) -> list[str]:
         w = c["_side_weather"]
         if w.get("temp_f") is not None:
             facts.append(f"{w['temp_f']}°F, {w.get('condition','')}")
+    if c.get("live"):
+        facts.append("game is live/in-play right now")
     if c.get("_line_change") is not None and c.get("_opening_price") and c.get("price"):
         facts.append(f"from open {c['_opening_price']} to {c['price']} ({c['_line_change']:+.2f})")
     return facts[:16]
