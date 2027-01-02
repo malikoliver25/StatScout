@@ -1604,8 +1604,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _paid_available = remaining is not None and remaining > 0 and run_share > 0
     _fallback_odds = not _paid_available
     _fc = None  # MatchPrior free confidence client — only set on fallback path
+    # Compute fallback reason unconditionally so the Telegram/print path can always reference it.
+    if os.getenv("STATSCOUT_DRY_RUN") == "1":
+        _fb_reason = "dry_run"
+    elif remaining is None:
+        _fb_reason = f"odds-api probe failed — {len(odds_api._KEYS or [])} keys unverified"
+    elif quota_out:
+        _fb_reason = f"monthly pool exhausted — remaining={remaining}"
+    else:
+        _fb_reason = f"day pace spent — remaining={remaining:,} credits still in pool"
     if _fallback_odds and os.getenv("STATSCOUT_NO_FALLBACK") != "1":
-        _why = "dry_run" if os.getenv("STATSCOUT_DRY_RUN") == "1" else f"quota_out={quota_out}, remaining={remaining}"
+        _why = _fb_reason
         print(f"[Main] Odds API not usable ({_why}) — auto-falling back to TheRundown free odds", flush=True)
     else:
         _fallback_odds = False  # paid path available, or fallback explicitly disabled
@@ -1615,7 +1624,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     _halted_until = float(dbmod.meta_get(db, "halted_until") or 0)
     halted = _halted_until > 0 and time.time() < _halted_until
     if run_share <= 0 and not quota_out and not _fallback_odds:
-        failures.append(f"daily odds-api budget spent (credits today US {dbmod.daily_credits_us(db):.0f}, quota remaining {remaining}) — no fresh lines this run, leagues skipped")
+        failures.append(f"daily odds-api pace spent (credits today US {dbmod.daily_credits_us(db):.0f}, monthly pool remaining={remaining}) — no fresh lines this run, leagues skipped")
     # sport backfill runs AFTER budget is computed, with the remaining allowance — it used to run
     # first with its own 30cr and silently ate the whole per-run budget before the events loop
     try:
@@ -1764,7 +1773,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     if quota_out and not _fallback_odds:
         failures.append("odds-api quota exhausted (x-requests-remaining=0) — no picks today; resets 1st of month")
     elif _fallback_odds:
-        print("[FALLBACK] odds-api quota exhausted/unavailable — falling back to TheRundown free odds (DK/FD/MGM, 10-min delay) + GetOdds free props", flush=True)
+        print(f"[FALLBACK] odds-api ({_fb_reason}) — falling back to TheRundown free odds (DK/FD/MGM, 10-min delay) + GetOdds free props", flush=True)
     day = datetime.datetime.now(datetime.timezone.utc).date().toordinal()
     rot = cfg["leagues"]["rotation"]
     active = scheduler_mod._active_leagues_today(rot)
