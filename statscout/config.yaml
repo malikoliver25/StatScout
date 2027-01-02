@@ -6,6 +6,11 @@ picks:
 props:
   max_props_per_event: 2
   min_prop_prob: 0.58
+  props_edge_floor_paid: 0.03
+  props_edge_floor_fallback: 0.04
+  prop_edge_floor_over: 0.06
+  props_min_edge: 0.08
+  props_max_edge: 0.20
   prop_direction_adjust:
     player_points:
       over:
@@ -1217,11 +1222,6 @@ pinnacle_cadence_min: 30
 pinnacle_day_cap: 4
 pinnacle_pregame_min: 10
 pinnacle_region: eu
-props_min_edge: 0.08
-props_max_edge: 0.20
-props_edge_floor_paid: 0.03
-props_edge_floor_fallback: 0.04
-prop_edge_floor_over: 0.06
 props_min_games: 8
 props_regression_shrink: 0.25
 props_regression_league_mean: null
