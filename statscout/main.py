@@ -5560,9 +5560,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _llm_summary_total += 1
         try:
             from statscout.llm import summarize_facts as _llm_summarize
-            _facts = list(picks_mod.summary_facts(_cand, _cand.get("ctx", {}) or {}))
             _label = _cand.get("event_label") or _cand.get("_teams") or ""
-            _llm = _llm_summarize(_label, _facts, _fb)
+            _llm = _llm_summarize(_label, _cand, _fb)
             if _llm:
                 _llm_summary_count += 1
                 return _llm
@@ -6227,9 +6226,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         _llm_summary_total += 1
         try:
             from statscout.llm import summarize_facts as _llm_summarize
-            _facts = list(picks_mod.summary_facts(p, p.get("ctx", {}) or {}))
             _label = p.get("event_label") or p.get("prop_player") or ""
-            _llm = _llm_summarize(_label, _facts, _fb)
+            _llm = _llm_summarize(_label, p, _fb)
             if _llm:
                 _fb = _llm
                 _llm_summary_count += 1
@@ -6283,7 +6281,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         _pfacts = []
                         for _leg in p.get("legs", [])[:3]:
                             _pfacts.extend(picks_mod.summary_facts(_leg, _leg.get("ctx", {}) or {}))
-                        _llm = _sf2("Parlay: " + p.get("event_label", ""), _pfacts, _pfb)
+                        _llm = _sf2("Parlay: " + p.get("event_label", ""), _pfacts or p.get("legs", [])[:3], _pfb)
                         p["summary"] = _llm if _llm else _pfb
                         if _llm:
                             _llm_summary_count += 1
@@ -6336,7 +6334,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                                 _sfacts = []
                                 for _l in s.get("legs", [])[:3]:
                                     _sfacts.extend(picks_mod.summary_facts(_l, _l.get("ctx", {}) or {}))
-                                _llm = _sf3("SGP: " + s.get("event_label", ""), _sfacts, _sfb)
+                                _llm = _sf3("SGP: " + s.get("event_label", ""), _sfacts or s.get("legs", [])[:3], _sfb)
                                 s["summary"] = _llm if _llm else _sfb
                                 if _llm:
                                     _llm_summary_count += 1

@@ -1,4 +1,4 @@
-import os, json, urllib.request
+import os, json, urllib.request, urllib.parse
 
 # Free-tier LLM summarizer, STRICTLY prose-only: never in the probability/ranking path.
 # Provider chain, one attempt each with a short timeout; deterministic template fallback
@@ -96,9 +96,44 @@ def _valid_summary(text: str, facts: list[str], fallback: str) -> bool:
     return True
 
 
-def summarize_facts(event_label: str, facts: list[str], fallback: str, max_output_tokens: int = 384, timeout: int = 20) -> str:
-    """Up-to-4-sentence plain-language rationale from ALREADY-FETCHED facts.
+def _facts_from_candidate(c: dict) -> list[str]:
+    """Extract plain-English facts from a candidate dict's context fields."""
+    facts: list[str] = []
+    if not c:
+        return facts
+    side = c.get("side") or c.get("side_role") or "this side"
+    opp = c.get("_opponent_name") or c.get("opponent") or "they"
+    if c.get("_side_rest_days") is not None:
+        facts.append(f"{side} has {c['_side_rest_days']} days rest")
+    if c.get("_opp_rest_days") is not None:
+        facts.append(f"{opp} has {c['_opp_rest_days']} days rest")
+    if c.get("_opp_def_rating") is not None:
+        facts.append(f"{opp} defense rating {c['_opp_def_rating']}")
+    if c.get("_opp_pts_against") is not None:
+        facts.append(f"{opp} allows {c['_opp_pts_against']:.1f} points per game")
+    if c.get("_line_change") is not None:
+        facts.append(f"line moved {c['_line_change']:+.2f}")
+    if c.get("_opening_price") and c.get("price"):
+        facts.append(f"opened at {c['_opening_price']}, now {c['price']}")
+    if c.get("_ticket_pct") is not None:
+        facts.append(f"{c['_ticket_pct']:.0f}% of tickets on {side}")
+    if c.get("_pp_avg") is not None:
+        facts.append(f"{c.get('_pp_player','player')} averages {c['_pp_avg']} {c.get('_pp_stat_key','')} per game")
+    if c.get("edge") is not None:
+        facts.append(f"model {c.get('win_prob',0)*100:.0f}% vs odds-implied {c.get('implied',0)*100:.0f}%")
+    if c.get("_side_weather"):
+        w = c["_side_weather"]
+        if w.get("temp_f") is not None:
+            facts.append(f"{w['temp_f']}°F, {w.get('condition','')}")
+    return facts[:16]
+
+
+def summarize_facts(event_label: str, facts: list[str] | dict | None, fallback: str, max_output_tokens: int = 384, timeout: int = 20) -> str:
+    """Up-to-4-sentence plain-language rationale from candidate facts.
+    Accepts a list of fact strings or a candidate dict (extracts facts from ctx fields).
     Fallback (deterministic template) on any failure. Never raises."""
+    if isinstance(facts, dict):
+        facts = _facts_from_candidate(facts)
     if not facts or os.environ.get("STATSCOUT_DRY_RUN") == "1":
         return fallback
     prompt = ("You are a sports analyst writing for a reader who knows sports well but "
