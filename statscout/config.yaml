@@ -1217,14 +1217,18 @@ pinnacle_cadence_min: 30
 pinnacle_day_cap: 4
 pinnacle_pregame_min: 10
 pinnacle_region: eu
-props_min_edge: 0.05
-props_max_edge: 0.05
+props_min_edge: 0.08
+props_max_edge: 0.20
+props_edge_floor_paid: 0.03
+props_edge_floor_fallback: 0.04
+prop_edge_floor_over: 0.06
 props_min_games: 8
 props_regression_shrink: 0.25
 props_regression_league_mean: null
 props_max_raw_edge: 0.2
 max_edge_raw: 0.2
 props_max_cv: 0.45
+prop_max_cv: 0.45
 props_off_sports:
 - soccer_epl
 - soccer_spain_la_liga
