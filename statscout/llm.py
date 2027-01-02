@@ -159,7 +159,7 @@ def _facts_from_candidate(c: dict) -> list[str]:
         facts.append("game is live/in-play right now")
     if c.get("_line_change") is not None and c.get("_opening_price") and c.get("price"):
         facts.append(f"from open {c['_opening_price']} to {c['price']} ({c['_line_change']:+.2f})")
-    return facts[:16]
+    return facts
 
 
 def summarize_facts(event_label: str, facts: list[str] | dict | None, fallback: str, max_output_tokens: int = 384, timeout: int = 20) -> str:
@@ -181,7 +181,7 @@ def summarize_facts(event_label: str, facts: list[str] | dict | None, fallback: 
               "Do not invent stats, names, or numbers. Do not use betting shorthand such as devigged, "
               "implied probability, edge, vig, juice, steam, or handle — explain in ordinary words instead. "
               "Do not give a win probability unless it appears in the facts.\n"
-              f"Event: {event_label}\nFacts:\n- " + "\n- ".join(facts[:16]))
+              f"Event: {event_label}\nFacts:\n- " + "\n- ".join(facts))
     for name in _providers():
         try:
             if name == "gemini":
