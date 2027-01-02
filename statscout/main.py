@@ -5659,7 +5659,14 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         # outliers; keep low-edge props shipping since they win at ~78%.
         _prop_mkt_l = str(c.get("market", "")).lower()
         _prop_is_fallback = bool(c.get("fallback_source") or c.get("stale_odds") or c.get("fallback_degraded"))
-        _prop_edge_floor_eff = 0.0
+        _pcfg = cfg.get("props", {})
+        _prop_edge_floor_eff = float(_pcfg.get("props_edge_floor_paid", 0.05))
+        if _prop_is_fallback:
+            _prop_edge_floor_eff = float(_pcfg.get("props_edge_floor_fallback", 0.06))
+        # Over props are systematically overpriced — need higher edge floor
+        _prop_side_l = str(c.get("side", c.get("outcome", ""))).lower()
+        if _prop_side_l in ("over", "o"):
+            _prop_edge_floor_eff = max(_prop_edge_floor_eff, float(_pcfg.get("prop_edge_floor_over", 0.10)))
         if _prop_mkt_l in ("player_pra", "player_pa", "player_ra"):
             # Combined-stat props: higher edge floor due to multi-stat variance
             _prop_edge_floor_eff = max(_prop_edge_floor_eff, 0.02)
@@ -5790,11 +5797,9 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             if _clv_delta is not None and _clv_delta < 0.0:
                 print(f"[SKIP-PROP-CLV] {c.get('prop_player','?')} {c.get('market')} CLV={_clv_delta:+.2%} negative — skipping")
                 continue
-        # Tighten props to the researched winning slice: edge < 0.05 + mp < 0.55 = 83.1% win.
-        # The winning slice has LOW edge; high-edge props (edge>=0.08 + mp>=0.55) lose at ~80%.
-        if prop_edge_for_gate >= 0.05:
-            _prop_prob_skipped += 1
-            continue
+        # Props need edge above floor to ship — high-edge props are better, not worse.
+        # Low-edge props (edge < floor) are systematically overpriced and lose long-term.
+        # No maximum edge cap — high-edge props are the best bets, not outliers to skip.
         # NBA assist variance penalty: assists are high-variance (Ace Bailey Dec 30:
         # 5 AST vs 1.9 season avg). Skip assist overs when recent assist std dev is large
         # relative to mean — the mean overstates the likely outcome.
