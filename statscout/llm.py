@@ -100,7 +100,6 @@ def summarize_facts(event_label: str, facts: list[str], fallback: str, max_outpu
     """Up-to-4-sentence plain-language rationale from ALREADY-FETCHED facts.
     Fallback (deterministic template) on any failure. Never raises."""
     if not facts or os.environ.get("STATSCOUT_DRY_RUN") == "1":
-        print(f"[LLM-SUMMARY-REASON] {event_label}: no facts (empty fact list)")
         return fallback
     prompt = ("You are a sports analyst writing for a reader who knows sports well but "
               "nothing about betting terminology. Using ONLY the verified facts below about one event, "
@@ -120,28 +119,8 @@ def summarize_facts(event_label: str, facts: list[str], fallback: str, max_outpu
                 text = _call_chat(os.environ["GROQ_API_KEY"], "https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile", prompt, max_output_tokens, timeout)
             else:
                 text = _call_chat(os.environ["OPENAI_API_KEY"], "https://api.openai.com/v1/chat/completions", "gpt-4o-mini", prompt, max_output_tokens, timeout)
-            if text:
-                if _valid_summary(text, facts, fallback):
-                    return text.strip()
-                # Log why it was rejected
-                reasons = []
-                if len(text) > 700:
-                    reasons.append("too_long")
-                if text.strip().startswith("You are a sports analyst") or ("Event:" in text[:80] and "Facts:" in text[:200]):
-                    reasons.append("template_header")
-                if _JARDIN_RE is None:
-                    global _JARDIN_RE
-                    _JARDIN_RE = re.compile(r"\b(devigged|implied|vig|juice|clv|steam|rlm|edge)\b", re.I)
-                if _JARDIN_RE.search(text):
-                    reasons.append("jargon")
-                import re as _re
-                _protected = _re.sub(r"\b(Dr|Mr|Mrs|Ms|St|vs|approx)\.", r"\1<DOT>", text.strip())
-                _sents = [s for s in _re.split(r"(?<=[.!?])\s+(?=[A-Z])", _protected) if s.strip()]
-                if not (1 <= len(_sents) <= 4):
-                    reasons.append(f"sentence_count={len(_sents)}")
-                print(f"[LLM-SUMMARY-REASON] {event_label}: rejected ({'; '.join(reasons)}) text={text[:60]}...")
-            else:
-                print(f"[LLM-SUMMARY-REASON] {event_label}: empty response from {name}")
-        except Exception as e:
-            print(f"[LLM-SUMMARY-REASON] {event_label}: provider error ({type(e).__name__})")
+            if text and _valid_summary(text, facts, fallback):
+                return text.strip()
+        except Exception:
+            continue
     return fallback
