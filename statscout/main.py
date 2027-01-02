@@ -6343,25 +6343,25 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             except Exception:
                                 s["summary"] = _sfb
                         sgps.append(s)
-                    print(f"[LLM-SUMMARY] parlays/sgps: {_llm_summary_count}/{_llm_summary_total} used LLM", flush=True)
-                    # Apply correlation matrix to SGP legs (QB+WR positive correlation)
-                    if _mc_apply_corr and len(legs) >= 2:
-                        correlated_legs = _mc_apply_corr_func([
-                            {
-                                "model_prob": l.get("model_prob", 0),
-                                "price": l.get("price", -110),
-                                "player": l.get("player", ""),
-                                "team": l.get("team", ""),
-                                "position": l.get("position", ""),
-                                "market": l.get("market", ""),
-                            }
-                            for l in legs
-                        ])
-                        # Update model_probs in SGP legs after correlation adjustment
-                        for i, l in enumerate(s.get("legs", [])):
-                            if i < len(correlated_legs):
-                                l["model_prob_corr"] = correlated_legs[i]["model_prob"]
             sgps.sort(key=lambda s: (s.get("edge") or 0, s.get("ev") or 0, s.get("joint_prob") or s.get("model_prob") or 0), reverse=True)
+            print(f"[LLM-SUMMARY] parlays/sgps: {_llm_summary_count}/{_llm_summary_total} used LLM", flush=True)
+            # Apply correlation matrix to SGP legs (QB+WR positive correlation)
+            if _mc_apply_corr and len(legs) >= 2:
+                correlated_legs = _mc_apply_corr_func([
+                    {
+                        "model_prob": l.get("model_prob", 0),
+                        "price": l.get("price", -110),
+                        "player": l.get("player", ""),
+                        "team": l.get("team", ""),
+                        "position": l.get("position", ""),
+                        "market": l.get("market", ""),
+                    }
+                    for l in legs
+                ])
+                # Update model_probs in SGP legs after correlation adjustment
+                for i, l in enumerate(s.get("legs", [])):
+                    if i < len(correlated_legs):
+                        l["model_prob_corr"] = correlated_legs[i]["model_prob"]
         except Exception as _e:
             print(f"[Main] SGP build failed: {_e}")
             sgps = []
