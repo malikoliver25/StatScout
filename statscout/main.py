@@ -6331,10 +6331,36 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             _llm_summary_total += 1
                             try:
                                 from statscout.llm import summarize_facts as _sf3
-                                _sfacts = []
+                                _sgfacts = []
                                 for _l in s.get("legs", [])[:3]:
-                                    _sfacts.extend(picks_mod.summary_facts(_l, _l.get("ctx", {}) or {}))
-                                _llm = _sf3("SGP: " + s.get("event_label", ""), s.get("legs", [])[:3], _sfb)
+                                    _sgfacts.extend(picks_mod.summary_facts(_l, _l.get("ctx", {}) or {}))
+                                # Build correlation context for SGP legs
+                                _players = set()
+                                _teams = set()
+                                _has_qb = False
+                                _has_wr = False
+                                for _l in s.get("legs", [])[:3]:
+                                    _p = _l.get("_pp_player") or _l.get("prop_player")
+                                    if _p:
+                                        _players.add(_p)
+                                    _tm = _l.get("prop_team") or _l.get("_prop_team") or _l.get("team")
+                                    if _tm:
+                                        _teams.add(_tm)
+                                    _sk = str(_l.get("_pp_stat_key", "")).lower()
+                                    if "qb" in _sk or "pass" in _sk:
+                                        _has_qb = True
+                                    if "wr" in _sk or "rec" in _sk:
+                                        _has_wr = True
+                                _sgp_corr = []
+                                if len(_players) >= 2:
+                                    _sgp_corr.append(f"{len(_players)} same players across legs")
+                                if len(_teams) >= 2 and len(s.get("legs", [])) >= 2:
+                                    _sgp_corr.append(f"{len(_teams)} same teams across legs")
+                                if _has_qb and _has_wr:
+                                    _sgp_corr.append("QB+WR correlation — QB completion helps WR catch")
+                                if _sgp_corr:
+                                    _sgfacts.append(" | ".join(_sgp_corr))
+                                _llm = _sf3("SGP: " + s.get("event_label", ""), _sgfacts or s.get("legs", [])[:3], _sfb)
                                 s["summary"] = _llm if _llm else _sfb
                                 if _llm:
                                     _llm_summary_count += 1
