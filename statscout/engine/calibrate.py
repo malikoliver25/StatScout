@@ -927,6 +927,18 @@ def grade_unsettled_picks(db, cfg=None) -> dict:
         event_label = r["event_label"] or ""
         side_role = (r["side_role"] or "").strip().lower() if "side_role" in r.keys() else ""
         try:
+            # Recover missing ESPN event ID so grading can look up box scores.
+            # Rows logged with getodds_* event_id have no espn_event_id; resolve them
+            # by matching team names to ESPN scoreboard before scoring.
+            if not event_id.startswith("parlay_") and ":" not in event_id:
+                _espn_eid, _ = match_espn_event(sport, event_id)
+                if _espn_eid:
+                    event_id = _espn_eid
+                    try:
+                        db.execute("UPDATE picks SET espn_event_id=? WHERE id=?", (_espn_eid, pid))
+                        db.commit()
+                    except Exception:
+                        pass
             if market == "parlay":
                 # parlay event_id = 'parlay:e1+e2+...', 'sgp:e1+e2+...', or 'prop-sgp:e1+e2+...' —
                 # grade on the conjunction of its legs' settled results (no sport lookup needed).
