@@ -2180,6 +2180,7 @@ def grade_prop_picks(db) -> dict:
                     continue
                 player = m.group(1).strip().lower()
             direction = "over" if _re.search(r"\bover\b", side, _re.I) else ("under" if _re.search(r"\bunder\b", side, _re.I) else "")
+            label = ""
             if not espn_eid:
                 # legacy rows (logged before espn_event_id was stamped): reconstruct the event label
                 # from odds_snapshots (prop-only events have no picks row), then scan recent ESPN
@@ -2189,61 +2190,59 @@ def grade_prop_picks(db) -> dict:
                 if not label:
                     ev2 = db.execute("SELECT event_label FROM picks WHERE event_id=? LIMIT 1", (r["event_id"],)).fetchone()
                     label = (ev2["event_label"] if ev2 else "") or ""
-            teams = [t.strip() for t in label.split(" vs ")] if label else []
-            if len(teams) != 2:
-                # Fallback: parse team names from event_id like
-                # getodds_americanfootball_ncaaf_Duke_at_Arizona -> Duke, Arizona
-                eid = r["event_id"] or ""
-                if "_at_" in eid:
-                    left, right = eid.split("_at_", 1)
-                    for prefix in ("getodds_americanfootball_ncaaf_",
-                                   "getodds_americanfootball_nfl_",
-                                   "getodds_basketball_nba_",
-                                   "getodds_basketball_ncaab_",
-                                   "getodds_icehockey_nhl_",
-                                   "getodds_baseball_mlb_"):
-                        if left.startswith(prefix):
-                            left = left[len(prefix):]
-                            break
-                    left_team = left.strip().replace("_", " ")
-                    right_team = right.strip().replace("_", " ")
-                    teams = [left_team, right_team] if left_team and right_team else []
+                teams = [t.strip() for t in label.split(" vs ")] if label else []
                 if len(teams) != 2:
+                    # Fallback: parse team names from event_id like
+                    # getodds_americanfootball_ncaaf_Duke_at_Arizona -> Duke, Arizona
+                    eid2 = r["event_id"] or ""
+                    if "_at_" in eid2:
+                        left, right = eid2.split("_at_", 1)
+                        for prefix in ("getodds_americanfootball_ncaaf_",
+                                       "getodds_americanfootball_nfl_",
+                                       "getodds_basketball_nba_",
+                                       "getodds_basketball_ncaab_",
+                                       "getodds_icehockey_nhl_",
+                                       "getodds_baseball_mlb_"):
+                            if left.startswith(prefix):
+                                left = left[len(prefix):]
+                                break
+                        left_team = left.strip().replace("_", " ")
+                        right_team = right.strip().replace("_", " ")
+                        teams = [left_team, right_team] if left_team and right_team else []
+                    if len(teams) != 2:
+                        skipped += 1
+                        continue
+                from statscout.fetch import espn as _espn
+                # 2026-12-05: scan around the PICK's date (±3d for reschedules), not the last 7 days —
+                # legacy rows from Nov 30 never match a Dec scoreboard and skip forever
+                from datetime import datetime as _dt_utc
+                _pick_dt = _dt_utc.fromtimestamp(r["ts"], tz=__import__("datetime").timezone.utc)
+                _pdate = _pick_dt.strftime("%Y%m%d")
+                _win_days = list(dict.fromkeys([_pdate] + _days_back(3, "%Y%m%d") + [(_pick_dt + __import__("datetime").timedelta(days=off)).strftime("%Y%m%d") for off in (1, 2, 3)]))
+                _win = _map_days(_win_days, lambda d: _espn.scoreboard(sport, d) or {})
+                norm_team_tokens = {frozenset(_normalize_team(t).split()) for t in teams if t}
+                norm_team_tokens = {nt for nt in norm_team_tokens if nt}
+                for sb in _win:
+                    for e in sb.get("events", []):
+                        comp = (e.get("competitions") or [{}])[0]
+                        names = [c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])]
+                        if len(names) < 2:
+                            continue
+                        norm_name_token_sets = [set(_normalize_team(n).split()) for n in names if n]
+                        matched_competitor_idx = set()
+                        for ni, nnt in enumerate(norm_name_token_sets):
+                            for nt in norm_team_tokens:
+                                if ni in matched_competitor_idx:
+                                    continue
+                                if nt and nt <= nnt:  # all words of team name present in this competitor
+                                    matched_competitor_idx.add(ni)
+                                    break
+                        if len(matched_competitor_idx) >= 2:
+                            espn_eid = e.get("id")
+                            break
+                if not espn_eid:
                     skipped += 1
                     continue
-            from statscout.fetch import espn as _espn
-            # 2026-12-05: scan around the PICK's date (±3d for reschedules), not the last 7 days —
-            # legacy rows from Nov 30 never match a Dec scoreboard and skip forever
-            from datetime import datetime as _dt_utc
-            _pick_dt = _dt_utc.fromtimestamp(r["ts"], tz=__import__("datetime").timezone.utc)
-            _pdate = _pick_dt.strftime("%Y%m%d")
-            _win_days = list(dict.fromkeys([_pdate] + _days_back(3, "%Y%m%d") + [(_pick_dt + __import__("datetime").timedelta(days=off)).strftime("%Y%m%d") for off in (1, 2, 3)]))
-            _win = _map_days(_win_days, lambda d: _espn.scoreboard(sport, d) or {})
-            norm_team_tokens = {frozenset(_normalize_team(t).split()) for t in teams if t}
-            norm_team_tokens = {nt for nt in norm_team_tokens if nt}
-            for sb in _win:
-                for e in sb.get("events", []):
-                    comp = (e.get("competitions") or [{}])[0]
-                    names = [c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])]
-                    if len(names) < 2:
-                        continue
-                    norm_name_token_sets = [set(_normalize_team(n).split()) for n in names if n]
-                    matched_competitor_idx = set()
-                    for ni, nnt in enumerate(norm_name_token_sets):
-                        for nt in norm_team_tokens:
-                            if ni in matched_competitor_idx:
-                                continue
-                            if nt and nt <= nnt:  # all words of team name present in this competitor
-                                matched_competitor_idx.add(ni)
-                                break
-                    if len(matched_competitor_idx) >= 2:
-                        espn_eid = e.get("id")
-                        break
-                if espn_eid:
-                    break
-            if not espn_eid:
-                skipped += 1
-                continue
             stats = _espn.boxscore_player_stats(sport, espn_eid)
             _pk = str(player).strip().lower().rstrip('.')
             pstats = stats.get(_pk) or stats.get(_pk + '.')
