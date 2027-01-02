@@ -5,7 +5,7 @@ picks:
   max_picks: 15
 props:
   max_props_per_event: 2
-  min_prop_prob: 0.55
+  min_prop_prob: 0.58
   prop_direction_adjust:
     player_points:
       over:
