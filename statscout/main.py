@@ -5550,11 +5550,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
 
     # Data-driven plain-language summaries: injuries, rest, weather, opponent defense,
-    # player stats, public betting, line movement, model-vs-market gap. Written for
-    # someone who knows sports but not betting shorthand. LLM polish rewrites the
-    # deterministic template from the same verified facts; any failure keeps the template.
+    # player stats, public betting, line movement, model-vs-market gap. LLM polish rewrites
+    # the deterministic template from the same verified facts; any failure keeps the template.
     def _reason_summary(_cand):
-        return picks_mod.pick_reasoning_summary(_cand)
+        _fb = picks_mod.pick_reasoning_summary(_cand)
+        try:
+            from statscout.llm import summarize_facts as _llm_summarize
+            _facts = list(picks_mod.summary_facts(_cand, _cand.get("ctx", {}) or {}))
+            _label = _cand.get("event_label") or _cand.get("_teams") or ""
+            _llm = _llm_summarize(_label, _facts, _fb)
+            if _llm:
+                return _llm
+        except Exception:
+            pass
+        return _fb
 
     for c in final_picks:
         c["summary"] = _reason_summary(c)
@@ -6205,7 +6214,17 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     for p in dfs:
         p.setdefault("event_label", p.get("opponent", ""))
         p.setdefault("implied", p.get("implied_prob", 0))
-        p["summary"] = picks_mod.pick_reasoning_summary(p)
+        _fb = picks_mod.pick_reasoning_summary(p)
+        try:
+            from statscout.llm import summarize_facts as _llm_summarize
+            _facts = list(picks_mod.summary_facts(p, p.get("ctx", {}) or {}))
+            _label = p.get("event_label") or p.get("prop_player") or ""
+            _llm = _llm_summarize(_label, _facts, _fb)
+            if _llm:
+                _fb = _llm
+        except Exception:
+            pass
+        p["summary"] = _fb
 
     # Build parlays from main picks (gated by max_parlay_legs; 0 = disabled per config)
     parlays = []
@@ -6250,7 +6269,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         for _leg in p.get("legs", [])[:3]:
                             _pfacts.extend(picks_mod.summary_facts(_leg, _leg.get("ctx", {}) or {}))
                         _pfacts.append(_pfb)
-                        p["summary"] = picks_mod.parlay_summary(p)
+                        _llm = _sf2("Parlay: " + p.get("event_label", ""), _pfacts, _pfb)
+                        p["summary"] = _llm if _llm else _pfb
                     except Exception:
                         p["summary"] = _pfb
         except Exception as _e:
@@ -6296,7 +6316,12 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                             _sfb = picks_mod.sgp_summary(s)
                             try:
                                 from statscout.llm import summarize_facts as _sf3
-                                s["summary"] = picks_mod.sgp_summary(s)
+                                _sfacts = []
+                                for _l in s.get("legs", [])[:3]:
+                                    _sfacts.extend(picks_mod.summary_facts(_l, _l.get("ctx", {}) or {}))
+                                _sfacts.append(_sfb)
+                                _llm = _sf3("SGP: " + s.get("event_label", ""), _sfacts, _sfb)
+                                s["summary"] = _llm if _llm else _sfb
                             except Exception:
                                 s["summary"] = _sfb
                         sgps.append(s)
