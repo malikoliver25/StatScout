@@ -7105,7 +7105,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as _e:
         import sys as _sys
         print(f"WARN swallowed paper-pick log: {_e}", file=_sys.stderr)
-        _ok_dfs = telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label, fb_reason=_fb_reason) if not halted else True
+    _ok_dfs = telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label, fb_reason=_fb_reason) if not halted else True
     print(f"[Telegram] props digest: {'OK' if _ok_dfs else 'FAILED'} ({len(dfs)} props)", flush=True)
     if not _ok_dfs and _funded:
         failures.append("Telegram props digest push failed")
