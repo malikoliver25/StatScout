@@ -111,20 +111,38 @@ def _facts_from_candidate(c: dict) -> list[str]:
         facts.append(f"{opp} defense rating {c['_opp_def_rating']}")
     if c.get("_opp_pts_against") is not None:
         facts.append(f"{opp} allows {c['_opp_pts_against']:.1f} points per game")
+    if c.get("_opp_pace") is not None:
+        facts.append(f"{opp} pace {c['_opp_pace']:.1f}")
+    if c.get("_side_form") is not None:
+        facts.append(f"{side} recent form win rate {c['_side_form']:.0f}%")
+    if c.get("_side_streak"):
+        facts.append(f"{side} on a {c['_side_streak']} streak")
+    if c.get("_side_travel_miles") is not None and c.get("_side_travel_miles") > 500:
+        facts.append(f"{side} traveled {c['_side_travel_miles']:.0f} miles")
+    if c.get("_side_altitude") is not None and c.get("_side_altitude") > 1000:
+        facts.append(f"{side} plays at {c['_side_altitude']:.0f} ft elevation")
     if c.get("_line_change") is not None:
         facts.append(f"line moved {c['_line_change']:+.2f}")
     if c.get("_opening_price") and c.get("price"):
         facts.append(f"opened at {c['_opening_price']}, now {c['price']}")
     if c.get("_ticket_pct") is not None:
         facts.append(f"{c['_ticket_pct']:.0f}% of tickets on {side}")
+    if c.get("_handle_pct") is not None:
+        facts.append(f"{c['_handle_pct']:.0f}% of money on {side}")
     if c.get("_pp_avg") is not None:
         facts.append(f"{c.get('_pp_player','player')} averages {c['_pp_avg']} {c.get('_pp_stat_key','')} per game")
     if c.get("edge") is not None:
         facts.append(f"model {c.get('win_prob',0)*100:.0f}% vs odds-implied {c.get('implied',0)*100:.0f}%")
+    if c.get("ev") is not None:
+        facts.append(f"expected value {c['ev']:+.2f} units per unit bet")
+    if c.get("_clv") is not None:
+        facts.append(f"CLV {c['_clv']:+.2f}")
     if c.get("_side_weather"):
         w = c["_side_weather"]
         if w.get("temp_f") is not None:
             facts.append(f"{w['temp_f']}°F, {w.get('condition','')}")
+    if c.get("_line_change") is not None and c.get("_opening_price") and c.get("price"):
+        facts.append(f"from open {c['_opening_price']} to {c['price']} ({c['_line_change']:+.2f})")
     return facts[:16]
 
 
@@ -139,9 +157,11 @@ def summarize_facts(event_label: str, facts: list[str] | dict | None, fallback: 
     prompt = ("You are a sports analyst writing for a reader who knows sports well but "
               "nothing about betting terminology. Using ONLY the verified facts below about one event, "
               "write up to 4 short, original, plain-English sentences that make the case for the lean: "
-              "lead with the strongest fact, connect the dots (injuries, rest, weather, opponent defense, "
-              "player stats, recent news, line movement) and end with why our estimated chance differs from "
-              "the chance implied by the odds, in plain words (for example '59 in 100' or '59%'). "
+              "lead with the strongest fact from THIS specific event, connect the dots (injuries, rest, "
+              "weather, opponent defense, player stats, recent news, line movement) and end with why our "
+              "estimated chance differs from the chance implied by the odds, in plain words (for example "
+              "'59 in 100' or '59%'). Each summary must sound different from any other pick — focus on "
+              "the unique facts of this event only, not generic betting advice. "
               "Do not invent stats, names, or numbers. Do not use betting shorthand such as devigged, "
               "implied probability, edge, vig, juice, steam, or handle — explain in ordinary words instead. "
               "Do not give a win probability unless it appears in the facts.\n"
