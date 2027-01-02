@@ -5529,6 +5529,8 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     final_picks = []
     _count_pregame = 0
     _count_inplay = 0
+    _llm_summary_count = 0
+    _llm_summary_total = 0
     for c in deduped:
         if len(final_picks) >= max_picks_pregame + max_picks_inplay:
             break
@@ -5553,13 +5555,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     # player stats, public betting, line movement, model-vs-market gap. LLM polish rewrites
     # the deterministic template from the same verified facts; any failure keeps the template.
     def _reason_summary(_cand):
+        nonlocal _llm_summary_count, _llm_summary_total
         _fb = picks_mod.pick_reasoning_summary(_cand)
+        _llm_summary_total += 1
         try:
             from statscout.llm import summarize_facts as _llm_summarize
             _facts = list(picks_mod.summary_facts(_cand, _cand.get("ctx", {}) or {}))
             _label = _cand.get("event_label") or _cand.get("_teams") or ""
             _llm = _llm_summarize(_label, _facts, _fb)
             if _llm:
+                _llm_summary_count += 1
                 return _llm
         except Exception:
             pass
@@ -5567,6 +5572,10 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
 
     for c in final_picks:
         c["summary"] = _reason_summary(c)
+
+    print(f"[LLM-SUMMARY] picks: {_llm_summary_count}/{_llm_summary_total} used LLM", flush=True)
+    _llm_summary_count = 0
+    _llm_summary_total = 0
 
     # Format main picks (kelly sizing applied below)
     formatted_picks = [
@@ -6215,6 +6224,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         p.setdefault("event_label", p.get("opponent", ""))
         p.setdefault("implied", p.get("implied_prob", 0))
         _fb = picks_mod.pick_reasoning_summary(p)
+        _llm_summary_total += 1
         try:
             from statscout.llm import summarize_facts as _llm_summarize
             _facts = list(picks_mod.summary_facts(p, p.get("ctx", {}) or {}))
@@ -6222,9 +6232,13 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
             _llm = _llm_summarize(_label, _facts, _fb)
             if _llm:
                 _fb = _llm
+                _llm_summary_count += 1
         except Exception:
             pass
         p["summary"] = _fb
+    print(f"[LLM-SUMMARY] props: {_llm_summary_count}/{_llm_summary_total} used LLM", flush=True)
+    _llm_summary_count = 0
+    _llm_summary_total = 0
 
     # Build parlays from main picks (gated by max_parlay_legs; 0 = disabled per config)
     parlays = []
@@ -6263,14 +6277,16 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 # Plain-language rationale for parlay using facts from all legs (LLM polish, fallback template)
                 if not p.get("summary"):
                     _pfb = picks_mod.parlay_summary(p)
+                    _llm_summary_total += 1
                     try:
                         from statscout.llm import summarize_facts as _sf2
                         _pfacts = []
                         for _leg in p.get("legs", [])[:3]:
                             _pfacts.extend(picks_mod.summary_facts(_leg, _leg.get("ctx", {}) or {}))
-                        _pfacts.append(_pfb)
                         _llm = _sf2("Parlay: " + p.get("event_label", ""), _pfacts, _pfb)
                         p["summary"] = _llm if _llm else _pfb
+                        if _llm:
+                            _llm_summary_count += 1
                     except Exception:
                         p["summary"] = _pfb
         except Exception as _e:
@@ -6314,17 +6330,20 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                         # Plain-language rationale for SGP using event facts (LLM polish, fallback template)
                         if not s.get("summary"):
                             _sfb = picks_mod.sgp_summary(s)
+                            _llm_summary_total += 1
                             try:
                                 from statscout.llm import summarize_facts as _sf3
                                 _sfacts = []
                                 for _l in s.get("legs", [])[:3]:
                                     _sfacts.extend(picks_mod.summary_facts(_l, _l.get("ctx", {}) or {}))
-                                _sfacts.append(_sfb)
                                 _llm = _sf3("SGP: " + s.get("event_label", ""), _sfacts, _sfb)
                                 s["summary"] = _llm if _llm else _sfb
+                                if _llm:
+                                    _llm_summary_count += 1
                             except Exception:
                                 s["summary"] = _sfb
                         sgps.append(s)
+                    print(f"[LLM-SUMMARY] parlays/sgps: {_llm_summary_count}/{_llm_summary_total} used LLM", flush=True)
                     # Apply correlation matrix to SGP legs (QB+WR positive correlation)
                     if _mc_apply_corr and len(legs) >= 2:
                         correlated_legs = _mc_apply_corr_func([
