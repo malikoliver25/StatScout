@@ -243,13 +243,18 @@ def _mkt_label(mkt: str) -> str:
     }.get(mkt, mkt)
 
 
-def digest(picks: list[dict], fallback: bool = False) -> bool:
+def digest(picks: list[dict], fallback: bool = False, fb_reason: str | None = None) -> bool:
     picks = _by_win(picks)  # strict edge descending regardless of caller order
     if not picks:
         return True   # nothing to send: not a failure
     # repeated league headers IN RANK ORDER: a header prints every time the league changes, so
     # top-to-bottom reading follows config rank_by (default: win_prob then edge)
-    _hdr = "StatScout picks (FALLBACK — free odds source, ranked by edge, then EV, then win%):" if fallback else "StatScout picks (ranked by edge, then EV, then win%):"
+    if fallback and fb_reason:
+        _hdr = f"StatScout picks (FALLBACK — {fb_reason}, ranked by edge, then EV, then win%):"
+    elif fallback:
+        _hdr = "StatScout picks (FALLBACK — free odds source, ranked by edge, then EV, then win%):"
+    else:
+        _hdr = "StatScout picks (ranked by edge, then EV, then win%):"
     parts = [_hdr]
     _last_sport = None
     for p in picks:
@@ -267,14 +272,19 @@ def digest(picks: list[dict], fallback: bool = False) -> bool:
     return push("StatScout picks", _text)
 
 
-def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str = "win_prob", fallback: bool = False) -> bool:
+def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str = "win_prob", fallback: bool = False, fb_reason: str | None = None) -> bool:
     """Player props digest, strict edge descending. Plain header per prop
     (side market line [event] @ price | over/under X% vs Y% in the odds), optional
     plain second line (odds moved, bets share, live/key flags), then summary."""
     props = _by_win(props)[:12]  # strict edge descending; cap bounds chunk count
     if not props:
         return True   # nothing to send: not a failure
-    _fb = "FALLBACK — free odds source, " if fallback else ""
+    if fallback and fb_reason:
+        _fb = f"FALLBACK — {fb_reason}, "
+    elif fallback:
+        _fb = "FALLBACK — free odds source, "
+    else:
+        _fb = ""
     lines = [f"StatScout Player Props ({_fb}ranked by edge, then EV, then win%):"]
     _last_sport = None
     for p in props:
@@ -311,14 +321,19 @@ def dfs_digest(props: list[dict], event_notes: dict | None = None, rank_by: str 
         return False
     return push("StatScout Player Props", _text)
 
-def parlay_digest(parlays: list[dict], teaser: dict | None = None, fallback: bool = False) -> bool:
+def parlay_digest(parlays: list[dict], teaser: dict | None = None, fallback: bool = False, fb_reason: str | None = None) -> bool:
     """Parlays section: ranked by edge then EV. SGP legs flagged + haircut shown.
     Full detailed format: each parlay has legs + summary on new line.
     Wong teaser (6pt, crosses 3 and 7 on every leg) appended when present."""
     parlays = _by_win(parlays)  # strict edge descending for parlays and SGPs alike
     if not parlays and not teaser:
         return True
-    _fb = "FALLBACK — free odds source, " if fallback else ""
+    if fallback and fb_reason:
+        _fb = f"FALLBACK — {fb_reason}, "
+    elif fallback:
+        _fb = "FALLBACK — free odds source, "
+    else:
+        _fb = ""
     lines = [f"StatScout Parlays ({_fb}ranked by edge, then EV, then win%, SGP legs haircut):"]
     for p in parlays:
         tag = " [SGP haircut]" if p.get("same_game") else ""

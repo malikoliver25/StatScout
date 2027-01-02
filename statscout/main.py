@@ -7060,7 +7060,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
                 print(f"WARN swallowed live-odds recheck: {type(_e).__name__}: {_e}", file=_sys.stderr)
             if _lo_recheck_n or _lo_dropped:
                 print(f"[LIVE-ODDS-RECHECK] fetched {_lo_recheck_n} sport feeds, dropped {_lo_dropped} picks due to line movement", flush=True)
-        _ok_digest = telegram.digest(formatted_picks, fallback=_fb_label)
+        _ok_digest = telegram.digest(formatted_picks, fallback=_fb_label, fb_reason=_fb_reason)
     print(f"[Telegram] picks digest: {'OK' if _ok_digest else 'FAILED'} ({len(formatted_picks)} picks)", flush=True)
     if not _ok_digest and _funded:
         failures.append("Telegram digest push failed")
@@ -7105,7 +7105,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
     except Exception as _e:
         import sys as _sys
         print(f"WARN swallowed paper-pick log: {_e}", file=_sys.stderr)
-    _ok_dfs = telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label) if not halted else True
+        _ok_dfs = telegram.dfs_digest(dfs, event_notes, rank_by=cfg.get("rank_by", "win_prob"), fallback=_fb_label, fb_reason=_fb_reason) if not halted else True
     print(f"[Telegram] props digest: {'OK' if _ok_dfs else 'FAILED'} ({len(dfs)} props)", flush=True)
     if not _ok_dfs and _funded:
         failures.append("Telegram props digest push failed")
@@ -7136,7 +7136,7 @@ def run(cfg, notify=True, agent_pipeline=False, hybrid_enabled=False):
         import sys as _sys
         print(f"WARN swallowed prop paper-pick log: {_e}", file=_sys.stderr)
     if (parlays or sgps or _teaser) and not halted:
-        _ok_parlay = telegram.parlay_digest(list(parlays) + list(sgps), teaser=_teaser, fallback=_fb_label)
+        _ok_parlay = telegram.parlay_digest(list(parlays) + list(sgps), teaser=_teaser, fallback=_fb_label, fb_reason=_fb_reason)
         print(f"[Telegram] parlay/sgp digest: {'OK' if _ok_parlay else 'FAILED'} ({len(parlays) + len(sgps)} parlay/sgp)", flush=True)
         if not _ok_parlay and _funded:
             failures.append("Telegram parlays digest push failed (see telegram: log line above for HTTP status/body)")
